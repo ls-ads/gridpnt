@@ -84,6 +84,23 @@ vim.keymap.set("n", "<leader>r", "vip:w !gridpnt run<CR>")
 vim.keymap.set("x", "<leader>r", ":w !gridpnt run<CR>")
 ```
 
+## Completion and hover in your editor (LSP)
+
+`gridpnt lsp <target>` speaks the Language Server Protocol over stdio for
+completion and hover (catalogs, schemas, tables, columns, aliases, and CTEs)
+using the shared catalog cache. It never starts a warehouse and automatically
+picks up refreshes you make in the TUI.
+
+For Neovim (0.11+):
+
+```lua
+vim.lsp.config("gridpnt", {
+  cmd = { "gridpnt", "lsp", "work" },
+  filetypes = { "sql" },
+})
+vim.lsp.enable("gridpnt")
+```
+
 ## Use from an AI agent (MCP)
 
 `gridpnt mcp` exposes the same read-only core over stdio using the Model Context

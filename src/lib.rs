@@ -11,6 +11,7 @@
 //! - `profile` — whole-table structural profiling (counts only).
 //! - `privacy` — the core boundary enforcing privacy mode and audit logging for MCP.
 //! - `mcp`     — Model Context Protocol server over stdio.
+//! - `lsp`     — Language Server Protocol server (completion and hover).
 //! - `remote`  — accepts SQL sent by `gridpnt run` from an editor.
 //! - `worker`  — runs backend calls on a thread so the UI never waits.
 //! - `tui`     — the terminal interface.
@@ -24,6 +25,7 @@ pub mod cache;
 pub mod config;
 pub mod exec;
 pub mod guard;
+pub mod lsp;
 pub mod mcp;
 pub mod privacy;
 pub mod profile;

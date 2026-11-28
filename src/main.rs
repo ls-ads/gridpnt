@@ -5,7 +5,9 @@ use gridpnt::audit::AuditLog;
 use gridpnt::backend::Backend;
 use gridpnt::backend::databricks::{Databricks, auth};
 use gridpnt::backend::sqlite::Sqlite;
+use gridpnt::cache::CatalogCache;
 use gridpnt::config::{self, AgentPolicy, Connection, Kind};
+use gridpnt::lsp::LspServer;
 use gridpnt::privacy::AgentSession;
 use gridpnt::{mcp, remote, tui};
 
@@ -16,6 +18,7 @@ Usage:
   gridpnt <connection>   open a connection from connections.ini
   gridpnt <file>         open a SQLite database file
   gridpnt mcp <target>   run an MCP server on stdio for a connection or SQLite file
+  gridpnt lsp <target>   run an LSP server (completion & hover) on stdio
   gridpnt run [--to TARGET] [FILE]
                          send SQL (from FILE or standard input) to a
                          running gridpnt by connection name or pid:NUMBER
@@ -49,6 +52,16 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|arg| arg == "mcp") {
         return match serve_mcp(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("gridpnt: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if args.first().is_some_and(|arg| arg == "lsp") {
+        return match serve_lsp(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
             Err(error) => {
                 eprintln!("gridpnt: {error}");
                 ExitCode::FAILURE
@@ -142,6 +155,43 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
         AuditLog::default_location(),
     );
     mcp::run(session).map_err(|e| e.to_string())
+}
+
+/// `gridpnt lsp <target>`: run an LSP server (completion & hover) on stdio.
+/// For a named connection, falls back to serving from the on-disk catalog cache
+/// if credentials are not currently available (e.g. offline).
+fn serve_lsp(args: &[String]) -> Result<u8, String> {
+    let [target] = args else {
+        return Err("usage: gridpnt lsp <connection|file>".into());
+    };
+    if target.starts_with('-') {
+        return Err("usage: gridpnt lsp <connection|file>".into());
+    }
+
+    let connections = config::load_connections()?;
+    if let Some(connection) = connections.into_iter().find(|c| c.name == *target) {
+        let name = connection.name.clone();
+        let (backend, cache) = match connection.kind {
+            Kind::Sqlite { path } => (
+                Some(Box::new(Sqlite::open(&path)?) as Box<dyn Backend>),
+                CatalogCache::default(),
+            ),
+            Kind::Databricks(settings) => {
+                let cache = CatalogCache::for_connection(&name);
+                let backend = auth::from_system(&settings).ok().map(|creds| {
+                    Box::new(Databricks::new(name.clone(), creds, settings.warehouse, &settings.pins))
+                        as Box<dyn Backend>
+                });
+                (backend, cache)
+            }
+        };
+        return LspServer::new(backend, cache).run().map_err(|e| e.to_string());
+    }
+
+    let sqlite = Sqlite::open(Path::new(target))?;
+    LspServer::new(Some(Box::new(sqlite)), CatalogCache::default())
+        .run()
+        .map_err(|e| e.to_string())
 }
 
 /// `gridpnt run [--to TARGET] [FILE]`: send SQL to a running gridpnt.

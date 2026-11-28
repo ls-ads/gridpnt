@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use crate::backend::CatalogNode;
 use crate::config;
@@ -21,6 +22,8 @@ const PATH_SEPARATOR: &str = "\u{1f}";
 pub struct CatalogCache {
     /// Where the cache is kept. `None` means nothing is saved.
     file: Option<PathBuf>,
+    /// Modification time of `file` when it was last read or written.
+    modified: Option<SystemTime>,
     /// Children of each catalog path that has been listed.
     listings: BTreeMap<String, Vec<CatalogNode>>,
 }
@@ -47,13 +50,30 @@ impl CatalogCache {
 
     /// Open the cache stored in `file`.
     pub fn at(file: PathBuf) -> Self {
+        let modified = file_mtime(&file);
         let listings = std::fs::read_to_string(&file)
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         CatalogCache {
             file: Some(file),
+            modified,
             listings,
+        }
+    }
+
+    /// Re-read the cache from disk if another process (such as the TUI) updated it.
+    pub fn reload_if_changed(&mut self) {
+        let Some(file) = &self.file else { return };
+        let current = file_mtime(file);
+        if current.is_none() || current == self.modified {
+            return;
+        }
+        if let Ok(text) = std::fs::read_to_string(file)
+            && let Ok(listings) = serde_json::from_str(&text)
+        {
+            self.listings = listings;
+            self.modified = current;
         }
     }
 
@@ -82,7 +102,7 @@ impl CatalogCache {
         self.listings.is_empty()
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
         let Some(file) = &self.file else { return };
         let Ok(text) = serde_json::to_string(&self.listings) else {
             return;
@@ -93,8 +113,12 @@ impl CatalogCache {
         // Write beside the real file and then rename over it, so a crash
         // part-way through cannot leave a half-written cache.
         let draft = file.with_extension("json.tmp");
-        if std::fs::write(&draft, text).is_ok() {
-            let _ = std::fs::rename(&draft, file);
+        if std::fs::write(&draft, text).is_ok() && std::fs::rename(&draft, file).is_ok() {
+            self.modified = file_mtime(file);
         }
     }
+}
+
+fn file_mtime(path: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
 }
