@@ -91,7 +91,11 @@ pub fn children(
         return Ok(remembered);
     }
     let fresh = backend.children(path)?;
-    cache.put(path, &fresh);
+    // A table or view always has columns; an empty list means metadata was not
+    // ready yet (for example, a cold Delta Sharing table), so do not cache it.
+    if !(fresh.is_empty() && backend.relation_sql(path).is_some()) {
+        cache.put(path, &fresh);
+    }
     Ok(fresh)
 }
 

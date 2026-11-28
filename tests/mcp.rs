@@ -1,0 +1,365 @@
+//! MCP stdio server: JSON-RPC framing, schema tools, profiling tools,
+//! read-only guard, policy switches, and audit logging. (AGENT-001..AGENT-008)
+
+mod common;
+
+#[path = "common/dir.rs"]
+mod dir;
+
+use std::io::Cursor;
+
+use common::TempDb;
+use dir::Dir;
+use gridpnt::audit::AuditLog;
+use gridpnt::backend::sqlite::Sqlite;
+use gridpnt::cache::CatalogCache;
+use gridpnt::config::AgentPolicy;
+use gridpnt::mcp;
+use gridpnt::privacy::{AgentSession, MCP_ROW_CAP};
+use serde_json::{Value as Json, json};
+
+fn exchange(session: &mut AgentSession, requests: &[Json]) -> Vec<Json> {
+    let mut raw_in = String::new();
+    for req in requests {
+        raw_in.push_str(&req.to_string());
+        raw_in.push('\n');
+    }
+    let mut raw_out = Vec::new();
+    mcp::serve(session, Cursor::new(raw_in), &mut raw_out).unwrap();
+    String::from_utf8(raw_out)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn call(session: &mut AgentSession, name: &str, args: Json) -> (Json, bool) {
+    let replies = exchange(
+        session,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        })],
+    );
+    assert_eq!(replies.len(), 1);
+    let result = &replies[0]["result"];
+    let is_error = result["isError"].as_bool().unwrap();
+    let text = result["content"][0]["text"].as_str().unwrap();
+    if is_error {
+        (Json::String(text.to_string()), true)
+    } else {
+        (serde_json::from_str(text).unwrap(), false)
+    }
+}
+
+fn sqlite_session(rows: usize, policy: AgentPolicy, dir: &Dir) -> (TempDb, AgentSession, std::path::PathBuf) {
+    let db = TempDb::new(rows);
+    let sqlite = Sqlite::open(&db.path).unwrap();
+    let audit_file = dir.0.join("audit.jsonl");
+    let session = AgentSession::with_cache(
+        Box::new(sqlite),
+        "testdb".into(),
+        Some("dev".into()),
+        policy,
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    (db, session, audit_file)
+}
+
+#[test]
+fn handshake_notifications_and_error_codes() {
+    let dir = Dir::new("mcp-handshake");
+    let (_db, mut session, _) = sqlite_session(0, AgentPolicy::default(), &dir);
+
+    let replies = exchange(
+        &mut session,
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+            // Notifications must produce no response.
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "no/such/method"}),
+            json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "no_such_tool"}}),
+        ],
+    );
+
+    assert_eq!(replies.len(), 5);
+    assert_eq!(replies[0]["id"], 1);
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "gridpnt");
+    assert!(
+        replies[0]["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("privacy mode ON")
+    );
+
+    assert_eq!(replies[1]["id"], 2);
+    assert_eq!(replies[1]["result"], json!({}));
+
+    let tool_names: Vec<&str> = replies[2]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tool_names,
+        [
+            "list_catalog",
+            "search_catalog",
+            "describe_table",
+            "profile_table",
+            "check_candidate_key",
+            "check_duplicates",
+            "run_query"
+        ]
+    );
+
+    assert_eq!(replies[3]["error"]["code"], -32601);
+    assert_eq!(replies[4]["error"]["code"], -32602);
+
+    // Invalid JSON returns parse error (-32700) and server keeps going.
+    let mut raw_out = Vec::new();
+    mcp::serve(&mut session, Cursor::new("{not json\n"), &mut raw_out).unwrap();
+    let reply: Json = serde_json::from_slice(&raw_out).unwrap();
+    assert_eq!(reply["error"]["code"], -32700);
+}
+
+#[test]
+fn schema_tools_list_search_and_describe() {
+    let dir = Dir::new("mcp-schema");
+    let (_db, mut session, _) = sqlite_session(0, AgentPolicy::default(), &dir);
+
+    let (page, err) = call(&mut session, "list_catalog", json!({"limit": 2, "offset": 0}));
+    assert!(!err);
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["returned"], 2);
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["items"][0]["name"], "adults");
+    assert_eq!(page["items"][1]["name"], "numbers");
+
+    let (page2, err) = call(&mut session, "list_catalog", json!({"limit": 2, "offset": 2}));
+    assert!(!err);
+    assert_eq!(page2["returned"], 1);
+    assert_eq!(page2["truncated"], false);
+    assert_eq!(page2["items"][0]["name"], "people");
+
+    let (desc, err) = call(&mut session, "describe_table", json!({"path": ["people"]}));
+    assert!(!err);
+    let cols: Vec<&str> = desc["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(cols, ["id", "name", "age", "score", "photo"]);
+
+    // Search finds both table names and already-cached columns (smartcase).
+    let (hits, err) = call(&mut session, "search_catalog", json!({"pattern": "peo"}));
+    assert!(!err);
+    assert_eq!(hits["matches"][0]["path"], json!(["people"]));
+
+    let (col_hits, err) = call(
+        &mut session,
+        "search_catalog",
+        json!({"pattern": "score", "path": ["people"]}),
+    );
+    assert!(!err);
+    assert_eq!(col_hits["matches"][0]["path"], json!(["people", "score"]));
+}
+
+#[test]
+fn profiling_candidate_key_and_duplicate_checks() {
+    let dir = Dir::new("mcp-profile");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let db_path = dir.0.join("prof.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        // Include a column named like a SQL change keyword (`delete`) to prove
+        // identifier quoting keeps profiling compatible with the read-only guard.
+        conn.execute_batch(
+            "CREATE TABLE orders (
+                id INTEGER PRIMARY KEY,
+                customer TEXT,
+                region TEXT NOT NULL,
+                \"delete\" INTEGER
+            );
+            INSERT INTO orders VALUES (1, 'acme', 'us', 10);
+            INSERT INTO orders VALUES (2, 'acme', 'eu', 20);
+            INSERT INTO orders VALUES (3, 'beta', 'us', 10);
+            INSERT INTO orders VALUES (4, NULL,   'us', 10);
+            CREATE TABLE empty_t (id INTEGER);",
+        )
+        .unwrap();
+    }
+
+    let sqlite = Sqlite::open(&db_path).unwrap();
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(sqlite),
+        "prof".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+
+    let (prof, err) = call(&mut session, "profile_table", json!({"path": ["orders"]}));
+    assert!(!err, "{prof}");
+    assert_eq!(prof["row_count"], 4);
+    assert_eq!(prof["total_columns"], 4);
+    assert_eq!(prof["truncated_columns"], false);
+    let cols = prof["columns"].as_array().unwrap();
+    assert_eq!(cols[0]["name"], "id");
+    assert_eq!(cols[0]["null_count"], 0);
+    assert_eq!(cols[0]["distinct_count"], 4);
+    assert_eq!(cols[0]["is_unique"], true);
+    assert_eq!(cols[1]["name"], "customer");
+    assert_eq!(cols[1]["null_count"], 1);
+    assert_eq!(cols[1]["null_rate"], 0.25);
+    assert_eq!(cols[1]["distinct_count"], 2);
+    assert_eq!(cols[1]["is_unique"], false);
+    assert_eq!(cols[3]["name"], "delete");
+    assert_eq!(cols[3]["distinct_count"], 2);
+
+    // `id` is a candidate key.
+    let (pk, err) = call(
+        &mut session,
+        "check_candidate_key",
+        json!({"path": ["orders"], "columns": ["id"]}),
+    );
+    assert!(!err);
+    assert_eq!(pk["is_candidate_key"], true);
+    assert_eq!(pk["null_rows"], 0);
+    assert_eq!(pk["duplicate_groups"], 0);
+
+    // `(customer, region)` is not a candidate key because of the NULL customer.
+    let (ck, err) = call(
+        &mut session,
+        "check_candidate_key",
+        json!({"path": ["orders"], "columns": ["customer", "region"]}),
+    );
+    assert!(!err);
+    assert_eq!(ck["is_candidate_key"], false);
+    assert_eq!(ck["null_rows"], 1);
+    assert_eq!(ck["duplicate_groups"], 0);
+
+    // `region` has 1 duplicate group ('us' appears 3 times).
+    let (dups, err) = call(
+        &mut session,
+        "check_duplicates",
+        json!({"path": ["orders"], "columns": ["region"]}),
+    );
+    assert!(!err);
+    assert_eq!(dups["has_duplicates"], true);
+    assert_eq!(dups["duplicate_groups"], 1);
+    assert_eq!(dups["duplicate_rows"], 3);
+    assert_eq!(dups["max_group_size"], 3);
+
+    // An empty table is not a candidate key.
+    let (empty_ck, err) = call(
+        &mut session,
+        "check_candidate_key",
+        json!({"path": ["empty_t"], "columns": ["id"]}),
+    );
+    assert!(!err);
+    assert_eq!(empty_ck["total_rows"], 0);
+    assert_eq!(empty_ck["is_candidate_key"], false);
+
+    // Every profiling statement was appended to the audit log.
+    let log = std::fs::read_to_string(&audit_file).unwrap();
+    let entries: Vec<Json> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(entries.len(), 5);
+    assert_eq!(entries[0]["tool"], "profile_table");
+    assert_eq!(entries[0]["outcome"], "ok");
+    assert_eq!(entries[1]["tool"], "check_candidate_key");
+    assert_eq!(entries[3]["tool"], "check_duplicates");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&audit_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn run_query_respects_privacy_mode_row_bounds_guard_and_disable_flag() {
+    let dir = Dir::new("mcp-query");
+
+    // 1. Default privacy mode: shape only, no rows, writes refused and audited.
+    let (_db, mut session, audit_file) = sqlite_session(0, AgentPolicy::default(), &dir);
+    let (shape, err) = call(
+        &mut session,
+        "run_query",
+        json!({"sql": "SELECT id, name, score FROM people ORDER BY id"}),
+    );
+    assert!(!err, "{shape}");
+    assert_eq!(shape["privacy_mode"], true);
+    assert_eq!(shape["row_count"], 3);
+    assert!(shape.get("rows").is_none());
+    assert_eq!(shape["columns"][0], json!({"name": "id", "type": "integer"}));
+    assert_eq!(shape["columns"][1], json!({"name": "name", "type": "text"}));
+
+    let (refused, err) = call(&mut session, "run_query", json!({"sql": "DELETE FROM people"}));
+    assert!(err);
+    assert!(refused.as_str().unwrap().starts_with("refused (read-only)"));
+
+    let log = std::fs::read_to_string(&audit_file).unwrap();
+    let entries: Vec<Json> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["classification"], "read");
+    assert_eq!(entries[0]["row_count"], 3);
+    assert_eq!(entries[1]["classification"], "write");
+    assert_eq!(entries[1]["outcome"], "refused");
+
+    // 2. Explicit `agent_privacy = off`: bounded rows returned up to MCP_ROW_CAP.
+    let open_policy = AgentPolicy {
+        privacy: false,
+        comments: true,
+        queries: true,
+    };
+    let dir_open = Dir::new("mcp-open");
+    let (_db2, mut open_session, _) = sqlite_session(MCP_ROW_CAP + 5, open_policy, &dir_open);
+    let (rows_res, err) = call(&mut open_session, "run_query", json!({"sql": "SELECT n FROM numbers"}));
+    assert!(!err);
+    assert_eq!(rows_res["privacy_mode"], false);
+    assert_eq!(rows_res["returned_rows"], MCP_ROW_CAP);
+    assert_eq!(rows_res["truncated"], true);
+
+    // 3. `agent_queries = off`: run_query hidden from tools/list AND refused if called directly.
+    let no_query_policy = AgentPolicy {
+        privacy: true,
+        comments: false,
+        queries: false,
+    };
+    let dir_nq = Dir::new("mcp-no-queries");
+    let (_db3, mut nq_session, _) = sqlite_session(0, no_query_policy, &dir_nq);
+    let replies = exchange(
+        &mut nq_session,
+        &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})],
+    );
+    let names: Vec<&str> = replies[0]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"run_query"));
+
+    let (denied, err) = call(&mut nq_session, "run_query", json!({"sql": "SELECT 1"}));
+    assert!(err);
+    assert!(denied.as_str().unwrap().contains("agent_queries = off"));
+    // Fixed profiling tools still work when free-form queries are disabled.
+    let (prof, err) = call(&mut nq_session, "profile_table", json!({"path": ["people"]}));
+    assert!(!err, "{prof}");
+    assert_eq!(prof["row_count"], 3);
+}

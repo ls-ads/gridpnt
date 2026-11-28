@@ -7,18 +7,26 @@
 //! - `config`  — the user's connections.
 //! - `guard`   — classifies SQL so read-only mode can refuse non-reads.
 //! - `exec`    — the single path by which SQL reaches a backend.
+//! - `audit`   — append-only local log for agent-executed statements.
+//! - `profile` — whole-table structural profiling (counts only).
+//! - `privacy` — the core boundary enforcing privacy mode and audit logging for MCP.
+//! - `mcp`     — Model Context Protocol server over stdio.
 //! - `remote`  — accepts SQL sent by `gridpnt run` from an editor.
 //! - `worker`  — runs backend calls on a thread so the UI never waits.
 //! - `tui`     — the terminal interface.
 //!
-//! The interface never talks to a backend directly, and no SQL reaches a
+//! The interfaces never talk to a backend directly, and no SQL reaches a
 //! backend without passing the guard.
 
+pub mod audit;
 pub mod backend;
 pub mod cache;
 pub mod config;
 pub mod exec;
 pub mod guard;
+pub mod mcp;
+pub mod privacy;
+pub mod profile;
 pub mod remote;
 pub mod tui;
 pub mod worker;

@@ -84,6 +84,59 @@ vim.keymap.set("n", "<leader>r", "vip:w !gridpnt run<CR>")
 vim.keymap.set("x", "<leader>r", ":w !gridpnt run<CR>")
 ```
 
+## Use from an AI agent (MCP)
+
+`gridpnt mcp` exposes the same read-only core over stdio using the Model Context
+Protocol (MCP), so an agent such as Claude Code or OpenCode can explore schemas,
+profile tables, and check SQL without getting raw database access:
+
+```json
+{
+  "mcpServers": {
+    "gridpnt": {
+      "command": "gridpnt",
+      "args": ["mcp", "work"]
+    }
+  }
+}
+```
+
+Tools: `list_catalog`, `search_catalog`, `describe_table`, `profile_table`,
+`check_candidate_key`, `check_duplicates`, and `run_query`.
+
+### Privacy mode and limits
+
+Privacy mode is **on by default** for every MCP connection and can only be
+changed by you in `connections.ini`, never by an agent:
+
+- `run_query` returns only the result shape (column names, types, row count,
+  truncation flag, and elapsed time) — never cell values. `PIVOT` is refused.
+- Profiling returns whole-table counts, null rates, distinct counts,
+  uniqueness, and duplicate counts — never `min`/`max`, sample rows, or group
+  keys.
+- Catalog comments are omitted by default.
+- Raw database error messages are withheld from both MCP responses and the
+  local audit log, so errors that quote offending values cannot leak data.
+- Every executed or refused statement is appended to a user-private local audit
+  log (`~/.local/state/gridpnt/audit.jsonl`, or `%LOCALAPPDATA%\gridpnt\audit.jsonl`
+  on Windows).
+
+**What privacy mode does not stop:** it is not differential privacy. If
+free-form SQL (`run_query`) is enabled, a hostile or prompt-injected agent can
+still infer individual facts slowly through `WHERE` row-count, error, or timing
+oracles. To close that channel on sensitive connections, disable free-form
+queries (`agent_queries = off`, leaving only schema and whole-table profiling
+tools) and always rely on least-privilege database credentials, views, and
+column masks as the primary boundary.
+
+Optional per-connection settings in `connections.ini`:
+
+```ini
+agent_privacy = off   ; allow bounded query rows (for non-sensitive dev DBs)
+agent_comments = on   ; expose catalog comments in privacy mode
+agent_queries = off   ; disable free-form run_query (schema and profiling only)
+```
+
 ## Keys
 
 Press `?` inside gridpnt for the full list.

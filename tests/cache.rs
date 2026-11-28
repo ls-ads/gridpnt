@@ -25,7 +25,7 @@ impl Backend for Counting {
             has_children: true,
         }])
     }
-    fn preview_sql(&self, _: &[String]) -> Option<String> {
+    fn relation_sql(&self, _: &[String]) -> Option<String> {
         None
     }
     fn query(&mut self, _: &str, _: &Limits) -> Result<ResultSet> {

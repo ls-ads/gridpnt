@@ -25,6 +25,9 @@ pub enum Value {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ResultSet {
     pub columns: Vec<String>,
+    /// Declared database type for each column, in the same order as `columns`.
+    /// Empty string when the database does not report a type (e.g. a SQLite expression).
+    pub column_types: Vec<String>,
     pub rows: Vec<Vec<Value>>,
     /// True when the query had more rows than the cap allowed.
     pub truncated: bool,
@@ -80,10 +83,22 @@ pub trait Backend: Send {
     /// Called only when the user opens that part of the tree.
     fn children(&mut self, path: &[String]) -> Result<Vec<CatalogNode>>;
 
+    /// Quote a single identifier (such as a column name) the way this database
+    /// requires. Defaults to SQL-standard double quotes.
+    fn quote_ident(&self, name: &str) -> String {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
+
+    /// A quoted table or view reference for `path` (such as `"people"` or
+    /// `` `main`.`sales`.`orders` ``), or `None` if `path` is not a relation.
+    fn relation_sql(&self, path: &[String]) -> Option<String>;
+
     /// A query that shows the contents of the table or view at `path`, with
     /// names quoted the way this database requires. `None` if `path` is not
     /// something with rows.
-    fn preview_sql(&self, path: &[String]) -> Option<String>;
+    fn preview_sql(&self, path: &[String]) -> Option<String> {
+        self.relation_sql(path).map(|rel| format!("SELECT * FROM {rel}"))
+    }
 
     /// Run one statement within `limits`.
     ///

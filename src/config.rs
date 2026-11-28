@@ -57,11 +57,36 @@ pub fn parse_ini(text: &str) -> Vec<Section> {
     sections
 }
 
+/// Privacy and capability rules for `gridpnt mcp` on one connection. (D-024)
+/// Set only by the human in `connections.ini`; never changeable by an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentPolicy {
+    /// On by default: never return cell values or raw DB errors to MCP.
+    pub privacy: bool,
+    /// Whether catalog/table/column comments are exposed to MCP. Defaults to
+    /// `false` in privacy mode and `true` when privacy mode is turned off.
+    pub comments: bool,
+    /// On by default: allow `run_query` (shape-only in privacy mode). Set to
+    /// `false` (`agent_queries = off`) to allow only schema and profiling tools.
+    pub queries: bool,
+}
+
+impl Default for AgentPolicy {
+    fn default() -> Self {
+        AgentPolicy {
+            privacy: true,
+            comments: false,
+            queries: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connection {
     pub name: String,
     /// A label such as `prod` or `dev`, always visible while connected.
     pub env: Option<String>,
+    pub agent: AgentPolicy,
     pub kind: Kind,
 }
 
@@ -117,11 +142,36 @@ fn connection(section: &Section) -> Result<Connection, String> {
         }),
         other => return Err(format!("connection [{name}] has unknown type `{other}`")),
     };
+    let privacy = optional_bool(section, "agent_privacy")?.unwrap_or(true);
+    let comments = optional_bool(section, "agent_comments")?.unwrap_or(!privacy);
+    let queries = optional_bool(section, "agent_queries")?.unwrap_or(true);
+
     Ok(Connection {
         name: name.clone(),
         env: optional("env"),
+        agent: AgentPolicy {
+            privacy,
+            comments,
+            queries,
+        },
         kind,
     })
+}
+
+/// Parse an optional `on`/`off` setting. Unknown text fails closed rather than
+/// silently falling back to a default.
+fn optional_bool(section: &Section, key: &str) -> Result<Option<bool>, String> {
+    let Some(raw) = section.get(key).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" => Ok(Some(true)),
+        "off" | "false" | "no" => Ok(Some(false)),
+        _ => Err(format!(
+            "connection [{}] has invalid `{key}` value `{raw}` (use `on` or `off`)",
+            section.name
+        )),
+    }
 }
 
 /// The user's home directory, from the environment.
@@ -154,6 +204,20 @@ pub fn cache_dir() -> Option<PathBuf> {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| home_dir().map(|home| home.join(".cache")))
+    };
+    base.map(|dir| dir.join("gridpnt"))
+}
+
+/// Where state such as the MCP audit log lives: `%LOCALAPPDATA%\gridpnt` on
+/// Windows, `$XDG_STATE_HOME/gridpnt` or `~/.local/state/gridpnt` elsewhere.
+pub fn state_dir() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_STATE_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home_dir().map(|home| home.join(".local").join("state")))
     };
     base.map(|dir| dir.join("gridpnt"))
 }

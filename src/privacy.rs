@@ -1,0 +1,739 @@
+//! The privacy and audit boundary between gridpnt's core and `gridpnt mcp`.
+//! (AGENT-005, AGENT-006, AGENT-008, D-024)
+//!
+//! All MCP tool calls go through `AgentSession`. When `policy.privacy` is on
+//! (the default):
+//!
+//! - no `Value` from a query ever crosses into an MCP return type;
+//! - no raw database error string ever crosses into an MCP error or the audit
+//!   log — database errors map exclusively to fixed static category strings;
+//! - catalog comments are stripped unless `policy.comments` is enabled;
+//! - `PIVOT` is refused in free-form queries so cell values cannot become
+//!   column names;
+//! - `run_query` can be disabled completely with `policy.queries = false`.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::time::Instant;
+
+use serde::Serialize;
+
+use crate::audit::{self, AuditEntry, AuditLog};
+use crate::backend::{Backend, CatalogNode, NodeKind, ResultSet, Value};
+use crate::cache::CatalogCache;
+use crate::config::AgentPolicy;
+use crate::profile::{DuplicateCheck, KeyCheck, TableProfile};
+use crate::{exec, guard, profile, worker};
+
+/// Most rows returned by `run_query` when privacy mode is explicitly turned
+/// off, to keep MCP responses compact (AGENT-008).
+pub const MCP_ROW_CAP: usize = 200;
+/// Most characters returned per cell when privacy mode is explicitly turned off.
+const MAX_CELL_CHARS: usize = 500;
+pub const DEFAULT_LIST_LIMIT: usize = 100;
+pub const MAX_LIST_LIMIT: usize = 500;
+pub const DEFAULT_SEARCH_LIMIT: usize = 50;
+pub const MAX_SEARCH_LIMIT: usize = 200;
+
+/// An error safe to show to an MCP client and write to the audit log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SafeError(String);
+
+impl SafeError {
+    /// An error originated by gridpnt itself (never containing database output).
+    pub fn own(message: impl Into<String>) -> Self {
+        SafeError(message.into())
+    }
+
+    /// Turn a backend error into a `SafeError`. In privacy mode, every branch
+    /// returns a fixed static string so zero bytes of database error text can
+    /// ever cross the boundary.
+    pub fn from_backend(raw: &str, privacy: bool) -> Self {
+        if !privacy {
+            return SafeError(raw.to_string());
+        }
+        SafeError(scrub_backend_error(raw).to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SafeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Map a raw backend error to a fixed static message. Never copies any slice of
+/// `raw`, so cell values quoted in database errors cannot leak.
+fn scrub_backend_error(raw: &str) -> &'static str {
+    if raw == "cancelled" {
+        return "cancelled";
+    }
+    if raw.starts_with("timed out after ") {
+        return "query timed out and was cancelled";
+    }
+    if raw.contains("is stopped. Running a query will start it") {
+        return "warehouse is stopped; running a query will start it (costs money). Run again to go ahead.";
+    }
+    if raw.contains("TABLE_OR_VIEW_NOT_FOUND") || raw.starts_with("no such table:") {
+        return "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)";
+    }
+    if raw.contains("UNRESOLVED_COLUMN") || raw.starts_with("no such column:") {
+        return "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)";
+    }
+    if raw.contains("PARSE_SYNTAX_ERROR") || raw.contains("syntax error") {
+        return "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)";
+    }
+    if raw.contains("PERMISSION_DENIED") || raw.contains("(HTTP 403)") {
+        return "database error: PERMISSION_DENIED (details withheld in privacy mode)";
+    }
+    if raw.contains("(HTTP 401)") {
+        return "authentication failed (details withheld in privacy mode)";
+    }
+    "database error (details withheld in privacy mode)"
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogItem {
+    pub name: String,
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub has_children: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogPage {
+    pub path: Vec<String>,
+    pub total: usize,
+    pub offset: usize,
+    pub returned: usize,
+    pub truncated: bool,
+    pub items: Vec<CatalogItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchHit {
+    pub path: Vec<String>,
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchPage {
+    pub pattern: String,
+    pub returned: usize,
+    pub truncated: bool,
+    pub matches: Vec<SearchHit>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ColumnDescription {
+    pub name: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TableDescription {
+    pub path: Vec<String>,
+    pub columns: Vec<ColumnDescription>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ColumnSpec {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub data_type: String,
+}
+
+/// Returned by `run_query` when privacy mode is on. Carries no `Value` fields.
+#[derive(Debug, Clone, Serialize)]
+pub struct ShapeOnlyResult {
+    pub privacy_mode: bool,
+    pub columns: Vec<ColumnSpec>,
+    pub row_count: usize,
+    pub truncated: bool,
+    pub elapsed_ms: u128,
+}
+
+/// Returned by `run_query` only when the human explicitly disabled privacy mode.
+#[derive(Debug, Clone, Serialize)]
+pub struct BoundedRows {
+    pub privacy_mode: bool,
+    pub columns: Vec<ColumnSpec>,
+    pub rows: Vec<Vec<serde_json::Value>>,
+    pub row_count: usize,
+    pub returned_rows: usize,
+    pub truncated: bool,
+    pub elapsed_ms: u128,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum QueryView {
+    ShapeOnly(ShapeOnlyResult),
+    Rows(BoundedRows),
+}
+
+pub struct AgentSession {
+    backend: Box<dyn Backend>,
+    connection: String,
+    env: Option<String>,
+    policy: AgentPolicy,
+    cache: CatalogCache,
+    audit: AuditLog,
+}
+
+impl AgentSession {
+    pub fn new(
+        backend: Box<dyn Backend>,
+        connection: String,
+        env: Option<String>,
+        policy: AgentPolicy,
+        audit: AuditLog,
+    ) -> Self {
+        let cache = backend
+            .cache_name()
+            .map(|name| CatalogCache::for_connection(&name))
+            .unwrap_or_default();
+        Self::with_cache(backend, connection, env, policy, cache, audit)
+    }
+
+    pub fn with_cache(
+        backend: Box<dyn Backend>,
+        connection: String,
+        env: Option<String>,
+        policy: AgentPolicy,
+        cache: CatalogCache,
+        audit: AuditLog,
+    ) -> Self {
+        AgentSession {
+            backend,
+            connection,
+            env,
+            policy,
+            cache,
+            audit,
+        }
+    }
+
+    pub fn connection(&self) -> &str {
+        &self.connection
+    }
+
+    pub fn env(&self) -> Option<&str> {
+        self.env.as_deref()
+    }
+
+    pub fn policy(&self) -> AgentPolicy {
+        self.policy
+    }
+
+    pub fn list_catalog(
+        &mut self,
+        path: &[String],
+        refresh: bool,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> Result<CatalogPage, SafeError> {
+        let nodes = self.load_children(path, refresh)?;
+        let limit = limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT);
+        let offset = offset.unwrap_or(0).min(nodes.len());
+        let total = nodes.len();
+        let slice = &nodes[offset..total.min(offset + limit)];
+        let items: Vec<CatalogItem> = slice
+            .iter()
+            .map(|node| catalog_item(node, self.policy.comments))
+            .collect();
+        let returned = items.len();
+        Ok(CatalogPage {
+            path: path.to_vec(),
+            total,
+            offset,
+            returned,
+            truncated: offset + returned < total,
+            items,
+        })
+    }
+
+    /// Search cached catalog listings (and load `scope`, or the root when the
+    /// cache is still empty) using smartcase substring matching. Never crawls
+    /// unopened scopes (PERF-005).
+    pub fn search_catalog(
+        &mut self,
+        pattern: &str,
+        scope: Option<&[String]>,
+        limit: Option<usize>,
+    ) -> Result<SearchPage, SafeError> {
+        if pattern.is_empty() {
+            return Err(SafeError::own("pattern must not be empty"));
+        }
+        let limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, MAX_SEARCH_LIMIT);
+
+        // Ensure the requested scope (or root if nothing is cached yet) is loaded.
+        if let Some(prefix) = scope {
+            let _ = self.load_children(prefix, false)?;
+        } else if self.cache.is_empty() {
+            let _ = self.load_children(&[], false)?;
+        }
+
+        let mut matches = Vec::new();
+        let mut truncated = false;
+        let allow_comments = self.policy.comments;
+
+        'outer: for (parent, nodes) in self.cache.entries() {
+            if let Some(prefix) = scope
+                && !parent.starts_with(prefix)
+            {
+                continue;
+            }
+            for node in nodes {
+                if !smartcase_contains(&node.name, pattern) {
+                    continue;
+                }
+                if matches.len() == limit {
+                    truncated = true;
+                    break 'outer;
+                }
+                let mut full_path = parent.clone();
+                full_path.push(node.name.clone());
+                matches.push(SearchHit {
+                    path: full_path,
+                    kind: node_kind_name(node.kind),
+                    detail: visible_detail(node, allow_comments),
+                });
+            }
+        }
+
+        let returned = matches.len();
+        Ok(SearchPage {
+            pattern: pattern.to_string(),
+            returned,
+            truncated,
+            matches,
+        })
+    }
+
+    pub fn describe_table(&mut self, path: &[String], refresh: bool) -> Result<TableDescription, SafeError> {
+        if self.backend.relation_sql(path).is_none() {
+            return Err(SafeError::own("path does not name a table or view for this backend"));
+        }
+        let nodes = self.load_children(path, refresh)?;
+        let columns = nodes
+            .into_iter()
+            .filter(|n| n.kind == NodeKind::Column)
+            .map(|n| ColumnDescription {
+                name: n.name,
+                detail: n.detail,
+            })
+            .collect();
+        Ok(TableDescription {
+            path: path.to_vec(),
+            columns,
+        })
+    }
+
+    pub fn run_query(&mut self, sql: &str) -> Result<QueryView, SafeError> {
+        let verdict = guard::classify(sql);
+        if !self.policy.queries {
+            let error =
+                SafeError::own("refused: free-form queries are disabled on this connection (agent_queries = off)");
+            self.record_audit("run_query", sql, verdict.kind, None, false, 0, "refused", Some(&error));
+            return Err(error);
+        }
+        if !verdict.allowed_read_only() {
+            let error = SafeError::own(format!("refused (read-only): {}", verdict.reason));
+            self.record_audit("run_query", sql, verdict.kind, None, false, 0, "refused", Some(&error));
+            return Err(error);
+        }
+        if self.policy.privacy && contains_pivot(sql) {
+            let error = SafeError::own("refused (privacy mode): PIVOT can derive column names from cell values");
+            self.record_audit("run_query", sql, verdict.kind, None, false, 0, "refused", Some(&error));
+            return Err(error);
+        }
+
+        let started = Instant::now();
+        let outcome = exec::run(self.backend.as_mut(), sql);
+        let elapsed = started.elapsed().as_millis();
+
+        match outcome {
+            Ok(result) => {
+                let row_count = result.rows.len();
+                let truncated = result.truncated;
+                self.record_audit(
+                    "run_query",
+                    sql,
+                    verdict.kind,
+                    Some(row_count),
+                    truncated,
+                    elapsed,
+                    "ok",
+                    None,
+                );
+                Ok(self.format_query_result(result, elapsed))
+            }
+            Err(raw) => {
+                let error = SafeError::from_backend(&raw, self.policy.privacy);
+                self.record_audit(
+                    "run_query",
+                    sql,
+                    verdict.kind,
+                    None,
+                    false,
+                    elapsed,
+                    "error",
+                    Some(&error),
+                );
+                Err(error)
+            }
+        }
+    }
+
+    pub fn profile_table(&mut self, path: &[String], columns: Option<&[String]>) -> Result<TableProfile, SafeError> {
+        let relation = self
+            .backend
+            .relation_sql(path)
+            .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
+        let catalog_columns = self.load_children(path, false)?;
+        let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
+        let quote = |name: &str| {
+            quoted
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| format!("\"{}\"", name.replace('"', "\"\"")))
+        };
+        let mut run = |sql: &str| self.execute_internal("profile_table", sql);
+        profile::profile_table(
+            path,
+            &relation,
+            &catalog_columns,
+            columns,
+            &quote,
+            &mut run,
+            SafeError::own,
+        )
+    }
+
+    pub fn check_candidate_key(&mut self, path: &[String], columns: &[String]) -> Result<KeyCheck, SafeError> {
+        let relation = self
+            .backend
+            .relation_sql(path)
+            .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
+        let catalog_columns = self.load_children(path, false)?;
+        let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
+        let quote = |name: &str| {
+            quoted
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| format!("\"{}\"", name.replace('"', "\"\"")))
+        };
+        let mut run = |sql: &str| self.execute_internal("check_candidate_key", sql);
+        profile::check_candidate_key(
+            path,
+            &relation,
+            &catalog_columns,
+            columns,
+            &quote,
+            &mut run,
+            SafeError::own,
+        )
+    }
+
+    pub fn check_duplicates(&mut self, path: &[String], columns: &[String]) -> Result<DuplicateCheck, SafeError> {
+        let relation = self
+            .backend
+            .relation_sql(path)
+            .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
+        let catalog_columns = self.load_children(path, false)?;
+        let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
+        let quote = |name: &str| {
+            quoted
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| format!("\"{}\"", name.replace('"', "\"\"")))
+        };
+        let mut run = |sql: &str| self.execute_internal("check_duplicates", sql);
+        profile::check_duplicates(
+            path,
+            &relation,
+            &catalog_columns,
+            columns,
+            &quote,
+            &mut run,
+            SafeError::own,
+        )
+    }
+
+    /// Run a profiling SQL statement generated by `profile.rs`, applying the
+    /// guard, privacy error scrubbing, and audit logging.
+    fn execute_internal(&mut self, tool: &'static str, sql: &str) -> Result<ResultSet, SafeError> {
+        let verdict = guard::classify(sql);
+        if !verdict.allowed_read_only() {
+            let error = SafeError::own(format!("refused (read-only): {}", verdict.reason));
+            self.record_audit(tool, sql, verdict.kind, None, false, 0, "refused", Some(&error));
+            return Err(error);
+        }
+        let started = Instant::now();
+        let outcome = exec::run(self.backend.as_mut(), sql);
+        let elapsed = started.elapsed().as_millis();
+        match outcome {
+            Ok(result) => {
+                self.record_audit(
+                    tool,
+                    sql,
+                    verdict.kind,
+                    Some(result.rows.len()),
+                    result.truncated,
+                    elapsed,
+                    "ok",
+                    None,
+                );
+                Ok(result)
+            }
+            Err(raw) => {
+                let error = SafeError::from_backend(&raw, self.policy.privacy);
+                self.record_audit(tool, sql, verdict.kind, None, false, elapsed, "error", Some(&error));
+                Err(error)
+            }
+        }
+    }
+
+    fn load_children(&mut self, path: &[String], refresh: bool) -> Result<Vec<CatalogNode>, SafeError> {
+        worker::children(self.backend.as_mut(), Some(&mut self.cache), path, refresh)
+            .map_err(|raw| SafeError::from_backend(&raw, self.policy.privacy))
+    }
+
+    fn format_query_result(&self, result: ResultSet, elapsed_ms: u128) -> QueryView {
+        let columns: Vec<ColumnSpec> = result
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(i, name)| ColumnSpec {
+                name: name.clone(),
+                data_type: result.column_types.get(i).cloned().unwrap_or_default(),
+            })
+            .collect();
+        let row_count = result.rows.len();
+
+        if self.policy.privacy {
+            return QueryView::ShapeOnly(ShapeOnlyResult {
+                privacy_mode: true,
+                columns,
+                row_count,
+                truncated: result.truncated,
+                elapsed_ms,
+            });
+        }
+
+        let truncated = result.truncated || row_count > MCP_ROW_CAP;
+        let rows: Vec<Vec<serde_json::Value>> = result
+            .rows
+            .into_iter()
+            .take(MCP_ROW_CAP)
+            .map(|row| row.into_iter().map(value_to_json).collect())
+            .collect();
+        let returned_rows = rows.len();
+        QueryView::Rows(BoundedRows {
+            privacy_mode: false,
+            columns,
+            rows,
+            row_count,
+            returned_rows,
+            truncated,
+            elapsed_ms,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_audit(
+        &self,
+        tool: &'static str,
+        statement: &str,
+        kind: guard::Kind,
+        row_count: Option<usize>,
+        truncated: bool,
+        elapsed_ms: u128,
+        outcome: &'static str,
+        error: Option<&SafeError>,
+    ) {
+        let entry = AuditEntry {
+            time: audit::now_utc(),
+            connection: self.connection.clone(),
+            tool,
+            statement: statement.to_string(),
+            classification: audit::kind_name(kind),
+            row_count,
+            truncated,
+            elapsed_ms,
+            outcome,
+            error: error.map(|e| e.as_str().to_string()),
+        };
+        if let Err(err) = self.audit.append(&entry) {
+            eprintln!("gridpnt: could not write audit log: {err}");
+        }
+    }
+}
+
+/// Pre-quote every column name using the backend's own quoting rule, before
+/// borrowing the backend mutably to execute queries.
+fn prequote_columns(backend: &dyn Backend, nodes: &[CatalogNode]) -> BTreeMap<String, String> {
+    nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Column)
+        .map(|n| (n.name.clone(), backend.quote_ident(&n.name)))
+        .collect()
+}
+
+fn catalog_item(node: &CatalogNode, allow_comments: bool) -> CatalogItem {
+    CatalogItem {
+        name: node.name.clone(),
+        kind: node_kind_name(node.kind),
+        detail: visible_detail(node, allow_comments),
+        has_children: node.has_children,
+    }
+}
+
+fn visible_detail(node: &CatalogNode, allow_comments: bool) -> Option<String> {
+    if node.detail.is_empty() {
+        return None;
+    }
+    // Column detail holds type and nullability, not a free-text comment.
+    if node.kind == NodeKind::Column || allow_comments {
+        Some(node.detail.clone())
+    } else {
+        None
+    }
+}
+
+fn node_kind_name(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Catalog => "catalog",
+        NodeKind::Schema => "schema",
+        NodeKind::Table => "table",
+        NodeKind::View => "view",
+        NodeKind::Column => "column",
+    }
+}
+
+fn smartcase_contains(text: &str, pattern: &str) -> bool {
+    if pattern.chars().any(char::is_uppercase) {
+        text.contains(pattern)
+    } else {
+        text.to_lowercase().contains(pattern)
+    }
+}
+
+fn value_to_json(value: Value) -> serde_json::Value {
+    match value {
+        Value::Null => serde_json::Value::Null,
+        Value::Integer(n) => serde_json::json!(n),
+        Value::Real(x) if x.is_finite() => serde_json::json!(x),
+        Value::Real(x) if x.is_infinite() => {
+            serde_json::Value::String(if x < 0.0 { "-Infinity" } else { "Infinity" }.into())
+        }
+        Value::Real(_) => serde_json::Value::String("NaN".into()),
+        Value::Decimal(s) => serde_json::Value::String(s),
+        Value::Text(s) => {
+            if s.chars().count() <= MAX_CELL_CHARS {
+                serde_json::Value::String(s)
+            } else {
+                let mut cut: String = s.chars().take(MAX_CELL_CHARS).collect();
+                cut.push('…');
+                serde_json::Value::String(cut)
+            }
+        }
+        Value::Blob(bytes) => serde_json::Value::String(format!("<blob {bytes} bytes>")),
+    }
+}
+
+/// Whether `sql` contains the bare SQL keyword `PIVOT` outside quotes and
+/// comments. Called only after `guard::classify` has already confirmed quotes
+/// and comments are standard and unambiguous.
+pub fn contains_pivot(sql: &str) -> bool {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == '-' && next == Some('-') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && next == Some('*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+        } else if c == '\'' || c == '"' || c == '`' {
+            let quote = c;
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == quote {
+                    if chars.get(i + 1) == Some(&quote) {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        } else if c == '[' {
+            while i < chars.len() && chars[i] != ']' {
+                i += 1;
+            }
+            i += 1;
+        } else if c.is_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if word.eq_ignore_ascii_case("PIVOT") {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pivot_keyword_is_detected_outside_strings_and_comments() {
+        assert!(contains_pivot("SELECT * FROM t PIVOT (COUNT(*) FOR c IN ('a'))"));
+        assert!(contains_pivot("SELECT * FROM (pivot t on c)"));
+        assert!(!contains_pivot("SELECT 'PIVOT' FROM t"));
+        assert!(!contains_pivot("SELECT \"pivot\" FROM t"));
+        assert!(!contains_pivot("SELECT pivot_table FROM t -- PIVOT"));
+        assert!(!contains_pivot("SELECT 1 /* PIVOT */"));
+    }
+
+    #[test]
+    fn backend_errors_never_leak_raw_text_in_privacy_mode() {
+        let canary = "alice.secret.ssn.123-45-6789@corp.example";
+        for raw in [
+            format!("CAST_INVALID_INPUT: The value '{canary}' cannot be cast to INT"),
+            format!("TABLE_OR_VIEW_NOT_FOUND: {canary}"),
+            format!("no such column: {canary}"),
+            format!("Databricks said no (HTTP 403): {canary}"),
+            format!("unexpected failure involving {canary}"),
+        ] {
+            let scrubbed = SafeError::from_backend(&raw, true);
+            assert!(
+                !scrubbed.as_str().contains(canary),
+                "leaked canary from `{raw}` -> `{scrubbed}`"
+            );
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! Connection settings and how Databricks credentials are found.
 
 use gridpnt::backend::databricks::auth::{Credentials, TokenSource, normalise_host, resolve};
-use gridpnt::config::{self, Kind, parse_ini};
+use gridpnt::config::{self, AgentPolicy, Kind, parse_ini};
 
 const HOST: &str = "https://adb-1.azuredatabricks.net";
 
@@ -149,4 +149,70 @@ fn plain_http_is_refused_except_for_this_machine() {
         "http://127.0.0.1:8080"
     );
     assert!(normalise_host("http://adb-1.azuredatabricks.net").is_err());
+}
+
+#[test]
+fn agent_policy_defaults_to_strict_privacy_and_fails_closed_on_typos() {
+    let sections = parse_ini(
+        "[default_conn]
+         type = sqlite
+         path = /tmp/a.db
+
+         [open_dev]
+         type = sqlite
+         path = /tmp/b.db
+         agent_privacy = off
+
+         [open_no_comments]
+         type = sqlite
+         path = /tmp/c.db
+         agent_privacy = off
+         agent_comments = off
+
+         [locked_down]
+         type = sqlite
+         path = /tmp/d.db
+         agent_privacy = on
+         agent_comments = on
+         agent_queries = off",
+    );
+    let conns = config::connections(&sections).unwrap();
+    assert_eq!(
+        conns[0].agent,
+        AgentPolicy {
+            privacy: true,
+            comments: false,
+            queries: true,
+        }
+    );
+    assert_eq!(
+        conns[1].agent,
+        AgentPolicy {
+            privacy: false,
+            comments: true,
+            queries: true,
+        }
+    );
+    assert_eq!(
+        conns[2].agent,
+        AgentPolicy {
+            privacy: false,
+            comments: false,
+            queries: true,
+        }
+    );
+    assert_eq!(
+        conns[3].agent,
+        AgentPolicy {
+            privacy: true,
+            comments: true,
+            queries: false,
+        }
+    );
+
+    let typo = config::connections(&parse_ini(
+        "[bad]\ntype = sqlite\npath = /tmp/x.db\nagent_privacy = fals",
+    ))
+    .unwrap_err();
+    assert!(typo.contains("invalid `agent_privacy`"), "{typo}");
 }

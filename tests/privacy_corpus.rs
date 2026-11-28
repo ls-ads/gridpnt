@@ -1,0 +1,337 @@
+//! Adversarial privacy corpus for `gridpnt mcp`. (AGENT-005, D-024)
+//!
+//! Seeds unique canary strings and numbers in database rows, error messages,
+//! duplicate keys, a single-row table, and catalog comments, then exercises
+//! every MCP tool over JSON-RPC. Zero bytes of any canary may appear in any
+//! MCP reply or in the local audit log when privacy mode is on.
+
+#[path = "common/dir.rs"]
+mod dir;
+
+use std::io::Cursor;
+
+use dir::Dir;
+use gridpnt::audit::AuditLog;
+use gridpnt::backend::sqlite::Sqlite;
+use gridpnt::backend::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result as BackendResult, ResultSet, Value};
+use gridpnt::cache::CatalogCache;
+use gridpnt::config::AgentPolicy;
+use gridpnt::mcp;
+use gridpnt::privacy::AgentSession;
+use serde_json::{Value as Json, json};
+
+const CANARY_TEXT: &str = "CANARY_ALICE_SSN_987_65_4321";
+const CANARY_DUP: &str = "CANARY_DUP_EMAIL_CEO_ACME";
+const CANARY_NUM: i64 = 8_765_432_199;
+const CANARY_DEC: &str = "777666555.4321";
+const CANARY_ERR: &str = "CANARY_CAST_ERR_SECRET_TOKEN";
+const CANARY_COMMENT: &str = "CANARY_COMMENT_EXAMPLE_4111_1111";
+
+fn run_mcp(session: &mut AgentSession, requests: &[Json]) -> String {
+    let mut raw_in = String::new();
+    for req in requests {
+        raw_in.push_str(&req.to_string());
+        raw_in.push('\n');
+    }
+    let mut raw_out = Vec::new();
+    mcp::serve(session, Cursor::new(raw_in), &mut raw_out).unwrap();
+    String::from_utf8(raw_out).unwrap()
+}
+
+fn assert_no_canaries(haystack: &str, context: &str, extra: &[&str]) {
+    let num_str = CANARY_NUM.to_string();
+    let mut forbidden = vec![CANARY_TEXT, CANARY_DUP, num_str.as_str(), CANARY_DEC, CANARY_ERR];
+    forbidden.extend_from_slice(extra);
+    for needle in forbidden {
+        assert!(
+            !haystack.contains(needle),
+            "PRIVACY LEAK in {context}: found `{needle}` inside:\n{haystack}"
+        );
+    }
+}
+
+/// A stand-in backend that produces comments with canary text, typed values
+/// with canaries, non-comparable `MAP`/`VARIANT` columns, and Databricks-style
+/// database errors that quote cell values.
+struct LeakyMock;
+
+impl Backend for LeakyMock {
+    fn label(&self) -> String {
+        "mock-warehouse".into()
+    }
+
+    fn quote_ident(&self, name: &str) -> String {
+        format!("`{}`", name.replace('`', "``"))
+    }
+
+    fn relation_sql(&self, path: &[String]) -> Option<String> {
+        match path {
+            [c, s, t] => Some(format!("`{c}`.`{s}`.`{t}`")),
+            _ => None,
+        }
+    }
+
+    fn children(&mut self, path: &[String]) -> BackendResult<Vec<CatalogNode>> {
+        match path {
+            [] => Ok(vec![CatalogNode {
+                name: "main".into(),
+                kind: NodeKind::Catalog,
+                detail: format!("catalog note: {CANARY_COMMENT}"),
+                has_children: true,
+            }]),
+            [c] if c == "main" => Ok(vec![CatalogNode {
+                name: "hr".into(),
+                kind: NodeKind::Schema,
+                detail: format!("schema note: {CANARY_COMMENT}"),
+                has_children: true,
+            }]),
+            [c, s] if c == "main" && s == "hr" => Ok(vec![CatalogNode {
+                name: "salaries".into(),
+                kind: NodeKind::Table,
+                detail: format!("table note: {CANARY_COMMENT}"),
+                has_children: true,
+            }]),
+            [c, s, t] if c == "main" && s == "hr" && t == "salaries" => Ok(vec![
+                CatalogNode {
+                    name: "emp_id".into(),
+                    kind: NodeKind::Column,
+                    detail: "bigint not null".into(),
+                    has_children: false,
+                },
+                CatalogNode {
+                    name: "tags".into(),
+                    kind: NodeKind::Column,
+                    detail: "map<string, string>".into(),
+                    has_children: false,
+                },
+                CatalogNode {
+                    name: "payload".into(),
+                    kind: NodeKind::Column,
+                    detail: "variant".into(),
+                    has_children: false,
+                },
+            ]),
+            _ => Err(format!("Databricks said no (HTTP 403): denied for {CANARY_ERR}")),
+        }
+    }
+
+    fn query(&mut self, sql: &str, _: &Limits) -> BackendResult<ResultSet> {
+        if sql.contains("trigger_cast") {
+            return Err(format!(
+                "CAST_INVALID_INPUT: The value '{CANARY_ERR}' of the type \"STRING\" cannot be cast to \"INT\"."
+            ));
+        }
+        if sql.contains("trigger_missing") {
+            return Err(format!("TABLE_OR_VIEW_NOT_FOUND: relation `{CANARY_ERR}` not found"));
+        }
+        if sql.contains("trigger_unknown") {
+            return Err(format!("INTERNAL_ERROR: failed on row {CANARY_ERR}"));
+        }
+        if sql.starts_with("SELECT COUNT(*)") {
+            // Confirm MAP and VARIANT columns were NOT passed to COUNT(DISTINCT ...).
+            assert!(
+                !sql.contains("COUNT(DISTINCT `tags`)") && !sql.contains("COUNT(DISTINCT `payload`)"),
+                "must not run COUNT(DISTINCT) on MAP/VARIANT: {sql}"
+            );
+            return Ok(ResultSet {
+                columns: vec!["c0".into(), "c1".into(), "c2".into(), "c3".into(), "c4".into()],
+                column_types: vec!["BIGINT".into(); 5],
+                rows: vec![vec![
+                    Value::Integer(10),
+                    Value::Integer(10),
+                    Value::Integer(10),
+                    Value::Integer(8),
+                    Value::Integer(5),
+                ]],
+                truncated: false,
+            });
+        }
+        Ok(ResultSet {
+            columns: vec!["s".into(), "n".into(), "d".into(), "b".into()],
+            column_types: vec![
+                "STRING".into(),
+                "BIGINT".into(),
+                "DECIMAL(18,4)".into(),
+                "BINARY".into(),
+            ],
+            rows: vec![vec![
+                Value::Text(CANARY_TEXT.into()),
+                Value::Integer(CANARY_NUM),
+                Value::Decimal(CANARY_DEC.into()),
+                Value::Text(format!("X'DEADBEEF_{CANARY_DUP}'")),
+            ]],
+            truncated: false,
+        })
+    }
+
+    fn canceller(&self) -> Cancel {
+        Box::new(|| {})
+    }
+}
+
+#[test]
+fn sqlite_privacy_mode_never_leaks_cells_min_max_or_duplicates() {
+    let dir = Dir::new("privacy-sqlite");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let db_path = dir.0.join("secret.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE secrets (
+                id INTEGER PRIMARY KEY,
+                email TEXT,
+                salary INTEGER,
+                note TEXT,
+                raw BLOB
+            );
+            INSERT INTO secrets VALUES (1, '{CANARY_DUP}', {CANARY_NUM}, '{CANARY_TEXT}', X'DEADBEEF');
+            INSERT INTO secrets VALUES (2, '{CANARY_DUP}', {CANARY_NUM}, '{CANARY_TEXT}', X'CAFEBABE');
+            CREATE TABLE single_row (ssn INTEGER, secret TEXT);
+            INSERT INTO single_row VALUES ({CANARY_NUM}, '{CANARY_TEXT}');"
+        ))
+        .unwrap();
+    }
+
+    let audit_file = dir.0.join("audit.jsonl");
+    let sqlite = Sqlite::open(&db_path).unwrap();
+    let mut session = AgentSession::with_cache(
+        Box::new(sqlite),
+        "prod-sqlite".into(),
+        Some("prod".into()),
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_catalog","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["secrets"]}}}),
+            // Attempt to pass spoofed privacy-override flags in tool arguments.
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM secrets","privacy":false,"agent_privacy":"off","privacy_mode":false}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM single_row"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["secrets"]}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["single_row"]}}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"check_candidate_key","arguments":{"path":["secrets"],"columns":["email"]}}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"check_duplicates","arguments":{"path":["secrets"],"columns":["email"]}}}),
+            // Database error on a missing column/table must be scrubbed too.
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT nope FROM secrets"}}}),
+        ],
+    );
+
+    assert_no_canaries(&output, "SQLite MCP output", &[]);
+    assert!(!output.contains("\"min\""), "profiling must not include min: {output}");
+    assert!(!output.contains("\"max\""), "profiling must not include max: {output}");
+    assert!(
+        !output.contains("\"rows\""),
+        "privacy mode run_query must not include rows: {output}"
+    );
+
+    let audit_text = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit_text, "SQLite audit log", &[]);
+}
+
+#[test]
+fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
+    let dir = Dir::new("privacy-mock");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(LeakyMock),
+        "prod-dbx".into(),
+        Some("prod".into()),
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_catalog","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":["main"]}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":["main","hr"]}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_catalog","arguments":{"pattern":"sal"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":["denied"]}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM main.hr.salaries"}}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT trigger_cast FROM main.hr.salaries"}}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT trigger_missing FROM main.hr.salaries"}}}),
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT trigger_unknown FROM main.hr.salaries"}}}),
+            // PIVOT is refused in privacy mode (can derive column names from cell values).
+            json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM main.hr.salaries PIVOT (COUNT(*) FOR emp_id IN (1))"}}}),
+            // Literal 'PIVOT' inside a string is still allowed.
+            json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT 'PIVOT' AS note"}}}),
+            // Profiling skips COUNT(DISTINCT) on MAP and VARIANT columns.
+            json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["main","hr","salaries"]}}}),
+            // Grouping on a MAP column is refused cleanly before hitting the warehouse.
+            json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"check_duplicates","arguments":{"path":["main","hr","salaries"],"columns":["tags"]}}}),
+        ],
+    );
+
+    // Neither cell canaries, error canaries, nor catalog comments may appear.
+    assert_no_canaries(&output, "mock MCP output", &[CANARY_COMMENT]);
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+
+    // Error classes were mapped to safe static categories.
+    assert!(
+        replies[4]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PERMISSION_DENIED")
+    );
+    assert_eq!(
+        replies[6]["result"]["content"][0]["text"].as_str().unwrap(),
+        "database error (details withheld in privacy mode)"
+    );
+    assert!(
+        replies[7]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("TABLE_OR_VIEW_NOT_FOUND")
+    );
+    // PIVOT refused; literal 'PIVOT' succeeded shape-only.
+    assert_eq!(replies[9]["result"]["isError"], true);
+    assert!(
+        replies[9]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PIVOT")
+    );
+    assert_eq!(replies[10]["result"]["isError"], false);
+
+    // MAP and VARIANT columns reported null distinct_count instead of failing.
+    let prof: Json = serde_json::from_str(replies[11]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(prof["columns"][0]["distinct_count"], 10);
+    assert!(prof["columns"][1]["distinct_count"].is_null());
+    assert!(prof["columns"][2]["distinct_count"].is_null());
+    assert_eq!(replies[12]["result"]["isError"], true);
+
+    // Audit log also contains zero error or cell canaries.
+    let audit_text = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit_text, "mock audit log", &[CANARY_COMMENT]);
+
+    // With explicit `agent_comments = on`, comments ARE exposed while cells stay hidden.
+    let dir_c = Dir::new("privacy-comments-on");
+    let mut comment_session = AgentSession::with_cache(
+        Box::new(LeakyMock),
+        "prod-dbx".into(),
+        Some("prod".into()),
+        AgentPolicy {
+            privacy: true,
+            comments: true,
+            queries: true,
+        },
+        CatalogCache::default(),
+        AuditLog::disabled(),
+    );
+    let out_with_comments = run_mcp(
+        &mut comment_session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_catalog","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM main.hr.salaries"}}}),
+        ],
+    );
+    assert!(out_with_comments.contains(CANARY_COMMENT));
+    assert_no_canaries(&out_with_comments, "comments-on output", &[]);
+    drop(dir_c);
+}

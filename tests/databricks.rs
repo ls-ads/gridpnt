@@ -584,3 +584,28 @@ fn previews_quote_every_part_of_the_name() {
         .unwrap();
     assert_eq!(sql, "SELECT * FROM `main`.`my schema`.`odd``name`");
 }
+
+#[test]
+fn cold_delta_sharing_table_retries_until_columns_arrive() {
+    let workspace = Workspace::start(|request, earlier| {
+        if request.target == "/api/2.1/unity-catalog/tables/samples.tpch.nation" {
+            if earlier == 0 {
+                (200, json!({"securable_kind": "TABLE_DELTASHARING"}))
+            } else {
+                (
+                    200,
+                    json!({
+                        "securable_kind": "TABLE_DELTASHARING",
+                        "columns": [{"name": "n_nationkey", "type_text": "bigint", "position": 0}]
+                    }),
+                )
+            }
+        } else {
+            (404, json!({"message": "unexpected"}))
+        }
+    });
+    let mut databricks = workspace.connect(&[]);
+    let cols = databricks.children(&path(&["samples", "tpch", "nation"])).unwrap();
+    assert_eq!(names(&cols), ["n_nationkey"]);
+    assert_eq!(workspace.count("GET", "/api/2.1/unity-catalog/tables/"), 2);
+}

@@ -1,11 +1,13 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use gridpnt::audit::AuditLog;
 use gridpnt::backend::Backend;
 use gridpnt::backend::databricks::{Databricks, auth};
 use gridpnt::backend::sqlite::Sqlite;
-use gridpnt::config::{self, Connection, Kind};
-use gridpnt::{remote, tui};
+use gridpnt::config::{self, AgentPolicy, Connection, Kind};
+use gridpnt::privacy::AgentSession;
+use gridpnt::{mcp, remote, tui};
 
 const USAGE: &str = "\
 gridpnt — a terminal-native database tool
@@ -13,6 +15,7 @@ gridpnt — a terminal-native database tool
 Usage:
   gridpnt <connection>   open a connection from connections.ini
   gridpnt <file>         open a SQLite database file
+  gridpnt mcp <target>   run an MCP server on stdio for a connection or SQLite file
   gridpnt run [--to TARGET] [FILE]
                          send SQL (from FILE or standard input) to a
                          running gridpnt by connection name or pid:NUMBER
@@ -43,6 +46,16 @@ fn main() -> ExitCode {
         };
     }
 
+    if args.first().is_some_and(|arg| arg == "mcp") {
+        return match serve_mcp(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("gridpnt: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     let target = match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
@@ -61,7 +74,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let outcome = open(target).and_then(|(backend, env)| tui::run(backend, env).map_err(|e| e.to_string()));
+    let outcome = open(target).and_then(|opened| tui::run(opened.backend, opened.env).map_err(|e| e.to_string()));
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -71,21 +84,64 @@ fn main() -> ExitCode {
     }
 }
 
+struct Opened {
+    backend: Box<dyn Backend>,
+    name: String,
+    env: Option<String>,
+    agent: AgentPolicy,
+}
+
 /// Open `target`: a named connection if there is one, otherwise a file.
-fn open(target: &str) -> Result<(Box<dyn Backend>, Option<String>), String> {
+fn open(target: &str) -> Result<Opened, String> {
     let connections = config::load_connections()?;
     let Some(connection) = connections.into_iter().find(|c| c.name == target) else {
-        return Ok((Box::new(Sqlite::open(Path::new(target))?), None));
+        let sqlite = Sqlite::open(Path::new(target))?;
+        let name = sqlite.label();
+        return Ok(Opened {
+            backend: Box::new(sqlite),
+            name,
+            env: None,
+            agent: AgentPolicy::default(),
+        });
     };
-    let Connection { name, env, kind } = connection;
+    let Connection { name, env, agent, kind } = connection;
     let backend: Box<dyn Backend> = match kind {
         Kind::Sqlite { path } => Box::new(Sqlite::open(&path)?),
         Kind::Databricks(settings) => {
             let credentials = auth::from_system(&settings)?;
-            Box::new(Databricks::new(name, credentials, settings.warehouse, &settings.pins))
+            Box::new(Databricks::new(
+                name.clone(),
+                credentials,
+                settings.warehouse,
+                &settings.pins,
+            ))
         }
     };
-    Ok((backend, env))
+    Ok(Opened {
+        backend,
+        name,
+        env,
+        agent,
+    })
+}
+
+/// `gridpnt mcp <target>`: run an MCP server on stdio for one connection or file.
+fn serve_mcp(args: &[String]) -> Result<(), String> {
+    let [target] = args else {
+        return Err("usage: gridpnt mcp <connection|file>".into());
+    };
+    if target.starts_with('-') {
+        return Err("usage: gridpnt mcp <connection|file>".into());
+    }
+    let opened = open(target)?;
+    let session = AgentSession::new(
+        opened.backend,
+        opened.name,
+        opened.env,
+        opened.agent,
+        AuditLog::default_location(),
+    );
+    mcp::run(session).map_err(|e| e.to_string())
 }
 
 /// `gridpnt run [--to TARGET] [FILE]`: send SQL to a running gridpnt.

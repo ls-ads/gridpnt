@@ -126,9 +126,9 @@ impl Backend for Sqlite {
         nodes.map_err(|e| e.to_string())
     }
 
-    fn preview_sql(&self, path: &[String]) -> Option<String> {
+    fn relation_sql(&self, path: &[String]) -> Option<String> {
         match path {
-            [table] => Some(format!("SELECT * FROM {}", quote_name(table))),
+            [table] => Some(self.quote_ident(table)),
             _ => None,
         }
     }
@@ -164,8 +164,13 @@ impl Sqlite {
         }
 
         let columns: Vec<String> = stmt.column_names().map(str::to_string).collect();
+        let column_types: Vec<String> = stmt
+            .columns()
+            .map(|c| c.decl_type().unwrap_or("").to_lowercase())
+            .collect();
         let mut result = ResultSet {
             columns,
+            column_types,
             ..ResultSet::default()
         };
 
@@ -205,11 +210,6 @@ fn allow_reads_only(context: AuthContext<'_>) -> Authorization {
         } => Authorization::Allow,
         _ => Authorization::Deny,
     }
-}
-
-/// Quote a name so SQLite reads it as an identifier whatever it contains.
-fn quote_name(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 fn readable(error: rusqlite::Error) -> String {

@@ -66,6 +66,22 @@ impl CatalogCache {
         self.save();
     }
 
+    /// Every cached `(parent_path, children)` pair, in sorted key order.
+    pub fn entries(&self) -> impl Iterator<Item = (Vec<String>, &[CatalogNode])> {
+        self.listings.iter().map(|(key, nodes)| {
+            let path = if key.is_empty() {
+                Vec::new()
+            } else {
+                key.split(PATH_SEPARATOR).map(str::to_string).collect()
+            };
+            (path, nodes.as_slice())
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.listings.is_empty()
+    }
+
     fn save(&self) {
         let Some(file) = &self.file else { return };
         let Ok(text) = serde_json::to_string(&self.listings) else {

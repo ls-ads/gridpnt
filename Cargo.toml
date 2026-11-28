@@ -10,7 +10,7 @@ homepage = "https://datapnt.com"
 [dependencies]
 getrandom = "0.2"
 ratatui = "0.30"
-rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.43", features = ["bundled", "hooks", "column_decltype"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-width = "0.2"

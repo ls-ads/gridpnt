@@ -94,6 +94,7 @@ struct TableSummary {
 #[serde(default)]
 struct Table {
     columns: Vec<Column>,
+    securable_kind: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -275,6 +276,18 @@ impl Databricks {
         let full_name = format!("{catalog}.{schema}.{table}");
         let path = format!("/api/2.1/unity-catalog/tables/{}", path_segment(&full_name));
         let mut table: Table = self.client.get(&path, &[])?;
+        // Cold Delta Sharing tables return no columns on the first GET while
+        // Databricks hydrates their metadata in the background. Wait briefly
+        // and re-read so the first open succeeds instead of looking empty.
+        if table.columns.is_empty() && table.securable_kind.contains("DELTASHARING") {
+            for pause_ms in [400, 800, 1_500] {
+                thread::sleep(Duration::from_millis(pause_ms));
+                table = self.client.get(&path, &[])?;
+                if !table.columns.is_empty() {
+                    break;
+                }
+            }
+        }
         table.columns.sort_by_key(|column| column.position);
         Ok(table
             .columns
@@ -375,10 +388,14 @@ impl Backend for Databricks {
         }
     }
 
-    fn preview_sql(&self, path: &[String]) -> Option<String> {
+    fn quote_ident(&self, name: &str) -> String {
+        quote_name(name)
+    }
+
+    fn relation_sql(&self, path: &[String]) -> Option<String> {
         match path {
             [catalog, schema, table] => Some(format!(
-                "SELECT * FROM {}.{}.{}",
+                "{}.{}.{}",
                 quote_name(catalog),
                 quote_name(schema),
                 quote_name(table)
@@ -428,6 +445,19 @@ impl Backend for Databricks {
                 .columns
                 .iter()
                 .map(|c| c.name.clone())
+                .collect(),
+            column_types: finished
+                .manifest
+                .schema
+                .columns
+                .iter()
+                .map(|c| {
+                    if c.type_text.is_empty() {
+                        c.type_name.clone()
+                    } else {
+                        c.type_text.clone()
+                    }
+                })
                 .collect(),
             rows: Vec::new(),
             truncated: finished.manifest.truncated,
