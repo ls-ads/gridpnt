@@ -87,6 +87,21 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     if raw.contains("PARSE_SYNTAX_ERROR") || raw.contains("syntax error") {
         return "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)";
     }
+    if raw.contains("CAST_INVALID_INPUT") || raw.contains("INVALID_PARAMETER_VALUE") {
+        return "database error: CAST_INVALID_INPUT (details withheld in privacy mode)";
+    }
+    if raw.contains("DATATYPE_MISMATCH") {
+        return "database error: DATATYPE_MISMATCH (details withheld in privacy mode)";
+    }
+    if raw.contains("DIVIDE_BY_ZERO") {
+        return "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)";
+    }
+    if raw.contains("AMBIGUOUS_REFERENCE") {
+        return "database error: AMBIGUOUS_REFERENCE (details withheld in privacy mode)";
+    }
+    if raw.contains("UNRESOLVED_ROUTINE") || raw.starts_with("no such function:") {
+        return "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)";
+    }
     if raw.contains("PERMISSION_DENIED") || raw.contains("(HTTP 403)") {
         return "database error: PERMISSION_DENIED (details withheld in privacy mode)";
     }
@@ -660,7 +675,7 @@ pub fn contains_pivot(sql: &str) -> bool {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
         if c == '-' && next == Some('-') {
-            while i < chars.len() && chars[i] != '\n' {
+            while i < chars.len() && !matches!(chars[i], '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}') {
                 i += 1;
             }
         } else if c == '/' && next == Some('*') {
@@ -713,6 +728,10 @@ mod tests {
     fn pivot_keyword_is_detected_outside_strings_and_comments() {
         assert!(contains_pivot("SELECT * FROM t PIVOT (COUNT(*) FOR c IN ('a'))"));
         assert!(contains_pivot("SELECT * FROM (pivot t on c)"));
+        assert!(contains_pivot("SELECT * FROM t -- hi\rPIVOT (COUNT(*) FOR c IN ('a'))"));
+        assert!(contains_pivot(
+            "SELECT * FROM t -- hi\u{2028}PIVOT (COUNT(*) FOR c IN ('a'))"
+        ));
         assert!(!contains_pivot("SELECT 'PIVOT' FROM t"));
         assert!(!contains_pivot("SELECT \"pivot\" FROM t"));
         assert!(!contains_pivot("SELECT pivot_table FROM t -- PIVOT"));
@@ -724,6 +743,9 @@ mod tests {
         let canary = "alice.secret.ssn.123-45-6789@corp.example";
         for raw in [
             format!("CAST_INVALID_INPUT: The value '{canary}' cannot be cast to INT"),
+            format!("DATATYPE_MISMATCH: cannot compare {canary}"),
+            format!("DIVIDE_BY_ZERO: row {canary}"),
+            format!("no such function: {canary}"),
             format!("TABLE_OR_VIEW_NOT_FOUND: {canary}"),
             format!("no such column: {canary}"),
             format!("Databricks said no (HTTP 403): {canary}"),
@@ -735,5 +757,10 @@ mod tests {
                 "leaked canary from `{raw}` -> `{scrubbed}`"
             );
         }
+        assert!(
+            SafeError::from_backend("CAST_INVALID_INPUT: The value 'ALGERIA' cannot be cast", true)
+                .as_str()
+                .contains("CAST_INVALID_INPUT")
+        );
     }
 }

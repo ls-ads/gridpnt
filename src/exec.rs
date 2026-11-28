@@ -44,6 +44,7 @@ pub fn preview(backend: &mut dyn Backend, path: &[String]) -> Result<ResultSet> 
 
 /// `run` with explicit limits, for tests that need small ones.
 pub fn run_within(backend: &mut dyn Backend, sql: &str, limits: &Limits) -> Result<ResultSet> {
+    let sql = sql.strip_prefix('\u{feff}').unwrap_or(sql);
     let verdict = guard::classify(sql);
     if !verdict.allowed_read_only() {
         return Err(format!("refused (read-only): {}", verdict.reason));

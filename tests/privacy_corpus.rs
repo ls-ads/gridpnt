@@ -257,8 +257,10 @@ fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
             json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT trigger_cast FROM main.hr.salaries"}}}),
             json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT trigger_missing FROM main.hr.salaries"}}}),
             json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT trigger_unknown FROM main.hr.salaries"}}}),
-            // PIVOT is refused in privacy mode (can derive column names from cell values).
+            // PIVOT is refused in privacy mode (can derive column names from cell values),
+            // including when smuggled behind a bare-CR `--` line comment.
             json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM main.hr.salaries PIVOT (COUNT(*) FOR emp_id IN (1))"}}}),
+            json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM main.hr.salaries -- hi\rPIVOT (COUNT(*) FOR emp_id IN (1))"}}}),
             // Literal 'PIVOT' inside a string is still allowed.
             json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT 'PIVOT' AS note"}}}),
             // Profiling skips COUNT(DISTINCT) on MAP and VARIANT columns.
@@ -281,7 +283,7 @@ fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
     );
     assert_eq!(
         replies[6]["result"]["content"][0]["text"].as_str().unwrap(),
-        "database error (details withheld in privacy mode)"
+        "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
     );
     assert!(
         replies[7]["result"]["content"][0]["text"]
@@ -289,22 +291,24 @@ fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
             .unwrap()
             .contains("TABLE_OR_VIEW_NOT_FOUND")
     );
-    // PIVOT refused; literal 'PIVOT' succeeded shape-only.
-    assert_eq!(replies[9]["result"]["isError"], true);
-    assert!(
-        replies[9]["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("PIVOT")
-    );
-    assert_eq!(replies[10]["result"]["isError"], false);
+    // PIVOT (plain and CR-smuggled) refused; literal 'PIVOT' succeeded shape-only.
+    for idx in [9, 10] {
+        assert_eq!(replies[idx]["result"]["isError"], true);
+        assert!(
+            replies[idx]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("PIVOT")
+        );
+    }
+    assert_eq!(replies[11]["result"]["isError"], false);
 
     // MAP and VARIANT columns reported null distinct_count instead of failing.
-    let prof: Json = serde_json::from_str(replies[11]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let prof: Json = serde_json::from_str(replies[12]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(prof["columns"][0]["distinct_count"], 10);
     assert!(prof["columns"][1]["distinct_count"].is_null());
     assert!(prof["columns"][2]["distinct_count"].is_null());
-    assert_eq!(replies[12]["result"]["isError"], true);
+    assert_eq!(replies[13]["result"]["isError"], true);
 
     // Audit log also contains zero error or cell canaries.
     let audit_text = std::fs::read_to_string(&audit_file).unwrap();

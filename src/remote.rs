@@ -104,8 +104,14 @@ fn answer(mut stream: TcpStream, secret: &str, deliver: &impl Fn(String)) -> std
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
 
-    let mut request = String::new();
-    (&stream).take(MAX_REQUEST_BYTES).read_to_string(&mut request)?;
+    let mut raw = Vec::new();
+    (&stream).take(MAX_REQUEST_BYTES + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_REQUEST_BYTES {
+        return stream.write_all(b"request too large");
+    }
+    let Ok(request) = String::from_utf8(raw) else {
+        return stream.write_all(b"invalid utf-8");
+    };
     let (offered, sql) = request.split_once('\n').unwrap_or((&request, ""));
 
     let reply = if !same(offered.as_bytes(), secret.as_bytes()) {

@@ -123,7 +123,7 @@ pub fn current_statement(text: &str, cursor: usize) -> (&str, usize) {
         let b = bytes[i];
         let next = bytes.get(i + 1).copied();
         if b == b'-' && next == Some(b'-') {
-            while i < bytes.len() && bytes[i] != b'\n' {
+            while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
                 i += 1;
             }
         } else if b == b'/' && next == Some(b'*') {
@@ -287,7 +287,7 @@ fn tokenize(sql: &str) -> Vec<Tok> {
         if b.is_ascii_whitespace() {
             i += 1;
         } else if b == b'-' && next == Some(b'-') {
-            while i < bytes.len() && bytes[i] != b'\n' {
+            while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
                 i += 1;
             }
         } else if b == b'/' && next == Some(b'*') {
@@ -445,18 +445,28 @@ fn extract_tables(tokens: &[Tok]) -> Vec<TableRef> {
 
     while i < tokens.len() {
         if is_keyword(&tokens[i], &["FROM", "JOIN"]) {
+            let is_from = is_keyword(&tokens[i], &["FROM"]);
             i += 1;
-            // Skip subqueries (`FROM (SELECT ...)`) — their inner FROM will still be visited.
-            if tokens.get(i).is_some_and(|t| t.kind == TokKind::OpenParen) {
-                continue;
-            }
-            if let Some((path, next_i)) = read_dotted_path(tokens, i) {
+            loop {
+                // Skip subqueries (`FROM (SELECT ...)`) — their inner FROM will still be visited.
+                if tokens.get(i).is_some_and(|t| t.kind == TokKind::OpenParen) {
+                    break;
+                }
+                let Some((path, next_i)) = read_dotted_path(tokens, i) else {
+                    break;
+                };
                 i = next_i;
                 let (alias, after_alias) = read_optional_alias(tokens, i);
                 i = after_alias;
                 tables.push(TableRef { path, alias });
-                continue;
+
+                if is_from && tokens.get(i).is_some_and(|t| t.kind == TokKind::Comma) {
+                    i += 1;
+                    continue;
+                }
+                break;
             }
+            continue;
         }
         i += 1;
     }
@@ -687,6 +697,17 @@ mod tests {
             ]))
         );
         assert!(matches!(scope.resolve("r"), Some(AliasTarget::Cte(c)) if c.name == "recent"));
+    }
+
+    #[test]
+    fn extracts_comma_joined_tables_and_aliases() {
+        let scope = analyse_statement("SELECT c.email FROM orders o, customers c WHERE o.cid = c.id");
+        assert_eq!(scope.tables.len(), 2);
+        assert_eq!(scope.tables[0].path, ["orders"]);
+        assert_eq!(scope.tables[0].alias.as_deref(), Some("o"));
+        assert_eq!(scope.tables[1].path, ["customers"]);
+        assert_eq!(scope.tables[1].alias.as_deref(), Some("c"));
+        assert_eq!(scope.resolve("c"), Some(AliasTarget::Table(&["customers".to_string()])));
     }
 
     #[test]

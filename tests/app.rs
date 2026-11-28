@@ -396,3 +396,72 @@ fn no_color_theme_never_paints_rgb_or_indexed_colors() {
         assert_eq!(cell.bg, Color::Reset, "unexpected bg colour in NO_COLOR mode");
     }
 }
+
+#[test]
+fn huge_vim_counts_clamp_instead_of_overflowing() {
+    let mut s = Session::new(50);
+    s.keys(":select n from numbers\n");
+    s.screen();
+
+    // Exceeds `isize::MAX / half_page` and `isize::MAX` and `usize::MAX`.
+    s.keys("999999999999999999");
+    s.ctrl('d');
+    assert!(s.status().contains("row 50/50"), "{}", s.status());
+
+    s.keys("999999999999999999");
+    s.ctrl('u');
+    assert!(s.status().contains("row 1/50"), "{}", s.status());
+
+    s.keys("9999999999999999999j");
+    assert!(s.status().contains("row 50/50"), "{}", s.status());
+
+    s.keys("99999999999999999999999k");
+    assert!(s.status().contains("row 1/50"), "{}", s.status());
+
+    s.keys("99999999999999999999999G");
+    assert!(s.status().contains("row 50/50"), "{}", s.status());
+}
+
+#[test]
+fn ctrl_w_in_prompt_handles_multibyte_whitespace() {
+    let mut s = Session::new(0);
+    // U+00A0 (2-byte NBSP) and U+3000 (3-byte ideographic space) must not panic.
+    s.keys(":select\u{00a0}junk");
+    s.ctrl('w');
+    s.keys("1");
+    s.keys("\u{3000}日本語");
+    s.ctrl('w');
+    s.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(s.status().contains("READ-ONLY"));
+}
+
+#[test]
+fn tiny_terminals_draw_without_panicking() {
+    let db = TempDb::new(5);
+    let mut sqlite = Sqlite::open(&db.path).unwrap();
+    let mut app = App::new(sqlite.label(), Some("prod".into()));
+    // Load root catalog and a query result so both panes have content.
+    for req in app.take_requests() {
+        if let Request::Children { path, .. } = req {
+            let result = sqlite.children(&path);
+            app.on_response(Response::Children { path, result });
+        }
+    }
+    let result = exec::run(&mut sqlite, "SELECT id, name FROM people");
+    app.on_response(Response::Ran {
+        result,
+        elapsed: Duration::from_millis(2),
+    });
+
+    for (w, h) in [(1, 1), (1, 2), (2, 1), (2, 2), (5, 2), (5, 3), (10, 4), (11, 2)] {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.on_key(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    }
+}

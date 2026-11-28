@@ -178,3 +178,59 @@ fn a_query_that_runs_too_long_is_stopped() {
     assert!(error.starts_with("timed out"), "{error}");
     assert!(exec::run(&mut sqlite, "SELECT 1").is_ok());
 }
+
+#[test]
+fn utf8_bom_prefixed_read_runs_cleanly() {
+    let db = TempDb::new(0);
+    let mut sqlite = Sqlite::open(&db.path).unwrap();
+    let result = exec::run(&mut sqlite, "\u{feff}SELECT count(*) FROM people").unwrap();
+    assert_eq!(result.rows, [[Value::Integer(3)]]);
+}
+
+#[test]
+fn named_sqlite_connection_uses_configured_label() {
+    let db = TempDb::new(0);
+    let sqlite = Sqlite::open(&db.path).unwrap().with_label("work".into());
+    assert_eq!(sqlite.label(), "work");
+}
+
+#[cfg(unix)]
+#[test]
+fn wal_database_in_read_only_directory_opens_cleanly_unless_wal_is_uncheckpointed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("gridpnt-wal-ro-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("wal.db");
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.execute("CREATE TABLE items (x INTEGER)", []).unwrap();
+        conn.execute("INSERT INTO items VALUES (42)", []).unwrap();
+    } // Clean close checkpoints and removes `-wal` / `-shm`.
+
+    std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let mut sqlite = Sqlite::open(&db_path).expect("clean WAL db in 0555 dir should open");
+    let res = exec::run(&mut sqlite, "SELECT x FROM items").unwrap();
+    assert_eq!(res.rows, [[Value::Integer(42)]]);
+    drop(sqlite);
+
+    // If a non-empty `-wal` sibling sits in a read-only directory, refuse
+    // explicitly rather than silently hiding uncheckpointed frames.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let wal_path = dir.join("wal.db-wal");
+    std::fs::write(&wal_path, b"dummy uncheckpointed wal bytes").unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let err = Sqlite::open(&db_path)
+        .err()
+        .expect("uncheckpointed WAL in 0555 dir must fail clearly");
+    assert!(err.contains("uncheckpointed"), "{err}");
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

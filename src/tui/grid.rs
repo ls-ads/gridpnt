@@ -155,6 +155,9 @@ impl Grid {
     pub fn draw(&mut self, area: Rect, buf: &mut Buffer, focused: bool, theme: &Theme) {
         // The header takes the first line.
         self.page = (area.height as usize).saturating_sub(1);
+        if area.height == 0 || area.width == 0 {
+            return;
+        }
         let Some(result) = &self.result else {
             let hint = "Enter on a table to preview it, or : to run a query";
             buf.set_stringn(
@@ -166,9 +169,6 @@ impl Grid {
             );
             return;
         };
-        if area.height == 0 || area.width == 0 {
-            return;
-        }
 
         // Scroll just enough to keep the cursor cell on screen.
         if self.row < self.top {

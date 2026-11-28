@@ -167,7 +167,7 @@ impl Catalog {
 
     pub fn draw(&mut self, area: Rect, buf: &mut Buffer, focused: bool, theme: &Theme) {
         self.page = area.height as usize;
-        if self.page == 0 {
+        if self.page == 0 || area.width == 0 {
             return;
         }
         if self.rows.is_empty() {
@@ -229,6 +229,9 @@ impl Catalog {
             let mut x = area.x;
             for (piece, style) in pieces {
                 let room = area.right().saturating_sub(x) as usize;
+                if room == 0 {
+                    break;
+                }
                 (x, _) = buf.set_stringn(x, y, piece, room, style);
             }
         }

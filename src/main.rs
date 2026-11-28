@@ -121,7 +121,7 @@ fn open(target: &str) -> Result<Opened, String> {
     };
     let Connection { name, env, agent, kind } = connection;
     let backend: Box<dyn Backend> = match kind {
-        Kind::Sqlite { path } => Box::new(Sqlite::open(&path)?),
+        Kind::Sqlite { path } => Box::new(Sqlite::open(&path)?.with_label(name.clone())),
         Kind::Databricks(settings) => {
             let credentials = auth::from_system(&settings)?;
             Box::new(Databricks::new(

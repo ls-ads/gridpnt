@@ -243,11 +243,18 @@ impl App {
             && !ctrl
             && (digit != '0' || !self.count.is_empty())
         {
-            self.count.push(digit);
+            if self.count.len() < 20 {
+                self.count.push(digit);
+            }
             return;
         }
-        let count: Option<usize> = std::mem::take(&mut self.count).parse().ok();
-        let times = count.unwrap_or(1) as isize;
+        let raw_count = std::mem::take(&mut self.count);
+        let count: Option<usize> = if raw_count.is_empty() {
+            None
+        } else {
+            Some(raw_count.parse::<usize>().unwrap_or(usize::MAX))
+        };
+        let times = count.unwrap_or(1).min(isize::MAX as usize) as isize;
 
         match (key.code, ctrl) {
             (KeyCode::Char('q'), false) => self.quit = true,
@@ -260,9 +267,9 @@ impl App {
             (KeyCode::Char('w'), true) => self.pending = Some(Pending::Window),
 
             (KeyCode::Char('j') | KeyCode::Down, false) => self.move_rows(times),
-            (KeyCode::Char('k') | KeyCode::Up, false) => self.move_rows(-times),
-            (KeyCode::Char('d'), true) => self.move_rows(times * self.half_page()),
-            (KeyCode::Char('u'), true) => self.move_rows(-times * self.half_page()),
+            (KeyCode::Char('k') | KeyCode::Up, false) => self.move_rows(times.saturating_neg()),
+            (KeyCode::Char('d'), true) => self.move_rows(times.saturating_mul(self.half_page())),
+            (KeyCode::Char('u'), true) => self.move_rows(times.saturating_mul(self.half_page()).saturating_neg()),
             (KeyCode::Char('g'), false) if pending == Some(Pending::G) => self.move_to_row(0),
             (KeyCode::Char('<'), false) if pending == Some(Pending::G) => self.show_status_note(),
             (KeyCode::Char('g'), false) => self.pending = Some(Pending::G),
@@ -309,7 +316,7 @@ impl App {
     fn on_grid_key(&mut self, code: KeyCode, times: isize) {
         match code {
             KeyCode::Char('l' | 'w') | KeyCode::Right => self.grid.move_cols(times),
-            KeyCode::Char('h' | 'b') | KeyCode::Left => self.grid.move_cols(-times),
+            KeyCode::Char('h' | 'b') | KeyCode::Left => self.grid.move_cols(times.saturating_neg()),
             KeyCode::Char('0') => self.grid.move_to_col(0),
             KeyCode::Char('$') => self.grid.move_to_col(usize::MAX),
             KeyCode::Char('y') => {
@@ -385,8 +392,15 @@ impl App {
             }
             (KeyCode::Char('u'), true) => line.clear(),
             (KeyCode::Char('w'), true) => {
-                // Delete back to the start of the previous word.
-                let kept = line.trim_end().rfind(char::is_whitespace).map_or(0, |i| i + 1);
+                // Delete back to the start of the previous word. Use the
+                // whitespace character's UTF-8 length so multi-byte spaces
+                // (e.g. NBSP, ideographic space) never split a codepoint.
+                let kept = line
+                    .trim_end()
+                    .char_indices()
+                    .rev()
+                    .find(|(_, c)| c.is_whitespace())
+                    .map_or(0, |(i, c)| i + c.len_utf8());
                 line.truncate(kept);
             }
             (KeyCode::Char(c), false) => line.push(c),
@@ -604,23 +618,31 @@ impl App {
     }
 
     fn draw_status(&self, frame: &mut Frame, area: Rect) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
         let buf = frame.buffer_mut();
-        let width = area.width as usize;
 
         // The read-only badge is always visible. (SAFE-001)
         let badge = self.theme.badge(self.theme.green);
-        let (mut x, _) = buf.set_stringn(area.x, area.y, " READ-ONLY ", width, badge);
+        let (mut x, _) = buf.set_stringn(area.x, area.y, " READ-ONLY ", area.width as usize, badge);
 
         if let Some(env) = &self.env {
-            // Production is red so it cannot be mistaken for anything else.
-            let is_prod = matches!(env.to_lowercase().as_str(), "prod" | "production");
-            let colour = if is_prod { self.theme.red } else { self.theme.blue };
-            let style = self.theme.badge(colour);
-            let badge = format!(" {} ", text::clean(env, 20).to_uppercase());
-            (x, _) = buf.set_stringn(x, area.y, badge, width, style);
+            let room = area.right().saturating_sub(x) as usize;
+            if room > 0 {
+                // Production is red so it cannot be mistaken for anything else.
+                let is_prod = matches!(env.to_lowercase().as_str(), "prod" | "production");
+                let colour = if is_prod { self.theme.red } else { self.theme.blue };
+                let style = self.theme.badge(colour);
+                let badge = format!(" {} ", text::clean(env, 20).to_uppercase());
+                (x, _) = buf.set_stringn(x, area.y, badge, room, style);
+            }
         }
-        let label = format!(" {} ", text::clean(&self.label, 60));
-        let (x, _) = buf.set_stringn(x, area.y, label, width, Style::new().fg(self.theme.subtext));
+        let room = area.right().saturating_sub(x) as usize;
+        if room > 0 {
+            let label = format!(" {} ", text::clean(&self.label, 60));
+            (x, _) = buf.set_stringn(x, area.y, label, room, Style::new().fg(self.theme.subtext));
+        }
 
         // The result summary sits at the right edge; a truncation warning
         // goes in front of it in a colour that cannot be missed.
@@ -631,20 +653,42 @@ impl App {
             if needed < area.right().saturating_sub(x) {
                 right_edge = area.right() - needed;
                 let warn_style = self.theme.badge(self.theme.peach);
-                let (after_warning, _) = buf.set_stringn(right_edge, area.y, warning, width, warn_style);
-                buf.set_string(after_warning + 1, area.y, summary, Style::new().fg(self.theme.subtext));
+                let avail = area.right().saturating_sub(right_edge) as usize;
+                let (after_warning, _) = buf.set_stringn(right_edge, area.y, warning, avail, warn_style);
+                if after_warning + 1 < area.right() {
+                    let sum_avail = area.right().saturating_sub(after_warning + 1) as usize;
+                    buf.set_stringn(
+                        after_warning + 1,
+                        area.y,
+                        summary,
+                        sum_avail,
+                        Style::new().fg(self.theme.subtext),
+                    );
+                }
             }
         }
 
         if let Some((note, style)) = self.status_note() {
-            let room = right_edge.saturating_sub(x + 1) as usize;
+            let room = right_edge.saturating_sub(x.saturating_add(1)) as usize;
+            if room == 0 || x >= area.right() {
+                return;
+            }
             let note = text::clean(note, room + 1);
             let hint = text::width(CUT_HINT);
             if text::width(&note) > room && room >= hint + 10 {
                 // Too long to fit: show the start, and how to read the rest.
                 let start = text::fit(&note, room - hint);
                 let (after, _) = buf.set_stringn(x, area.y, start, room - hint, style);
-                buf.set_stringn(after, area.y, CUT_HINT, hint, Style::new().fg(self.theme.overlay));
+                if after < area.right() {
+                    let hint_room = area.right().saturating_sub(after) as usize;
+                    buf.set_stringn(
+                        after,
+                        area.y,
+                        CUT_HINT,
+                        hint.min(hint_room),
+                        Style::new().fg(self.theme.overlay),
+                    );
+                }
             } else {
                 buf.set_stringn(x, area.y, text::fit(&note, room), room, style);
             }
@@ -690,6 +734,9 @@ fn draw_overlay(frame: &mut Frame, area: Rect, title: &str, content: &str, scrol
         area.width - 2 * margin_x,
         area.height - 2 * margin_y,
     );
+    if boxed.width == 0 || boxed.height == 0 {
+        return;
+    }
     let block = Block::bordered()
         .title(format!(" {title} "))
         .border_style(Style::new().fg(theme.mauve));
@@ -703,6 +750,9 @@ fn draw_overlay(frame: &mut Frame, area: Rect, title: &str, content: &str, scrol
 }
 
 fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt, theme: &Theme) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let sign = match prompt.kind {
         PromptKind::Query => ":",
         PromptKind::Search => "/",
@@ -724,6 +774,13 @@ fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt, theme: &Theme) {
 
     let buf = frame.buffer_mut();
     buf.set_string(area.x, area.y, sign, Style::new().fg(theme.mauve));
-    buf.set_string(area.x + 1, area.y, shown, Style::new().fg(theme.text));
-    frame.set_cursor_position((area.x + 1 + used as u16, area.y));
+    if area.width > 1 {
+        buf.set_string(area.x + 1, area.y, shown, Style::new().fg(theme.text));
+    }
+    let cursor_x = area
+        .x
+        .saturating_add(1)
+        .saturating_add(used as u16)
+        .min(area.right().saturating_sub(1));
+    frame.set_cursor_position((cursor_x, area.y));
 }

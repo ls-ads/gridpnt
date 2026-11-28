@@ -100,6 +100,13 @@ enum Token {
 /// Turn SQL text into tokens, dropping comments and whitespace.
 /// An `Err` carries the reason the text is refused outright.
 fn lex(sql: &str) -> Result<Vec<Token>, String> {
+    // Strip a leading UTF-8 BOM (common in Windows `.sql` files).
+    let sql = sql.strip_prefix('\u{feff}').unwrap_or(sql);
+    // Reject NUL anywhere (including inside strings and comments), because
+    // C-based SQL parsers truncate at the first NUL byte.
+    if sql.contains('\0') {
+        return Err("contains a control character".into());
+    }
     let chars: Vec<char> = sql.chars().collect();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -113,10 +120,11 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
         } else if c.is_control() {
             return Err("contains a control character".into());
         } else if c == '-' && next == Some('-') {
-            // Line comment: skip to end of line.
+            // Line comment: stop at any line break that any dialect could
+            // treat as ending the comment (`\n`, bare `\r`, NEL, LS, PS).
             // Known gap for a future MySQL backend: MySQL only treats `--`
             // as a comment when whitespace follows. Handle when it is added.
-            while i < chars.len() && chars[i] != '\n' {
+            while i < chars.len() && !is_line_break(chars[i]) {
                 i += 1;
             }
         } else if c == '/' && next == Some('*') {
@@ -155,6 +163,10 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
 }
 
 /// Skip a `/* ... */` comment starting at `start`. Returns the index after it.
@@ -261,9 +273,16 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
     match first.as_str() {
         "SELECT" | "VALUES" | "WITH" => scan_read(tokens),
 
-        // These only describe things. They are not scanned for change words
-        // because `SHOW CREATE TABLE` is a legitimate read.
-        "SHOW" | "DESCRIBE" | "DESC" => Verdict::new(Kind::Read, "read"),
+        // `SHOW CREATE TABLE` and `SHOW GRANT` legitimately include one
+        // DDL/permission keyword right after `SHOW`; scan everything after it.
+        "SHOW" => {
+            let start = match tokens.get(1) {
+                Some(Token::Word(w)) if matches!(w.as_str(), "CREATE" | "GRANT") => 2,
+                _ => 1,
+            };
+            scan_read(&tokens[start..])
+        }
+        "DESCRIBE" | "DESC" => scan_read(&tokens[1..]),
 
         "EXPLAIN" => {
             // Some databases execute the statement under EXPLAIN ANALYZE, so

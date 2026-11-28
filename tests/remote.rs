@@ -147,3 +147,39 @@ fn a_connection_name_that_looks_like_an_id_can_be_selected_literally() {
     assert_eq!(second.try_recv().unwrap(), "SELECT 2");
     assert_eq!(second.try_recv().unwrap(), "SELECT 3");
 }
+
+#[test]
+fn oversized_and_non_utf8_requests_are_rejected_without_crashing_listener() {
+    let dir = Dir::new("fuzz");
+    let (delivered, inbox) = mpsc::channel();
+    let _listener = listen_in(&dir.0, "work", move |sql| delivered.send(sql).unwrap()).unwrap();
+
+    let file = std::fs::read_dir(&dir.0).unwrap().next().unwrap().unwrap().path();
+    let announced = parse_ini(&std::fs::read_to_string(file).unwrap());
+    let port: u16 = announced[0].get("port").unwrap().parse().unwrap();
+    let secret = announced[0].get("secret").unwrap().to_string();
+
+    // Non-UTF-8 payload gets rejected cleanly.
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(&[0xff, 0xfe, b'\n', 0x80]).unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert_eq!(reply, "invalid utf-8");
+
+    // >4 MiB payload is refused outright instead of truncated and executed.
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut huge = format!("{secret}\nSELECT '").into_bytes();
+    huge.resize(4 * 1024 * 1024 + 64, b'a');
+    huge.push(b'\'');
+    let _ = stream.write_all(&huge);
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let mut reply = String::new();
+    let _ = stream.read_to_string(&mut reply);
+    assert_eq!(reply, "request too large");
+    assert!(inbox.recv_timeout(Duration::from_millis(150)).is_err());
+
+    // Listener stays healthy afterwards.
+    send_in(&dir.0, "SELECT 7", Some("work")).unwrap();
+    assert_eq!(inbox.recv_timeout(Duration::from_secs(2)).unwrap(), "SELECT 7");
+}

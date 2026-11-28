@@ -29,17 +29,7 @@ pub struct Sqlite {
 impl Sqlite {
     /// Open an existing database file. Never creates one.
     pub fn open(path: &Path) -> Result<Self> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let mut conn =
-            Connection::open_with_flags(path, flags).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-
-        conn.pragma_update(None, "query_only", true)
-            .map_err(|e| format!("cannot set read-only mode: {e}"))?;
-
-        // SQLite opens lazily; reading the schema is what proves the file
-        // really is a database.
-        conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
-            .map_err(|e| format!("{} is not a readable SQLite database: {e}", path.display()))?;
+        let mut conn = open_read_only(path)?;
 
         // Installed last, because it would deny the setup above.
         conn.authorizer(Some(allow_reads_only))
@@ -61,6 +51,12 @@ impl Sqlite {
             .unwrap_or_else(|| path.display().to_string());
 
         Ok(Sqlite { conn, label, deadline })
+    }
+
+    /// Override the connection label (e.g. a section name from `connections.ini`).
+    pub fn with_label(mut self, label: String) -> Self {
+        self.label = label;
+        self
     }
 
     fn tables_and_views(&self) -> rusqlite::Result<Vec<CatalogNode>> {
@@ -219,4 +215,84 @@ fn readable(error: rusqlite::Error) -> String {
         }
         other => other.to_string(),
     }
+}
+
+/// Open `path` read-only and verify it is a readable SQLite database.
+///
+/// WAL-mode databases require a writable directory so SQLite can create its
+/// `-shm` file. If opening fails for that reason and no uncheckpointed `-wal`
+/// file sits beside the database, retry with `immutable=1`, which lets clean
+/// WAL files open from read-only directories and mounts.
+fn open_read_only(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+
+    conn.pragma_update(None, "query_only", true)
+        .map_err(|e| format!("cannot set read-only mode: {e}"))?;
+
+    // SQLite opens lazily; reading the schema is what proves the file
+    // really is a database.
+    match conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(())) {
+        Ok(()) => Ok(conn),
+        Err(first_err) if is_readonly_dir_error(&first_err) => {
+            drop(conn);
+            if has_nonempty_wal(path) {
+                return Err(format!(
+                    "{} uses WAL mode with uncheckpointed data in {}-wal, and its directory is not writable",
+                    path.display(),
+                    path.display()
+                ));
+            }
+            let Some(uri) = immutable_uri(path) else {
+                return Err(format!(
+                    "{} is not a readable SQLite database: {first_err}",
+                    path.display()
+                ));
+            };
+            let uri_flags = flags | OpenFlags::SQLITE_OPEN_URI;
+            let conn = Connection::open_with_flags(&uri, uri_flags)
+                .map_err(|e| format!("{} is not a readable SQLite database: {e}", path.display()))?;
+            conn.pragma_update(None, "query_only", true)
+                .map_err(|e| format!("cannot set read-only mode: {e}"))?;
+            conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+                .map_err(|e| format!("{} is not a readable SQLite database: {e}", path.display()))?;
+            Ok(conn)
+        }
+        Err(err) => Err(format!("{} is not a readable SQLite database: {err}", path.display())),
+    }
+}
+
+fn is_readonly_dir_error(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(e, _)
+            if matches!(e.code, rusqlite::ErrorCode::ReadOnly | rusqlite::ErrorCode::CannotOpen)
+    )
+}
+
+fn has_nonempty_wal(path: &Path) -> bool {
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    std::fs::metadata(wal).is_ok_and(|meta| meta.len() > 0)
+}
+
+fn immutable_uri(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    let mut encoded = String::with_capacity(raw.len() + 32);
+    encoded.push_str("file:");
+    // Windows drive paths like `C:\foo` become `file:/C:/foo` per SQLite URI rules.
+    if cfg!(windows) && raw.as_bytes().get(1) == Some(&b':') {
+        encoded.push('/');
+    }
+    for c in raw.chars() {
+        match c {
+            '%' => encoded.push_str("%25"),
+            '?' => encoded.push_str("%3f"),
+            '#' => encoded.push_str("%23"),
+            '\\' if cfg!(windows) => encoded.push('/'),
+            other => encoded.push(other),
+        }
+    }
+    encoded.push_str("?mode=ro&immutable=1");
+    Some(encoded)
 }
