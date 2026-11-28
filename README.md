@@ -5,6 +5,8 @@ A terminal-native database tool. Keyboard only. One binary.
 Early development. Today it opens **SQLite** files and **Databricks**
 workspaces. Everything is read-only.
 
+![gridpnt demo](docs/demo.gif)
+
 ## Install
 
 Download a pre-built single binary from [GitHub Releases](https://github.com/ls-ads/gridpnt/releases)
