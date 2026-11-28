@@ -5,8 +5,23 @@ A terminal-native database tool. Keyboard only. One binary.
 Early development. Today it opens **SQLite** files and **Databricks**
 workspaces. Everything is read-only.
 
+## Install
+
+Download a pre-built single binary from [GitHub Releases](https://github.com/ls-ads/gridpnt/releases)
+(Linux, macOS, and Windows on x86-64 and arm64) and place `gridpnt` (or
+`gridpnt.exe`) on your `PATH`.
+
+Verify a downloaded archive with `SHA256SUMS.txt` or GitHub build provenance:
+
+```sh
+sha256sum -c SHA256SUMS.txt --ignore-missing
+gh attestation verify gridpnt-*.tar.gz --repo ls-ads/gridpnt
 ```
-cargo build --release
+
+Or build from source (requires Rust and a C compiler for bundled SQLite):
+
+```sh
+cargo build --release --locked
 ./target/release/gridpnt some.db      # a SQLite file
 ./target/release/gridpnt work         # a connection you defined
 ```
@@ -193,7 +208,8 @@ accent = #88c0d0    ; optional #RRGGBB overrides (text, subtext, overlay,
 
 Colours degrade automatically on 256-colour terminals and respect `NO_COLOR`.
 
-A [datapnt.com](https://datapnt.com) project.
+A [datapnt.com](https://datapnt.com) project. See [SECURITY.md](SECURITY.md),
+[CONTRIBUTING.md](CONTRIBUTING.md), and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

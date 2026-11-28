@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to gridpnt are documented in this file.
+This project follows [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+- **SQLite backend:** engine-level read-only (`SQLITE_OPEN_READ_ONLY`,
+  `query_only`, authorizer hook, `stmt.readonly()`), catalog tree, previews,
+  query timeouts, and interrupt-based cancellation.
+- **Databricks backend:** Unity Catalog REST browsing (lazy pagination via
+  `table-summaries`, pin short-circuiting, cold Delta Sharing column retry),
+  SQL Statement Execution REST API with 10,000-row and 16 MiB caps, server-side
+  cancel and 10-minute timeout, stopped-warehouse confirmation, declared-type
+  value formatting (nested arrays/maps/structs, hex binary, tidied timestamps),
+  OS trust-store TLS, proxy support, and borrowed credentials via
+  `.databrickscfg`, `DATABRICKS_TOKEN`, or `databricks auth token`.
+- **Read-only SQL guard:** fail-closed, single-statement dialect-neutral
+  classifier backed by a 12-group adversarial test corpus.
+- **Terminal UI:** Catppuccin Mocha default on transparent background, 8
+  built-in themes, custom `colors.ini`, automatic 256-colour and `NO_COLOR`
+  degradation, vim navigation, incremental smartcase `/` search, `?` help,
+  whole-cell and `g<` cut-off message overlay, OSC 52 yank, on-disk catalog
+  cache (`R` to refresh), environment badge, and off-thread `:w FILE` export to
+  CSV, JSON, and Markdown.
+- **Editor hand-off (`gridpnt run`):** loopback TCP + private secret file with
+  connection-name, `pid:NUMBER`, and tmux same-window targeting.
+- **LSP server (`gridpnt lsp`):** stdio completion and hover for catalogs,
+  schemas, tables/views, columns, aliases, and CTEs over the shared catalog
+  cache with automatic reload on refresh.
+- **MCP server (`gridpnt mcp`):** stdio Model Context Protocol server with
+  privacy mode on by default (shape-only `run_query`, `PIVOT` refusal,
+  count-only profiling via `profile_table` / `check_candidate_key` /
+  `check_duplicates`, comment stripping, static-category DB error scrubbing,
+  `agent_privacy` / `agent_comments` / `agent_queries` settings), private
+  append-only JSONL audit log, and adversarial privacy test corpus.
+- **CI & release automation:** Linux, macOS, and Windows CI with release binary
+  artifacts (`+crt-static` on Windows) and tag-triggered checksummed, attested
+  release builds.

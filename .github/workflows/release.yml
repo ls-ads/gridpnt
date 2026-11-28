@@ -1,0 +1,122 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            binary: target/release/gridpnt
+            ext: tar.gz
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            binary: target/release/gridpnt
+            ext: tar.gz
+          - os: macos-latest
+            target: macos-arm64
+            binary: target/release/gridpnt
+            ext: tar.gz
+          - os: macos-15-intel
+            target: macos-x86_64
+            binary: target/release/gridpnt
+            ext: tar.gz
+          - os: windows-latest
+            target: windows-x86_64
+            binary: target/release/gridpnt.exe
+            ext: zip
+            # Link the MSVC CRT statically so gridpnt.exe needs no VC++ redistributable (DIST-001).
+            rustflags: -C target-feature=+crt-static
+          - os: windows-11-arm
+            target: windows-arm64
+            binary: target/release/gridpnt.exe
+            ext: zip
+            rustflags: -C target-feature=+crt-static
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup update stable && rustup default stable && rustup component add rustfmt clippy
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Build release
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo build --release --locked
+      - name: Verify binary version matches tag
+        shell: bash
+        run: |
+          actual="$(./${{ matrix.binary }} --version | tr -d '\r')"
+          expected="gridpnt ${GITHUB_REF_NAME#v}"
+          test "$actual" = "$expected" || { echo "expected '$expected', got '$actual'"; exit 1; }
+      - name: Package (Unix)
+        if: matrix.ext == 'tar.gz'
+        shell: bash
+        run: |
+          name="gridpnt-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir -p "dist/${name}"
+          cp "${{ matrix.binary }}" LICENSE README.md "dist/${name}/"
+          tar -czf "dist/${name}.tar.gz" -C dist "${name}"
+      - name: Package (Windows)
+        if: matrix.ext == 'zip'
+        shell: pwsh
+        run: |
+          $name = "gridpnt-$env:GITHUB_REF_NAME-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist\$name" | Out-Null
+          Copy-Item "${{ matrix.binary }}", "LICENSE", "README.md" "dist\$name\"
+          Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
+      - name: Upload archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/gridpnt-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.ext }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download release archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          sha256sum gridpnt-* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/gridpnt-*
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "gridpnt $GITHUB_REF_NAME" \
+            --generate-notes
