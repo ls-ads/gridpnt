@@ -169,13 +169,29 @@ Press `?` inside gridpnt for the full list.
 | `y` `Y` | copy cell or name / row |
 | `R` | re-read part of the catalog |
 | `Tab` or `Ctrl-w` `h`/`l` | switch pane |
-| `:` | run a query |
+| `:` | run a query (`:w FILE` exports `.csv`, `.json`, or `.md`) |
 | `Ctrl-c` | cancel a running query |
 | `g<` | show a cut-off message in full |
 | `q` | quit |
 
 Copying uses the terminal's clipboard (OSC 52), so it works over SSH.
 Inside tmux, add `set -g set-clipboard on` to your tmux config.
+
+## Colours
+
+Catppuccin Mocha on your terminal's own background is the default. To pick
+another built-in theme or override colours, add `~/.config/gridpnt/colors.ini`
+(`%APPDATA%\gridpnt\colors.ini` on Windows):
+
+```ini
+theme = nord        ; catppuccin-mocha, catppuccin-macchiato, catppuccin-frappe,
+                    ; catppuccin-latte, tokyo-night, gruvbox-dark, nord, rose-pine
+accent = #88c0d0    ; optional #RRGGBB overrides (text, subtext, overlay,
+                    ; surface2, surface0, crust, accent/mauve, red, peach,
+                    ; green, teal, blue)
+```
+
+Colours degrade automatically on 256-colour terminals and respect `NO_COLOR`.
 
 A [datapnt.com](https://datapnt.com) project.
 

@@ -9,7 +9,7 @@ mod app;
 mod catalog;
 mod grid;
 mod text;
-mod theme;
+pub mod theme;
 
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver};
@@ -19,6 +19,7 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 
 pub use app::App;
+pub use theme::Theme;
 
 use crate::backend::Backend;
 use crate::remote;
@@ -33,9 +34,9 @@ enum Message {
 
 /// Run the interface until the user quits.
 /// `env` is the connection's environment label, if it has one.
-pub fn run(backend: Box<dyn Backend>, env: Option<String>) -> io::Result<()> {
+pub fn run(backend: Box<dyn Backend>, env: Option<String>, theme: Theme) -> io::Result<()> {
     let label = backend.label();
-    let mut app = App::new(label.clone(), env);
+    let mut app = App::with_theme(label.clone(), env, theme);
     let (sender, inbox) = mpsc::channel::<Message>();
 
     // Accept statements from `gridpnt run`. If listening is not possible

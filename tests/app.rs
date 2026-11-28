@@ -9,12 +9,14 @@ mod common;
 use common::TempDb;
 use gridpnt::backend::Backend;
 use gridpnt::backend::sqlite::Sqlite;
-use gridpnt::exec;
 use gridpnt::tui::App;
+use gridpnt::tui::theme::{ColorDepth, Theme};
 use gridpnt::worker::{Request, Response};
+use gridpnt::{exec, export};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::Color;
 use std::time::Duration;
 
 struct Session {
@@ -52,6 +54,10 @@ impl Session {
                 }
                 Request::Preview { path } => ran(exec::preview(&mut self.sqlite, &path)),
                 Request::Run { sql } => ran(exec::run(&mut self.sqlite, &sql)),
+                Request::Export { path, format, result } => {
+                    let written = export::write_file(&path, format, &result);
+                    Response::Exported { path, result: written }
+                }
             };
             self.app.on_response(response);
         }
@@ -342,4 +348,51 @@ fn sql_sent_from_an_editor_runs_like_typed_sql() {
     s.app.on_remote("delete from people".into());
     s.settle();
     assert!(s.status().contains("refused (read-only)"));
+}
+
+#[test]
+fn colon_w_exports_current_result_to_csv_json_and_markdown() {
+    let mut s = Session::new(0);
+    let base = std::env::temp_dir().join(format!("gridpnt-export-{}", std::process::id()));
+
+    // Before any query, exporting reports that there is nothing to export.
+    let csv = base.with_extension("csv");
+    s.keys(&format!(":w {}\n", csv.display()));
+    assert!(s.status().contains("nothing to export"));
+
+    // Run a query, then export all three formats.
+    s.keys(":select id, name, age from people order by id\n");
+    for (ext, check) in [
+        ("csv", "1,Ada,36"),
+        ("json", "\"name\": \"Ada\""),
+        ("md", "| id | name | age |"),
+    ] {
+        let file = base.with_extension(ext);
+        let _ = std::fs::remove_file(&file);
+        s.keys(&format!(":w {}\n", file.display()));
+        assert!(s.status().contains("exported 3 rows"), "{}", s.status());
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert!(written.contains(check), "{ext}:\n{written}");
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    // Unknown extension is refused clearly.
+    s.keys(":w /tmp/nope.txt\n");
+    assert!(s.status().contains("unknown export format"));
+}
+
+#[test]
+fn no_color_theme_never_paints_rgb_or_indexed_colors() {
+    let db = TempDb::new(0);
+    let sqlite = Sqlite::open(&db.path).unwrap();
+    let plain = Theme::default().for_depth(ColorDepth::None);
+    let mut app = App::with_theme(sqlite.label(), Some("prod".into()), plain);
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+
+    let buf = terminal.backend().buffer();
+    for cell in buf.content() {
+        assert_eq!(cell.fg, Color::Reset, "unexpected fg colour in NO_COLOR mode");
+        assert_eq!(cell.bg, Color::Reset, "unexpected bg colour in NO_COLOR mode");
+    }
 }

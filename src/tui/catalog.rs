@@ -8,7 +8,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use super::{text, theme};
+use super::text;
+use super::theme::Theme;
 use crate::backend::{CatalogNode, NodeKind};
 
 struct Row {
@@ -164,7 +165,7 @@ impl Catalog {
         self.rows.splice(index + 1..index + 1, new_rows);
     }
 
-    pub fn draw(&mut self, area: Rect, buf: &mut Buffer, focused: bool) {
+    pub fn draw(&mut self, area: Rect, buf: &mut Buffer, focused: bool, theme: &Theme) {
         self.page = area.height as usize;
         if self.page == 0 {
             return;
@@ -176,7 +177,7 @@ impl Catalog {
                 area.y,
                 note,
                 area.width as usize,
-                Style::new().fg(theme::OVERLAY),
+                Style::new().fg(theme.overlay),
             );
             return;
         }
@@ -194,8 +195,7 @@ impl Catalog {
             let line_area = Rect::new(area.x, y, area.width, 1);
 
             if index == self.cursor {
-                let highlight = if focused { theme::SURFACE2 } else { theme::SURFACE0 };
-                buf.set_style(line_area, Style::new().bg(highlight));
+                buf.set_style(line_area, theme.cursor_style(focused));
             }
 
             let marker = match (row.node.has_children, row.open) {
@@ -205,11 +205,11 @@ impl Catalog {
             };
             let indent = "  ".repeat(row.path.len() - 1);
             let name_style = match row.node.kind {
-                NodeKind::Catalog => Style::new().fg(theme::MAUVE).add_modifier(Modifier::BOLD),
-                NodeKind::Schema => Style::new().fg(theme::PEACH),
-                NodeKind::Table => Style::new().fg(theme::BLUE).add_modifier(Modifier::BOLD),
-                NodeKind::View => Style::new().fg(theme::TEAL).add_modifier(Modifier::BOLD),
-                NodeKind::Column => Style::new().fg(theme::TEXT),
+                NodeKind::Catalog => Style::new().fg(theme.mauve).add_modifier(Modifier::BOLD),
+                NodeKind::Schema => Style::new().fg(theme.peach),
+                NodeKind::Table => Style::new().fg(theme.blue).add_modifier(Modifier::BOLD),
+                NodeKind::View => Style::new().fg(theme.teal).add_modifier(Modifier::BOLD),
+                NodeKind::Column => Style::new().fg(theme.text),
             };
 
             // Each piece is drawn where the previous one ended, clipped to
@@ -222,9 +222,9 @@ impl Catalog {
                 _ => String::new(),
             };
             let pieces = [
-                (format!("{indent}{marker}"), Style::new().fg(theme::OVERLAY)),
+                (format!("{indent}{marker}"), Style::new().fg(theme.overlay)),
                 (name, name_style),
-                (format!(" {detail}"), Style::new().fg(theme::OVERLAY)),
+                (format!(" {detail}"), Style::new().fg(theme.overlay)),
             ];
             let mut x = area.x;
             for (piece, style) in pieces {

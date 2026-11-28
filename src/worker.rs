@@ -2,6 +2,7 @@
 //! on a database. The interface sends a `Request` and later receives a
 //! `Response`; it can cancel the running query at any time.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -9,8 +10,9 @@ use std::time::{Duration, Instant};
 use crate::backend::{Backend, Cancel, CatalogNode, Result, ResultSet};
 use crate::cache::CatalogCache;
 use crate::exec;
+use crate::export::{self, Format};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     /// Load the catalog entries under `path`. With `refresh`, ask the
     /// database even if the answer is remembered from before.
@@ -19,6 +21,12 @@ pub enum Request {
     Preview { path: Vec<String> },
     /// Run SQL the user typed.
     Run { sql: String },
+    /// Write a loaded result set to disk off the UI thread. (GRID-003, PERF-002)
+    Export {
+        path: PathBuf,
+        format: Format,
+        result: ResultSet,
+    },
 }
 
 #[derive(Debug)]
@@ -30,6 +38,10 @@ pub enum Response {
     Ran {
         result: Result<ResultSet>,
         elapsed: Duration,
+    },
+    Exported {
+        path: PathBuf,
+        result: Result<usize>,
     },
 }
 
@@ -74,6 +86,10 @@ fn handle(backend: &mut dyn Backend, cache: Option<&mut CatalogCache>, request: 
         }
         Request::Preview { path } => timed(|| exec::preview(backend, &path)),
         Request::Run { sql } => timed(|| exec::run(backend, &sql)),
+        Request::Export { path, format, result } => {
+            let written = export::write_file(&path, format, &result);
+            Response::Exported { path, result: written }
+        }
     }
 }
 

@@ -7,6 +7,7 @@
 //! - `config`  — the user's connections.
 //! - `guard`   — classifies SQL so read-only mode can refuse non-reads.
 //! - `exec`    — the single path by which SQL reaches a backend.
+//! - `export`  — formats query results as CSV, JSON, or Markdown.
 //! - `audit`   — append-only local log for agent-executed statements.
 //! - `profile` — whole-table structural profiling (counts only).
 //! - `privacy` — the core boundary enforcing privacy mode and audit logging for MCP.
@@ -24,6 +25,7 @@ pub mod backend;
 pub mod cache;
 pub mod config;
 pub mod exec;
+pub mod export;
 pub mod guard;
 pub mod lsp;
 pub mod mcp;

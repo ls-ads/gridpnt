@@ -87,7 +87,9 @@ fn main() -> ExitCode {
         }
     };
 
-    let outcome = open(target).and_then(|opened| tui::run(opened.backend, opened.env).map_err(|e| e.to_string()));
+    let outcome = tui::theme::load()
+        .and_then(|theme| open(target).map(|opened| (opened, theme)))
+        .and_then(|(opened, theme)| tui::run(opened.backend, opened.env, theme).map_err(|e| e.to_string()));
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

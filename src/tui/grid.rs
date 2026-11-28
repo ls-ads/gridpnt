@@ -9,7 +9,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use super::{text, theme};
+use super::text;
+use super::theme::Theme;
 use crate::backend::{ResultSet, Value};
 
 /// Widest a column is ever drawn. Longer values are cut with `…`.
@@ -34,12 +35,17 @@ pub struct Grid {
 
 impl Grid {
     pub fn set_result(&mut self, result: ResultSet, elapsed: Duration) {
+        let default_theme = Theme::default();
         let widths = result
             .columns
             .iter()
             .enumerate()
             .map(|(col, name)| {
-                let widest_cell = result.rows.iter().map(|row| text::width(&cell(&row[col]).0)).max();
+                let widest_cell = result
+                    .rows
+                    .iter()
+                    .map(|row| text::width(&cell(&row[col], &default_theme).0))
+                    .max();
                 text::width(name)
                     .max(widest_cell.unwrap_or(0))
                     .clamp(1, MAX_COLUMN_WIDTH)
@@ -53,6 +59,10 @@ impl Grid {
             page: self.page,
             ..Grid::default()
         };
+    }
+
+    pub fn result(&self) -> Option<&ResultSet> {
+        self.result.as_ref()
     }
 
     fn row_count(&self) -> usize {
@@ -142,7 +152,7 @@ impl Grid {
         Some((summary, result.truncated.then_some(result.rows.len())))
     }
 
-    pub fn draw(&mut self, area: Rect, buf: &mut Buffer, focused: bool) {
+    pub fn draw(&mut self, area: Rect, buf: &mut Buffer, focused: bool, theme: &Theme) {
         // The header takes the first line.
         self.page = (area.height as usize).saturating_sub(1);
         let Some(result) = &self.result else {
@@ -152,7 +162,7 @@ impl Grid {
                 area.y,
                 hint,
                 area.width as usize,
-                Style::new().fg(theme::OVERLAY),
+                Style::new().fg(theme.overlay),
             );
             return;
         };
@@ -171,11 +181,11 @@ impl Grid {
             self.left += 1;
         }
 
-        let header_style = Style::new().fg(theme::MAUVE).add_modifier(Modifier::BOLD);
+        let header_style = Style::new().fg(theme.mauve).add_modifier(Modifier::BOLD);
         let cursor_line = area.y + 1 + (self.row - self.top) as u16;
         if !result.rows.is_empty() && cursor_line < area.bottom() {
             let line = Rect::new(area.x, cursor_line, area.width, 1);
-            buf.set_style(line, Style::new().bg(theme::SURFACE0));
+            buf.set_style(line, theme.row_style());
         }
 
         let mut x = area.x;
@@ -192,12 +202,11 @@ impl Grid {
             let visible = result.rows.iter().enumerate().skip(self.top).take(self.page);
             for (line, (row_index, row)) in visible.enumerate() {
                 let y = area.y + 1 + line as u16;
-                let (content, align_right, mut style) = cell(&row[col]);
+                let (content, align_right, mut style) = cell(&row[col], theme);
                 let content = text::fit(&content, width);
 
                 if row_index == self.row && col == self.col {
-                    let highlight = if focused { theme::SURFACE2 } else { theme::SURFACE0 };
-                    style = style.bg(highlight).add_modifier(Modifier::BOLD);
+                    style = style.patch(theme.cursor_style(focused)).add_modifier(Modifier::BOLD);
                     buf.set_style(Rect::new(x, y, width as u16, 1), style);
                 }
                 let pad = if align_right {
@@ -241,19 +250,15 @@ fn real(x: f64) -> String {
 }
 
 /// How one value is shown: its text, whether it is right-aligned, its style.
-fn cell(value: &Value) -> (String, bool, Style) {
-    let dim = Style::new().fg(theme::OVERLAY).add_modifier(Modifier::ITALIC);
-    let number = Style::new().fg(theme::PEACH);
+fn cell(value: &Value, theme: &Theme) -> (String, bool, Style) {
+    let dim = Style::new().fg(theme.overlay).add_modifier(Modifier::ITALIC);
+    let number = Style::new().fg(theme.peach);
     match value {
         Value::Null => ("NULL".into(), false, dim),
         Value::Integer(n) => (n.to_string(), true, number),
         Value::Real(x) => (real(*x), true, number),
         Value::Decimal(digits) => (text::clean(digits, MAX_COLUMN_WIDTH + 1), true, number),
-        Value::Text(s) => (
-            text::clean(s, MAX_COLUMN_WIDTH + 1),
-            false,
-            Style::new().fg(theme::TEXT),
-        ),
+        Value::Text(s) => (text::clean(s, MAX_COLUMN_WIDTH + 1), false, Style::new().fg(theme.text)),
         Value::Blob(bytes) => (format!("<blob {bytes} bytes>"), false, dim),
     }
 }

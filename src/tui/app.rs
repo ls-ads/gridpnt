@@ -9,12 +9,14 @@
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use super::catalog::Catalog;
 use super::grid::Grid;
-use super::{text, theme};
+use super::text;
+use super::theme::Theme;
+use crate::export::{self, Format};
 use crate::worker::{Request, Response};
 
 /// Shown by `?`. Kept in step with `on_key` by hand.
@@ -24,9 +26,9 @@ Everywhere
   Ctrl-d Ctrl-u  half page down / up    5j 12G   counts work
   /              search                 n N      next / previous match
   Tab            other pane             Ctrl-w h/l   catalog / result
-  :              run a query            Ctrl-c   cancel the running query
-  ?              this help              q        quit
-  g<             show a cut-off message in full
+  :              run a query            :w FILE  export (.csv .json .md)
+  Ctrl-c         cancel query           ?        this help
+  g<             show cut-off message   q        quit
 
 Catalog
   l  h           open / close           Enter    preview table
@@ -95,6 +97,7 @@ pub struct App {
     label: String,
     /// Environment label such as `prod`, always shown. (SAFE-007)
     env: Option<String>,
+    theme: Theme,
     focus: Focus,
     catalog: Catalog,
     grid: Grid,
@@ -121,9 +124,14 @@ pub struct App {
 
 impl App {
     pub fn new(label: String, env: Option<String>) -> Self {
+        Self::with_theme(label, env, Theme::default())
+    }
+
+    pub fn with_theme(label: String, env: Option<String>, theme: Theme) -> Self {
         App {
             label,
             env,
+            theme,
             focus: Focus::Catalog,
             catalog: Catalog::default(),
             grid: Grid::default(),
@@ -182,6 +190,12 @@ impl App {
                     Err(error) => self.message = Some((error, true)),
                 }
             }
+            Response::Exported { path, result } => match result {
+                Ok(rows) => {
+                    self.message = Some((format!("exported {rows} rows to {}", path.display()), false));
+                }
+                Err(error) => self.message = Some((error, true)),
+            },
         }
     }
 
@@ -399,7 +413,7 @@ impl App {
             return;
         }
         match prompt.kind {
-            PromptKind::Query => self.start_query(Request::Run { sql: prompt.line }, true),
+            PromptKind::Query => self.run_command(prompt.line),
             PromptKind::Search => {
                 self.set_position(prompt.origin);
                 if !self.find(&prompt.line, true, true) {
@@ -408,6 +422,44 @@ impl App {
                 self.last_search = Some(prompt.line);
             }
         }
+    }
+
+    /// Handle one line submitted at the `:` prompt: `:w FILE` exports the
+    /// current result, and anything else is run as SQL.
+    fn run_command(&mut self, line: String) {
+        let trimmed = line.trim();
+        if trimmed == "w" || trimmed == "write" {
+            self.message = Some(("usage: :w FILE (.csv, .json, or .md)".into(), true));
+            return;
+        }
+        if let Some(rest) = trimmed.strip_prefix("w ").or_else(|| trimmed.strip_prefix("write ")) {
+            self.start_export(rest.trim());
+            return;
+        }
+        self.start_query(Request::Run { sql: line }, true);
+    }
+
+    fn start_export(&mut self, raw_path: &str) {
+        let unquoted = raw_path
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| raw_path.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(raw_path);
+        if unquoted.is_empty() {
+            self.message = Some(("usage: :w FILE (.csv, .json, or .md)".into(), true));
+            return;
+        }
+        let path = export::expand_path(unquoted);
+        let Some(format) = Format::from_path(&path) else {
+            self.message = Some(("unknown export format; use .csv, .json, or .md".into(), true));
+            return;
+        };
+        let Some(result) = self.grid.result().cloned() else {
+            self.message = Some(("nothing to export yet; run a query first".into(), true));
+            return;
+        };
+        self.message = Some((format!("exporting to {}…", path.display()), false));
+        self.requests.push(Request::Export { path, format, result });
     }
 
     fn repeat_search(&mut self, forward: bool) {
@@ -519,22 +571,34 @@ impl App {
         let [catalog_area, grid_area] =
             Layout::horizontal([Constraint::Length(catalog_width), Constraint::Min(1)]).areas(panes);
 
-        let catalog_inner = draw_frame(frame, catalog_area, "catalog", self.focus == Focus::Catalog);
-        self.catalog
-            .draw(catalog_inner, frame.buffer_mut(), self.focus == Focus::Catalog);
+        let catalog_inner = draw_frame(
+            frame,
+            catalog_area,
+            "catalog",
+            self.focus == Focus::Catalog,
+            &self.theme,
+        );
+        self.catalog.draw(
+            catalog_inner,
+            frame.buffer_mut(),
+            self.focus == Focus::Catalog,
+            &self.theme,
+        );
 
-        let grid_inner = draw_frame(frame, grid_area, "result", self.focus == Focus::Grid);
+        let grid_inner = draw_frame(frame, grid_area, "result", self.focus == Focus::Grid, &self.theme);
         self.grid
-            .draw(grid_inner, frame.buffer_mut(), self.focus == Focus::Grid);
+            .draw(grid_inner, frame.buffer_mut(), self.focus == Focus::Grid, &self.theme);
 
         match &self.overlay {
-            Some(Overlay::Help) => draw_overlay(frame, panes, &self.help_title, HELP, 0),
-            Some(Overlay::Text { title, content, scroll }) => draw_overlay(frame, panes, title, content, *scroll),
+            Some(Overlay::Help) => draw_overlay(frame, panes, &self.help_title, HELP, 0, &self.theme),
+            Some(Overlay::Text { title, content, scroll }) => {
+                draw_overlay(frame, panes, title, content, *scroll, &self.theme)
+            }
             None => {}
         }
 
         match &self.prompt {
-            Some(prompt) => draw_prompt(frame, status_line, prompt),
+            Some(prompt) => draw_prompt(frame, status_line, prompt, &self.theme),
             None => self.draw_status(frame, status_line),
         }
     }
@@ -544,22 +608,19 @@ impl App {
         let width = area.width as usize;
 
         // The read-only badge is always visible. (SAFE-001)
-        let badge = Style::new()
-            .fg(theme::CRUST)
-            .bg(theme::GREEN)
-            .add_modifier(Modifier::BOLD);
+        let badge = self.theme.badge(self.theme.green);
         let (mut x, _) = buf.set_stringn(area.x, area.y, " READ-ONLY ", width, badge);
 
         if let Some(env) = &self.env {
             // Production is red so it cannot be mistaken for anything else.
             let is_prod = matches!(env.to_lowercase().as_str(), "prod" | "production");
-            let colour = if is_prod { theme::RED } else { theme::BLUE };
-            let style = Style::new().fg(theme::CRUST).bg(colour).add_modifier(Modifier::BOLD);
+            let colour = if is_prod { self.theme.red } else { self.theme.blue };
+            let style = self.theme.badge(colour);
             let badge = format!(" {} ", text::clean(env, 20).to_uppercase());
             (x, _) = buf.set_stringn(x, area.y, badge, width, style);
         }
         let label = format!(" {} ", text::clean(&self.label, 60));
-        let (x, _) = buf.set_stringn(x, area.y, label, width, Style::new().fg(theme::SUBTEXT));
+        let (x, _) = buf.set_stringn(x, area.y, label, width, Style::new().fg(self.theme.subtext));
 
         // The result summary sits at the right edge; a truncation warning
         // goes in front of it in a colour that cannot be missed.
@@ -569,12 +630,9 @@ impl App {
             let needed = (text::width(&summary) + text::width(&warning) + 1) as u16;
             if needed < area.right().saturating_sub(x) {
                 right_edge = area.right() - needed;
-                let warn_style = Style::new()
-                    .fg(theme::CRUST)
-                    .bg(theme::PEACH)
-                    .add_modifier(Modifier::BOLD);
+                let warn_style = self.theme.badge(self.theme.peach);
                 let (after_warning, _) = buf.set_stringn(right_edge, area.y, warning, width, warn_style);
-                buf.set_string(after_warning + 1, area.y, summary, Style::new().fg(theme::SUBTEXT));
+                buf.set_string(after_warning + 1, area.y, summary, Style::new().fg(self.theme.subtext));
             }
         }
 
@@ -586,7 +644,7 @@ impl App {
                 // Too long to fit: show the start, and how to read the rest.
                 let start = text::fit(&note, room - hint);
                 let (after, _) = buf.set_stringn(x, area.y, start, room - hint, style);
-                buf.set_stringn(after, area.y, CUT_HINT, hint, Style::new().fg(theme::OVERLAY));
+                buf.set_stringn(after, area.y, CUT_HINT, hint, Style::new().fg(self.theme.overlay));
             } else {
                 buf.set_stringn(x, area.y, text::fit(&note, room), room, style);
             }
@@ -598,22 +656,22 @@ impl App {
     /// too long to sit beside its name.
     fn status_note(&self) -> Option<(&str, Style)> {
         if let Some((message, is_error)) = &self.message {
-            let colour = if *is_error { theme::RED } else { theme::SUBTEXT };
+            let colour = if *is_error { self.theme.red } else { self.theme.subtext };
             return Some((message.as_str(), Style::new().fg(colour)));
         }
         match self.focus {
             Focus::Catalog => self
                 .catalog
                 .current_comment()
-                .map(|comment| (comment, Style::new().fg(theme::OVERLAY))),
+                .map(|comment| (comment, Style::new().fg(self.theme.overlay))),
             Focus::Grid => None,
         }
     }
 }
 
 /// Draw a pane's border and title, and return the area inside it.
-fn draw_frame(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
-    let colour = if focused { theme::MAUVE } else { theme::SURFACE2 };
+fn draw_frame(frame: &mut Frame, area: Rect, title: &str, focused: bool, theme: &Theme) -> Rect {
+    let colour = if focused { theme.mauve } else { theme.surface2 };
     let block = Block::bordered()
         .title(format!(" {title} "))
         .border_style(Style::new().fg(colour));
@@ -623,7 +681,7 @@ fn draw_frame(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect
 }
 
 /// Draw a box of text over the middle of `area`.
-fn draw_overlay(frame: &mut Frame, area: Rect, title: &str, content: &str, scroll: u16) {
+fn draw_overlay(frame: &mut Frame, area: Rect, title: &str, content: &str, scroll: u16, theme: &Theme) {
     let margin_x = area.width / 10;
     let margin_y = area.height / 10;
     let boxed = Rect::new(
@@ -634,9 +692,9 @@ fn draw_overlay(frame: &mut Frame, area: Rect, title: &str, content: &str, scrol
     );
     let block = Block::bordered()
         .title(format!(" {title} "))
-        .border_style(Style::new().fg(theme::MAUVE));
+        .border_style(Style::new().fg(theme.mauve));
     let paragraph = Paragraph::new(content)
-        .style(Style::new().fg(theme::TEXT))
+        .style(Style::new().fg(theme.text))
         .wrap(Wrap { trim: false })
         .scroll((scroll, 0))
         .block(block);
@@ -644,7 +702,7 @@ fn draw_overlay(frame: &mut Frame, area: Rect, title: &str, content: &str, scrol
     frame.render_widget(paragraph, boxed);
 }
 
-fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt) {
+fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt, theme: &Theme) {
     let sign = match prompt.kind {
         PromptKind::Query => ":",
         PromptKind::Search => "/",
@@ -665,7 +723,7 @@ fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt) {
     let shown: String = chars[start..].iter().collect();
 
     let buf = frame.buffer_mut();
-    buf.set_string(area.x, area.y, sign, Style::new().fg(theme::MAUVE));
-    buf.set_string(area.x + 1, area.y, shown, Style::new().fg(theme::TEXT));
+    buf.set_string(area.x, area.y, sign, Style::new().fg(theme.mauve));
+    buf.set_string(area.x + 1, area.y, shown, Style::new().fg(theme.text));
     frame.set_cursor_position((area.x + 1 + used as u16, area.y));
 }
