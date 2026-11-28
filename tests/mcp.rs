@@ -159,6 +159,7 @@ fn schema_tools_list_search_and_describe() {
         .map(|c| c["name"].as_str().unwrap())
         .collect();
     assert_eq!(cols, ["id", "name", "age", "score", "photo"]);
+    assert_eq!(desc["columns"][0], json!({"name": "id", "type": "integer pk"}));
 
     // Search finds both table names and already-cached columns (smartcase).
     let (hits, err) = call(&mut session, "search_catalog", json!({"pattern": "peo"}));

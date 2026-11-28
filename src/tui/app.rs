@@ -32,7 +32,7 @@ Everywhere
 
 Catalog
   l  h           open / close           Enter    preview table
-  y              copy name              R        re-read from the database
+  y  Y           copy name / SELECT     R        re-read from the database
 
 Result
   h l  w b       left / right           0 $      first / last column
@@ -176,6 +176,10 @@ impl App {
                 Ok(nodes) => self.catalog.insert_children(&path, nodes),
                 Err(error) => self.message = Some((error, true)),
             },
+            Response::Skeleton { result } => match result {
+                Ok(sql) => self.yank(sql),
+                Err(error) => self.message = Some((error, true)),
+            },
             Response::Ran { result, elapsed } => {
                 self.running = false;
                 match result {
@@ -300,6 +304,11 @@ impl App {
             KeyCode::Char('y') => {
                 if let Some(name) = self.catalog.current_name() {
                     self.yank(name);
+                }
+            }
+            KeyCode::Char('Y') => {
+                if let Some(path) = self.catalog.current_relation() {
+                    self.requests.push(Request::Skeleton { path });
                 }
             }
             KeyCode::Enter => {

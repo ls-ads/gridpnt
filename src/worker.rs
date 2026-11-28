@@ -7,10 +7,10 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::backend::{Backend, Cancel, CatalogNode, Result, ResultSet};
+use crate::backend::{Backend, Cancel, CatalogNode, NodeKind, Result, ResultSet};
 use crate::cache::CatalogCache;
-use crate::exec;
 use crate::export::{self, Format};
+use crate::{exec, guard};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
@@ -19,6 +19,8 @@ pub enum Request {
     Children { path: Vec<String>, refresh: bool },
     /// Show the contents of the table or view at `path`.
     Preview { path: Vec<String> },
+    /// Build a runnable `SELECT` skeleton for the table or view at `path`. (EDIT-004)
+    Skeleton { path: Vec<String> },
     /// Run SQL the user typed.
     Run { sql: String },
     /// Write a loaded result set to disk off the UI thread. (GRID-003, PERF-002)
@@ -34,6 +36,9 @@ pub enum Response {
     Children {
         path: Vec<String>,
         result: Result<Vec<CatalogNode>>,
+    },
+    Skeleton {
+        result: Result<String>,
     },
     Ran {
         result: Result<ResultSet>,
@@ -84,6 +89,9 @@ fn handle(backend: &mut dyn Backend, cache: Option<&mut CatalogCache>, request: 
             let result = children(backend, cache, &path, refresh);
             Response::Children { path, result }
         }
+        Request::Skeleton { path } => Response::Skeleton {
+            result: select_skeleton(backend, cache, &path),
+        },
         Request::Preview { path } => timed(|| exec::preview(backend, &path)),
         Request::Run { sql } => timed(|| exec::run(backend, &sql)),
         Request::Export { path, format, result } => {
@@ -115,11 +123,103 @@ pub fn children(
     Ok(fresh)
 }
 
+/// Build a copy-paste-ready `SELECT` skeleton for the table or view at `path`,
+/// using cached metadata when available (never waking a warehouse).
+pub fn select_skeleton(backend: &mut dyn Backend, cache: Option<&mut CatalogCache>, path: &[String]) -> Result<String> {
+    let relation = backend.relation_sql(path).ok_or("nothing to select here")?;
+    let nodes = children(backend, cache, path, false)?;
+    let cols: Vec<String> = nodes
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Column)
+        .map(|n| format_column_ident(backend, &n.name))
+        .collect();
+    if cols.is_empty() {
+        return Ok(format!("SELECT *\nFROM {relation}\nLIMIT 100"));
+    }
+    Ok(format!(
+        "SELECT\n    {}\nFROM {relation}\nLIMIT 100",
+        cols.join(",\n    ")
+    ))
+}
+
+/// Leave plain SQL identifiers unquoted for readability, but quote anything
+/// with spaces/punctuation or words that the read-only guard treats as change
+/// keywords so the generated skeleton always runs cleanly.
+fn format_column_ident(backend: &dyn Backend, name: &str) -> String {
+    let mut chars = name.chars();
+    let plain = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if plain && guard::classify(&format!("SELECT {name}")).kind == guard::Kind::Read {
+        name.to_string()
+    } else {
+        backend.quote_ident(name)
+    }
+}
+
 fn timed(query: impl FnOnce() -> Result<ResultSet>) -> Response {
     let started = Instant::now();
     let result = query();
     Response::Ran {
         result,
         elapsed: started.elapsed(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Limits;
+
+    struct FakeBackend;
+    impl Backend for FakeBackend {
+        fn label(&self) -> String {
+            "fake".into()
+        }
+        fn children(&mut self, _: &[String]) -> Result<Vec<CatalogNode>> {
+            Ok(vec![
+                CatalogNode {
+                    name: "order_id".into(),
+                    kind: NodeKind::Column,
+                    detail: "bigint".into(),
+                    has_children: false,
+                },
+                CatalogNode {
+                    name: "delete".into(),
+                    kind: NodeKind::Column,
+                    detail: "int".into(),
+                    has_children: false,
+                },
+                CatalogNode {
+                    name: "first name".into(),
+                    kind: NodeKind::Column,
+                    detail: "string".into(),
+                    has_children: false,
+                },
+            ])
+        }
+        fn quote_ident(&self, name: &str) -> String {
+            format!("`{}`", name.replace('`', "``"))
+        }
+        fn relation_sql(&self, path: &[String]) -> Option<String> {
+            (path.len() == 3).then(|| path.iter().map(|s| self.quote_ident(s)).collect::<Vec<_>>().join("."))
+        }
+        fn query(&mut self, _: &str, _: &Limits) -> Result<ResultSet> {
+            Ok(ResultSet::default())
+        }
+        fn canceller(&self) -> Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    #[test]
+    fn select_skeleton_quotes_only_awkward_or_keyword_columns() {
+        let mut backend = FakeBackend;
+        let path = vec!["main".into(), "sales".into(), "orders".into()];
+        let sql = select_skeleton(&mut backend, None, &path).unwrap();
+        assert_eq!(
+            sql,
+            "SELECT\n    order_id,\n    `delete`,\n    `first name`\nFROM `main`.`sales`.`orders`\nLIMIT 100"
+        );
+        assert!(guard::classify(&sql).allowed_read_only());
     }
 }

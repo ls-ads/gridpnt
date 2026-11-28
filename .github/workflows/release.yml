@@ -61,8 +61,12 @@ jobs:
         shell: bash
         run: |
           actual="$(./${{ matrix.binary }} --version | tr -d '\r')"
-          expected="gridpnt ${GITHUB_REF_NAME#v}"
-          test "$actual" = "$expected" || { echo "expected '$expected', got '$actual'"; exit 1; }
+          tag="${GITHUB_REF_NAME#v}"
+          base="${tag%%-*}"
+          if [ "$actual" != "gridpnt $tag" ] && [ "$actual" != "gridpnt $base" ]; then
+            echo "expected 'gridpnt $tag' (or 'gridpnt $base'), got '$actual'"
+            exit 1
+          fi
       - name: Package (Unix)
         if: matrix.ext == 'tar.gz'
         shell: bash
@@ -109,14 +113,19 @@ jobs:
           sha256sum gridpnt-* | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Attest build provenance
-        uses: actions/attest@v4
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/gridpnt-*
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          extra=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            extra+=(--prerelease)
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* \
             --verify-tag \
             --title "gridpnt $GITHUB_REF_NAME" \
-            --generate-notes
+            --generate-notes \
+            "${extra[@]}"

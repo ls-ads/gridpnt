@@ -11,7 +11,7 @@ use gridpnt::backend::Backend;
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::tui::App;
 use gridpnt::tui::theme::{ColorDepth, Theme};
-use gridpnt::worker::{Request, Response};
+use gridpnt::worker::{self, Request, Response};
 use gridpnt::{exec, export};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -52,6 +52,9 @@ impl Session {
                     let result = self.sqlite.children(&path);
                     Response::Children { path, result }
                 }
+                Request::Skeleton { path } => Response::Skeleton {
+                    result: worker::select_skeleton(&mut self.sqlite, None, &path),
+                },
                 Request::Preview { path } => ran(exec::preview(&mut self.sqlite, &path)),
                 Request::Run { sql } => ran(exec::run(&mut self.sqlite, &sql)),
                 Request::Export { path, format, result } => {
@@ -328,6 +331,14 @@ fn y_copies_cells_rows_and_names() {
     let mut s = Session::new(0);
     s.keys("Gy");
     assert_eq!(s.app.take_clipboard().as_deref(), Some("people"));
+
+    s.keys("Y");
+    let skeleton = s.app.take_clipboard().unwrap();
+    assert_eq!(
+        skeleton,
+        "SELECT\n    id,\n    name,\n    age,\n    score,\n    photo\nFROM \"people\"\nLIMIT 100"
+    );
+    assert!(exec::run(&mut s.sqlite, &skeleton).is_ok());
 
     s.keys(":select name, age from people order by id\n");
     s.keys("y");

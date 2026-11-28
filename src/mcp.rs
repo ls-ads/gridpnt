@@ -356,7 +356,7 @@ fn tools_manifest(policy: AgentPolicy) -> Vec<Json> {
         }),
         json!({
             "name": "check_duplicates",
-            "description": "Count duplicate groups, duplicate rows, and largest duplicate group for a column combination. Never returns the duplicate key values.",
+            "description": "Count duplicate groups, total rows participating in duplicate groups (duplicate_rows), and largest duplicate group for a column combination. Never returns the duplicate key values.",
             "inputSchema": {
                 "type": "object",
                 "required": ["path", "columns"],

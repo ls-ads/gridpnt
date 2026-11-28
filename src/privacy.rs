@@ -149,7 +149,8 @@ pub struct SearchPage {
 #[derive(Debug, Clone, Serialize)]
 pub struct ColumnDescription {
     pub name: String,
-    pub detail: String,
+    #[serde(rename = "type")]
+    pub data_type: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -343,7 +344,7 @@ impl AgentSession {
             .filter(|n| n.kind == NodeKind::Column)
             .map(|n| ColumnDescription {
                 name: n.name,
-                detail: n.detail,
+                data_type: n.detail,
             })
             .collect();
         Ok(TableDescription {

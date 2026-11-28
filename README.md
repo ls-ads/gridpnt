@@ -181,7 +181,7 @@ Press `?` inside gridpnt for the full list.
 | `/` `n` `N` | search the focused pane |
 | `l` / `h` in the catalog | open / close |
 | `Enter` | preview a table; show a whole cell |
-| `y` `Y` | copy cell or name / row |
+| `y` `Y` | copy cell or name / row or `SELECT` skeleton |
 | `R` | re-read part of the catalog |
 | `Tab` or `Ctrl-w` `h`/`l` | switch pane |
 | `:` | run a query (`:w FILE` exports `.csv`, `.json`, or `.md`) |

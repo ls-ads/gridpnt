@@ -21,7 +21,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 - **Terminal UI:** Catppuccin Mocha default on transparent background, 8
   built-in themes, custom `colors.ini`, automatic 256-colour and `NO_COLOR`
   degradation, vim navigation, incremental smartcase `/` search, `?` help,
-  whole-cell and `g<` cut-off message overlay, OSC 52 yank, on-disk catalog
+  whole-cell and `g<` cut-off message overlay, OSC 52 yank (including `Y` in
+  the catalog pane for a runnable `SELECT` skeleton), on-disk catalog
   cache (`R` to refresh), environment badge, and off-thread `:w FILE` export to
   CSV, JSON, and Markdown.
 - **Editor hand-off (`gridpnt run`):** loopback TCP + private secret file with
