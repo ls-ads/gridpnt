@@ -108,18 +108,6 @@ fn writes_hidden_inside_reads_are_recognised() {
             "SELECT * FROM t INTO OUTFILE '/tmp/x'",
             "SELECT * FROM t FOR UPDATE",
             "SELECT 1 REPLACE INTO t VALUES (1)",
-            // SQL Server accepts a second statement with no semicolon.
-            "SELECT 1 DROP TABLE t",
-            "SELECT 1 EXEC sp_who",
-            "SELECT 1 DBCC CHECKDB",
-            "SELECT 1 DENY SELECT ON t TO u",
-            "SELECT 1 SHUTDOWN",
-            "SELECT 1 BACKUP DATABASE app TO DISK = '/tmp/x'",
-            "SELECT 1 WAITFOR DELAY '00:00:10'",
-            "SELECT 1 COMMIT",
-            "SELECT 1 USE master",
-            "SELECT 1 SET ROWCOUNT 0",
-            "SELECT * FROM OPENROWSET('SQLNCLI', 'x', 'DELETE FROM t')",
             "(((DELETE FROM t)))",
             "SELECT 1 UNION SELECT 2 /* x */ DELETE FROM t",
             // Bare CR and Unicode line breaks end `--` comments in some dialects.
@@ -127,16 +115,50 @@ fn writes_hidden_inside_reads_are_recognised() {
             "SELECT 1 -- hi\u{0085}DELETE FROM t",
             "SELECT 1 -- hi\u{2028}DELETE FROM t",
             "SELECT 1 -- hi\u{2029}DELETE FROM t",
-            // Change words hidden after SHOW / DESCRIBE / DESC.
+            // Write words hidden after SHOW / DESCRIBE / DESC.
             "SHOW TABLES DELETE FROM t",
-            "SHOW CREATE TABLE t DROP TABLE x",
-            "DESCRIBE t DROP TABLE x",
-            "DESCRIBE t -- x\rDROP TABLE t",
             "DESC t DELETE FROM t",
             "DESCRIBE QUERY DELETE FROM t",
         ],
         Kind::Write,
     );
+
+    // Semicolon-less T-SQL DDL smuggling must NOT be accepted as a confirmed single write.
+    check(
+        &[
+            "SELECT 1 DROP TABLE t",
+            "SELECT 1 DENY SELECT ON t TO u",
+            "SHOW CREATE TABLE t DROP TABLE x",
+            "DESCRIBE t DROP TABLE x",
+            "DESCRIBE t -- x\rDROP TABLE t",
+        ],
+        Kind::Multiple,
+    );
+
+    // Session/admin commands and server-filesystem function calls smuggled inside
+    // reads must be refused in ALL modes (including write = on and propose_statement).
+    check(
+        &[
+            "SELECT 1 EXEC sp_who",
+            "SELECT 1 EXEC xp_cmdshell 'whoami'",
+            "SELECT 1 DBCC CHECKDB",
+            "SELECT 1 SHUTDOWN",
+            "SELECT 1 BACKUP DATABASE app TO DISK = '/tmp/x'",
+            "SELECT 1 WAITFOR DELAY '00:00:10'",
+            "SELECT 1 COMMIT",
+            "SELECT 1 USE master",
+            "SELECT 1 SET ROWCOUNT 0",
+            "SELECT * FROM OPENROWSET('SQLNCLI', 'x', 'DELETE FROM t')",
+            "SELECT pg_read_file('/etc/passwd')",
+            "SELECT pg_ls_dir('/etc')",
+            "SELECT lo_export(1234, '/tmp/pwn')",
+            "SELECT load_extension('/tmp/evil.so')",
+        ],
+        Kind::Session,
+    );
+
+    // Column names that match dangerous function names without `(` remain readable.
+    check(&["SELECT pg_read_file, load_extension FROM audit_cols"], Kind::Read);
 }
 
 #[test]

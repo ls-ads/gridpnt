@@ -5,6 +5,23 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- **SQL Server profiling on legacy LOB / XML / spatial columns:** use
+  `SUM(CASE WHEN col IS NOT NULL THEN 1 ELSE 0 END)` for non-comparable columns
+  and exclude SQL Server's legacy `text` and `vector` types from `COUNT()` /
+  `COUNT(DISTINCT)` / `GROUP BY`, preventing `[MSSQL 8117]` errors on legacy
+  and SQL Server 2025 tables.
+- **SQL Server Windows-1252 `VARCHAR` and `SQL_VARIANT` decoding:** map
+  non-UTF-8 `0x80`–`0x9F` bytes through Windows-1252 (CP1252) instead of raw
+  Latin-1 control codes, and decode `MONEY`, `SMALLMONEY`, `SMALLDATETIME`,
+  `TIME`, `DATETIME2`, and `DATETIMEOFFSET` inside `SQL_VARIANT` columns.
+- **Guard hardening for `write = on` and server-filesystem functions:**
+  classify semicolon-less session/admin commands (`SELECT 1 EXEC ...`,
+  `SELECT 1 SET ...`) and server-filesystem / extension calls
+  (`pg_read_file()`, `pg_ls_dir()`, `lo_export()`, `load_extension()`) as
+  `Session`, and embedded DDL (`SELECT 1 DROP TABLE ...`) as `Multiple`, so
+  they are refused in read-only mode, `write = on`, and `propose_statement`.
+
 ### Added
 - **Full enterprise authentication across all backends:**
   - **SQL Server:** native Windows Integrated Authentication (`auth = windows` /

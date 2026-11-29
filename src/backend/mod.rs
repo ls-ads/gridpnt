@@ -92,6 +92,12 @@ pub trait Backend: Send {
         format!("\"{}\"", name.replace('"', "\"\""))
     }
 
+    /// Whether `COUNT(DISTINCT col)` and `GROUP BY col` are supported on a
+    /// column whose catalog `detail` is `col_detail`.
+    fn is_comparable_type(&self, col_detail: &str) -> bool {
+        crate::profile::is_comparable_type(col_detail)
+    }
+
     /// A quoted table or view reference for `path` (such as `"people"` or
     /// `` `main`.`sales`.`orders` ``), or `None` if `path` is not a relation.
     fn relation_sql(&self, path: &[String]) -> Option<String>;

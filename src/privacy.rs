@@ -521,11 +521,22 @@ impl AgentSession {
             .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
         let catalog_columns = self.load_children(path, false)?;
         let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
+        let comparable_map: std::collections::HashMap<String, bool> = catalog_columns
+            .iter()
+            .filter(|n| n.kind == NodeKind::Column)
+            .map(|c| (c.detail.clone(), self.backend.is_comparable_type(&c.detail)))
+            .collect();
         let quote = |name: &str| {
             quoted
                 .get(name)
                 .cloned()
                 .unwrap_or_else(|| format!("\"{}\"", name.replace('"', "\"\"")))
+        };
+        let is_comparable = |detail: &str| {
+            comparable_map
+                .get(detail)
+                .copied()
+                .unwrap_or_else(|| profile::is_comparable_type(detail))
         };
         let mut run = |sql: &str| self.execute_internal("profile_table", sql);
         profile::profile_table(
@@ -534,6 +545,7 @@ impl AgentSession {
             &catalog_columns,
             columns,
             &quote,
+            &is_comparable,
             &mut run,
             SafeError::own,
         )
@@ -546,11 +558,22 @@ impl AgentSession {
             .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
         let catalog_columns = self.load_children(path, false)?;
         let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
+        let comparable_map: std::collections::HashMap<String, bool> = catalog_columns
+            .iter()
+            .filter(|n| n.kind == NodeKind::Column)
+            .map(|c| (c.detail.clone(), self.backend.is_comparable_type(&c.detail)))
+            .collect();
         let quote = |name: &str| {
             quoted
                 .get(name)
                 .cloned()
                 .unwrap_or_else(|| format!("\"{}\"", name.replace('"', "\"\"")))
+        };
+        let is_comparable = |detail: &str| {
+            comparable_map
+                .get(detail)
+                .copied()
+                .unwrap_or_else(|| profile::is_comparable_type(detail))
         };
         let mut run = |sql: &str| self.execute_internal("check_candidate_key", sql);
         profile::check_candidate_key(
@@ -559,6 +582,7 @@ impl AgentSession {
             &catalog_columns,
             columns,
             &quote,
+            &is_comparable,
             &mut run,
             SafeError::own,
         )
@@ -571,11 +595,22 @@ impl AgentSession {
             .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
         let catalog_columns = self.load_children(path, false)?;
         let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
+        let comparable_map: std::collections::HashMap<String, bool> = catalog_columns
+            .iter()
+            .filter(|n| n.kind == NodeKind::Column)
+            .map(|c| (c.detail.clone(), self.backend.is_comparable_type(&c.detail)))
+            .collect();
         let quote = |name: &str| {
             quoted
                 .get(name)
                 .cloned()
                 .unwrap_or_else(|| format!("\"{}\"", name.replace('"', "\"\"")))
+        };
+        let is_comparable = |detail: &str| {
+            comparable_map
+                .get(detail)
+                .copied()
+                .unwrap_or_else(|| profile::is_comparable_type(detail))
         };
         let mut run = |sql: &str| self.execute_internal("check_duplicates", sql);
         profile::check_duplicates(
@@ -584,6 +619,7 @@ impl AgentSession {
             &catalog_columns,
             columns,
             &quote,
+            &is_comparable,
             &mut run,
             SafeError::own,
         )

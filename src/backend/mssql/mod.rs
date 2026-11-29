@@ -320,6 +320,18 @@ impl Backend for Mssql {
         }
     }
 
+    fn is_comparable_type(&self, col_detail: &str) -> bool {
+        if !crate::profile::is_comparable_type(col_detail) {
+            return false;
+        }
+        // SQL Server's legacy `text` LOB type and SQL Server 2025 `vector` type
+        // fail on COUNT(), COUNT(DISTINCT), and GROUP BY (Errors 8117 / 306).
+        let type_part = col_detail.split(" fk -> ").next().unwrap_or(col_detail);
+        !type_part
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| word.eq_ignore_ascii_case("text") || word.eq_ignore_ascii_case("vector"))
+    }
+
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
         self.cancel_requested.store(false, Ordering::SeqCst);
         self.client

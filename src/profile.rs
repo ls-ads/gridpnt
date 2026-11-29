@@ -65,12 +65,14 @@ pub struct DuplicateCheck {
 
 /// Whole-table aggregate profile: row count plus per-column null rate,
 /// distinct count, and uniqueness. Never fetches min/max, samples, or group keys.
+#[allow(clippy::too_many_arguments)]
 pub fn profile_table<E>(
     path: &[String],
     relation_sql: &str,
     catalog_columns: &[CatalogNode],
     requested: Option<&[String]>,
     quote_ident: &dyn Fn(&str) -> String,
+    is_comparable: &dyn Fn(&str) -> bool,
     run: &mut dyn FnMut(&str) -> Result<ResultSet, E>,
     bad_input: impl Fn(String) -> E,
 ) -> Result<TableProfile, E> {
@@ -101,10 +103,15 @@ pub fn profile_table<E>(
         let mut specs = Vec::with_capacity(batch.len());
         for col in batch {
             let quoted = quote_ident(&col.name);
-            let comparable = is_comparable_type(&col.detail);
-            exprs.push(format!("COUNT({quoted})"));
+            let comparable = is_comparable(&col.detail);
             if comparable {
+                exprs.push(format!("COUNT({quoted})"));
                 exprs.push(format!("COUNT(DISTINCT {quoted})"));
+            } else {
+                // Non-comparable LOB/XML/spatial columns (e.g. SQL Server `text`,
+                // `ntext`, `image`, `xml`) reject `COUNT(col)` (Error 8117);
+                // `SUM(CASE ...)` works on every engine and returns NULL (-> 0) on empty tables.
+                exprs.push(format!("SUM(CASE WHEN {quoted} IS NOT NULL THEN 1 ELSE 0 END)"));
             }
             specs.push((*col, comparable));
         }
@@ -157,16 +164,26 @@ pub fn profile_table<E>(
 
 /// Check whether `columns` form a candidate key (non-empty table, no nulls,
 /// no duplicate tuples).
+#[allow(clippy::too_many_arguments)]
 pub fn check_candidate_key<E>(
     path: &[String],
     relation_sql: &str,
     catalog_columns: &[CatalogNode],
     columns: &[String],
     quote_ident: &dyn Fn(&str) -> String,
+    is_comparable: &dyn Fn(&str) -> bool,
     run: &mut dyn FnMut(&str) -> Result<ResultSet, E>,
     bad_input: impl Fn(String) -> E,
 ) -> Result<KeyCheck, E> {
-    let counts = tuple_counts(relation_sql, catalog_columns, columns, quote_ident, run, bad_input)?;
+    let counts = tuple_counts(
+        relation_sql,
+        catalog_columns,
+        columns,
+        quote_ident,
+        is_comparable,
+        run,
+        bad_input,
+    )?;
     let is_candidate_key = counts.total_rows > 0 && counts.null_rows == 0 && counts.duplicate_groups == 0;
     Ok(KeyCheck {
         path: path.to_vec(),
@@ -181,16 +198,26 @@ pub fn check_candidate_key<E>(
 }
 
 /// Count duplicate groups and rows for `columns` without returning any key values.
+#[allow(clippy::too_many_arguments)]
 pub fn check_duplicates<E>(
     path: &[String],
     relation_sql: &str,
     catalog_columns: &[CatalogNode],
     columns: &[String],
     quote_ident: &dyn Fn(&str) -> String,
+    is_comparable: &dyn Fn(&str) -> bool,
     run: &mut dyn FnMut(&str) -> Result<ResultSet, E>,
     bad_input: impl Fn(String) -> E,
 ) -> Result<DuplicateCheck, E> {
-    let counts = tuple_counts(relation_sql, catalog_columns, columns, quote_ident, run, bad_input)?;
+    let counts = tuple_counts(
+        relation_sql,
+        catalog_columns,
+        columns,
+        quote_ident,
+        is_comparable,
+        run,
+        bad_input,
+    )?;
     Ok(DuplicateCheck {
         path: path.to_vec(),
         columns: columns.to_vec(),
@@ -218,6 +245,7 @@ fn tuple_counts<E>(
     catalog_columns: &[CatalogNode],
     columns: &[String],
     quote_ident: &dyn Fn(&str) -> String,
+    is_comparable: &dyn Fn(&str) -> bool,
     run: &mut dyn FnMut(&str) -> Result<ResultSet, E>,
     bad_input: impl Fn(String) -> E,
 ) -> Result<TupleCounts, E> {
@@ -229,7 +257,7 @@ fn tuple_counts<E>(
         let Some(col) = all_cols.iter().find(|c| c.name == *name) else {
             return Err(bad_input(format!("column `{name}` was not found on this table")));
         };
-        if !is_comparable_type(&col.detail) {
+        if !is_comparable(&col.detail) {
             return Err(bad_input(format!(
                 "column `{name}` has type `{}` which cannot be grouped",
                 col.detail
@@ -304,7 +332,7 @@ fn select_columns<'a, E>(
 /// Databricks, `json`/`xml` on PostgreSQL, `xml`/`ntext`/`image`/`geography`/
 /// `geometry` on SQL Server) cannot be used in `COUNT(DISTINCT)` or `GROUP BY`.
 /// (`jsonb` on PostgreSQL *is* comparable and remains allowed.)
-fn is_comparable_type(detail: &str) -> bool {
+pub fn is_comparable_type(detail: &str) -> bool {
     // Ignore any trailing `fk -> target` suffix so target names never masquerade as types.
     let type_part = detail.split(" fk -> ").next().unwrap_or(detail);
     !type_part
@@ -355,5 +383,61 @@ mod tests {
         assert!(is_comparable_type("bigint not null fk -> events.json"));
         assert!(is_comparable_type("integer fk -> geo.map.id"));
         assert!(!is_comparable_type("json fk -> payloads.id"));
+    }
+
+    #[test]
+    fn non_comparable_columns_use_sum_case_instead_of_count_col() {
+        let cols = vec![
+            CatalogNode {
+                name: "id".into(),
+                kind: NodeKind::Column,
+                detail: "int pk not null".into(),
+                has_children: false,
+            },
+            CatalogNode {
+                name: "legacy_body".into(),
+                kind: NodeKind::Column,
+                detail: "text".into(),
+                has_children: false,
+            },
+        ];
+        let mut seen_sql = String::new();
+        let quote = |s: &str| format!("\"{s}\"");
+        // Simulate SQL Server where legacy `text` is non-comparable.
+        let is_cmp = |d: &str| is_comparable_type(d) && d != "text";
+        let prof = profile_table(
+            &["dbo".into(), "docs".into()],
+            "\"dbo\".\"docs\"",
+            &cols,
+            None,
+            &quote,
+            &is_cmp,
+            &mut |sql| {
+                seen_sql = sql.to_string();
+                Ok::<_, String>(ResultSet {
+                    columns: vec!["c0".into(), "c1".into(), "c2".into(), "c3".into()],
+                    column_types: vec![],
+                    rows: vec![vec![
+                        Value::Integer(5),
+                        Value::Integer(5),
+                        Value::Integer(5),
+                        Value::Integer(3),
+                    ]],
+                    truncated: false,
+                })
+            },
+            |e| e,
+        )
+        .unwrap();
+        assert!(seen_sql.contains("COUNT(\"id\")"), "{seen_sql}");
+        assert!(seen_sql.contains("COUNT(DISTINCT \"id\")"), "{seen_sql}");
+        assert!(!seen_sql.contains("COUNT(\"legacy_body\")"), "{seen_sql}");
+        assert!(
+            seen_sql.contains("SUM(CASE WHEN \"legacy_body\" IS NOT NULL THEN 1 ELSE 0 END)"),
+            "{seen_sql}"
+        );
+        assert_eq!(prof.columns[1].non_null_count, 3);
+        assert_eq!(prof.columns[1].null_count, 2);
+        assert_eq!(prof.columns[1].distinct_count, None);
     }
 }

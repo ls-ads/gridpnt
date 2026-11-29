@@ -626,7 +626,36 @@ fn decode_variant(cur: &mut Cursor<'_>) -> Result<Value, String> {
         TYPE_BIGVARBIN | TYPE_BIGBINARY => Ok(Value::Blob(val.len())),
         TYPE_GUID if val.len() == 16 => Ok(Value::Text(format_guid(val))),
         TYPE_DECIMALN | TYPE_NUMERICN if prop.len() >= 2 => Ok(decode_decimal(val, prop[1])),
+        TYPE_MONEY4 if val.len() == 4 => Ok(decode_money4(i32::from_le_bytes(val.try_into().unwrap()))),
+        TYPE_MONEY if val.len() == 8 => {
+            let hi = i32::from_le_bytes(val[0..4].try_into().unwrap()) as i64;
+            let lo = u32::from_le_bytes(val[4..8].try_into().unwrap()) as i64;
+            Ok(decode_money8((hi << 32) | lo))
+        }
+        TYPE_DATETIM4 if val.len() == 4 => Ok(Value::Text(format_smalldatetime(
+            u16::from_le_bytes([val[0], val[1]]) as i32,
+            u16::from_le_bytes([val[2], val[3]]),
+        ))),
         TYPE_DATEN if val.len() == 3 => Ok(Value::Text(format_date(read_u24_le(val)))),
+        TYPE_TIMEN if !prop.is_empty() && !val.is_empty() => Ok(Value::Text(format_time(read_le_uint(val), prop[0]))),
+        TYPE_DATETIME2N if !prop.is_empty() && val.len() >= 4 => {
+            let time_bytes = &val[..val.len() - 3];
+            let date_bytes = &val[val.len() - 3..];
+            let d = format_date(read_u24_le(date_bytes));
+            let t = format_time(read_le_uint(time_bytes), prop[0]);
+            Ok(Value::Text(format!("{d} {t}")))
+        }
+        TYPE_DATETIMEOFFSETN if !prop.is_empty() && val.len() >= 6 => {
+            let time_bytes = &val[..val.len() - 5];
+            let date_bytes = &val[val.len() - 5..val.len() - 2];
+            let offset_mins = i16::from_le_bytes([val[val.len() - 2], val[val.len() - 1]]);
+            Ok(Value::Text(format_datetimeoffset(
+                read_u24_le(date_bytes),
+                read_le_uint(time_bytes),
+                prop[0],
+                offset_mins,
+            )))
+        }
         TYPE_DATETIME if val.len() == 8 => Ok(Value::Text(format_datetime(
             i32::from_le_bytes(val[0..4].try_into().unwrap()),
             u32::from_le_bytes(val[4..8].try_into().unwrap()),
@@ -654,13 +683,28 @@ pub fn encode_utf16le(text: &str) -> Vec<u8> {
 }
 
 /// Decode `VARCHAR`/`CHAR`: prefer UTF-8 (SQL Server 2019+ UTF-8 collations and
-/// pure ASCII), falling back to Latin-1 / Windows-1252 codepoints for legacy
-/// single-byte collations.
+/// pure ASCII), falling back to Windows-1252 (CP1252, SQL Server's default
+/// `Latin1_General` single-byte codepage) for non-UTF-8 bytes.
 fn decode_varchar(bytes: &[u8]) -> String {
+    const CP1252_80_9F: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{02C6}',
+        '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}',
+        '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}',
+        '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+    ];
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_string();
     }
-    bytes.iter().map(|&b| b as char).collect()
+    bytes
+        .iter()
+        .map(|&b| {
+            if (0x80..=0x9F).contains(&b) {
+                CP1252_80_9F[(b - 0x80) as usize]
+            } else {
+                b as char
+            }
+        })
+        .collect()
 }
 
 fn decode_bit(v: u8) -> Value {
@@ -838,6 +882,42 @@ mod tests {
                 0x78, 0x56, 0x34, 0x12, 0xbc, 0x9a, 0xf0, 0xde, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88
             ]),
             "12345678-9abc-def0-1122-334455667788"
+        );
+
+        // Windows-1252 CP1252 bytes (0x80..=0x9F + Latin-1) decode properly instead of C1 controls.
+        assert_eq!(
+            decode_varchar(b"cafe \xe9 \x80 \x93hi\x94 \x97 \xa3"),
+            "cafe é € “hi” — £"
+        );
+        // Valid UTF-8 (SQL Server 2019+ *_UTF8 collations) passes through untouched.
+        assert_eq!(decode_varchar("café € 🚀".as_bytes()), "café € 🚀");
+
+        // sql_variant decoding for MONEY, SMALLMONEY, SMALLDATETIME, TIME, DATETIME2, DATETIMEOFFSET.
+        let mut var_money = Vec::new();
+        var_money.extend_from_slice(&10u32.to_le_bytes()); // total_len = 2 + 8
+        var_money.push(TYPE_MONEY);
+        var_money.push(0); // prop_bytes
+        // -99.5000 = -995000 -> hi = -1i32, lo = (-995000i64 as u32)
+        let scaled: i64 = -995_000;
+        var_money.extend_from_slice(&((scaled >> 32) as i32).to_le_bytes());
+        var_money.extend_from_slice(&(scaled as u32).to_le_bytes());
+        assert_eq!(
+            decode_variant(&mut Cursor::new(&var_money)).unwrap(),
+            Value::Decimal("-99.5000".into())
+        );
+
+        let mut var_dto = Vec::new();
+        var_dto.extend_from_slice(&11u32.to_le_bytes()); // total_len = 2 + 1 prop + 8 val (3 time + 3 date + 2 offset)
+        var_dto.push(TYPE_DATETIMEOFFSETN);
+        var_dto.push(1); // prop_bytes = 1 (scale)
+        var_dto.push(0); // scale = 0
+        // UTC 1970-01-01 18:00:00 (64800s = 0x00FD20), days = 719162 (0x0AF93A), offset = -300 (-05:00)
+        var_dto.extend_from_slice(&[0x20, 0xFD, 0x00]);
+        var_dto.extend_from_slice(&[0x3A, 0xF9, 0x0A]);
+        var_dto.extend_from_slice(&(-300i16).to_le_bytes());
+        assert_eq!(
+            decode_variant(&mut Cursor::new(&var_dto)).unwrap(),
+            Value::Text("1970-01-01 13:00:00-05:00".into())
         );
     }
 }

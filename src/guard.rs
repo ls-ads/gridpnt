@@ -266,24 +266,18 @@ fn skip_dollar(chars: &[char], start: usize) -> Result<usize, String> {
 // Classifier
 // ---------------------------------------------------------------------------
 
-/// Words that mean "this changes something" when they appear anywhere in a
-/// statement that otherwise looks like a read. This catches writes inside
-/// `WITH ...`, `SELECT ... INTO`, and databases that allow a second statement
-/// without a semicolon. A column that happens to share one of these names
-/// must be quoted to get past; that is the price of failing closed.
-const CHANGE_WORDS: &[&str] = &[
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "MERGE",
-    "INTO",
-    "CREATE",
-    "DROP",
-    "ALTER",
-    "TRUNCATE",
-    "GRANT",
-    "REVOKE",
-    "DENY",
+/// Row-mutation words that can legitimately appear inside a single-statement
+/// `WITH ...` CTE write or `SELECT ... INTO`. (SAFE-006)
+const WRITE_WORDS: &[&str] = &["INSERT", "UPDATE", "DELETE", "MERGE", "INTO"];
+
+/// DDL / permission words that cannot appear inside a read query except via a
+/// semicolon-less second statement (e.g. T-SQL `SELECT 1 DROP TABLE t`).
+/// Classified as `Kind::Multiple` so they are refused even on `write = on`.
+const EMBEDDED_DDL_WORDS: &[&str] = &["CREATE", "DROP", "ALTER", "TRUNCATE", "GRANT", "REVOKE", "DENY"];
+
+/// Session, admin, stored-procedure, or out-of-band words that must NEVER run
+/// (neither in read-only mode, `write = on`, nor `propose_statement`).
+const SESSION_WORDS: &[&str] = &[
     "ATTACH",
     "DETACH",
     "PRAGMA",
@@ -310,6 +304,20 @@ const CHANGE_WORDS: &[&str] = &[
     "ROLLBACK",
     "USE",
     "SET",
+];
+
+/// Server-filesystem and extension-loading function calls (matched only when
+/// immediately followed by `(` so column names are unaffected). Refused in all
+/// modes as defense in depth even if privacy mode is off.
+const DANGEROUS_FUNCTIONS: &[&str] = &[
+    "PG_READ_FILE",
+    "PG_READ_BINARY_FILE",
+    "PG_LS_DIR",
+    "PG_STAT_FILE",
+    "PG_FILE_WRITE",
+    "LO_IMPORT",
+    "LO_EXPORT",
+    "LOAD_EXTENSION",
 ];
 
 fn classify_statement(tokens: &[Token]) -> Verdict {
@@ -370,17 +378,34 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
     }
 }
 
-/// A statement that starts like a read is a read only if no change word
-/// appears anywhere in it.
+/// A statement that starts like a read is a read only if no change word,
+/// session/admin word, or server-filesystem function call appears in it.
 fn scan_read(tokens: &[Token]) -> Verdict {
     for (i, token) in tokens.iter().enumerate() {
         let Token::Word(word) = token else { continue };
+        let next_is_paren = tokens.get(i + 1) == Some(&Token::OpenParen);
+
+        if next_is_paren && DANGEROUS_FUNCTIONS.contains(&word.as_str()) {
+            return Verdict::new(Kind::Session, format!("{word}() accesses server files or extensions"));
+        }
+        if SESSION_WORDS.contains(&word.as_str()) {
+            return Verdict::new(
+                Kind::Session,
+                format!("contains {word}, which changes session or runs commands"),
+            );
+        }
+        if EMBEDDED_DDL_WORDS.contains(&word.as_str()) {
+            return Verdict::new(
+                Kind::Multiple,
+                format!("contains {word} inside a read statement (only one statement may be run at a time)"),
+            );
+        }
 
         // `replace(x, 'a', 'b')` is a common string function; `REPLACE INTO`
         // is a write. The opening paren tells them apart.
-        let is_replace_statement = word == "REPLACE" && tokens.get(i + 1) != Some(&Token::OpenParen);
+        let is_replace_statement = word == "REPLACE" && !next_is_paren;
 
-        if is_replace_statement || CHANGE_WORDS.contains(&word.as_str()) {
+        if is_replace_statement || WRITE_WORDS.contains(&word.as_str()) {
             let mut verdict = Verdict::new(Kind::Write, format!("contains {word}, which can change data"));
             // Catch `WITH c AS (SELECT ... WHERE ...) DELETE FROM t` and
             // `WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone`
