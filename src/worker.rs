@@ -153,7 +153,10 @@ fn format_column_ident(backend: &dyn Backend, name: &str) -> String {
     let mut chars = name.chars();
     let plain = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if plain && guard::classify(&format!("SELECT {name}")).kind == guard::Kind::Read {
+    if plain
+        && !backend.ident_needs_quoting(name)
+        && guard::classify(&format!("SELECT {name}")).kind == guard::Kind::Read
+    {
         name.to_string()
     } else {
         backend.quote_ident(name)

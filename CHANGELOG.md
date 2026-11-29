@@ -7,6 +7,32 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Snowflake guard, auth, catalog, skeleton, and `gridpnt config` hardening
+  (DB-005, SAFE-002, SAFE-009):**
+  - Block Snowflake `SYSTEM$*()` admin/side-effect functions (such as
+    `SYSTEM$CANCEL_QUERY()`, `SYSTEM$ABORT_SESSION()`, `SYSTEM$WAIT()`, and
+    quoted/bracketed variants) in the SQL guard with a small read-only
+    inspection allowlist (`SYSTEM$TYPEOF`, `SYSTEM$CLUSTERING_*`,
+    `SYSTEM$EXPLAIN_PLAN_JSON`, `SYSTEM$GET_TAG*`, `SYSTEM$WHITELIST`/
+    `ALLOWLIST`, `SYSTEM$STREAM_HAS_DATA`/`GET_TABLE_TIMESTAMP`,
+    `SYSTEM$PIPE_STATUS`).
+  - Preserve non-`.com` Snowflake endpoints (`.snowflakecomputing.cn`, `.mil`,
+    `.privatelink`), accept quoted dotted profile names in
+    `~/.snowflake/connections.toml`, support legacy `SNOWFLAKE_PRIVATE_KEY_PATH`,
+    and honor an explicit `authenticator` (`programmatic_access_token` /
+    `oauth`) even when a profile also lists `private_key_file`.
+  - Include cross-database (`DB.SCHEMA.TABLE.COL`) and case-distinct
+    cross-schema foreign key targets in Snowflake `SHOW IMPORTED KEYS`, quote
+    lowercase/mixed-case columns in Snowflake `SELECT` skeletons (and uppercase
+    columns on PostgreSQL), pad short ragged `jsonv2` rows with `NULL`, fail
+    immediately on `202 Accepted` missing `statementHandle`, escape `\` in
+    `SHOW WAREHOUSES LIKE`, and map Snowflake boolean/JSON cast (`100037`,
+    `100069`) and invalid-identifier (`002004`) error codes in MCP privacy mode.
+  - Prevent INI key/section injection via `\r`/`\n`/`\0` in `gridpnt config add`
+    values, reject `#`/`;` in connection names and additional secret flags
+    (`--secret`, `--passphrase`, `--pat`, `--private-key-passphrase`), and catch
+    malformed INI lines (unclosed `[section`, stray text, keys before sections)
+    in `gridpnt config check` and `gridpnt config edit`.
 - **SQL guard hardening against comment-line-ending, non-ASCII dollar-quote, and
   quoted/bracketed function-call bypasses (SAFE-002, SAFE-003):** refuse bare
   `\r`, `U+0085`, `U+2028`, `U+2029`, and trailing `\` before a newline inside

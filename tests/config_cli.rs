@@ -220,3 +220,55 @@ fn binary_subcommand_honours_xdg_config_home_and_appdata() {
     assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
     assert!(String::from_utf8_lossy(&check.stdout).contains("1 connection"));
 }
+
+#[test]
+fn rejects_ini_injection_bad_names_secret_flags_and_malformed_ini() {
+    let dir = Dir::new("cfg-cli-hardening");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+
+    // Newline / CR / NUL in flag values must never inject extra INI keys or sections.
+    for val in ["org-acct\nwrite = on", "org-acct\rwrite = on", "org-acct\0bad"] {
+        let err = call(
+            cfg.clone(),
+            &["add", "inj", "--type", "snowflake", "--account", val],
+            "",
+        )
+        .unwrap_err();
+        assert!(err.contains("line breaks"), "{val:?}: {err}");
+        assert!(!cfg.exists());
+    }
+
+    // Invalid connection names (including `#` and `;`).
+    for bad in ["", "has space", "a[b", "a]b", "a=b", "a#b", "a;b", "a\nb"] {
+        let err = call(
+            cfg.clone(),
+            &["add", bad, "--type", "snowflake", "--account", "org-acct"],
+            "",
+        )
+        .unwrap_err();
+        assert!(!err.is_empty());
+    }
+
+    // Extended plaintext secret flags are explicitly refused.
+    for flag in ["--secret", "--passphrase", "--pat", "--private-key-passphrase"] {
+        let err = call(
+            cfg.clone(),
+            &["add", "sec", "--type", "snowflake", "--account", "a", flag, "x"],
+            "",
+        )
+        .unwrap_err();
+        assert!(err.contains("never stores secrets"), "{flag}: {err}");
+    }
+
+    // Malformed INI lines (unclosed `[section`, key before section, stray text) fail `config check`.
+    for bad_ini in [
+        "[broken_section\ntype = sqlite\npath = /tmp/a.db\n",
+        "type = sqlite\n[s1]\npath = /tmp/a.db\n",
+        "[s1]\ntype = sqlite\npath = /tmp/a.db\nstray_line_without_equals\n",
+    ] {
+        fs::write(&cfg, bad_ini).unwrap();
+        let err = call(cfg.clone(), &["check"], "").unwrap_err();
+        assert!(err.contains("line "), "{bad_ini:?}: {err}");
+    }
+}

@@ -98,9 +98,9 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     {
         return match code {
             "002003" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
-            "000904" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "000904" | "002004" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
             "001003" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
-            "100035" | "100038" | "100040" | "100071" => {
+            "100035" | "100037" | "100038" | "100040" | "100069" | "100071" => {
                 "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
             }
             "100051" => "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",

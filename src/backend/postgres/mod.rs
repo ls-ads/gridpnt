@@ -282,6 +282,12 @@ impl Backend for Postgres {
         }
     }
 
+    fn ident_needs_quoting(&self, name: &str) -> bool {
+        // PostgreSQL folds unquoted identifiers to lowercase, so any column
+        // containing uppercase letters must be double-quoted in generated SQL.
+        name.bytes().any(|b| b.is_ascii_uppercase())
+    }
+
     fn relation_sql(&self, path: &[String]) -> Option<String> {
         match path {
             [schema, table] => Some(format!("{}.{}", self.quote_ident(schema), self.quote_ident(table))),

@@ -355,6 +355,87 @@ fn keypair_jwt_matches_openssl_fingerprint_and_refreshes_on_401() {
     let reqs = server.requests.lock().unwrap();
     assert_eq!(reqs.len(), 2); // First 401, second 200 after JWT refresh.
     assert!(reqs.iter().all(|r| r.token_type.as_deref() == Some("KEYPAIR_JWT")));
+    drop(reqs);
+
+    // Persistent 401 must stop after one refresh retry — never loop forever.
+    server.always_401.store(true, Ordering::SeqCst);
+    let before = server.requests.lock().unwrap().len();
+    let err = exec::run(&mut sf, "SELECT 1").unwrap_err();
+    assert!(err.contains("[Snowflake 390144]"), "{err}");
+    assert_eq!(server.requests.lock().unwrap().len() - before, 2);
+}
+
+#[test]
+fn hostile_http_faults_ragged_rows_partition_boundaries_and_skeleton_quoting() {
+    let server = FakeSnowflake::start();
+    let mut sf = Snowflake::new("sf-fault".into(), creds(&server.url), &[]);
+
+    // 429, 500 empty, 502 HTML proxy page, 503 plain text: clean errors, no panic.
+    let e429 = exec::run(&mut sf, "SELECT fault_429").unwrap_err();
+    assert!(e429.contains("429") && e429.contains("Rate limit"), "{e429}");
+    let e500 = exec::run(&mut sf, "SELECT fault_500_empty").unwrap_err();
+    assert!(e500.contains("500"), "{e500}");
+    let e502 = exec::run(&mut sf, "SELECT fault_502_html").unwrap_err();
+    assert!(e502.contains("502") && !e502.contains("CANARY_HTML_SECRET"), "{e502}");
+    let e503 = exec::run(&mut sf, "SELECT fault_503_text").unwrap_err();
+    assert!(e503.contains("503"), "{e503}");
+
+    // 202 without statementHandle fails immediately instead of looping.
+    let e202 = exec::run(&mut sf, "SELECT fault_202_no_handle").unwrap_err();
+    assert!(e202.contains("statementHandle"), "{e202}");
+
+    // Corrupt gzip payload on partition 1 fails cleanly without panic.
+    let egzip = exec::run(&mut sf, "SELECT fault_corrupt_gzip").unwrap_err();
+    assert!(egzip.contains("could not read the reply from Snowflake"), "{egzip}");
+
+    // Ragged rows: short row padded with NULL, extra cells preserved as Text.
+    let ragged = exec::run(&mut sf, "SELECT fault_ragged_rows").unwrap();
+    assert_eq!(ragged.rows.len(), 2);
+    assert_eq!(ragged.rows[0], vec![Value::Integer(1), Value::Null, Value::Null]);
+    assert_eq!(
+        ragged.rows[1],
+        vec![
+            Value::Integer(2),
+            Value::Text("ok".into()),
+            Value::Text("third".into()),
+            Value::Text("extra".into()),
+        ]
+    );
+
+    // Exact row_cap across multiple partitions: trailing 0-row partition is NOT truncated,
+    // trailing non-empty partition IS truncated without fetching the extra partition.
+    let cap5 = Limits {
+        row_cap: 5,
+        timeout: Duration::from_secs(5),
+    };
+    let exact_ok = exec::run_within(&mut sf, "SELECT exact_two_parts_trailing_empty", &cap5).unwrap();
+    assert_eq!(exact_ok.rows.len(), 5);
+    assert!(!exact_ok.truncated);
+
+    let before_reqs = server.requests.lock().unwrap().len();
+    let exact_cut = exec::run_within(&mut sf, "SELECT exact_two_parts_trailing_nonempty", &cap5).unwrap();
+    assert_eq!(exact_cut.rows.len(), 5);
+    assert!(exact_cut.truncated);
+    // Partition 2 must NOT be fetched once row_cap is reached.
+    assert!(
+        server.requests.lock().unwrap()[before_reqs..]
+            .iter()
+            .all(|r| !r.path.contains("partition=2"))
+    );
+
+    // Cross-DB and case-distinct cross-schema foreign keys + SELECT skeleton quoting.
+    let path = vec!["ANALYTICS".into(), "PUBLIC".into(), "cross_fk".into()];
+    let cols = sf.children(&path).unwrap();
+    assert_eq!(cols[1].detail, "number(38,0) not null fk -> OTHER_DB.SALES.orgs.id");
+    assert_eq!(cols[2].detail, "number(38,0) fk -> public.tenants.id");
+
+    // Snowflake folds unquoted identifiers to UPPERCASE, so `ID` stays unquoted
+    // while lowercase `org_id` / `tenant_id` are double-quoted in SELECT skeletons.
+    let skeleton = gridpnt::worker::select_skeleton(&mut sf, None, &path).unwrap();
+    assert_eq!(
+        skeleton,
+        "SELECT\n    ID,\n    \"org_id\",\n    \"tenant_id\"\nFROM \"ANALYTICS\".\"PUBLIC\".\"cross_fk\"\nLIMIT 100"
+    );
 }
 
 fn base64url_decode(s: &str) -> Vec<u8> {

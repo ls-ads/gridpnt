@@ -169,9 +169,11 @@ pub fn parse_snowflake_toml(text: &str) -> SnowflakeProfiles {
             let section = section.trim();
             // In `config.toml`, connections live under `[connections.<name>]`.
             // Ignore unrelated sections such as `[cli]` or `[logs]`.
+            let is_quoted = (section.starts_with('"') && section.ends_with('"') && section.len() >= 2)
+                || (section.starts_with('\'') && section.ends_with('\'') && section.len() >= 2);
             let name = if let Some(rest) = section.strip_prefix("connections.") {
                 Some(unquote_toml(rest.trim()))
-            } else if !section.contains('.') && !matches!(section, "cli" | "logs" | "connections") {
+            } else if (is_quoted || !section.contains('.')) && !matches!(section, "cli" | "logs" | "connections") {
                 Some(unquote_toml(section))
             } else {
                 None
@@ -355,6 +357,7 @@ pub fn resolve(
         })
         .or_else(|| {
             var("SNOWFLAKE_PRIVATE_KEY_FILE")
+                .or_else(|| var("SNOWFLAKE_PRIVATE_KEY_PATH"))
                 .filter(|_| env_matches_host)
                 .map(PathBuf::from)
         })
@@ -413,7 +416,17 @@ pub fn resolve(
             TokenSource::OAuth(token)
         }
         SnowflakeAuth::Auto => {
-            if let Some(key_file) = key_file {
+            // Respect an explicit `authenticator` in connections.toml when both
+            // a token and a private_key_file exist in the same profile.
+            if profile_auth.as_deref() == Some("programmatic_access_token")
+                && let Some(token) = fixed_token
+            {
+                TokenSource::Pat(token)
+            } else if profile_auth.as_deref() == Some("oauth")
+                && let Some(token) = fixed_token
+            {
+                TokenSource::OAuth(token)
+            } else if let Some(key_file) = key_file {
                 let user = user
                     .clone()
                     .ok_or("Snowflake key-pair authentication needs `user = <username>` (or SNOWFLAKE_USER)")?;
@@ -424,11 +437,7 @@ pub fn resolve(
                     key_file,
                 }
             } else if let Some(token) = fixed_token {
-                if profile_auth.as_deref() == Some("oauth") {
-                    TokenSource::OAuth(token)
-                } else {
-                    TokenSource::Pat(token)
-                }
+                TokenSource::Pat(token)
             } else if let Some(resource) = connection.oauth_resource.clone() {
                 TokenSource::AzureEntra { resource }
             } else {
@@ -466,10 +475,11 @@ pub fn account_to_host(account: &str) -> Result<String> {
         return Err(format!("invalid Snowflake account identifier `{trimmed}`"));
     }
     let lowered = trimmed.to_ascii_lowercase();
-    let host_part = lowered
-        .strip_suffix(".snowflakecomputing.com")
-        .unwrap_or(&lowered)
-        .replace('_', "-");
+    if let Some((prefix, suffix)) = lowered.split_once(".snowflakecomputing.") {
+        let host_prefix = prefix.replace('_', "-");
+        return Ok(format!("https://{host_prefix}.snowflakecomputing.{suffix}"));
+    }
+    let host_part = lowered.replace('_', "-");
     Ok(format!("https://{host_part}.snowflakecomputing.com"))
 }
 
@@ -506,7 +516,9 @@ pub fn jwt_account_identifier(raw: &str) -> Result<String> {
         .unwrap_or(s);
     let s = s.split(['/', ':']).next().unwrap_or("");
     let lower = s.to_ascii_lowercase();
-    let stripped = lower.strip_suffix(".snowflakecomputing.com").unwrap_or(&lower);
+    let stripped = lower
+        .split_once(".snowflakecomputing.")
+        .map_or(lower.as_str(), |(prefix, _)| prefix);
     let bare = if stripped.contains(".global") {
         stripped.split('-').next().unwrap_or(stripped)
     } else {
@@ -719,6 +731,14 @@ mod tests {
             account_to_host("xy12345.us-east-2.aws").unwrap(),
             "https://xy12345.us-east-2.aws.snowflakecomputing.com"
         );
+        assert_eq!(
+            account_to_host("xy12345.cn-northwest-1.aws.snowflakecomputing.cn").unwrap(),
+            "https://xy12345.cn-northwest-1.aws.snowflakecomputing.cn"
+        );
+        assert_eq!(
+            account_to_host("myorg-my_acct.privatelink.snowflakecomputing.com").unwrap(),
+            "https://myorg-my-acct.privatelink.snowflakecomputing.com"
+        );
         assert!(normalise_host("http://evil.example.com").is_err());
         assert_eq!(
             normalise_host("http://127.0.0.1:8080/").unwrap(),
@@ -727,6 +747,14 @@ mod tests {
 
         assert_eq!(jwt_account_identifier("myorg-myacct").unwrap(), "MYORG-MYACCT");
         assert_eq!(jwt_account_identifier("xy12345.us-east-2.aws").unwrap(), "XY12345");
+        assert_eq!(
+            jwt_account_identifier("xy12345.cn-northwest-1.aws.snowflakecomputing.cn").unwrap(),
+            "XY12345"
+        );
+        assert_eq!(
+            jwt_account_identifier("myorg-acct.privatelink.snowflakecomputing.com").unwrap(),
+            "MYORG-ACCT"
+        );
         assert_eq!(
             jwt_account_identifier("xy12345-east.global.snowflakecomputing.com").unwrap(),
             "XY12345"
@@ -788,5 +816,42 @@ token = "free-pat"
         };
         let creds = resolve(&ok_cfg, &|_| None, &profiles).unwrap();
         assert_eq!(creds.source, TokenSource::Pat("free-pat".into()));
+    }
+
+    #[test]
+    fn quoted_dotted_profiles_legacy_key_path_and_explicit_authenticator_work() {
+        let profiles = parse_snowflake_toml(
+            r#"
+["my.prod"]
+account = "org-prod"
+user = "svc"
+authenticator = "programmatic_access_token"
+token = "pat-123"
+private_key_file = "/tmp/old.p8"
+"#,
+        );
+        assert_eq!(profiles.profiles.len(), 1);
+        assert_eq!(profiles.profiles[0].name, "my.prod");
+
+        // Explicit `authenticator = programmatic_access_token` wins over a leftover `private_key_file`.
+        let cfg = config::Snowflake {
+            profile: Some("my.prod".into()),
+            ..Default::default()
+        };
+        let creds = resolve(&cfg, &|_| None, &profiles).unwrap();
+        assert_eq!(creds.source, TokenSource::Pat("pat-123".into()));
+
+        // Legacy SNOWFLAKE_PRIVATE_KEY_PATH env var works alongside SNOWFLAKE_PRIVATE_KEY_FILE.
+        let env_cfg = config::Snowflake {
+            account: Some("org-legacy".into()),
+            user: Some("alice".into()),
+            ..Default::default()
+        };
+        let env_var = |name: &str| match name {
+            "SNOWFLAKE_PRIVATE_KEY_PATH" => Some("/tmp/legacy.p8".into()),
+            _ => None,
+        };
+        let creds = resolve(&env_cfg, &env_var, &SnowflakeProfiles::default()).unwrap();
+        assert!(matches!(creds.source, TokenSource::KeyPair { .. }));
     }
 }

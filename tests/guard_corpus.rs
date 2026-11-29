@@ -164,15 +164,28 @@ fn writes_hidden_inside_reads_are_recognised() {
             "SELECT `load_file`('/etc/passwd')",
             "SELECT * FROM t INTO OUTFILE '/tmp/x'",
             "SELECT * FROM t INTO DUMPFILE '/tmp/x'",
+            // Snowflake SYSTEM$* administrative / side-effect / exfiltration calls.
+            "SELECT SYSTEM$CANCEL_QUERY('00000000-0000-0000-0000-000000000000')",
+            "SELECT \"SYSTEM$CANCEL_QUERY\"('00000000-0000-0000-0000-000000000000')",
+            "SELECT SYSTEM$ABORT_SESSION(12345)",
+            "SELECT SYSTEM$SEND_EMAIL('int', 'a@b.com', 's', 'body')",
+            "SELECT SYSTEM$PIPE_FORCE_RESUME('my_pipe')",
+            "SELECT SYSTEM$WAIT(60)",
+            "SELECT SYSTEM$FUTURE_MUTATING_OP('x')",
         ],
         Kind::Session,
     );
 
-    // Column names that match dangerous function names without `(` remain readable.
+    // Column names that match dangerous function names without `(` remain readable,
+    // as do read-only Snowflake SYSTEM$ inspection helpers.
     check(
         &[
             "SELECT pg_read_file, load_extension, load_file, outfile FROM audit_cols",
             "SELECT \"pg_read_file\", `load_file` FROM audit_cols",
+            "SELECT SYSTEM$TYPEOF(v) FROM t",
+            "SELECT SYSTEM$CLUSTERING_INFORMATION('orders')",
+            "SELECT SYSTEM$STREAM_HAS_DATA('my_stream')",
+            "SELECT \"SYSTEM$CANCEL_QUERY\" FROM metadata_table",
         ],
         Kind::Read,
     );

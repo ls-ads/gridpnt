@@ -33,6 +33,7 @@ pub struct FakeSnowflake {
     pub cancelled: Arc<Mutex<Vec<String>>>,
     pub suspended_warehouse: Arc<AtomicBool>,
     pub fail_first_auth: Arc<AtomicBool>,
+    pub always_401: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -46,12 +47,14 @@ impl FakeSnowflake {
         let cancelled = Arc::new(Mutex::new(Vec::new()));
         let suspended_warehouse = Arc::new(AtomicBool::new(false));
         let fail_first_auth = Arc::new(AtomicBool::new(false));
+        let always_401 = Arc::new(AtomicBool::new(false));
 
         let s_stop = Arc::clone(&stop);
         let s_reqs = Arc::clone(&requests);
         let s_canc = Arc::clone(&cancelled);
         let s_susp = Arc::clone(&suspended_warehouse);
         let s_401 = Arc::clone(&fail_first_auth);
+        let s_always_401 = Arc::clone(&always_401);
 
         let handle = thread::spawn(move || {
             let poll_counts: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -63,10 +66,11 @@ impl FakeSnowflake {
                         let canc = Arc::clone(&s_canc);
                         let susp = Arc::clone(&s_susp);
                         let f401 = Arc::clone(&s_401);
+                        let a401 = Arc::clone(&s_always_401);
                         let polls = Arc::clone(&poll_counts);
                         let ids = Arc::clone(&next_id);
                         thread::spawn(move || {
-                            let _ = handle_conn(stream, &reqs, &canc, &susp, &f401, &polls, &ids);
+                            let _ = handle_conn(stream, &reqs, &canc, &susp, &f401, &a401, &polls, &ids);
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -84,6 +88,7 @@ impl FakeSnowflake {
             cancelled,
             suspended_warehouse,
             fail_first_auth,
+            always_401,
             handle: Some(handle),
         }
     }
@@ -98,12 +103,14 @@ impl Drop for FakeSnowflake {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_conn(
     mut stream: TcpStream,
     requests: &Mutex<Vec<RecordedRequest>>,
     cancelled: &Mutex<Vec<String>>,
     suspended_warehouse: &AtomicBool,
     fail_first_auth: &AtomicBool,
+    always_401: &AtomicBool,
     poll_counts: &Mutex<HashMap<String, usize>>,
     next_id: &AtomicUsize,
 ) -> std::io::Result<()> {
@@ -167,7 +174,7 @@ fn handle_conn(
         body: body_json.clone(),
     });
 
-    if fail_first_auth.swap(false, Ordering::SeqCst) {
+    if always_401.load(Ordering::SeqCst) || fail_first_auth.swap(false, Ordering::SeqCst) {
         return write_json(
             &mut stream,
             401,
@@ -262,6 +269,24 @@ fn handle_conn(
                 }),
                 true,
             );
+        }
+
+        if handle.starts_with("corrupt-gzip-") && part >= 1 {
+            return write_raw(
+                &mut stream,
+                200,
+                "OK",
+                "application/json",
+                "Content-Encoding: gzip\r\n",
+                b"not-valid-gzip-bytes\x00\xff",
+            );
+        }
+
+        if handle.starts_with("exact-parts-") {
+            if part == 1 {
+                return write_json(&mut stream, 200, &json!({ "data": [["4"], ["5"]] }), true);
+            }
+            return write_json(&mut stream, 200, &json!({ "data": [] }), true);
         }
 
         if handle.starts_with("many-") {
@@ -426,6 +451,21 @@ fn handle_conn(
         }
 
         if sql.starts_with("DESCRIBE TABLE") {
+            let rows = if sql.contains("cross_fk") {
+                json!([
+                    ["ID", "NUMBER(38,0)", "COLUMN", "N", "Y"],
+                    ["org_id", "NUMBER(38,0)", "COLUMN", "N", "N"],
+                    ["tenant_id", "NUMBER(38,0)", "COLUMN", "Y", "N"]
+                ])
+            } else {
+                json!([
+                    ["id", "NUMBER(38,0)", "COLUMN", "N", "Y"],
+                    ["org_id", "NUMBER(38,0)", "COLUMN", "N", "N"],
+                    ["name", "VARCHAR(16777216)", "COLUMN", "Y", "N"],
+                    ["payload", "VARIANT", "COLUMN", "Y", "N"],
+                    ["embedding", "VECTOR(FLOAT, 3)", "COLUMN", "Y", "N"]
+                ])
+            };
             return write_json(
                 &mut stream,
                 200,
@@ -440,13 +480,7 @@ fn handle_conn(
                             { "name": "primary key", "type": "text" }
                         ]
                     },
-                    "data": [
-                        ["id", "NUMBER(38,0)", "COLUMN", "N", "Y"],
-                        ["org_id", "NUMBER(38,0)", "COLUMN", "N", "N"],
-                        ["name", "VARCHAR(16777216)", "COLUMN", "Y", "N"],
-                        ["payload", "VARIANT", "COLUMN", "Y", "N"],
-                        ["embedding", "VECTOR(FLOAT, 3)", "COLUMN", "Y", "N"]
-                    ]
+                    "data": rows
                 }),
                 false,
             );
@@ -468,6 +502,14 @@ fn handle_conn(
         }
 
         if sql.starts_with("SHOW IMPORTED KEYS IN TABLE") {
+            let rows = if sql.contains("cross_fk") {
+                json!([
+                    ["OTHER_DB", "SALES", "orgs", "id", "org_id"],
+                    ["ANALYTICS", "public", "tenants", "id", "tenant_id"]
+                ])
+            } else {
+                json!([["ANALYTICS", "PUBLIC", "orgs", "id", "org_id"]])
+            };
             return write_json(
                 &mut stream,
                 200,
@@ -475,13 +517,14 @@ fn handle_conn(
                     "statementHandle": format!("fk-{id}"),
                     "resultSetMetaData": {
                         "rowType": [
+                            { "name": "pk_database_name", "type": "text" },
                             { "name": "pk_schema_name", "type": "text" },
                             { "name": "pk_table_name", "type": "text" },
                             { "name": "pk_column_name", "type": "text" },
                             { "name": "fk_column_name", "type": "text" }
                         ]
                     },
-                    "data": [["PUBLIC", "orgs", "id", "org_id"]]
+                    "data": rows
                 }),
                 false,
             );
@@ -563,6 +606,120 @@ fn handle_conn(
             );
         }
 
+        if sql.contains("fault_429") {
+            return write_json(&mut stream, 429, &json!({ "message": "Rate limit exceeded" }), false);
+        }
+
+        if sql.contains("fault_500_empty") {
+            return write_raw(&mut stream, 500, "Internal Server Error", "text/plain", "", b"");
+        }
+
+        if sql.contains("fault_502_html") {
+            return write_raw(
+                &mut stream,
+                502,
+                "Bad Gateway",
+                "text/html",
+                "",
+                b"<html><body>502 Bad Gateway CANARY_HTML_SECRET</body></html>",
+            );
+        }
+
+        if sql.contains("fault_503_text") {
+            return write_raw(
+                &mut stream,
+                503,
+                "Service Unavailable",
+                "text/plain",
+                "",
+                b"upstream unavailable",
+            );
+        }
+
+        if sql.contains("fault_202_no_handle") {
+            return write_json(
+                &mut stream,
+                202,
+                &json!({ "code": "333334", "message": "Asynchronous execution in progress." }),
+                false,
+            );
+        }
+
+        if sql.contains("fault_corrupt_gzip") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "code": "090001",
+                    "statementHandle": format!("corrupt-gzip-{id}"),
+                    "resultSetMetaData": {
+                        "rowType": [{ "name": "N", "type": "fixed", "precision": 38, "scale": 0 }],
+                        "partitionInfo": [{ "rowCount": 1 }, { "rowCount": 1 }]
+                    },
+                    "data": [["1"]]
+                }),
+                false,
+            );
+        }
+
+        if sql.contains("fault_ragged_rows") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "code": "090001",
+                    "statementHandle": format!("ragged-{id}"),
+                    "resultSetMetaData": {
+                        "rowType": [
+                            { "name": "A", "type": "fixed", "precision": 38, "scale": 0 },
+                            { "name": "B", "type": "text" },
+                            { "name": "C", "type": "text" }
+                        ],
+                        "partitionInfo": [{ "rowCount": 2 }]
+                    },
+                    "data": [
+                        ["1"],
+                        ["2", "ok", "third", "extra"]
+                    ]
+                }),
+                false,
+            );
+        }
+
+        if sql.contains("exact_two_parts_trailing_empty") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "code": "090001",
+                    "statementHandle": format!("exact-parts-{id}"),
+                    "resultSetMetaData": {
+                        "rowType": [{ "name": "N", "type": "fixed", "precision": 38, "scale": 0 }],
+                        "partitionInfo": [{ "rowCount": 3 }, { "rowCount": 2 }, { "rowCount": 0 }]
+                    },
+                    "data": [["1"], ["2"], ["3"]]
+                }),
+                false,
+            );
+        }
+
+        if sql.contains("exact_two_parts_trailing_nonempty") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "code": "090001",
+                    "statementHandle": format!("exact-parts-{id}"),
+                    "resultSetMetaData": {
+                        "rowType": [{ "name": "N", "type": "fixed", "precision": 38, "scale": 0 }],
+                        "partitionInfo": [{ "rowCount": 3 }, { "rowCount": 2 }, { "rowCount": 1 }]
+                    },
+                    "data": [["1"], ["2"], ["3"]]
+                }),
+                false,
+            );
+        }
+
         if sql.contains("cast_error_canary") {
             return write_json(
                 &mut stream,
@@ -619,6 +776,7 @@ fn write_json(stream: &mut TcpStream, status: u16, body: &Json, gzip: bool) -> s
         202 => "Accepted",
         401 => "Unauthorized",
         422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
         _ => "Not Found",
     };
     let raw = body.to_string();
@@ -628,12 +786,23 @@ fn write_json(stream: &mut TcpStream, status: u16, body: &Json, gzip: bool) -> s
         raw.into_bytes()
     };
     let enc_hdr = if gzip { "Content-Encoding: gzip\r\n" } else { "" };
+    write_raw(stream, status, reason, "application/json", enc_hdr, &payload)
+}
+
+fn write_raw(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    extra_headers: &str,
+    payload: &[u8],
+) -> std::io::Result<()> {
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n{enc_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
         payload.len()
     );
     stream.write_all(header.as_bytes())?;
-    stream.write_all(&payload)?;
+    stream.write_all(payload)?;
     stream.flush()?;
     let _ = stream.shutdown(std::net::Shutdown::Write);
     Ok(())

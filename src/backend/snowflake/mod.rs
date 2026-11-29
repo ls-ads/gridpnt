@@ -212,31 +212,25 @@ impl Snowflake {
         // Poll while Snowflake reports HTTP 202 (or async-in-progress code 333334).
         let mut poll_ms = 100u64;
         while reply.status == 202 || reply.body.code == "333334" {
+            if handle.is_empty() {
+                return Err("Snowflake returned an in-progress status without a statementHandle".into());
+            }
             if self.running.cancel_requested.load(Ordering::SeqCst) {
-                if !handle.is_empty() {
-                    cancel_on_server(&self.client, &handle);
-                }
+                cancel_on_server(&self.client, &handle);
                 return Err("cancelled".into());
             }
             let Some(remaining) = limits.timeout.checked_sub(started.elapsed()) else {
-                if !handle.is_empty() {
-                    cancel_on_server(&self.client, &handle);
-                }
+                cancel_on_server(&self.client, &handle);
                 return Err(format!("timed out after {} s", limits.timeout.as_secs()));
             };
             if sleep_interruptible(
                 Duration::from_millis(poll_ms).min(remaining),
                 &self.running.cancel_requested,
             ) {
-                if !handle.is_empty() {
-                    cancel_on_server(&self.client, &handle);
-                }
+                cancel_on_server(&self.client, &handle);
                 return Err("cancelled".into());
             }
             poll_ms = (poll_ms + 100).min(500);
-            if handle.is_empty() {
-                return Err("Snowflake returned an in-progress status without a statementHandle".into());
-            }
             let poll_path = format!("/api/v2/statements/{}", path_segment(&handle));
             reply = self
                 .client
@@ -541,6 +535,7 @@ impl Snowflake {
                 col_index(&fks, "pk_column_name"),
             )
         {
+            let pk_db_i = col_index(&fks, "pk_database_name");
             let pk_schema_i = col_index(&fks, "pk_schema_name");
             for row in &fks.rows {
                 if let (Some(fk_col), Some(pk_tbl), Some(pk_col)) = (
@@ -548,10 +543,11 @@ impl Snowflake {
                     cell_str(row, pk_tbl_i),
                     cell_str(row, pk_col_i),
                 ) {
-                    let target_ref = match pk_schema_i.and_then(|i| cell_str(row, i)) {
-                        Some(pk_schema) if !pk_schema.eq_ignore_ascii_case(schema) => {
-                            format!("{pk_schema}.{pk_tbl}.{pk_col}")
-                        }
+                    let pk_db = pk_db_i.and_then(|i| cell_str(row, i));
+                    let pk_schema = pk_schema_i.and_then(|i| cell_str(row, i));
+                    let target_ref = match (pk_db, pk_schema) {
+                        (Some(db), Some(sc)) if db != database => format!("{db}.{sc}.{pk_tbl}.{pk_col}"),
+                        (_, Some(sc)) if sc != schema => format!("{sc}.{pk_tbl}.{pk_col}"),
                         _ => format!("{pk_tbl}.{pk_col}"),
                     };
                     let entry = fk_targets.entry(fk_col.to_string()).or_default();
@@ -630,6 +626,12 @@ impl Backend for Snowflake {
             })
     }
 
+    fn ident_needs_quoting(&self, name: &str) -> bool {
+        // Snowflake folds unquoted identifiers to UPPERCASE, so any column
+        // containing lowercase letters must be double-quoted in generated SQL.
+        name.bytes().any(|b| b.is_ascii_lowercase())
+    }
+
     fn relation_sql(&self, path: &[String]) -> Option<String> {
         match path {
             [database, schema, relation] => Some(format!("{}.{}.{}", quote(database), quote(schema), quote(relation))),
@@ -678,7 +680,7 @@ fn append_chunk(
             return false;
         }
         *bytes_kept += row_bytes;
-        let decoded: Vec<Value> = raw_row
+        let mut decoded: Vec<Value> = raw_row
             .into_iter()
             .enumerate()
             .map(|(i, cell)| match kinds.get(i) {
@@ -686,6 +688,9 @@ fn append_chunk(
                 None => cell.map_or(Value::Null, Value::Text),
             })
             .collect();
+        if decoded.len() < kinds.len() {
+            decoded.resize(kinds.len(), Value::Null);
+        }
         rows.push(decoded);
     }
     true
@@ -715,7 +720,7 @@ fn quote(ident: &str) -> String {
 }
 
 fn escape_like_literal(text: &str) -> String {
-    text.replace('\'', "''")
+    text.replace('\\', "\\\\").replace('\'', "''")
 }
 
 fn col_index(rs: &ResultSet, name: &str) -> Option<usize> {

@@ -178,7 +178,18 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
             while i < chars.len() && is_word_char(chars[i]) {
                 i += 1;
             }
-            let word: String = chars[start..i].iter().collect();
+            let mut word: String = chars[start..i].iter().collect();
+            // Snowflake identifiers and `SYSTEM$*` calls embed `$` directly
+            // after a word; reuse `skip_dollar` so `$tag$` dollar quotes are
+            // still rejected.
+            if chars.get(i) == Some(&'$') {
+                let dollar_start = i;
+                let after = skip_dollar(&chars, dollar_start)?;
+                if after > dollar_start + 1 {
+                    word.extend(&chars[dollar_start..after]);
+                    i = after;
+                }
+            }
             tokens.push(Token::Word(word.to_uppercase()));
         } else {
             tokens.push(Token::Other);
@@ -334,7 +345,7 @@ fn check_bracketed_call(inner: &[char]) -> Result<(), String> {
                 next += 1;
             }
             let followed_by_paren = inner.get(next) == Some(&'(');
-            if (followed_by_paren && DANGEROUS_FUNCTIONS.contains(&upper.as_str()))
+            if (followed_by_paren && is_dangerous_function(&upper))
                 || WRITE_WORDS.contains(&upper.as_str())
                 || EMBEDDED_DDL_WORDS.contains(&upper.as_str())
                 || SESSION_WORDS.contains(&upper.as_str())
@@ -430,6 +441,30 @@ const DANGEROUS_FUNCTIONS: &[&str] = &[
     "LOAD_FILE",
 ];
 
+/// Read-only Snowflake `SYSTEM$*` inspection helpers allowed in `SELECT`.
+/// Every other `SYSTEM$*()` call fails closed as `Kind::Session` because
+/// Snowflake exposes query-cancellation, session-abort, notification, and
+/// replication mutations as `SYSTEM$` scalar functions.
+const SAFE_SNOWFLAKE_SYSTEM_FUNCTIONS: &[&str] = &[
+    "SYSTEM$TYPEOF",
+    "SYSTEM$CLUSTERING_INFORMATION",
+    "SYSTEM$CLUSTERING_DEPTH",
+    "SYSTEM$EXPLAIN_PLAN_JSON",
+    "SYSTEM$GET_TAG",
+    "SYSTEM$GET_TAG_ON_CURRENT_COLUMN",
+    "SYSTEM$GET_TAG_ON_CURRENT_TABLE",
+    "SYSTEM$WHITELIST",
+    "SYSTEM$ALLOWLIST",
+    "SYSTEM$STREAM_HAS_DATA",
+    "SYSTEM$STREAM_GET_TABLE_TIMESTAMP",
+    "SYSTEM$PIPE_STATUS",
+];
+
+fn is_dangerous_function(upper: &str) -> bool {
+    DANGEROUS_FUNCTIONS.contains(&upper)
+        || (upper.starts_with("SYSTEM$") && !SAFE_SNOWFLAKE_SYSTEM_FUNCTIONS.contains(&upper))
+}
+
 fn classify_statement(tokens: &[Token]) -> Verdict {
     // `((SELECT 1))` is legal in some databases; look past leading parens.
     let start = tokens
@@ -506,15 +541,21 @@ fn scan_read(tokens: &[Token]) -> Verdict {
     for (i, token) in tokens.iter().enumerate() {
         let next_is_paren = tokens.get(i + 1) == Some(&Token::OpenParen);
         if let Token::QuotedIdent(ident) = token {
-            if next_is_paren && DANGEROUS_FUNCTIONS.contains(&ident.as_str()) {
-                return Verdict::new(Kind::Session, format!("{ident}() accesses server files or extensions"));
+            if next_is_paren && is_dangerous_function(ident) {
+                return Verdict::new(
+                    Kind::Session,
+                    format!("{ident}() accesses server files, extensions, or system admin functions"),
+                );
             }
             continue;
         }
         let Token::Word(word) = token else { continue };
 
-        if next_is_paren && DANGEROUS_FUNCTIONS.contains(&word.as_str()) {
-            return Verdict::new(Kind::Session, format!("{word}() accesses server files or extensions"));
+        if next_is_paren && is_dangerous_function(word) {
+            return Verdict::new(
+                Kind::Session,
+                format!("{word}() accesses server files, extensions, or system admin functions"),
+            );
         }
         if SESSION_WORDS.contains(&word.as_str()) {
             return Verdict::new(

@@ -196,6 +196,7 @@ fn cmd_remove(path: &Path, name: &str, out: &mut dyn Write) -> Result<(), String
 
 fn cmd_check(path: &Path, out: &mut dyn Write) -> Result<(), String> {
     let text = read_existing(path)?;
+    validate_ini_syntax(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let conns = config::connections(&config::parse_ini(&text)).map_err(|e| format!("{}: {e}", path.display()))?;
     // Also check colors.ini if present in the same directory.
     if let Some(colors_path) = path.parent().map(|d| d.join("colors.ini"))
@@ -272,6 +273,9 @@ fn cmd_add(path: &Path, args: &[String], input: &mut dyn BufRead, out: &mut dyn 
         interactive_add(parsed.name, parsed.force, &existing_sections, input, out)?
     };
 
+    for (k, v) in &entries {
+        validate_value(k, v)?;
+    }
     let block = format_section(&name, &entries);
     let updated = upsert_section(&existing_text, &name, &block);
 
@@ -314,7 +318,17 @@ fn parse_add_args(args: &[String]) -> Result<AddFlags, String> {
             // Reject plaintext secret flags outright (SAFE-009).
             if matches!(
                 flag_name,
-                "password" | "token" | "private-key" | "private_key" | "client-secret" | "client_secret"
+                "password"
+                    | "token"
+                    | "pat"
+                    | "secret"
+                    | "passphrase"
+                    | "private-key"
+                    | "private_key"
+                    | "private-key-passphrase"
+                    | "private_key_passphrase"
+                    | "client-secret"
+                    | "client_secret"
             ) {
                 return Err(format!(
                     "--{flag_name} is refused: gridpnt never stores secrets in connections.ini"
@@ -335,6 +349,7 @@ fn parse_add_args(args: &[String]) -> Result<AddFlags, String> {
                     next.clone()
                 }
             };
+            validate_value(key, &val)?;
             entries.push((key.to_string(), val));
         } else if !arg.starts_with('-') && name.is_none() {
             name = Some(arg.clone());
@@ -716,9 +731,53 @@ fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("connection name cannot be empty".into());
     }
-    if name.contains(['[', ']', '=', '\r', '\n']) || name.chars().any(char::is_whitespace) {
+    if name.contains(['[', ']', '=', '#', ';', '\r', '\n', '\0']) || name.chars().any(char::is_whitespace) {
         return Err(format!(
-            "invalid connection name `{name}` (no whitespace, brackets, or `=`)"
+            "invalid connection name `{name}` (no whitespace, brackets, `#`, `;`, or `=`)"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_value(key: &str, val: &str) -> Result<(), String> {
+    if val.contains(['\r', '\n', '\0']) {
+        return Err(format!("value for `{key}` cannot contain line breaks or NUL bytes"));
+    }
+    Ok(())
+}
+
+/// Catch stray or malformed lines in `connections.ini` that `parse_ini`
+/// ignores (such as an unclosed `[section` header or a key outside a section).
+fn validate_ini_syntax(text: &str) -> Result<(), String> {
+    let mut seen_section = false;
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            let Some(name) = rest.strip_suffix(']') else {
+                return Err(format!("line {line_no}: malformed section header `{line}`"));
+            };
+            validate_name(name.trim()).map_err(|e| format!("line {line_no}: {e}"))?;
+            seen_section = true;
+            continue;
+        }
+        if let Some((key, _)) = line.split_once('=') {
+            if !seen_section {
+                return Err(format!(
+                    "line {line_no}: setting `{}` appears before any [section]",
+                    key.trim()
+                ));
+            }
+            if key.trim().is_empty() {
+                return Err(format!("line {line_no}: missing setting name before `=`"));
+            }
+            continue;
+        }
+        return Err(format!(
+            "line {line_no}: expected `[section]` or `key = value`, got `{line}`"
         ));
     }
     Ok(())

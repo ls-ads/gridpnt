@@ -95,6 +95,12 @@ pub trait Backend: Send {
         format!("\"{}\"", name.replace('"', "\"\""))
     }
 
+    /// Whether a plain ASCII identifier still requires quoting to preserve its
+    /// exact case (e.g. lowercase letters on Snowflake, uppercase on PostgreSQL).
+    fn ident_needs_quoting(&self, _name: &str) -> bool {
+        false
+    }
+
     /// Whether `COUNT(DISTINCT col)` and `GROUP BY col` are supported on a
     /// column whose catalog `detail` is `col_detail`.
     fn is_comparable_type(&self, col_detail: &str) -> bool {
