@@ -273,21 +273,21 @@ fn tuple_counts<E>(
         .collect::<Vec<_>>()
         .join(" OR ");
 
-    // Inner CTE returns only counts and a null flag, never key values.
-    // Works identically on SQLite, Databricks, Postgres, and SQL Server.
+    // Inner derived table returns only counts and a null flag, never key values.
+    // Using a SQL-92 derived table (rather than `WITH`) ensures compatibility
+    // across SQLite, Databricks, Postgres, SQL Server, MariaDB, and MySQL 5.7+.
     let sql = format!(
-        "WITH _g AS (\
-         SELECT COUNT(*) AS _n, CASE WHEN {any_null} THEN 1 ELSE 0 END AS _has_null \
-         FROM {relation_sql} GROUP BY {group_by}\
-         ) \
-         SELECT \
+        "SELECT \
          COALESCE(SUM(_n), 0), \
          COALESCE(SUM(CASE WHEN _has_null = 1 THEN _n ELSE 0 END), 0), \
          COUNT(*), \
          COALESCE(SUM(CASE WHEN _n > 1 THEN 1 ELSE 0 END), 0), \
          COALESCE(SUM(CASE WHEN _n > 1 THEN _n ELSE 0 END), 0), \
          COALESCE(MAX(_n), 0) \
-         FROM _g"
+         FROM (\
+         SELECT COUNT(*) AS _n, CASE WHEN {any_null} THEN 1 ELSE 0 END AS _has_null \
+         FROM {relation_sql} GROUP BY {group_by}\
+         ) AS _g"
     );
     let result = run(&sql)?;
     Ok(TupleCounts {

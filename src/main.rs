@@ -5,6 +5,7 @@ use gridpnt::audit::AuditLog;
 use gridpnt::backend::Backend;
 use gridpnt::backend::databricks::{Databricks, auth};
 use gridpnt::backend::mssql::Mssql;
+use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::cache::CatalogCache;
@@ -162,6 +163,14 @@ fn open(target: &str, allow_write: bool) -> Result<Opened, String> {
             };
             Box::new(ms)
         }
+        Kind::Mysql(settings) => {
+            let my = if write_enabled {
+                Mysql::connect_writable(name.clone(), &settings)?
+            } else {
+                Mysql::connect(name.clone(), &settings)?
+            };
+            Box::new(my)
+        }
     };
     Ok(Opened {
         backend,
@@ -230,6 +239,13 @@ fn serve_lsp(args: &[String]) -> Result<u8, String> {
                 let backend = Mssql::connect(name.clone(), &settings)
                     .ok()
                     .map(|ms| Box::new(ms) as Box<dyn Backend>);
+                (backend, cache)
+            }
+            Kind::Mysql(settings) => {
+                let cache = CatalogCache::for_connection(&name);
+                let backend = Mysql::connect(name.clone(), &settings)
+                    .ok()
+                    .map(|my| Box::new(my) as Box<dyn Backend>);
                 (backend, cache)
             }
         };

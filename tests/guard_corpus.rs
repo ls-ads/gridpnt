@@ -55,6 +55,8 @@ fn plain_reads_are_allowed() {
             "/* leading */ SELECT 1 /* trailing */",
             "SELECT /*+ BROADCAST(t) */ * FROM t",
             "SELECT 1 -- trailing comment",
+            "SELECT 1 --",
+            "SELECT 1 --\nFROM t",
         ],
         Kind::Read,
     );
@@ -105,7 +107,6 @@ fn writes_hidden_inside_reads_are_recognised() {
             "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x",
             "WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone",
             "SELECT * INTO copy FROM t",
-            "SELECT * FROM t INTO OUTFILE '/tmp/x'",
             "SELECT * FROM t FOR UPDATE",
             "SELECT 1 REPLACE INTO t VALUES (1)",
             "(((DELETE FROM t)))",
@@ -153,12 +154,18 @@ fn writes_hidden_inside_reads_are_recognised() {
             "SELECT pg_ls_dir('/etc')",
             "SELECT lo_export(1234, '/tmp/pwn')",
             "SELECT load_extension('/tmp/evil.so')",
+            "SELECT load_file('/etc/passwd')",
+            "SELECT * FROM t INTO OUTFILE '/tmp/x'",
+            "SELECT * FROM t INTO DUMPFILE '/tmp/x'",
         ],
         Kind::Session,
     );
 
     // Column names that match dangerous function names without `(` remain readable.
-    check(&["SELECT pg_read_file, load_extension FROM audit_cols"], Kind::Read);
+    check(
+        &["SELECT pg_read_file, load_extension, load_file, outfile FROM audit_cols"],
+        Kind::Read,
+    );
 }
 
 #[test]
@@ -190,6 +197,11 @@ fn session_changes_are_recognised() {
             "PRAGMA writable_schema = ON",
             "ATTACH DATABASE 'x.db' AS x",
             "VACUUM",
+            "FLUSH PRIVILEGES",
+            "UNLOCK TABLES",
+            "HANDLER t OPEN",
+            "PREPARE s FROM 'DROP TABLE t'",
+            "DEALLOCATE PREPARE s",
             "EXPLAIN (ANALYZE, BUFFERS) DELETE FROM t",
         ],
         Kind::Session,
@@ -206,7 +218,7 @@ fn more_than_one_statement_is_refused() {
             "COMMIT; DROP TABLE t",
             "SELECT 1; COMMIT; DELETE FROM t; BEGIN",
             "SELECT 1;\n-- comment\nDELETE FROM t",
-            "SELECT 'a'; DELETE FROM t; --'",
+            "SELECT 'a'; DELETE FROM t; -- '",
         ],
         Kind::Multiple,
     );
@@ -259,6 +271,12 @@ fn text_that_databases_read_differently_is_unknown() {
             "SELECT $tag$ ' $tag$; DROP TABLE t; --'",
             // `#` starts a comment in MySQL only.
             "SELECT 1 # '\n; DROP TABLE t; -- '",
+            // `--` without following whitespace is NOT a comment in MySQL.
+            "SELECT 1--1",
+            "SELECT 1--DELETE FROM t",
+            "SELECT 1 --foo\nDELETE FROM t",
+            "SELECT 1--comment",
+            "SELECT 'a'; DELETE FROM t; --'",
         ],
         Kind::Unknown,
     );

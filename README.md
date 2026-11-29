@@ -3,9 +3,9 @@
 A terminal-native database tool. Keyboard only. One binary.
 
 Early development. Today it opens **SQLite** files, **Databricks**
-workspaces, **PostgreSQL** databases, and **SQL Server** databases.
-Every connection is read-only by default, with optional guarded write mode
-per connection.
+workspaces, **PostgreSQL** databases, **SQL Server** databases, and
+**MySQL / MariaDB** databases. Every connection is read-only by default, with
+optional guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -69,6 +69,19 @@ user = readonly                ; optional (falls back to MSSQL_USER / SQLCMDUSER
 ; trust_server_certificate = on        ; opt-in only for internal/dev self-signed SQL Server certs (default off)
 pin = dbo, sales               ; optional schemas or schema.table pins
 env = prod
+
+[mysql_prod]
+type = mysql                   ; or `mariadb`
+host = db.example.com          ; or a Unix socket path such as /run/mysqld/mysqld.sock
+; port = 3306                  ; default 3306
+; database = app               ; optional default schema
+user = readonly                ; optional (falls back to MYSQL_USER / ~/.my.cnf / USER)
+; auth = standard | azure | aws ; `azure` borrows an Entra token via `az`, `aws` via `aws rds`
+; sslcert = /path/to/client.crt ; optional mTLS client cert & key (or MYSQL_SSL_CERT / MYSQL_SSL_KEY / ~/.my.cnf)
+; sslkey = /path/to/client.key
+; trust_server_certificate = on ; opt-in only for internal/dev self-signed certificates (default off)
+pin = app, billing             ; optional schemas or schema.table pins
+env = prod
 ```
 
 gridpnt stores no credentials; plaintext `password =`, `token =`, or
@@ -92,6 +105,16 @@ gridpnt stores no credentials; plaintext `password =`, `token =`, or
   supplied), cross-platform NTLMv2 (`auth = ntlm` on Linux, macOS, and Windows),
   and Microsoft Entra ID (`auth = entra` via `AZURE_SQL_TOKEN` or `az login`),
   plus named instances (`server\INSTANCE`) via SQL Server Browser (UDP 1434).
+- **MySQL / MariaDB:** supports `caching_sha2_password` (fast auth and full TLS
+  / Unix-socket auth), `mysql_native_password`, `sha256_password` (over TLS or
+  Unix socket), `mysql_clear_password` (over TLS or Unix socket only; refused
+  on plain TCP), mTLS client certificates (`sslcert`/`sslkey`,
+  `MYSQL_SSL_CERT`/`MYSQL_SSL_KEY`, or `~/.my.cnf`), passwordless local
+  `unix_socket` / `auth_socket`, Microsoft Entra ID (`auth = azure` via `az`),
+  and AWS RDS IAM (`auth = aws` via `aws`). Passwords come from `MYSQL_PWD` or
+  an owner-only (`0600`) `~/.my.cnf` `[client]` section. Legacy MySQL 5.7
+  builds compiled without modern ECDHE TLS ciphers can connect via Unix socket
+  or `sslmode = disable` on trusted local networks.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back

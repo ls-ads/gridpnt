@@ -4,6 +4,7 @@
 pub mod auth_ext;
 pub mod databricks;
 pub mod mssql;
+pub mod mysql;
 pub mod postgres;
 pub mod sqlite;
 

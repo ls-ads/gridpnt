@@ -98,6 +98,7 @@ pub enum Kind {
     Databricks(Databricks),
     Postgres(Postgres),
     Mssql(Mssql),
+    Mysql(Mysql),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +165,39 @@ pub struct Mssql {
     pub sslmode: Option<SslMode>,
     /// Explicit opt-in to skip TLS certificate chain verification for internal/dev
     /// self-signed SQL Server certificates. Defaults to `false`.
+    pub trust_server_certificate: bool,
+    /// Optional `schema` or `schema.table` pins. Empty means list all user schemas.
+    pub pins: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MysqlAuth {
+    /// Standard MySQL / MariaDB authentication (`mysql_native_password`,
+    /// `caching_sha2_password`, `sha256_password`, `mysql_clear_password` over
+    /// TLS/Unix socket, client certificates, or local `unix_socket` / `auth_socket`).
+    #[default]
+    Standard,
+    /// Borrow a short-lived Microsoft Entra ID token via `az` CLI.
+    Azure,
+    /// Borrow a short-lived AWS RDS IAM token via `aws` CLI.
+    Aws,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mysql {
+    pub host: String,
+    pub port: u16,
+    /// Optional default database/schema selected at connect time.
+    pub database: Option<String>,
+    pub user: Option<String>,
+    pub auth: MysqlAuth,
+    /// `None` means `disable` on Unix sockets, `prefer` on loopback hosts,
+    /// and `require` everywhere else.
+    pub sslmode: Option<SslMode>,
+    pub sslcert: Option<PathBuf>,
+    pub sslkey: Option<PathBuf>,
+    /// Explicit opt-in to skip TLS certificate chain verification for internal/dev
+    /// self-signed MySQL/MariaDB certificates. Defaults to `false`.
     pub trust_server_certificate: bool,
     /// Optional `schema` or `schema.table` pins. Empty means list all user schemas.
     pub pins: Vec<String>,
@@ -289,6 +323,41 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 auth,
                 spn: optional("spn"),
                 sslmode,
+                trust_server_certificate,
+                pins: parse_pins(section.get("pin")),
+            })
+        }
+        "mysql" | "mariadb" => {
+            if section.get("password").is_some_and(|v| !v.is_empty()) {
+                return Err(format!(
+                    "connection [{name}] must not store `password` in connections.ini; use MYSQL_PWD or ~/.my.cnf"
+                ));
+            }
+            let port = parse_port(name, optional("port"), 3306)?;
+            let sslmode = parse_sslmode(name, optional("sslmode"))?;
+            let auth = match optional("auth") {
+                None => MysqlAuth::Standard,
+                Some(raw) => match raw.to_ascii_lowercase().as_str() {
+                    "standard" | "password" | "native" | "sha2" | "cert" | "socket" => MysqlAuth::Standard,
+                    "azure" | "entra" | "aad" => MysqlAuth::Azure,
+                    "aws" | "iam" => MysqlAuth::Aws,
+                    _ => {
+                        return Err(format!(
+                            "connection [{name}] has invalid `auth` value `{raw}` (use `standard`, `azure`, or `aws`)"
+                        ));
+                    }
+                },
+            };
+            let trust_server_certificate = optional_bool(section, "trust_server_certificate")?.unwrap_or(false);
+            Kind::Mysql(Mysql {
+                host: required("host")?.to_string(),
+                port,
+                database: optional("database"),
+                user: optional("user"),
+                auth,
+                sslmode,
+                sslcert: optional("sslcert").map(PathBuf::from),
+                sslkey: optional("sslkey").map(PathBuf::from),
                 trust_server_certificate,
                 pins: parse_pins(section.get("pin")),
             })

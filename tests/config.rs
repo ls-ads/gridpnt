@@ -1,7 +1,7 @@
 //! Connection settings and how Databricks credentials are found.
 
 use gridpnt::backend::databricks::auth::{Credentials, TokenSource, normalise_host, resolve};
-use gridpnt::config::{self, AgentPolicy, Kind, MssqlAuth, PostgresAuth, SslMode, parse_ini};
+use gridpnt::config::{self, AgentPolicy, Kind, MssqlAuth, MysqlAuth, PostgresAuth, SslMode, parse_ini};
 
 const HOST: &str = "https://adb-1.azuredatabricks.net";
 
@@ -60,6 +60,77 @@ fn mistakes_in_a_connection_are_explained() {
     ))
     .unwrap_err();
     assert!(mssql_no_pw.contains("must not store `password`"), "{mssql_no_pw}");
+
+    let mysql_no_pw =
+        config::connections(&parse_ini("[my]\ntype = mysql\nhost = localhost\npassword = secret")).unwrap_err();
+    assert!(mysql_no_pw.contains("must not store `password`"), "{mysql_no_pw}");
+
+    let mysql_bad_auth =
+        config::connections(&parse_ini("[my]\ntype = mariadb\nhost = localhost\nauth = bogus")).unwrap_err();
+    assert!(mysql_bad_auth.contains("invalid `auth`"), "{mysql_bad_auth}");
+}
+
+#[test]
+fn mysql_and_mariadb_connections_parse_with_defaults_and_options() {
+    let sections = parse_ini(
+        "[my_prod]
+         type = mysql
+         host = db.example.com
+         port = 3307
+         database = app
+         user = readonly
+         auth = aws
+         sslmode = require
+         sslcert = /etc/certs/my.crt
+         sslkey = /etc/certs/my.key
+         pin = app, billing.invoices
+         env = prod
+
+         [maria_local]
+         type = mariadb
+         host = /run/mysqld/mysqld.sock
+         trust_server_certificate = on
+
+         [my_azure]
+         type = mysql
+         host = contoso.mysql.database.azure.com
+         auth = azure",
+    );
+    let conns = config::connections(&sections).unwrap();
+
+    let Kind::Mysql(prod) = &conns[0].kind else {
+        panic!("not mysql")
+    };
+    assert_eq!(prod.host, "db.example.com");
+    assert_eq!(prod.port, 3307);
+    assert_eq!(prod.database.as_deref(), Some("app"));
+    assert_eq!(prod.user.as_deref(), Some("readonly"));
+    assert_eq!(prod.auth, MysqlAuth::Aws);
+    assert_eq!(prod.sslmode, Some(SslMode::Require));
+    assert_eq!(
+        prod.sslcert.as_deref().and_then(|p| p.to_str()),
+        Some("/etc/certs/my.crt")
+    );
+    assert_eq!(
+        prod.sslkey.as_deref().and_then(|p| p.to_str()),
+        Some("/etc/certs/my.key")
+    );
+    assert!(!prod.trust_server_certificate);
+    assert_eq!(prod.pins, ["app", "billing.invoices"]);
+
+    let Kind::Mysql(maria) = &conns[1].kind else {
+        panic!("not mysql")
+    };
+    assert_eq!(maria.host, "/run/mysqld/mysqld.sock");
+    assert_eq!(maria.port, 3306);
+    assert_eq!(maria.database, None);
+    assert_eq!(maria.auth, MysqlAuth::Standard);
+    assert!(maria.trust_server_certificate);
+
+    let Kind::Mysql(az) = &conns[2].kind else {
+        panic!("not mysql")
+    };
+    assert_eq!(az.auth, MysqlAuth::Azure);
 }
 
 #[test]

@@ -132,10 +132,17 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
         } else if c.is_control() {
             return Err("contains a control character".into());
         } else if c == '-' && next == Some('-') {
+            // MySQL only treats `--` as a comment when followed by whitespace
+            // (or end of input), whereas other databases treat `--foo` as a
+            // comment. Refuse `--` without following whitespace so an attacker
+            // cannot hide SQL in the dialect disagreement.
+            if let Some(after) = chars.get(i + 2).copied()
+                && !after.is_whitespace()
+            {
+                return Err("'--' without following whitespace is read differently across databases".into());
+            }
             // Line comment: stop at any line break that any dialect could
             // treat as ending the comment (`\n`, bare `\r`, NEL, LS, PS).
-            // Known gap for a future MySQL backend: MySQL only treats `--`
-            // as a comment when whitespace follows. Handle when it is added.
             while i < chars.len() && !is_line_break(chars[i]) {
                 i += 1;
             }
@@ -318,6 +325,7 @@ const DANGEROUS_FUNCTIONS: &[&str] = &[
     "LO_IMPORT",
     "LO_EXPORT",
     "LOAD_EXTENSION",
+    "LOAD_FILE",
 ];
 
 fn classify_statement(tokens: &[Token]) -> Verdict {
@@ -370,7 +378,8 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
         }
 
         "BEGIN" | "START" | "COMMIT" | "END" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "SET" | "RESET" | "USE"
-        | "PRAGMA" | "ATTACH" | "DETACH" | "VACUUM" | "ANALYZE" | "REINDEX" | "LOCK" => {
+        | "PRAGMA" | "ATTACH" | "DETACH" | "VACUUM" | "ANALYZE" | "REINDEX" | "LOCK" | "UNLOCK" | "FLUSH"
+        | "PREPARE" | "DEALLOCATE" | "HANDLER" => {
             Verdict::new(Kind::Session, format!("{first} changes session or database state"))
         }
 
@@ -399,6 +408,15 @@ fn scan_read(tokens: &[Token]) -> Verdict {
                 Kind::Multiple,
                 format!("contains {word} inside a read statement (only one statement may be run at a time)"),
             );
+        }
+
+        if word == "INTO"
+            && matches!(
+                tokens.get(i + 1),
+                Some(Token::Word(next)) if matches!(next.as_str(), "OUTFILE" | "DUMPFILE")
+            )
+        {
+            return Verdict::new(Kind::Session, "INTO OUTFILE/DUMPFILE writes to the server filesystem");
         }
 
         // `replace(x, 'a', 'b')` is a common string function; `REPLACE INTO`

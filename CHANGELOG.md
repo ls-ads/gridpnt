@@ -6,6 +6,11 @@ This project follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **Profiling compatibility on MySQL 5.7:** rewrite `check_candidate_key` and
+  `check_duplicates` from a `WITH` CTE to a standard SQL-92 derived table
+  (`FROM (...) AS _g`) so whole-table uniqueness checks work identically on
+  MySQL 5.7 alongside MySQL 8.0/8.4, MariaDB, PostgreSQL, SQL Server, SQLite,
+  and Databricks.
 - **SQL Server profiling on legacy LOB / XML / spatial columns:** use
   `SUM(CASE WHEN col IS NOT NULL THEN 1 ELSE 0 END)` for non-comparable columns
   and exclude SQL Server's legacy `text` and `vector` types from `COUNT()` /
@@ -15,7 +20,10 @@ This project follows [Semantic Versioning](https://semver.org/).
   non-UTF-8 `0x80`–`0x9F` bytes through Windows-1252 (CP1252) instead of raw
   Latin-1 control codes, and decode `MONEY`, `SMALLMONEY`, `SMALLDATETIME`,
   `TIME`, `DATETIME2`, and `DATETIMEOFFSET` inside `SQL_VARIANT` columns.
-- **Guard hardening for `write = on` and server-filesystem functions:**
+- **Guard hardening for `write = on`, MySQL `--` comments, and server-filesystem
+  functions:** refuse `--` without following whitespace/EOL (which MySQL does
+  not treat as a comment), block `LOAD_FILE()`, `INTO OUTFILE`/`INTO DUMPFILE`,
+  `FLUSH`, `HANDLER`, `PREPARE`, `DEALLOCATE`, and `UNLOCK` in all modes,
   classify semicolon-less session/admin commands (`SELECT 1 EXEC ...`,
   `SELECT 1 SET ...`) and server-filesystem / extension calls
   (`pg_read_file()`, `pg_ls_dir()`, `lo_export()`, `load_extension()`) as
@@ -23,6 +31,25 @@ This project follows [Semantic Versioning](https://semver.org/).
   they are refused in read-only mode, `write = on`, and `propose_statement`.
 
 ### Added
+- **MySQL / MariaDB backend:** pure-Rust blocking MySQL wire protocol v10 (4.1)
+  client (zero new crates, zero `tokio`, zero `unsafe`) supporting `type = mysql`
+  and `type = mariadb` over TCP, OS trust-store TLS (`sslmode = require | prefer
+  | disable`, optional mTLS client certs, opt-in `trust_server_certificate = on`),
+  and Unix domain sockets. Negotiates `caching_sha2_password`,
+  `mysql_native_password`, `sha256_password`, `mysql_clear_password` (TLS/Unix
+  only, refused over plain TCP), `unix_socket` / `auth_socket`, plus Azure Entra
+  (`auth = azure`) and AWS RDS IAM (`auth = aws`), borrowing credentials from
+  `MYSQL_PWD` and owner-only (`0600`) `~/.my.cnf` while refusing plaintext
+  `password =` in `connections.ini`. Enforces read-only via
+  `SET SESSION transaction_read_only = 1` (with legacy `tx_read_only = 1`
+  fallback), `START TRANSACTION READ ONLY` + `sql_select_limit` + `ROLLBACK`,
+  omits `CLIENT_MULTI_STATEMENTS` and `CLIENT_LOCAL_FILES`, refuses non-resultset
+  `OK_Packet` inside `query()`, cancels server-side via out-of-band
+  `KILL QUERY <connection_id>`, supports guarded `write = on` (DML and DDL),
+  losslessly decodes `BIGINT UNSIGNED`, `DECIMAL`, `BIT`, `JSON`, `GEOMETRY`,
+  `ENUM`/`SET`, and `BLOB`, browses `information_schema` lazily with PK/FK
+  annotations, pins, backtick quoting, MySQL error-number privacy scrubbing,
+  `gridpnt mcp`, `gridpnt lsp`, and 5-backend conformance suite coverage.
 - **Full enterprise authentication across all backends:**
   - **SQL Server:** native Windows Integrated Authentication (`auth = windows` /
     `integrated` via Windows SSPI Negotiate/Kerberos with zero-prompt current

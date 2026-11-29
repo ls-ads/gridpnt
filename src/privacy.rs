@@ -83,6 +83,7 @@ fn scrub_backend_error(raw: &str) -> &'static str {
         || raw.starts_with("no such table:")
         || raw.contains("[42P01]")
         || raw.contains("[MSSQL 208]")
+        || raw.contains("[MySQL 1146]")
     {
         return "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)";
     }
@@ -90,6 +91,7 @@ fn scrub_backend_error(raw: &str) -> &'static str {
         || raw.starts_with("no such column:")
         || raw.contains("[42703]")
         || raw.contains("[MSSQL 207]")
+        || raw.contains("[MySQL 1054]")
     {
         return "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)";
     }
@@ -98,6 +100,7 @@ fn scrub_backend_error(raw: &str) -> &'static str {
         || raw.contains("[42601]")
         || raw.contains("[MSSQL 102]")
         || raw.contains("[MSSQL 156]")
+        || raw.contains("[MySQL 1064]")
     {
         return "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)";
     }
@@ -107,6 +110,11 @@ fn scrub_backend_error(raw: &str) -> &'static str {
         || raw.contains("[MSSQL 241]")
         || raw.contains("[MSSQL 245]")
         || raw.contains("[MSSQL 8114]")
+        || raw.contains("[MySQL 1264]")
+        || raw.contains("[MySQL 1292]")
+        || raw.contains("[MySQL 1366]")
+        || raw.contains("[MySQL 1411]")
+        || raw.contains("[MySQL 1690]")
     {
         return "database error: CAST_INVALID_INPUT (details withheld in privacy mode)";
     }
@@ -117,10 +125,18 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     {
         return "database error: DATATYPE_MISMATCH (details withheld in privacy mode)";
     }
-    if raw.contains("DIVIDE_BY_ZERO") || raw.contains("[22012]") || raw.contains("[MSSQL 8134]") {
+    if raw.contains("DIVIDE_BY_ZERO")
+        || raw.contains("[22012]")
+        || raw.contains("[MSSQL 8134]")
+        || raw.contains("[MySQL 1365]")
+    {
         return "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)";
     }
-    if raw.contains("AMBIGUOUS_REFERENCE") || raw.contains("[42702]") || raw.contains("[MSSQL 209]") {
+    if raw.contains("AMBIGUOUS_REFERENCE")
+        || raw.contains("[42702]")
+        || raw.contains("[MSSQL 209]")
+        || raw.contains("[MySQL 1052]")
+    {
         return "database error: AMBIGUOUS_REFERENCE (details withheld in privacy mode)";
     }
     if raw.contains("UNRESOLVED_ROUTINE")
@@ -128,6 +144,8 @@ fn scrub_backend_error(raw: &str) -> &'static str {
         || raw.contains("[42883]")
         || raw.contains("[MSSQL 195]")
         || raw.contains("[MSSQL 2812]")
+        || raw.contains("[MySQL 1128]")
+        || raw.contains("[MySQL 1305]")
     {
         return "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)";
     }
@@ -138,10 +156,23 @@ fn scrub_backend_error(raw: &str) -> &'static str {
         || raw.contains("[MSSQL 230]")
         || raw.contains("[MSSQL 297]")
         || raw.contains("[MSSQL 916]")
+        || raw.contains("[MySQL 1044]")
+        || raw.contains("[MySQL 1142]")
+        || raw.contains("[MySQL 1143]")
+        || raw.contains("[MySQL 1227]")
+        || raw.contains("[MySQL 1290]")
+        || raw.contains("[MySQL 1370]")
+        || raw.contains("[MySQL 1792]")
     {
         return "database error: PERMISSION_DENIED (details withheld in privacy mode)";
     }
-    if raw.contains("(HTTP 401)") || raw.contains("[28P01]") || raw.contains("[28000]") || raw.contains("[MSSQL 18456]")
+    if raw.contains("(HTTP 401)")
+        || raw.contains("[28P01]")
+        || raw.contains("[28000]")
+        || raw.contains("[MSSQL 18456]")
+        || raw.contains("[MySQL 1045]")
+        || raw.contains("[MySQL 1698]")
+        || raw.contains("[MySQL 2059]")
     {
         return "authentication failed (details withheld in privacy mode)";
     }

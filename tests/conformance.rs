@@ -8,6 +8,8 @@ mod common;
 
 #[path = "common/mssql_mock.rs"]
 mod mssql_mock;
+#[path = "common/mysql_mock.rs"]
+mod mysql_mock;
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
 
@@ -22,12 +24,14 @@ use common::TempDb;
 use gridpnt::backend::databricks::Databricks;
 use gridpnt::backend::databricks::auth::{Credentials, TokenSource};
 use gridpnt::backend::mssql::Mssql;
+use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::{Backend, Limits, NodeKind, Value};
-use gridpnt::config::{Mssql as MssqlConfig, Postgres as PgConfig, SslMode};
+use gridpnt::config::{Mssql as MssqlConfig, Mysql as MysqlConfig, Postgres as PgConfig, SslMode};
 use gridpnt::exec;
 use mssql_mock::FakeMssql;
+use mysql_mock::FakeMysql;
 use pg_mock::{AuthMode, FakePg};
 
 trait ConformanceFixture {
@@ -475,5 +479,64 @@ fn mssql_passes_conformance() {
     };
     let ms = Mssql::connect_with_password("ms-conf".into(), &cfg, "ms-secret".into()).unwrap();
     let mut fixture = MssqlFixture { _server: server, ms };
+    run_conformance(&mut fixture);
+}
+
+// ---------------------------------------------------------------------------
+// 5. MySQL / MariaDB conformance (via loopback MySQL v10 server)
+// ---------------------------------------------------------------------------
+
+struct MysqlFixture {
+    _server: FakeMysql,
+    my: Mysql,
+}
+
+impl ConformanceFixture for MysqlFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.my
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["app".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["app".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["app".into(), "we`ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn mysql_passes_conformance() {
+    let server = FakeMysql::start("my-secret");
+    let cfg = MysqlConfig {
+        host: "127.0.0.1".into(),
+        port: server.port,
+        database: Some("app".into()),
+        user: Some("readonly".into()),
+        auth: gridpnt::config::MysqlAuth::Standard,
+        sslmode: Some(SslMode::Prefer),
+        sslcert: None,
+        sslkey: None,
+        trust_server_certificate: false,
+        pins: Vec::new(),
+    };
+    let my = Mysql::connect_with_password("my-conf".into(), &cfg, Some("my-secret".into())).unwrap();
+    let mut fixture = MysqlFixture { _server: server, my };
     run_conformance(&mut fixture);
 }
