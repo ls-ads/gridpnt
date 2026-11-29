@@ -6,6 +6,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+
+- Quitting gridpnt now cancels a read that is still running, on every
+  backend. A confirmed write is left to finish.
 - **Profiling compatibility on MySQL 5.7:** rewrite `check_candidate_key` and
   `check_duplicates` from a `WITH` CTE to a standard SQL-92 derived table
   (`FROM (...) AS _g`) so whole-table uniqueness checks work identically on
@@ -31,6 +34,11 @@ This project follows [Semantic Versioning](https://semver.org/).
   they are refused in read-only mode, `write = on`, and `propose_statement`.
 
 ### Added
+
+- **DuckDB backend (DB-007).** The TUI, MCP, and LSP can open DuckDB databases
+  and individual Parquet, CSV, TSV, JSON, JSONL, and NDJSON files through the
+  installed DuckDB 2.0.1+ CLI. Queries support cancellation, streaming row
+  limits, and exact decimals. The catalog shows primary and foreign keys.
 - **MySQL / MariaDB backend:** pure-Rust blocking MySQL wire protocol v10 (4.1)
   client (zero new crates, zero `tokio`, zero `unsafe`) supporting `type = mysql`
   and `type = mariadb` over TCP, OS trust-store TLS (`sslmode = require | prefer

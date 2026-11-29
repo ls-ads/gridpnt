@@ -235,6 +235,16 @@ fn panes_switch_with_tab_and_ctrl_w() {
 }
 
 #[test]
+fn a_running_read_is_noticed_so_quitting_can_cancel_it() {
+    let mut s = Session::new(0);
+    // Queue a query without answering it, as if it were still running.
+    s.app.on_remote("select 1".into());
+    assert!(s.app.read_in_progress());
+    s.settle();
+    assert!(!s.app.read_in_progress());
+}
+
+#[test]
 fn q_quits() {
     let mut s = Session::new(0);
     assert!(!s.app.quit);

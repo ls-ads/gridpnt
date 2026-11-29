@@ -18,12 +18,18 @@ jobs:
           - os: ubuntu-latest
             artifact: gridpnt-linux-x86_64
             binary: target/release/gridpnt
+            duckdb_asset: duckdb-cli-linux-amd64.tar.gz
+            duckdb_sha256: b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca
           - os: macos-latest
             artifact: gridpnt-macos-arm64
             binary: target/release/gridpnt
+            duckdb_asset: duckdb-cli-osx-universal.tar.gz
+            duckdb_sha256: 9d6ea079e8c3b5698f559fc64e7e5e43dd21a51e8a618b29b18de4716299ca40
           - os: windows-latest
             artifact: gridpnt-windows-x86_64
             binary: target/release/gridpnt.exe
+            duckdb_asset: duckdb-cli-windows-amd64.zip
+            duckdb_sha256: 9df372514a06e9edbdca294cc43fdfbfc4e80799c8292d0964239cfcbb8718cf
             # Link the MSVC CRT statically so gridpnt.exe needs no VC++ redistributable (DIST-001).
             rustflags: -C target-feature=+crt-static
     runs-on: ${{ matrix.os }}
@@ -35,7 +41,33 @@ jobs:
         run: cargo fmt --check
       - name: Lint
         run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Install DuckDB CLI v2.0.1
+        shell: python
+        env:
+          ASSET: ${{ matrix.duckdb_asset }}
+          SHA256: ${{ matrix.duckdb_sha256 }}
+        run: |
+          import hashlib
+          import os
+          from pathlib import Path
+          import shutil
+          from urllib.request import urlretrieve
+
+          dest = Path(os.environ["RUNNER_TEMP"]) / "duckdb-cli"
+          dest.mkdir()
+          asset = os.environ["ASSET"]
+          archive = dest / asset
+          urlretrieve(f"https://github.com/duckdb/duckdb/releases/download/v2.0.1/{asset}", archive)
+          if hashlib.sha256(archive.read_bytes()).hexdigest() != os.environ["SHA256"]:
+              raise SystemExit(f"SHA-256 mismatch for {asset}")
+          shutil.unpack_archive(archive, dest)
+          name = "duckdb.exe" if os.name == "nt" else "duckdb"
+          binary = next(path for path in dest.rglob(name) if path.is_file())
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as paths:
+              print(binary.parent, file=paths)
       - name: Test
+        env:
+          GRIDPNT_REQUIRE_DUCKDB: '1'
         run: cargo test --locked
       - name: Build release
         env:

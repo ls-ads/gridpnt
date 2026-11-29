@@ -36,6 +36,18 @@ fn connections_are_read_from_ini_text() {
 }
 
 #[test]
+fn duckdb_connections_require_a_path_and_refuse_write_mode() {
+    let settings = "[sales]\ntype = duckdb\npath = sales.parquet";
+    let connections = config::connections(&parse_ini(settings)).unwrap();
+    assert!(matches!(&connections[0].kind, Kind::DuckDb { path } if path.to_str() == Some("sales.parquet")));
+    assert!(!connections[0].write);
+    let err = config::connections(&parse_ini("[sales]\ntype = duckdb")).unwrap_err();
+    assert!(err.contains("needs `path = ...`"));
+    let err = config::connections(&parse_ini(&format!("{settings}\nwrite = on"))).unwrap_err();
+    assert!(err.contains("writes are not supported for DuckDB yet"));
+}
+
+#[test]
 fn mistakes_in_a_connection_are_explained() {
     let missing = config::connections(&parse_ini("[work]\ntype = databricks")).unwrap_err();
     assert_eq!(missing, "connection [work] needs `warehouse = ...`");

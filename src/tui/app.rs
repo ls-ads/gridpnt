@@ -143,6 +143,8 @@ pub struct App {
     message: Option<(String, bool)>,
     /// True while the worker is running a query.
     running: bool,
+    /// Whether that query is a confirmed write rather than a read.
+    running_write: bool,
     /// Whether focus should move to the result when the query finishes.
     focus_result: bool,
     /// Digits typed before a motion, as in `5j`.
@@ -175,6 +177,7 @@ impl App {
             last_search: None,
             message: None,
             running: false,
+            running_write: false,
             focus_result: false,
             count: String::new(),
             pending: None,
@@ -849,9 +852,15 @@ impl App {
             return;
         }
         self.running = true;
+        self.running_write = matches!(request, Request::RunWrite { .. });
         self.focus_result = focus_result;
         self.message = Some(("running… Ctrl-c cancels".into(), false));
         self.requests.push(request);
+    }
+
+    /// Whether a read is still running, so quitting can cancel it.
+    pub fn read_in_progress(&self) -> bool {
+        self.running && !self.running_write
     }
 
     fn toggle_focus(&mut self) {

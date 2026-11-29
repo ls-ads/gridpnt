@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use gridpnt::audit::AuditLog;
 use gridpnt::backend::Backend;
 use gridpnt::backend::databricks::{Databricks, auth};
+use gridpnt::backend::duckdb::{self, DuckDb};
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::postgres::Postgres;
@@ -19,8 +20,8 @@ gridpnt — a terminal-native database tool
 
 Usage:
   gridpnt <connection>   open a connection from connections.ini
-  gridpnt <file>         open a SQLite database file
-  gridpnt mcp <target>   run an MCP server on stdio for a connection or SQLite file
+  gridpnt <file>         open SQLite, DuckDB, or a CSV, TSV, Parquet, or JSON file
+  gridpnt mcp <target>   run an MCP server on stdio for a connection or file
   gridpnt lsp <target>   run an LSP server (completion & hover) on stdio
   gridpnt run [--to TARGET] [FILE]
                          send SQL (from FILE or standard input) to a
@@ -91,7 +92,7 @@ fn main() -> ExitCode {
     };
 
     let outcome = tui::theme::load()
-        .and_then(|theme| open(target, true).map(|opened| (opened, theme)))
+        .and_then(|theme| open(resolve(target)?, true).map(|opened| (opened, theme)))
         .and_then(|(opened, theme)| {
             tui::run(opened.backend, opened.env, opened.write_enabled, theme).map_err(|e| e.to_string())
         });
@@ -112,22 +113,31 @@ struct Opened {
     agent: AgentPolicy,
 }
 
-/// Open `target`: a named connection if there is one, otherwise a file.
+/// All three interfaces give a named connection priority over a file path.
+fn resolve(target: &str) -> Result<Connection, String> {
+    if let Some(connection) = config::load_connections()?.into_iter().find(|c| c.name == target) {
+        return Ok(connection);
+    }
+    let path = Path::new(target);
+    Ok(Connection {
+        name: path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| target.into()),
+        env: None,
+        write: false,
+        agent: AgentPolicy::default(),
+        kind: if duckdb::recognizes(path) {
+            Kind::DuckDb { path: path.into() }
+        } else {
+            Kind::Sqlite { path: path.into() }
+        },
+    })
+}
+
 /// `allow_write` is `true` only for the interactive TUI (never for `mcp`/`lsp`,
 /// enforcing `AGENT-002` at the backend handle level).
-fn open(target: &str, allow_write: bool) -> Result<Opened, String> {
-    let connections = config::load_connections()?;
-    let Some(connection) = connections.into_iter().find(|c| c.name == target) else {
-        let sqlite = Sqlite::open(Path::new(target))?;
-        let name = sqlite.label();
-        return Ok(Opened {
-            backend: Box::new(sqlite),
-            name,
-            env: None,
-            write_enabled: false,
-            agent: AgentPolicy::default(),
-        });
-    };
+fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
     let Connection {
         name,
         env,
@@ -145,6 +155,7 @@ fn open(target: &str, allow_write: bool) -> Result<Opened, String> {
             };
             Box::new(sqlite.with_label(name.clone()))
         }
+        Kind::DuckDb { path } => Box::new(DuckDb::open(&path)?.with_label(name.clone())),
         Kind::Databricks(settings) => {
             let credentials = auth::from_system(&settings)?;
             Box::new(
@@ -189,7 +200,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     if target.starts_with('-') {
         return Err("usage: gridpnt mcp <connection|file>".into());
     }
-    let opened = open(target, false)?;
+    let opened = open(resolve(target)?, false)?;
     let session = AgentSession::new(
         opened.backend,
         opened.name,
@@ -211,51 +222,15 @@ fn serve_lsp(args: &[String]) -> Result<u8, String> {
         return Err("usage: gridpnt lsp <connection|file>".into());
     }
 
-    let connections = config::load_connections()?;
-    if let Some(connection) = connections.into_iter().find(|c| c.name == *target) {
-        let name = connection.name.clone();
-        let (backend, cache) = match connection.kind {
-            Kind::Sqlite { path } => (
-                Some(Box::new(Sqlite::open(&path)?) as Box<dyn Backend>),
-                CatalogCache::default(),
-            ),
-            Kind::Databricks(settings) => {
-                let cache = CatalogCache::for_connection(&name);
-                let backend = auth::from_system(&settings).ok().map(|creds| {
-                    Box::new(Databricks::new(name.clone(), creds, settings.warehouse, &settings.pins))
-                        as Box<dyn Backend>
-                });
-                (backend, cache)
-            }
-            Kind::Postgres(settings) => {
-                let cache = CatalogCache::for_connection(&name);
-                let backend = Postgres::connect(name.clone(), &settings)
-                    .ok()
-                    .map(|pg| Box::new(pg) as Box<dyn Backend>);
-                (backend, cache)
-            }
-            Kind::Mssql(settings) => {
-                let cache = CatalogCache::for_connection(&name);
-                let backend = Mssql::connect(name.clone(), &settings)
-                    .ok()
-                    .map(|ms| Box::new(ms) as Box<dyn Backend>);
-                (backend, cache)
-            }
-            Kind::Mysql(settings) => {
-                let cache = CatalogCache::for_connection(&name);
-                let backend = Mysql::connect(name.clone(), &settings)
-                    .ok()
-                    .map(|my| Box::new(my) as Box<dyn Backend>);
-                (backend, cache)
-            }
-        };
-        return LspServer::new(backend, cache).run().map_err(|e| e.to_string());
-    }
-
-    let sqlite = Sqlite::open(Path::new(target))?;
-    LspServer::new(Some(Box::new(sqlite)), CatalogCache::default())
-        .run()
-        .map_err(|e| e.to_string())
+    let connection = resolve(target)?;
+    let (backend, cache) = match connection.kind {
+        Kind::Sqlite { .. } | Kind::DuckDb { .. } => (Some(open(connection, false)?.backend), CatalogCache::default()),
+        _ => {
+            let cache = CatalogCache::for_connection(&connection.name);
+            (open(connection, false).ok().map(|c| c.backend), cache)
+        }
+    };
+    LspServer::new(backend, cache).run().map_err(|e| e.to_string())
 }
 
 /// `gridpnt run [--to TARGET] [FILE]`: send SQL to a running gridpnt.

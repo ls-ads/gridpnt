@@ -14,6 +14,7 @@ pub mod theme;
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
@@ -76,7 +77,25 @@ pub fn run(backend: Box<dyn Backend>, env: Option<String>, write_enabled: bool, 
 
     let outcome = main_loop(&mut terminal, &mut app, &worker, &inbox);
     ratatui::restore();
+
+    // Quitting must not leave a read running behind: on a server it costs
+    // money, and DuckDB's own process would keep a CPU busy. A write that was
+    // confirmed is left to finish.
+    if app.read_in_progress() {
+        worker.cancel();
+        wait_until_stopped(&inbox);
+    }
     outcome
+}
+
+/// Wait briefly for the cancelled query to stop before gridpnt exits.
+fn wait_until_stopped(inbox: &Receiver<Message>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Ok(message) = inbox.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        if matches!(message, Message::Worker(Response::Ran { .. })) {
+            return;
+        }
+    }
 }
 
 fn main_loop(

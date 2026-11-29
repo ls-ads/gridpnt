@@ -17,7 +17,7 @@ use gridpnt::backend::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result as
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::AgentPolicy;
 use gridpnt::mcp;
-use gridpnt::privacy::AgentSession;
+use gridpnt::privacy::{AgentSession, SafeError};
 use serde_json::{Value as Json, json};
 
 const CANARY_TEXT: &str = "CANARY_ALICE_SSN_987_65_4321";
@@ -116,6 +116,11 @@ impl Backend for LeakyMock {
     }
 
     fn query(&mut self, sql: &str, _: &Limits) -> BackendResult<ResultSet> {
+        if sql.contains("duckdb_cast") {
+            return Err(format!(
+                "Conversion Error: Could not convert string '{CANARY_ERR}' to INT32\nLINE 1: ..."
+            ));
+        }
         if sql.contains("trigger_cast") {
             return Err(format!(
                 "CAST_INVALID_INPUT: The value '{CANARY_ERR}' of the type \"STRING\" cannot be cast to \"INT\"."
@@ -267,6 +272,7 @@ fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
             json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["main","hr","salaries"]}}}),
             // Grouping on a MAP column is refused cleanly before hitting the warehouse.
             json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"check_duplicates","arguments":{"path":["main","hr","salaries"],"columns":["tags"]}}}),
+            json!({"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT duckdb_cast FROM salaries"}}}),
         ],
     );
 
@@ -309,6 +315,10 @@ fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
     assert!(prof["columns"][1]["distinct_count"].is_null());
     assert!(prof["columns"][2]["distinct_count"].is_null());
     assert_eq!(replies[13]["result"]["isError"], true);
+    assert_eq!(
+        replies[14]["result"]["content"][0]["text"],
+        "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+    );
 
     // Audit log also contains zero error or cell canaries.
     let audit_text = std::fs::read_to_string(&audit_file).unwrap();
@@ -338,4 +348,26 @@ fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
     assert!(out_with_comments.contains(CANARY_COMMENT));
     assert_no_canaries(&out_with_comments, "comments-on output", &[]);
     drop(dir_c);
+}
+
+#[test]
+fn duckdb_error_categories_depend_only_on_the_prefix() {
+    for (class, category) in [
+        ("Catalog Error", "CATALOG_ERROR"),
+        ("Binder Error", "BINDER_ERROR"),
+        ("Parser Error", "PARSE_SYNTAX_ERROR"),
+        ("Conversion Error", "CAST_INVALID_INPUT"),
+        ("Permission Error", "PERMISSION_DENIED"),
+    ] {
+        let raw = format!("{class}: value '{CANARY_ERR} [MySQL 1146]'\nLINE 1: {CANARY_TEXT}");
+        assert_eq!(
+            SafeError::from_backend(&raw, true).as_str(),
+            format!("database error: {category} (details withheld in privacy mode)")
+        );
+    }
+    let raw = format!("IO Error: {CANARY_ERR} syntax error [MSSQL 245]");
+    assert_eq!(
+        SafeError::from_backend(&raw, true).as_str(),
+        "database error (details withheld in privacy mode)"
+    );
 }

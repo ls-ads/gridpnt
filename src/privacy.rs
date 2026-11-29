@@ -76,6 +76,20 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     if raw.starts_with("timed out after ") {
         return "query timed out and was cancelled";
     }
+    // DuckDB often quotes a value and echoes the SQL after the error class.
+    // Even a string that looks like another engine's error code is just data there.
+    if let Some((class, _)) = raw.split_once(':')
+        && class.ends_with(" Error")
+    {
+        return match class {
+            "Catalog Error" => "database error: CATALOG_ERROR (details withheld in privacy mode)",
+            "Binder Error" => "database error: BINDER_ERROR (details withheld in privacy mode)",
+            "Parser Error" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "Conversion Error" => "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+            "Permission Error" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     if raw.contains("is stopped. Running a query will start it") {
         return "warehouse is stopped; running a query will start it (costs money). Run again to go ahead.";
     }

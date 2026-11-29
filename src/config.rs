@@ -95,6 +95,7 @@ pub struct Connection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Sqlite { path: PathBuf },
+    DuckDb { path: PathBuf },
     Databricks(Databricks),
     Postgres(Postgres),
     Mssql(Mssql),
@@ -238,6 +239,9 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "sqlite" => Kind::Sqlite {
             path: PathBuf::from(required("path")?),
         },
+        "duckdb" => Kind::DuckDb {
+            path: PathBuf::from(required("path")?),
+        },
         "databricks" => {
             if section.get("client_secret").is_some_and(|v| !v.is_empty())
                 || section.get("token").is_some_and(|v| !v.is_empty())
@@ -365,6 +369,9 @@ fn connection(section: &Section) -> Result<Connection, String> {
         other => return Err(format!("connection [{name}] has unknown type `{other}`")),
     };
     let write = optional_bool(section, "write")?.unwrap_or(false);
+    if write && matches!(kind, Kind::DuckDb { .. }) {
+        return Err(format!("connection [{name}]: writes are not supported for DuckDB yet"));
+    }
     let privacy = optional_bool(section, "agent_privacy")?.unwrap_or(true);
     let comments = optional_bool(section, "agent_comments")?.unwrap_or(!privacy);
     let queries = optional_bool(section, "agent_queries")?.unwrap_or(true);

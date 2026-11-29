@@ -39,6 +39,11 @@ fn plain_reads_are_allowed() {
             "SELECT `back``tick` FROM t",
             "SELECT [my column] FROM t",
             "SELECT arr[1] FROM t",
+            "SELECT arr [1] FROM t",
+            // SQL Server column names often hold spaces, brackets and commas.
+            "SELECT [Amount (USD)], [Last, First] FROM t",
+            // A list of numbers in DuckDB; a column name elsewhere.
+            "SELECT [1, 2] AS numbers",
             "SELECT $1, $name",
             "EXPLAIN SELECT * FROM t",
             "EXPLAIN QUERY PLAN SELECT * FROM t",
@@ -318,6 +323,31 @@ fn nothing_but_reads_is_allowed() {
         "SeLeCt 1 ; dElEtE fRoM t",
         "SELECT 1\u{2028}; DROP TABLE t",
         "ＤＲＯＰ TABLE t",
+    ]);
+}
+
+#[test]
+fn duckdb_commands_are_refused() {
+    check_refused(&[
+        "COPY people TO 'people.csv'",
+        "EXPORT DATABASE 'backup'",
+        "IMPORT DATABASE 'backup'",
+        "ATTACH 'other.duckdb' AS other",
+        "DETACH other",
+        "INSTALL parquet",
+        "LOAD parquet",
+        "SET threads = 2",
+        "RESET threads",
+        "PRAGMA version",
+        "CHECKPOINT",
+        "CALL checkpoint()",
+        "USE other",
+        "PREPARE s AS SELECT 1",
+        "EXECUTE s",
+        "EXPLAIN ANALYZE COPY people TO 'people.csv'",
+        ".tables",
+        ".read commands.sql",
+        "FROM people SELECT id",
     ]);
 }
 

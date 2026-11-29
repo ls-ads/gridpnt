@@ -2,7 +2,7 @@
 
 A terminal-native database tool. Keyboard only. One binary.
 
-Early development. Today it opens **SQLite** files, **Databricks**
+Early development. Today it opens **SQLite** and **DuckDB** files, **Databricks**
 workspaces, **PostgreSQL** databases, **SQL Server** databases, and
 **MySQL / MariaDB** databases. Every connection is read-only by default, with
 optional guarded write mode per connection.
@@ -30,6 +30,33 @@ cargo build --release --locked
 ./target/release/gridpnt work         # a connection you defined
 ```
 
+### DuckDB and data files
+
+Install the DuckDB command-line program **2.0.1 or newer** and put `duckdb`
+on your `PATH`. You can open a DuckDB database directly, regardless of its
+filename, or query a single Parquet, CSV, TSV, JSON, JSONL, or NDJSON file.
+Extensions are case-insensitive.
+
+```sh
+gridpnt analytics.duckdb
+gridpnt daily-sales.parquet
+gridpnt mcp events.jsonl
+gridpnt lsp orders.csv
+```
+
+A data file appears as a view named after its file stem. For example,
+`SELECT * FROM "daily-sales"` reads `daily-sales.parquet`. Use a literal
+path without DuckDB glob characters (`*`, `?`, `[`). Each operation starts
+a fresh CLI process and releases the file when it finishes. `Ctrl-c`, a
+timeout, or quitting stops it. Each process also carries DuckDB's own time
+limit, so if gridpnt itself is killed (its terminal closed, say), a query
+cannot run on for more than about ten minutes.
+
+DuckDB opens database files read-only. For a data file it creates a view in
+an in-memory database and restricts file access to that path. **Only
+gridpnt’s SQL guard protects the selected data file from writes.** DuckDB
+connections reject `write = on`.
+
 ## Connections
 
 Define them in `~/.config/gridpnt/connections.ini`
@@ -46,6 +73,10 @@ pin = main.sales, main.finance ; the only parts of the catalog to list
 [scratch]
 type = sqlite
 path = /home/me/scratch.db
+
+[sales]
+type = duckdb
+path = /home/me/data/daily-sales.parquet  ; also accepts a DuckDB database
 
 [pg_prod]
 type = postgres

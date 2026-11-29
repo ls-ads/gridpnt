@@ -6,6 +6,8 @@
 
 mod common;
 
+#[path = "common/duckdb.rs"]
+mod duckdb;
 #[path = "common/mssql_mock.rs"]
 mod mssql_mock;
 #[path = "common/mysql_mock.rs"]
@@ -23,6 +25,7 @@ use std::time::Duration;
 use common::TempDb;
 use gridpnt::backend::databricks::Databricks;
 use gridpnt::backend::databricks::auth::{Credentials, TokenSource};
+use gridpnt::backend::duckdb::DuckDb;
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::postgres::Postgres;
@@ -94,7 +97,7 @@ fn run_conformance(f: &mut dyn ConformanceFixture) {
     assert_eq!(res.rows[0][2], Value::Real(9.5));
     match &res.rows[0][3] {
         Value::Blob(2) => {}
-        Value::Text(s) if s == "X'DEAD'" => {}
+        Value::Text(s) if s == "X'DEAD'" || s == r"\xDE\xAD" => {}
         other => panic!("expected 2-byte binary value, got {other:?}"),
     }
     assert_eq!(res.rows[0][4], Value::Null);
@@ -203,6 +206,51 @@ fn sqlite_passes_conformance() {
     let sqlite = Sqlite::open(&db.path).unwrap();
     let mut fixture = SqliteFixture { _db: db, sqlite };
     run_conformance(&mut fixture);
+}
+
+struct DuckDbFixture(DuckDb);
+
+impl ConformanceFixture for DuckDbFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.0
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["main".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["main".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["main".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT id, name, score, photo, NULL FROM people"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT * FROM range(20)"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT * FROM range(5)"
+    }
+    fn slow_query(&self) -> &'static str {
+        duckdb::SLOW
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn duckdb_passes_conformance() {
+    let Some(dir) = duckdb::workspace("conformance") else {
+        return;
+    };
+    let db = dir.0.join("people.db");
+    duckdb::setup(
+        &db,
+        "CREATE TABLE people AS SELECT 1 AS id, 'Ada' AS name, 9.5::DOUBLE AS score, from_hex('dead') AS photo",
+    );
+    run_conformance(&mut DuckDbFixture(DuckDb::open(&db).unwrap()));
 }
 
 // ---------------------------------------------------------------------------
