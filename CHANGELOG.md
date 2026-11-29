@@ -6,6 +6,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Primary & foreign key constraints in catalog, LSP, and MCP:** columns
+  annotate `pk` and `fk -> target.column` across SQLite (`pragma_foreign_key_list`),
+  Databricks Unity Catalog (`table_constraints`, zero extra API requests), and
+  PostgreSQL (`pg_constraint`), surfacing in the catalog tree, status bar / `g<`,
+  `gridpnt lsp` hover cards, and `gridpnt mcp` `describe_table`.
+- **In-memory grid sort and filter:** press `s` in the result grid to cycle
+  typed column sorting (`▲` ascending, `▼` descending, off) with exact
+  arbitrary-precision decimals and `NULLS LAST`; press `f` for live incremental
+  smartcase row filtering (`Esc` restores the prior filter, `F` clears it);
+  `:w FILE` exports the active sorted and filtered view.
 - **PostgreSQL backend:** blocking wire protocol v3.0 client with OS
   trust-store TLS (`sslmode = require | prefer | disable`), SCRAM-SHA-256 /
   MD5 / cleartext / trust auth via `PGPASSWORD` and `~/.pgpass`, engine-level

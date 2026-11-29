@@ -9,6 +9,7 @@
 //! 4. each prepared statement is checked with SQLite's own "is this
 //!    read-only?" test before it runs.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -82,10 +83,12 @@ impl Sqlite {
     }
 
     fn columns(&self, table: &str) -> rusqlite::Result<Vec<CatalogNode>> {
+        let fks = self.foreign_keys(table)?;
         let mut stmt = self
             .conn
             .prepare("SELECT name, type, \"notnull\", pk FROM pragma_table_info(?1)")?;
         let nodes = stmt.query_map([table], |row| {
+            let name: String = row.get(0)?;
             let data_type: String = row.get(1)?;
             let not_null: bool = row.get(2)?;
             let primary_key_position: i64 = row.get(3)?;
@@ -97,14 +100,43 @@ impl Sqlite {
             if not_null {
                 detail.push_str(" not null");
             }
+            if let Some(targets) = fks.get(&name) {
+                detail.push_str(" fk -> ");
+                detail.push_str(&targets.join(", "));
+            }
             Ok(CatalogNode {
-                name: row.get(0)?,
+                name,
                 kind: NodeKind::Column,
                 detail: detail.trim().to_string(),
                 has_children: false,
             })
         })?;
         nodes.collect()
+    }
+
+    fn foreign_keys(&self, table: &str) -> rusqlite::Result<BTreeMap<String, Vec<String>>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT \"from\", \"table\", \"to\" FROM pragma_foreign_key_list(?1) ORDER BY id, seq")?;
+        let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let rows = stmt.query_map([table], |row| {
+            let from_col: String = row.get(0)?;
+            let ref_table: String = row.get(1)?;
+            let ref_col: Option<String> = row.get(2)?;
+            Ok((from_col, ref_table, ref_col))
+        })?;
+        for row in rows {
+            let (from_col, ref_table, ref_col) = row?;
+            let target = match ref_col.filter(|c| !c.is_empty()) {
+                Some(col) => format!("{ref_table}.{col}"),
+                None => ref_table,
+            };
+            let entry = map.entry(from_col).or_default();
+            if !entry.contains(&target) {
+                entry.push(target);
+            }
+        }
+        Ok(map)
     }
 }
 
@@ -199,9 +231,9 @@ fn allow_reads_only(context: AuthContext<'_>) -> Authorization {
         AuthAction::Select | AuthAction::Read { .. } | AuthAction::Function { .. } | AuthAction::Recursive => {
             Authorization::Allow
         }
-        // The catalog reads column lists through `pragma_table_info(...)`.
+        // The catalog reads columns and foreign keys through these read-only pragmas.
         AuthAction::Pragma {
-            pragma_name: "table_info",
+            pragma_name: "table_info" | "foreign_key_list",
             ..
         } => Authorization::Allow,
         _ => Authorization::Deny,

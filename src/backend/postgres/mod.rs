@@ -143,6 +143,7 @@ impl Postgres {
     }
 
     fn list_columns(&mut self, schema: &str, table: &str) -> Result<Vec<CatalogNode>> {
+        let fks = self.list_foreign_keys(schema, table).unwrap_or_default();
         let sql = "SELECT a.attname, \
                           pg_catalog.format_type(a.atttypid, a.atttypmod), \
                           a.attnotnull, \
@@ -182,6 +183,10 @@ impl Postgres {
                 if not_null {
                     detail.push_str(" not null");
                 }
+                if let Some(targets) = fks.get(&name) {
+                    detail.push_str(" fk -> ");
+                    detail.push_str(&targets.join(", "));
+                }
                 Some(CatalogNode {
                     name,
                     kind: NodeKind::Column,
@@ -190,6 +195,52 @@ impl Postgres {
                 })
             })
             .collect())
+    }
+
+    fn list_foreign_keys(&mut self, schema: &str, table: &str) -> Result<BTreeMap<String, Vec<String>>> {
+        let sql = "SELECT a_src.attname, n_ref.nspname, c_ref.relname, a_ref.attname \
+                   FROM pg_catalog.pg_constraint con \
+                   JOIN pg_catalog.pg_class c_src ON c_src.oid = con.conrelid \
+                   JOIN pg_catalog.pg_namespace n_src ON n_src.oid = c_src.relnamespace \
+                   JOIN pg_catalog.pg_class c_ref ON c_ref.oid = con.confrelid \
+                   JOIN pg_catalog.pg_namespace n_ref ON n_ref.oid = c_ref.relnamespace \
+                   JOIN LATERAL unnest(con.conkey, con.confkey) AS cols(src_attnum, ref_attnum) ON true \
+                   JOIN pg_catalog.pg_attribute a_src ON a_src.attrelid = con.conrelid AND a_src.attnum = cols.src_attnum \
+                   JOIN pg_catalog.pg_attribute a_ref ON a_ref.attrelid = con.confrelid AND a_ref.attnum = cols.ref_attnum \
+                   WHERE n_src.nspname = $1 AND c_src.relname = $2 AND con.contype = 'f' \
+                   ORDER BY con.conname, cols.src_attnum";
+        let rs = self.client.query(
+            sql,
+            &[schema, table],
+            METADATA_ROW_CAP,
+            METADATA_TIMEOUT,
+            &self.cancel_requested,
+        )?;
+        let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in rs.rows {
+            let Some(src_col) = row.first().and_then(as_text) else {
+                continue;
+            };
+            let Some(ref_schema) = row.get(1).and_then(as_text) else {
+                continue;
+            };
+            let Some(ref_table) = row.get(2).and_then(as_text) else {
+                continue;
+            };
+            let Some(ref_col) = row.get(3).and_then(as_text) else {
+                continue;
+            };
+            let target = if ref_schema == schema {
+                format!("{ref_table}.{ref_col}")
+            } else {
+                format!("{ref_schema}.{ref_table}.{ref_col}")
+            };
+            let entry = map.entry(src_col).or_default();
+            if !entry.contains(&target) {
+                entry.push(target);
+            }
+        }
+        Ok(map)
     }
 }
 

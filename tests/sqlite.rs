@@ -234,3 +234,45 @@ fn wal_database_in_read_only_directory_opens_cleanly_unless_wal_is_uncheckpointe
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn catalog_reports_primary_and_foreign_key_constraints() {
+    let path = std::env::temp_dir().join(format!("gridpnt-fk-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
+             CREATE TABLE regions (code TEXT PRIMARY KEY);
+             CREATE TABLE orders (
+                 id INTEGER PRIMARY KEY,
+                 customer_id INTEGER NOT NULL REFERENCES customers(id),
+                 region_code TEXT REFERENCES regions,
+                 amount REAL
+             );
+             CREATE VIEW recent_orders AS SELECT id, customer_id FROM orders;",
+        )
+        .unwrap();
+    }
+
+    let mut sqlite = Sqlite::open(&path).unwrap();
+    let cols = sqlite.children(&["orders".to_string()]).unwrap();
+    let described: Vec<(&str, &str)> = cols.iter().map(|n| (n.name.as_str(), n.detail.as_str())).collect();
+    assert_eq!(
+        described,
+        [
+            ("id", "integer pk"),
+            ("customer_id", "integer not null fk -> customers.id"),
+            ("region_code", "text fk -> regions"),
+            ("amount", "real"),
+        ]
+    );
+
+    // Views have no foreign keys and still list columns cleanly.
+    let view_cols = sqlite.children(&["recent_orders".to_string()]).unwrap();
+    let view_names: Vec<&str> = view_cols.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(view_names, ["id", "customer_id"]);
+
+    drop(sqlite);
+    let _ = std::fs::remove_file(&path);
+}

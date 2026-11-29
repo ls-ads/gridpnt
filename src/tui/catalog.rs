@@ -58,10 +58,11 @@ impl Catalog {
         self.rows.get(self.cursor).map(|row| row.path.join("."))
     }
 
-    /// The comment on the catalog, schema, or table under the cursor.
+    /// The comment on a catalog/schema/table, or the full type and PK/FK
+    /// detail on a column (which may be truncated in a narrow catalog pane).
     pub fn current_comment(&self) -> Option<&str> {
         let node = &self.rows.get(self.cursor)?.node;
-        (node.kind != NodeKind::Column && !node.detail.is_empty()).then_some(node.detail.as_str())
+        (!node.detail.is_empty()).then_some(node.detail.as_str())
     }
 
     /// Find the next row whose name matches `pattern`, looking forward or

@@ -471,8 +471,169 @@ fn tiny_terminals_draw_without_panicking() {
         app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
         terminal.draw(|frame| app.draw(frame)).unwrap();
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         app.on_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
         terminal.draw(|frame| app.draw(frame)).unwrap();
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     }
+}
+
+#[test]
+fn s_cycles_column_sort_with_typed_order_and_nulls_last() {
+    let mut s = Session::new(0);
+    s.keys(":select name, age, score from people order by id\n");
+
+    // Move to `score` (col 3: 9.5, NULL, 7.0) and sort ascending -> 7.0, 9.5, NULL.
+    s.keys("2ls");
+    assert!(s.shows("score ▲"), "{}", s.screen().join("\n"));
+    assert!(s.status().contains("sorted by score asc"), "{}", s.status());
+    s.keys("ggY");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some("Li\nnus\t17\t7.0"));
+    s.keys("GY");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some("Grace\t85\tNULL"));
+
+    // Press `s` again -> descending: 9.5, 7.0, NULL (NULL still last!).
+    s.keys("s");
+    assert!(s.shows("score ▼"), "{}", s.screen().join("\n"));
+    assert!(s.status().contains("sorted by score desc"), "{}", s.status());
+    s.keys("ggY");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some("Ada\t36\t9.5"));
+    s.keys("GY");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some("Grace\t85\tNULL"));
+
+    // Press `s` a third time -> cleared back to original query order (Ada, Grace, Li\nnus).
+    s.keys("s");
+    assert!(!s.shows("score ▲") && !s.shows("score ▼"));
+    assert!(s.status().contains("sort cleared"), "{}", s.status());
+    s.keys("ggY");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some("Ada\t36\t9.5"));
+    s.keys("GY");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some("Li\nnus\t17\t7.0"));
+
+    // Numeric ordering sorts 2 < 10 < 100 rather than lexicographically.
+    s.keys(":select 100 as n union all select 2 union all select 10\n");
+    s.keys("s");
+    s.keys("ggy");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some("2"));
+    s.keys("Gy");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some("100"));
+}
+
+#[test]
+fn f_filters_rows_live_restores_on_escape_clears_with_shift_f_and_exports_visible_view() {
+    let mut s = Session::new(0);
+    s.keys(":select id, name, age from people order by id\n");
+
+    // Start typing a filter: rows update live before Enter.
+    s.keys("fa");
+    assert!(s.shows("Ada") && s.shows("Grace") && !s.shows("Li↵nus"));
+    // Esc cancels and restores all 3 rows.
+    s.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(s.shows("Li↵nus"));
+    assert!(s.status().contains("row 1/3 · col 1/3"), "{}", s.status());
+
+    // Apply filter with Enter: smartcase `a` matches Ada and Grace; status shows `(of 3)` and active filter.
+    s.keys("fa\n");
+    assert!(s.status().contains("row 1/2 (of 3)"), "{}", s.status());
+    assert!(s.status().contains("filter: a"), "{}", s.status());
+
+    // Sort by `age` desc (col 3) while filtered: Grace (85) then Ada (36).
+    s.keys("2ls");
+    s.keys("s");
+    assert!(s.shows("age ▼"));
+
+    // `:w FILE` exports the active sorted and filtered view, not raw unsorted rows.
+    let file = std::env::temp_dir().join(format!("gridpnt-filtered-export-{}.csv", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    s.keys(&format!(":w {}\n", file.display()));
+    assert!(s.status().contains("exported 2 rows"), "{}", s.status());
+    let csv = std::fs::read_to_string(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(csv, "id,name,age\n2,Grace,85\n1,Ada,36\n");
+
+    // Re-opening `f` prefills the active filter; typing an unmatched pattern shows `0/3 filtered`
+    // and grid actions (`y`, `Y`, `Enter`, `/`) stay safe without panicking.
+    s.keys("fzzz\n");
+    assert!(s.status().contains("0/3 filtered"), "{}", s.status());
+    s.keys("yY\n");
+    assert!(s.app.take_clipboard().is_none());
+    s.keys("/x\n");
+    assert!(s.status().contains("not found: x"), "{}", s.status());
+
+    // `F` clears the filter and brings all rows back.
+    s.keys("F");
+    assert!(s.status().contains("filter cleared"), "{}", s.status());
+    assert!(s.status().contains("row 1/3 ·"), "{}", s.status());
+    assert!(s.shows("Li↵nus"));
+}
+
+#[test]
+fn catalog_column_detail_shows_in_status_line_and_g_less_overlay() {
+    let path = std::env::temp_dir().join(format!("gridpnt-cat-detail-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE very_long_parent_table_name_for_fk_detail (parent_identifier_col INTEGER PRIMARY KEY);
+             CREATE TABLE child_items (
+                 id INTEGER PRIMARY KEY,
+                 parent_ref INTEGER NOT NULL REFERENCES very_long_parent_table_name_for_fk_detail(parent_identifier_col)
+             );",
+        )
+        .unwrap();
+    }
+
+    let sqlite = Sqlite::open(&path).unwrap();
+    let mut app = App::new(sqlite.label(), None);
+    let mut terminal = Terminal::new(TestBackend::new(80, 15)).unwrap();
+    let mut sqlite = sqlite;
+    // Settle initial root catalog.
+    for req in app.take_requests() {
+        if let Request::Children { path, .. } = req {
+            let result = sqlite.children(&path);
+            app.on_response(Response::Children { path, result });
+        }
+    }
+    // Open `child_items` (first table alphabetically) and move down to `parent_ref`.
+    for c in ['l', 'l', 'j'] {
+        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        for req in app.take_requests() {
+            if let Request::Children { path, .. } = req {
+                let result = sqlite.children(&path);
+                app.on_response(Response::Children { path, result });
+            }
+        }
+    }
+    // Status line shows column detail (cut with `g< shows all`), and `g<` opens full FK target.
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let buf = terminal.backend().buffer();
+    let status: String = (0..buf.area.width)
+        .map(|x| buf[(x, buf.area.height - 1)].symbol())
+        .collect();
+    assert!(status.contains("fk ->"), "{status}");
+    assert!(status.contains("g< shows all"), "{status}");
+
+    app.on_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Char('<'), KeyModifiers::NONE));
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let buf = terminal.backend().buffer();
+    let all_text: String = (0..buf.area.height)
+        .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all_text.contains("very_long_parent_table_name_for_fk_detail"),
+        "{all_text}"
+    );
+    app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(
+        app.take_clipboard().as_deref(),
+        Some("integer not null fk -> very_long_parent_table_name_for_fk_detail.parent_identifier_col")
+    );
+
+    drop(sqlite);
+    let _ = std::fs::remove_file(&path);
 }

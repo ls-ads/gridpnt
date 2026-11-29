@@ -113,6 +113,21 @@ fn catalog_browsing_pins_and_identifier_quoting() {
     assert_eq!(cols[4].name, "raw_json");
     assert_eq!(cols[4].detail, "json");
 
+    // Same-schema and cross-schema foreign keys are annotated on columns. (CAT-004)
+    let order_cols = pg.children(&["public".into(), "orders".into()]).unwrap();
+    let described: Vec<(&str, &str)> = order_cols
+        .iter()
+        .map(|c| (c.name.as_str(), c.detail.as_str()))
+        .collect();
+    assert_eq!(
+        described,
+        [
+            ("id", "bigint pk not null"),
+            ("person_id", "integer not null fk -> people.id"),
+            ("account_id", "integer fk -> billing.accounts.id"),
+        ]
+    );
+
     // Awkward schema/table names are double-quoted cleanly.
     let preview = pg.preview_sql(&["my schema".into(), "we\"ird".into()]).unwrap();
     assert_eq!(preview, "SELECT * FROM \"my schema\".\"we\"\"ird\"");

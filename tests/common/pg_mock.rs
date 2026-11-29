@@ -359,6 +359,26 @@ fn execute_fake(
     }
 
     // Catalog queries
+    if sql.contains("pg_catalog.pg_constraint") {
+        let table = params.get(1).map(String::as_str).unwrap_or("");
+        if table == "orders" {
+            return send_result(
+                s,
+                &[("attname", 25), ("nspname", 25), ("relname", 25), ("ref_attname", 25)],
+                &[
+                    vec![Some("person_id"), Some("public"), Some("people"), Some("id")],
+                    vec![Some("account_id"), Some("billing"), Some("accounts"), Some("id")],
+                ],
+                max_rows,
+            );
+        }
+        return send_result(
+            s,
+            &[("attname", 25), ("nspname", 25), ("relname", 25), ("ref_attname", 25)],
+            &[],
+            max_rows,
+        );
+    }
     if sql.contains("pg_catalog.pg_namespace") && !sql.contains("pg_class") {
         return send_result(
             s,
@@ -396,6 +416,18 @@ fn execute_fake(
                     vec![Some("photo"), Some("bytea"), Some("f"), Some("f")],
                     vec![Some("raw_json"), Some("json"), Some("f"), Some("f")],
                     vec![Some("meta"), Some("jsonb"), Some("f"), Some("f")],
+                ],
+                max_rows,
+            );
+        }
+        if table == "orders" {
+            return send_result(
+                s,
+                &[("attname", 25), ("type", 25), ("attnotnull", 16), ("is_pk", 16)],
+                &[
+                    vec![Some("id"), Some("bigint"), Some("t"), Some("t")],
+                    vec![Some("person_id"), Some("integer"), Some("t"), Some("f")],
+                    vec![Some("account_id"), Some("integer"), Some("f"), Some("f")],
                 ],
                 max_rows,
             );

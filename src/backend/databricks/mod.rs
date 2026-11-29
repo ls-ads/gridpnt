@@ -17,6 +17,7 @@ pub mod client;
 mod nested;
 mod values;
 
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -95,6 +96,28 @@ struct TableSummary {
 struct Table {
     columns: Vec<Column>,
     securable_kind: String,
+    table_constraints: Vec<TableConstraint>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct TableConstraint {
+    primary_key_constraint: Option<PrimaryKeyConstraint>,
+    foreign_key_constraint: Option<ForeignKeyConstraint>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct PrimaryKeyConstraint {
+    child_columns: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ForeignKeyConstraint {
+    child_columns: Vec<String>,
+    parent_table: String,
+    parent_columns: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -289,17 +312,28 @@ impl Databricks {
             }
         }
         table.columns.sort_by_key(|column| column.position);
+        let (pks, fks) = extract_constraints(&table.table_constraints, catalog, schema);
         Ok(table
             .columns
             .into_iter()
-            .map(|column| CatalogNode {
-                name: column.name,
-                kind: NodeKind::Column,
-                detail: match column.nullable {
-                    Some(false) => format!("{} not null", column.type_text),
-                    _ => column.type_text,
-                },
-                has_children: false,
+            .map(|column| {
+                let mut detail = column.type_text;
+                if pks.contains(&column.name) {
+                    detail.push_str(" pk");
+                }
+                if column.nullable == Some(false) {
+                    detail.push_str(" not null");
+                }
+                if let Some(targets) = fks.get(&column.name) {
+                    detail.push_str(" fk -> ");
+                    detail.push_str(&targets.join(", "));
+                }
+                CatalogNode {
+                    name: column.name,
+                    kind: NodeKind::Column,
+                    detail: detail.trim().to_string(),
+                    has_children: false,
+                }
             })
             .collect())
     }
@@ -499,6 +533,40 @@ impl Backend for Databricks {
             }
         })
     }
+}
+
+/// Extract Unity Catalog informational primary and foreign key constraints
+/// per column name. (CAT-004)
+fn extract_constraints(
+    constraints: &[TableConstraint],
+    catalog: &str,
+    schema: &str,
+) -> (HashSet<String>, BTreeMap<String, Vec<String>>) {
+    let mut pks = HashSet::new();
+    let mut fks: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let same_scope = format!("{catalog}.{schema}.");
+
+    for constraint in constraints {
+        if let Some(pk) = &constraint.primary_key_constraint {
+            for col in &pk.child_columns {
+                pks.insert(col.clone());
+            }
+        }
+        if let Some(fk) = &constraint.foreign_key_constraint {
+            let parent = fk.parent_table.strip_prefix(&same_scope).unwrap_or(&fk.parent_table);
+            for (idx, child_col) in fk.child_columns.iter().enumerate() {
+                let target = match fk.parent_columns.get(idx).filter(|c| !c.is_empty()) {
+                    Some(parent_col) => format!("{parent}.{parent_col}"),
+                    None => parent.to_string(),
+                };
+                let entry = fks.entry(child_col.clone()).or_default();
+                if !entry.contains(&target) {
+                    entry.push(target);
+                }
+            }
+        }
+    }
+    (pks, fks)
 }
 
 fn container(name: &str, kind: NodeKind, comment: Option<String>) -> CatalogNode {

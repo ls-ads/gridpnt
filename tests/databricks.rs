@@ -609,3 +609,62 @@ fn cold_delta_sharing_table_retries_until_columns_arrive() {
     assert_eq!(names(&cols), ["n_nationkey"]);
     assert_eq!(workspace.count("GET", "/api/2.1/unity-catalog/tables/"), 2);
 }
+
+#[test]
+fn unity_catalog_pk_and_fk_constraints_are_shown_on_columns() {
+    let workspace = Workspace::start(|request, _| {
+        if request.target == "/api/2.1/unity-catalog/tables/main.sales.order_lines" {
+            (
+                200,
+                json!({
+                    "columns": [
+                        {"name": "order_id", "type_text": "bigint", "position": 0, "nullable": false},
+                        {"name": "line_no", "type_text": "int", "position": 1, "nullable": false},
+                        {"name": "product_id", "type_text": "bigint", "position": 2, "nullable": false},
+                        {"name": "qty", "type_text": "int", "position": 3, "nullable": true},
+                    ],
+                    "table_constraints": [
+                        {
+                            "primary_key_constraint": {
+                                "name": "pk_order_lines",
+                                "child_columns": ["order_id", "line_no"]
+                            }
+                        },
+                        {
+                            "foreign_key_constraint": {
+                                "name": "fk_order",
+                                "child_columns": ["order_id"],
+                                "parent_table": "main.sales.orders",
+                                "parent_columns": ["id"]
+                            }
+                        },
+                        {
+                            "foreign_key_constraint": {
+                                "name": "fk_product",
+                                "child_columns": ["product_id"],
+                                "parent_table": "main.inventory.products",
+                                "parent_columns": ["product_id"]
+                            }
+                        }
+                    ]
+                }),
+            )
+        } else {
+            (404, json!({"message": "unexpected"}))
+        }
+    });
+    let mut databricks = workspace.connect(&[]);
+    let cols = databricks.children(&path(&["main", "sales", "order_lines"])).unwrap();
+    let described: Vec<(&str, &str)> = cols.iter().map(|c| (c.name.as_str(), c.detail.as_str())).collect();
+    assert_eq!(
+        described,
+        [
+            ("order_id", "bigint pk not null fk -> orders.id"),
+            ("line_no", "int pk not null"),
+            ("product_id", "bigint not null fk -> main.inventory.products.product_id"),
+            ("qty", "int"),
+        ]
+    );
+    // Constraints come from the existing table GET with zero extra API requests.
+    assert_eq!(workspace.seen().len(), 1);
+}

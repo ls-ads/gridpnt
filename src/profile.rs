@@ -304,7 +304,9 @@ fn select_columns<'a, E>(
 /// Databricks, `json`/`xml` on PostgreSQL) cannot be used in `COUNT(DISTINCT)`
 /// or `GROUP BY`. (`jsonb` on PostgreSQL *is* comparable and remains allowed.)
 fn is_comparable_type(detail: &str) -> bool {
-    !detail
+    // Ignore any trailing `fk -> target` suffix so target names never masquerade as types.
+    let type_part = detail.split(" fk -> ").next().unwrap_or(detail);
+    !type_part
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|word| {
             word.eq_ignore_ascii_case("map")
@@ -339,5 +341,9 @@ mod tests {
         assert!(!is_comparable_type("json"));
         assert!(!is_comparable_type("xml not null"));
         assert!(is_comparable_type("jsonb not null"));
+        // FK targets containing non-comparable type names must not poison column profiling.
+        assert!(is_comparable_type("bigint not null fk -> events.json"));
+        assert!(is_comparable_type("integer fk -> geo.map.id"));
+        assert!(!is_comparable_type("json fk -> payloads.id"));
     }
 }

@@ -36,6 +36,7 @@ Catalog
 
 Result
   h l  w b       left / right           0 $      first / last column
+  s              sort column (▲/▼/off)  f  F     filter rows / clear
   Enter          show the whole cell    y  Y     copy cell / row
 
 Whole cell or message view
@@ -71,6 +72,8 @@ struct Prompt {
     line: String,
     /// Where the cursor was when a search began, to return to on Esc.
     origin: (usize, usize),
+    /// Active grid filter before `f` was opened, restored on Esc.
+    prev_filter: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -79,6 +82,8 @@ enum PromptKind {
     Query,
     /// `/` — text to find in the focused pane.
     Search,
+    /// `f` — live in-memory filter on the result grid.
+    Filter,
 }
 
 /// Something drawn over the panes until dismissed.
@@ -328,6 +333,23 @@ impl App {
             KeyCode::Char('h' | 'b') | KeyCode::Left => self.grid.move_cols(times.saturating_neg()),
             KeyCode::Char('0') => self.grid.move_to_col(0),
             KeyCode::Char('$') => self.grid.move_to_col(usize::MAX),
+            KeyCode::Char('s') => {
+                if let Some(msg) = self.grid.toggle_sort() {
+                    self.message = Some((msg, false));
+                }
+            }
+            KeyCode::Char('f') => {
+                if self.grid.has_result() {
+                    self.open_prompt(PromptKind::Filter);
+                } else {
+                    self.message = Some(("nothing to filter yet; run a query first".into(), true));
+                }
+            }
+            KeyCode::Char('F') => {
+                if self.grid.clear_filter() {
+                    self.message = Some(("filter cleared".into(), false));
+                }
+            }
             KeyCode::Char('y') => {
                 if let Some(cell) = self.grid.current_cell() {
                     self.yank(cell);
@@ -375,10 +397,17 @@ impl App {
     }
 
     fn open_prompt(&mut self, kind: PromptKind) {
+        let prev_filter = self.grid.filter().to_string();
+        let line = if kind == PromptKind::Filter {
+            prev_filter.clone()
+        } else {
+            String::new()
+        };
         self.prompt = Some(Prompt {
             kind,
-            line: String::new(),
+            line,
             origin: self.position(),
+            prev_filter,
         });
     }
 
@@ -415,7 +444,12 @@ impl App {
             (KeyCode::Char(c), false) => line.push(c),
             _ => return,
         }
-        let (kind, origin, pattern) = (prompt.kind, prompt.origin, prompt.line.clone());
+        let (kind, origin, prev_filter, pattern) = (
+            prompt.kind,
+            prompt.origin,
+            prompt.prev_filter.clone(),
+            prompt.line.clone(),
+        );
 
         // A search moves the cursor as you type, always starting from
         // where the cursor was when `/` was pressed. Leaving puts it back.
@@ -423,6 +457,13 @@ impl App {
             self.set_position(origin);
             if !leaving && !pattern.is_empty() {
                 self.find(&pattern, true, true);
+            }
+        } else if kind == PromptKind::Filter {
+            if leaving {
+                self.grid.set_filter(&prev_filter);
+                self.set_position(origin);
+            } else {
+                self.grid.set_filter(&pattern);
             }
         }
         if leaving {
@@ -432,6 +473,15 @@ impl App {
 
     fn finish_prompt(&mut self) {
         let Some(prompt) = self.prompt.take() else { return };
+        if prompt.kind == PromptKind::Filter {
+            self.grid.set_filter(&prompt.line);
+            if prompt.line.is_empty() && !prompt.prev_filter.is_empty() {
+                self.message = Some(("filter cleared".into(), false));
+            } else {
+                self.message = None;
+            }
+            return;
+        }
         if prompt.line.trim().is_empty() {
             return;
         }
@@ -444,6 +494,7 @@ impl App {
                 }
                 self.last_search = Some(prompt.line);
             }
+            PromptKind::Filter => {}
         }
     }
 
@@ -477,7 +528,7 @@ impl App {
             self.message = Some(("unknown export format; use .csv, .json, or .md".into(), true));
             return;
         };
-        let Some(result) = self.grid.result().cloned() else {
+        let Some(result) = self.grid.visible_result() else {
             self.message = Some(("nothing to export yet; run a query first".into(), true));
             return;
         };
@@ -536,9 +587,15 @@ impl App {
     /// `g<`, as in vim: show in full what the status line says after its
     /// badges, which a narrow screen may cut off.
     fn show_status_note(&mut self) {
-        let title = if self.message.is_some() { "message" } else { "comment" };
+        let title = if self.message.is_some() {
+            "message"
+        } else if self.focus == Focus::Grid {
+            "filter"
+        } else {
+            "comment"
+        };
         let Some((note, _)) = self.status_note() else { return };
-        let content = text::clean_lines(note, MAX_INSPECT_CHARS);
+        let content = text::clean_lines(&note, MAX_INSPECT_CHARS);
         self.overlay = Some(Overlay::Text {
             title,
             content,
@@ -682,7 +739,7 @@ impl App {
             if room == 0 || x >= area.right() {
                 return;
             }
-            let note = text::clean(note, room + 1);
+            let note = text::clean(&note, room + 1);
             let hint = text::width(CUT_HINT);
             if text::width(&note) > room && room >= hint + 10 {
                 // Too long to fit: show the start, and how to read the rest.
@@ -705,19 +762,26 @@ impl App {
     }
 
     /// What the status line says after its badges: the latest message, or
-    /// with none, the comment on the catalog row under the cursor, which is
-    /// too long to sit beside its name.
-    fn status_note(&self) -> Option<(&str, Style)> {
+    /// with none, the comment/detail on the catalog row or the active grid filter.
+    fn status_note(&self) -> Option<(std::borrow::Cow<'_, str>, Style)> {
         if let Some((message, is_error)) = &self.message {
             let colour = if *is_error { self.theme.red } else { self.theme.subtext };
-            return Some((message.as_str(), Style::new().fg(colour)));
+            return Some((std::borrow::Cow::Borrowed(message.as_str()), Style::new().fg(colour)));
         }
         match self.focus {
             Focus::Catalog => self
                 .catalog
                 .current_comment()
-                .map(|comment| (comment, Style::new().fg(self.theme.overlay))),
-            Focus::Grid => None,
+                .map(|comment| (std::borrow::Cow::Borrowed(comment), Style::new().fg(self.theme.overlay))),
+            Focus::Grid => {
+                let filter = self.grid.filter();
+                (!filter.is_empty()).then(|| {
+                    (
+                        std::borrow::Cow::Owned(format!("filter: {filter}")),
+                        Style::new().fg(self.theme.overlay),
+                    )
+                })
+            }
         }
     }
 }
@@ -765,9 +829,11 @@ fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt, theme: &Theme) {
     let sign = match prompt.kind {
         PromptKind::Query => ":",
         PromptKind::Search => "/",
+        PromptKind::Filter => "filter: ",
     };
+    let sign_w = text::width(sign);
     // When the line is longer than the screen, show its end.
-    let room = (area.width as usize).saturating_sub(2);
+    let room = (area.width as usize).saturating_sub(sign_w + 1);
     let chars: Vec<char> = text::clean(&prompt.line, usize::MAX).chars().collect();
     let mut start = chars.len();
     let mut used = 0;
@@ -782,13 +848,20 @@ fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt, theme: &Theme) {
     let shown: String = chars[start..].iter().collect();
 
     let buf = frame.buffer_mut();
-    buf.set_string(area.x, area.y, sign, Style::new().fg(theme.mauve));
-    if area.width > 1 {
-        buf.set_string(area.x + 1, area.y, shown, Style::new().fg(theme.text));
+    buf.set_stringn(area.x, area.y, sign, area.width as usize, Style::new().fg(theme.mauve));
+    if (area.width as usize) > sign_w {
+        let shown_room = (area.width as usize).saturating_sub(sign_w);
+        buf.set_stringn(
+            area.x + sign_w as u16,
+            area.y,
+            shown,
+            shown_room,
+            Style::new().fg(theme.text),
+        );
     }
     let cursor_x = area
         .x
-        .saturating_add(1)
+        .saturating_add(sign_w as u16)
         .saturating_add(used as u16)
         .min(area.right().saturating_sub(1));
     frame.set_cursor_position((cursor_x, area.y));

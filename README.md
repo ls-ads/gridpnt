@@ -190,15 +190,17 @@ Press `?` inside gridpnt for the full list.
 | `j` `k` `h` `l` | move |
 | `gg` `G` `Ctrl-d` `Ctrl-u` | first / last row, half page |
 | `0` `$` | first / last column |
+| `s` | sort the grid by the current column (asc / desc / off, `NULL` last) |
+| `f` `F` | filter loaded grid rows live / clear filter |
 | `/` `n` `N` | search the focused pane |
-| `l` / `h` in the catalog | open / close |
+| `l` / `h` in the catalog | open / close (columns show types, `pk`, `not null`, and `fk -> target`) |
 | `Enter` | preview a table; show a whole cell |
 | `y` `Y` | copy cell or name / row or `SELECT` skeleton |
 | `R` | re-read part of the catalog |
 | `Tab` or `Ctrl-w` `h`/`l` | switch pane |
-| `:` | run a query (`:w FILE` exports `.csv`, `.json`, or `.md`) |
+| `:` | run a query (`:w FILE` exports the visible `.csv`, `.json`, or `.md`) |
 | `Ctrl-c` | cancel a running query |
-| `g<` | show a cut-off message in full |
+| `g<` | show a cut-off message, comment, or column detail in full |
 | `q` | quit |
 
 Copying uses the terminal's clipboard (OSC 52), so it works over SSH.
