@@ -107,6 +107,18 @@ pub enum SslMode {
     Require,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PostgresAuth {
+    /// Standard PostgreSQL negotiation (trust, cleartext, md5, SCRAM-SHA-256,
+    /// SCRAM-SHA-256-PLUS, client cert, peer, or SSPI/GSSAPI when requested).
+    #[default]
+    Standard,
+    /// Borrow a short-lived Microsoft Entra ID token via `az` CLI.
+    Azure,
+    /// Borrow a short-lived AWS RDS IAM token via `aws` CLI.
+    Aws,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Postgres {
     pub host: String,
@@ -115,18 +127,44 @@ pub struct Postgres {
     pub user: Option<String>,
     /// `None` means `prefer` on loopback hosts and `require` everywhere else.
     pub sslmode: Option<SslMode>,
+    pub sslcert: Option<PathBuf>,
+    pub sslkey: Option<PathBuf>,
+    pub auth: PostgresAuth,
+    /// Optional SPN override for Kerberos / SSPI (defaults to `postgres/<host>`).
+    pub spn: Option<String>,
     /// Optional `schema` or `schema.table` pins. Empty means list all user schemas.
     pub pins: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MssqlAuth {
+    /// SQL Server username + password (`MSSQL_PASSWORD` / `SQLCMDPASSWORD`).
+    #[default]
+    Sql,
+    /// Windows Integrated Authentication (native Windows SSPI Negotiate/Kerberos
+    /// on Windows; falls back to NTLMv2 when `DOMAIN\user` + password are supplied).
+    Integrated,
+    /// Pure-Rust NTLMv2 authentication (`DOMAIN\user` + `MSSQL_PASSWORD` / `SQLCMDPASSWORD`).
+    Ntlm,
+    /// Microsoft Entra ID / Azure AD access token (`AZURE_SQL_TOKEN` or `az` CLI).
+    Entra,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mssql {
     pub host: String,
+    /// TCP port. `0` means resolve a named instance (`host\instance`) via SQL Browser UDP 1434.
     pub port: u16,
     pub database: String,
     pub user: Option<String>,
+    pub auth: MssqlAuth,
+    /// Optional SPN override for Kerberos / SSPI (defaults to `MSSQLSvc/<host>:<port>`).
+    pub spn: Option<String>,
     /// `None` means `prefer` on loopback hosts and `require` everywhere else.
     pub sslmode: Option<SslMode>,
+    /// Explicit opt-in to skip TLS certificate chain verification for internal/dev
+    /// self-signed SQL Server certificates. Defaults to `false`.
+    pub trust_server_certificate: bool,
     /// Optional `schema` or `schema.table` pins. Empty means list all user schemas.
     pub pins: Vec<String>,
 }
@@ -137,6 +175,9 @@ pub struct Databricks {
     pub host: Option<String>,
     /// Profile name in `~/.databrickscfg`.
     pub profile: Option<String>,
+    /// Optional OAuth M2M service principal `client_id` (secret always comes
+    /// from `DATABRICKS_CLIENT_SECRET`, never `connections.ini`).
+    pub client_id: Option<String>,
     /// SQL warehouse id that runs the queries.
     pub warehouse: String,
     /// The only parts of the catalog gridpnt will list: `catalog` or
@@ -163,12 +204,22 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "sqlite" => Kind::Sqlite {
             path: PathBuf::from(required("path")?),
         },
-        "databricks" => Kind::Databricks(Databricks {
-            host: optional("host"),
-            profile: optional("profile"),
-            warehouse: required("warehouse")?.to_string(),
-            pins: parse_pins(section.get("pin")),
-        }),
+        "databricks" => {
+            if section.get("client_secret").is_some_and(|v| !v.is_empty())
+                || section.get("token").is_some_and(|v| !v.is_empty())
+            {
+                return Err(format!(
+                    "connection [{name}] must not store secrets in connections.ini; use ~/.databrickscfg, DATABRICKS_TOKEN, or DATABRICKS_CLIENT_SECRET"
+                ));
+            }
+            Kind::Databricks(Databricks {
+                host: optional("host"),
+                profile: optional("profile"),
+                client_id: optional("client_id"),
+                warehouse: required("warehouse")?.to_string(),
+                pins: parse_pins(section.get("pin")),
+            })
+        }
         "postgres" | "postgresql" => {
             if section.get("password").is_some_and(|v| !v.is_empty()) {
                 return Err(format!(
@@ -177,12 +228,31 @@ fn connection(section: &Section) -> Result<Connection, String> {
             }
             let port = parse_port(name, optional("port"), 5432)?;
             let sslmode = parse_sslmode(name, optional("sslmode"))?;
+            let auth = match optional("auth") {
+                None => PostgresAuth::Standard,
+                Some(raw) => match raw.to_ascii_lowercase().as_str() {
+                    "standard" | "password" | "scram" | "cert" | "peer" | "integrated" | "kerberos" | "sspi" => {
+                        PostgresAuth::Standard
+                    }
+                    "azure" | "entra" | "aad" => PostgresAuth::Azure,
+                    "aws" | "iam" => PostgresAuth::Aws,
+                    _ => {
+                        return Err(format!(
+                            "connection [{name}] has invalid `auth` value `{raw}` (use `standard`, `azure`, or `aws`)"
+                        ));
+                    }
+                },
+            };
             Kind::Postgres(Postgres {
                 host: required("host")?.to_string(),
                 port,
                 database: required("database")?.to_string(),
                 user: optional("user"),
                 sslmode,
+                sslcert: optional("sslcert").map(PathBuf::from),
+                sslkey: optional("sslkey").map(PathBuf::from),
+                auth,
+                spn: optional("spn"),
                 pins: parse_pins(section.get("pin")),
             })
         }
@@ -192,14 +262,34 @@ fn connection(section: &Section) -> Result<Connection, String> {
                     "connection [{name}] must not store `password` in connections.ini; use MSSQL_PASSWORD or SQLCMDPASSWORD"
                 ));
             }
-            let port = parse_port(name, optional("port"), 1433)?;
+            let host = required("host")?.to_string();
+            let default_port = if host.contains('\\') { 0 } else { 1433 };
+            let port = parse_port(name, optional("port"), default_port)?;
             let sslmode = parse_sslmode(name, optional("sslmode"))?;
+            let auth = match optional("auth") {
+                None => MssqlAuth::Sql,
+                Some(raw) => match raw.to_ascii_lowercase().as_str() {
+                    "sql" | "password" => MssqlAuth::Sql,
+                    "integrated" | "windows" | "sspi" | "kerberos" => MssqlAuth::Integrated,
+                    "ntlm" => MssqlAuth::Ntlm,
+                    "entra" | "azure" | "aad" => MssqlAuth::Entra,
+                    _ => {
+                        return Err(format!(
+                            "connection [{name}] has invalid `auth` value `{raw}` (use `sql`, `integrated`, `ntlm`, or `entra`)"
+                        ));
+                    }
+                },
+            };
+            let trust_server_certificate = optional_bool(section, "trust_server_certificate")?.unwrap_or(false);
             Kind::Mssql(Mssql {
-                host: required("host")?.to_string(),
+                host,
                 port,
                 database: required("database")?.to_string(),
                 user: optional("user"),
+                auth,
+                spn: optional("spn"),
                 sslmode,
+                trust_server_certificate,
                 pins: parse_pins(section.get("pin")),
             })
         }

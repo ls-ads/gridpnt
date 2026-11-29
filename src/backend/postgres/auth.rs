@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384, Sha512};
 
 use crate::config;
 
@@ -114,34 +114,104 @@ fn split_pgpass_line(line: &str) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// SCRAM-SHA-256 (RFC 5802 / RFC 7677)
+// SCRAM-SHA-256 & SCRAM-SHA-256-PLUS (RFC 5802 / RFC 5929 / RFC 7677)
 // ---------------------------------------------------------------------------
+
+/// Compute RFC 5929 Section 4.1 `tls-server-end-point` channel binding data
+/// from the server's leaf X.509 DER certificate.
+pub fn tls_server_endpoint_binding(cert_der: &[u8]) -> Vec<u8> {
+    if let Some(oid) = x509_signature_alg_oid(cert_der) {
+        // sha384WithRSAEncryption (1.2.840.113549.1.1.12) or ecdsa-with-SHA384 (1.2.840.10045.4.3.3)
+        if oid == [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c]
+            || oid == [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03]
+        {
+            return Sha384::digest(cert_der).to_vec();
+        }
+        // sha512WithRSAEncryption (1.2.840.113549.1.1.13) or ecdsa-with-SHA512 (1.2.840.10045.4.3.4)
+        if oid == [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d]
+            || oid == [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04]
+        {
+            return Sha512::digest(cert_der).to_vec();
+        }
+    }
+    // RFC 5929: MD5 and SHA-1 fall back to SHA-256; SHA-256 uses SHA-256.
+    Sha256::digest(cert_der).to_vec()
+}
+
+fn x509_signature_alg_oid(cert_der: &[u8]) -> Option<&[u8]> {
+    let (0x30, cert_body, _) = der_read_tlv(cert_der)? else {
+        return None;
+    };
+    let (0x30, _tbs, after_tbs) = der_read_tlv(cert_body)? else {
+        return None;
+    };
+    let (0x30, alg_body, _) = der_read_tlv(after_tbs)? else {
+        return None;
+    };
+    let (0x06, oid, _) = der_read_tlv(alg_body)? else {
+        return None;
+    };
+    Some(oid)
+}
+
+fn der_read_tlv(buf: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let tag = *buf.first()?;
+    let len_byte = *buf.get(1)?;
+    let (len, header_len) = if len_byte < 0x80 {
+        (len_byte as usize, 2)
+    } else {
+        let count = (len_byte & 0x7f) as usize;
+        if count == 0 || count > 4 || buf.len() < 2 + count {
+            return None;
+        }
+        let mut len = 0usize;
+        for &b in &buf[2..2 + count] {
+            len = (len << 8) | (b as usize);
+        }
+        (len, 2 + count)
+    };
+    let end = header_len.checked_add(len)?;
+    if end > buf.len() {
+        return None;
+    }
+    Some((tag, &buf[header_len..end], &buf[end..]))
+}
 
 pub struct ScramClient {
     client_nonce: String,
     client_first_bare: String,
+    channel_binding: Option<Vec<u8>>,
     expected_server_sig: Vec<u8>,
 }
 
 impl ScramClient {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(channel_binding: Option<Vec<u8>>) -> Result<Self, String> {
         let mut raw = [0u8; 18];
         getrandom::getrandom(&mut raw).map_err(|e| format!("no randomness available: {e}"))?;
         let nonce = base64_encode(&raw);
-        Ok(Self::with_nonce(nonce))
+        Ok(Self::with_nonce_and_binding(nonce, channel_binding))
     }
 
-    fn with_nonce(client_nonce: String) -> Self {
+    fn with_nonce_and_binding(client_nonce: String, channel_binding: Option<Vec<u8>>) -> Self {
         let client_first_bare = format!("n=,r={client_nonce}");
         ScramClient {
             client_nonce,
             client_first_bare,
+            channel_binding,
             expected_server_sig: Vec::new(),
         }
     }
 
+    fn gs2_header(&self) -> &'static str {
+        if self.channel_binding.is_some() {
+            "p=tls-server-end-point,,"
+        } else {
+            "n,,"
+        }
+    }
+
     pub fn client_first_message(&self) -> String {
-        format!("n,,{}", self.client_first_bare)
+        format!("{}{}", self.gs2_header(), self.client_first_bare)
     }
 
     pub fn client_final_message(&mut self, password: &str, server_first: &str) -> Result<String, String> {
@@ -173,8 +243,15 @@ impl ScramClient {
         let client_key = hmac_sha256(&salted, b"Client Key");
         let stored_key = Sha256::digest(client_key);
 
-        // `c=biws` is base64("n,,") — no channel binding.
-        let client_final_without_proof = format!("c=biws,r={server_nonce}");
+        let gs2 = self.gs2_header().as_bytes();
+        let mut cbind_input = Vec::with_capacity(gs2.len() + self.channel_binding.as_ref().map_or(0, Vec::len));
+        cbind_input.extend_from_slice(gs2);
+        if let Some(cb) = &self.channel_binding {
+            cbind_input.extend_from_slice(cb);
+        }
+        let cbind_b64 = base64_encode(&cbind_input);
+
+        let client_final_without_proof = format!("c={cbind_b64},r={server_nonce}");
         let auth_message = format!("{},{server_first},{client_final_without_proof}", self.client_first_bare);
 
         let client_sig = hmac_sha256(&stored_key, auth_message.as_bytes());
@@ -414,7 +491,7 @@ mod tests {
     #[test]
     fn scram_sha256_matches_rfc7677_vector() {
         // RFC 7677 Section 3 test vector.
-        let mut client = ScramClient::with_nonce("rOprNGfwEbeRWgbNEkqO".into());
+        let mut client = ScramClient::with_nonce_and_binding("rOprNGfwEbeRWgbNEkqO".into(), None);
         assert_eq!(client.client_first_message(), "n,,n=,r=rOprNGfwEbeRWgbNEkqO");
 
         // Use RFC 7677 server-first with `n=user` adjusted to `n=` bare message
@@ -431,6 +508,28 @@ mod tests {
                 .verify_server_final("v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn scram_sha256_plus_binds_tls_certificate() {
+        let cb = tls_server_endpoint_binding(b"synthetic-cert-der");
+        assert_eq!(cb.len(), 32); // SHA-256 fallback digest
+
+        let mut client = ScramClient::with_nonce_and_binding("rOprNGfwEbeRWgbNEkqO".into(), Some(cb.clone()));
+        assert_eq!(
+            client.client_first_message(),
+            "p=tls-server-end-point,,n=,r=rOprNGfwEbeRWgbNEkqO"
+        );
+        let server_first = "r=rOprNGfwEbeRWgbNEkqO_srv,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
+        let final_msg = client.client_final_message("pencil", server_first).unwrap();
+
+        let mut expected_c = b"p=tls-server-end-point,,".to_vec();
+        expected_c.extend_from_slice(&cb);
+        let prefix = format!("c={},r=rOprNGfwEbeRWgbNEkqO_srv,p=", base64_encode(&expected_c));
+        assert!(final_msg.starts_with(&prefix));
+
+        let expected_v = format!("v={}", base64_encode(&client.expected_server_sig));
+        assert!(client.verify_server_final(&expected_v).is_ok());
     }
 
     #[test]

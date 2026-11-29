@@ -1,7 +1,7 @@
 //! Connection settings and how Databricks credentials are found.
 
 use gridpnt::backend::databricks::auth::{Credentials, TokenSource, normalise_host, resolve};
-use gridpnt::config::{self, AgentPolicy, Kind, SslMode, parse_ini};
+use gridpnt::config::{self, AgentPolicy, Kind, MssqlAuth, PostgresAuth, SslMode, parse_ini};
 
 const HOST: &str = "https://adb-1.azuredatabricks.net";
 
@@ -140,6 +140,7 @@ fn settings(host: Option<&str>, profile: Option<&str>) -> config::Databricks {
     config::Databricks {
         host: host.map(str::to_string),
         profile: profile.map(str::to_string),
+        client_id: None,
         warehouse: "wh".into(),
         pins: Vec::new(),
     }
@@ -315,4 +316,146 @@ fn agent_policy_defaults_to_strict_privacy_and_fails_closed_on_typos() {
     let bad_write =
         config::connections(&parse_ini("[badw]\ntype = sqlite\npath = /tmp/rw.db\nwrite = maybe")).unwrap_err();
     assert!(bad_write.contains("invalid `write`"), "{bad_write}");
+}
+
+#[test]
+fn enterprise_auth_options_parse_and_refuse_plaintext_secrets() {
+    let sections = parse_ini(
+        "[ms_win]
+         type = mssql
+         host = sql01\\SQLEXPRESS
+         database = sales
+         auth = windows
+         spn = MSSQLSvc/sql01.corp.local:1433
+         trust_server_certificate = on
+
+         [ms_ntlm]
+         type = mssql
+         host = sql02.corp.local
+         database = sales
+         user = CORP\\alice
+         auth = ntlm
+
+         [ms_entra]
+         type = mssql
+         host = contoso.database.windows.net
+         database = analytics
+         auth = entra
+
+         [pg_cert]
+         type = postgres
+         host = pg.corp.local
+         database = app
+         sslcert = /etc/certs/client.crt
+         sslkey = /etc/certs/client.key
+         spn = postgres/pg.corp.local
+
+         [pg_azure]
+         type = postgres
+         host = pg.postgres.database.azure.com
+         database = app
+         auth = azure
+
+         [pg_aws]
+         type = postgres
+         host = mydb.us-east-1.rds.amazonaws.com
+         database = app
+         auth = aws
+
+         [dbx_sp]
+         type = databricks
+         host = https://adb-1.azuredatabricks.net
+         client_id = sp-1234
+         warehouse = wh99",
+    );
+    let conns = config::connections(&sections).unwrap();
+
+    let Kind::Mssql(win) = &conns[0].kind else { panic!() };
+    assert_eq!(win.port, 0); // Named instance defaults to SQL Browser UDP 1434 discovery
+    assert_eq!(win.auth, MssqlAuth::Integrated);
+    assert_eq!(win.spn.as_deref(), Some("MSSQLSvc/sql01.corp.local:1433"));
+    assert!(win.trust_server_certificate);
+
+    let Kind::Mssql(ntlm) = &conns[1].kind else { panic!() };
+    assert_eq!(ntlm.port, 1433);
+    assert_eq!(ntlm.auth, MssqlAuth::Ntlm);
+    assert!(!ntlm.trust_server_certificate);
+
+    let Kind::Mssql(entra) = &conns[2].kind else { panic!() };
+    assert_eq!(entra.auth, MssqlAuth::Entra);
+
+    let Kind::Postgres(pg_cert) = &conns[3].kind else {
+        panic!()
+    };
+    assert_eq!(pg_cert.auth, PostgresAuth::Standard);
+    assert_eq!(
+        pg_cert.sslcert.as_deref().and_then(|p| p.to_str()),
+        Some("/etc/certs/client.crt")
+    );
+    assert_eq!(
+        pg_cert.sslkey.as_deref().and_then(|p| p.to_str()),
+        Some("/etc/certs/client.key")
+    );
+    assert_eq!(pg_cert.spn.as_deref(), Some("postgres/pg.corp.local"));
+
+    let Kind::Postgres(pg_az) = &conns[4].kind else {
+        panic!()
+    };
+    assert_eq!(pg_az.auth, PostgresAuth::Azure);
+
+    let Kind::Postgres(pg_aws) = &conns[5].kind else {
+        panic!()
+    };
+    assert_eq!(pg_aws.auth, PostgresAuth::Aws);
+
+    let Kind::Databricks(dbx) = &conns[6].kind else {
+        panic!()
+    };
+    assert_eq!(dbx.client_id.as_deref(), Some("sp-1234"));
+
+    // Plaintext Databricks secrets in connections.ini are rejected. (SAFE-009)
+    let err = config::connections(&parse_ini(
+        "[dbx]\ntype = databricks\nwarehouse = wh\nclient_secret = topsecret",
+    ))
+    .unwrap_err();
+    assert!(err.contains("must not store secrets"), "{err}");
+
+    let err_tok =
+        config::connections(&parse_ini("[dbx]\ntype = databricks\nwarehouse = wh\ntoken = dapi999")).unwrap_err();
+    assert!(err_tok.contains("must not store secrets"), "{err_tok}");
+}
+
+#[test]
+fn databricks_resolves_oauth_m2m_only_for_matching_host() {
+    let env = |name: &str| match name {
+        "DATABRICKS_CLIENT_ID" => Some("cid-1".to_string()),
+        "DATABRICKS_CLIENT_SECRET" => Some("csec-1".to_string()),
+        _ => None,
+    };
+    let found = resolve(&settings(Some(HOST), None), &env, &[]).unwrap();
+    assert_eq!(
+        found.source,
+        TokenSource::OAuthM2m {
+            host: HOST.into(),
+            client_id: "cid-1".into(),
+            client_secret: "csec-1".into(),
+        }
+    );
+
+    // M2M secret bound to another DATABRICKS_HOST is never sent to a different workspace.
+    let scoped_env = |name: &str| match name {
+        "DATABRICKS_HOST" => Some(HOST.to_string()),
+        "DATABRICKS_CLIENT_ID" => Some("cid-1".to_string()),
+        "DATABRICKS_CLIENT_SECRET" => Some("csec-1".to_string()),
+        _ => None,
+    };
+    let other = "https://other.cloud.databricks.com";
+    let found = resolve(&settings(Some(other), None), &scoped_env, &[]).unwrap();
+    assert_eq!(
+        found.source,
+        TokenSource::Cli {
+            host: other.into(),
+            profile: None
+        }
+    );
 }

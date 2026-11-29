@@ -12,7 +12,7 @@ use gridpnt::audit::AuditLog;
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::{Backend, Limits, NodeKind, Value};
 use gridpnt::cache::CatalogCache;
-use gridpnt::config::{AgentPolicy, Mssql as MssqlConfig, SslMode};
+use gridpnt::config::{AgentPolicy, Mssql as MssqlConfig, MssqlAuth, SslMode};
 use gridpnt::privacy::AgentSession;
 use gridpnt::{exec, mcp};
 use mssql_mock::FakeMssql;
@@ -24,7 +24,10 @@ fn connect_mock(port: u16, password: &str, sslmode: Option<SslMode>, pins: Vec<S
         port,
         database: "app".into(),
         user: Some("readonly".into()),
+        auth: MssqlAuth::Sql,
+        spn: None,
         sslmode,
+        trust_server_certificate: false,
         pins,
     };
     Mssql::connect_with_password("mstest".into(), &cfg, password.into())
@@ -204,4 +207,57 @@ fn mssql_attention_cancel_and_timeout_leave_connection_healthy() {
     assert!(err.starts_with("timed out"), "{err}");
     assert!(server.saw_attention.load(Ordering::SeqCst));
     assert!(exec::run(&mut ms, "SELECT 1").is_ok());
+}
+
+#[test]
+fn ntlm_and_entra_fedauth_handshakes_authenticate_and_query() {
+    // 1. NTLMv2 (`LOGIN7` Type 1 -> `0xED` Type 2 -> `0x11` Type 3 -> `LOGINACK`)
+    let ntlm_server = FakeMssql::start_ntlm("CORP", "alice");
+    let ntlm_cfg = MssqlConfig {
+        host: "127.0.0.1".into(),
+        port: ntlm_server.port,
+        database: "app".into(),
+        user: Some("CORP\\alice".into()),
+        auth: MssqlAuth::Ntlm,
+        spn: None,
+        sslmode: Some(SslMode::Disable),
+        trust_server_certificate: false,
+        pins: Vec::new(),
+    };
+    let mut ntlm_conn = Mssql::connect_with_password("ms-ntlm".into(), &ntlm_cfg, "S3cret!".into()).unwrap();
+    let rs = exec::run(&mut ntlm_conn, "SELECT 1").unwrap();
+    assert_eq!(rs.rows, [[Value::Integer(1)]]);
+
+    // Wrong domain/user fails cleanly.
+    let bad_ntlm_cfg = MssqlConfig {
+        user: Some("OTHER\\bob".into()),
+        ..ntlm_cfg.clone()
+    };
+    let err = Mssql::connect_with_password("ms-ntlm".into(), &bad_ntlm_cfg, "S3cret!".into())
+        .err()
+        .expect("mismatched NTLM domain/user must fail");
+    assert!(err.contains("[MSSQL 18452]"), "{err}");
+
+    // 2. Microsoft Entra ID `FEDAUTH` (`PRELOGIN 0x06` + `LOGIN7 FeatureExt 0x02`)
+    let entra_server = FakeMssql::start_entra("eyJhbGciOiJSUzI1NiJ9.payload.sig");
+    let entra_cfg = MssqlConfig {
+        host: "127.0.0.1".into(),
+        port: entra_server.port,
+        database: "app".into(),
+        user: None,
+        auth: MssqlAuth::Entra,
+        spn: None,
+        sslmode: Some(SslMode::Disable),
+        trust_server_certificate: false,
+        pins: Vec::new(),
+    };
+    let mut entra_conn =
+        Mssql::connect_with_password("ms-entra".into(), &entra_cfg, "eyJhbGciOiJSUzI1NiJ9.payload.sig".into()).unwrap();
+    let rs = exec::run(&mut entra_conn, "SELECT 1").unwrap();
+    assert_eq!(rs.rows, [[Value::Integer(1)]]);
+
+    let bad_entra = Mssql::connect_with_password("ms-entra".into(), &entra_cfg, "bad.jwt".into())
+        .err()
+        .expect("wrong Entra token must fail");
+    assert!(bad_entra.contains("[MSSQL 18456]"), "{bad_entra}");
 }

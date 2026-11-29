@@ -6,6 +6,28 @@ This project follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Full enterprise authentication across all backends:**
+  - **SQL Server:** native Windows Integrated Authentication (`auth = windows` /
+    `integrated` via Windows SSPI Negotiate/Kerberos with zero-prompt current
+    domain user, optional `spn =`), pure-Rust cross-platform MS-NLMP NTLMv2
+    (`auth = ntlm` on Linux, macOS, and Windows), Microsoft Entra ID `FEDAUTH`
+    (`auth = entra` via `AZURE_SQL_TOKEN` or `az` CLI), named-instance port
+    resolution (`server\INSTANCE`) via SQL Server Browser UDP 1434, opt-in
+    `trust_server_certificate = on` for internal/dev self-signed certificates
+    (including SQL Server's auto-generated X.509 v1 fallback certificate), and
+    full-session `PRELOGIN` TLS flight buffering.
+  - **PostgreSQL:** `SCRAM-SHA-256-PLUS` with RFC 5929 `tls-server-end-point`
+    channel binding, mTLS client certificates (`sslcert`/`sslkey` or
+    `PGSSLCERT`/`PGSSLKEY`), Windows SSPI / Kerberos (`AuthenticationGSS` /
+    `AuthenticationSSPI`), Unix domain socket connections (`host = /path/to/dir`)
+    for local `peer`/`trust` auth with Unix `CancelRequest` support, and cloud
+    IAM token borrowing for Azure Entra ID (`auth = azure`) and AWS RDS IAM
+    (`auth = aws`).
+  - **Databricks:** direct OAuth 2.0 M2M client-credentials exchange
+    (`POST /oidc/v1/token` via `client_id` + `DATABRICKS_CLIENT_SECRET`, with
+    automatic refresh on 401 and plaintext secret refusal in `connections.ini`)
+    and automatic Azure CLI Entra ID fallback (`az login`) on
+    `*.azuredatabricks.net` when the `databricks` CLI is not installed.
 - **Guarded write mode (opt-in per connection):** add `write = on` in
   `connections.ini` to enable interactive single-statement writes/DDL in the
   TUI while keeping reads on each backend's read-only path, multi-statement

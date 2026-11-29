@@ -7,16 +7,21 @@
 
 use std::io::{self, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use rustls::pki_types::ServerName;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls_platform_verifier::BuilderVerifierExt;
 
 use super::auth::{self, ScramClient};
 use super::types;
 use crate::backend::ResultSet;
+use crate::backend::auth_ext::SecurityExchange;
 use crate::config::SslMode;
 
 const PROTOCOL_VERSION_3: i32 = 196_608; // 3 << 16
@@ -32,11 +37,23 @@ pub struct ConnectConfig {
     pub user: String,
     pub password: Option<String>,
     pub sslmode: SslMode,
+    pub sslcert: Option<PathBuf>,
+    pub sslkey: Option<PathBuf>,
+    pub spn: Option<String>,
+}
+
+#[derive(Clone)]
+pub enum CancelAddr {
+    Tcp(SocketAddr),
+    #[cfg(unix)]
+    Unix(PathBuf),
 }
 
 enum Transport {
     Plain(TcpStream),
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    #[cfg(unix)]
+    Unix(UnixStream),
 }
 
 impl Transport {
@@ -44,6 +61,8 @@ impl Transport {
         match self {
             Transport::Plain(s) => s.set_read_timeout(timeout),
             Transport::Tls(s) => s.sock.set_read_timeout(timeout),
+            #[cfg(unix)]
+            Transport::Unix(s) => s.set_read_timeout(timeout),
         }
     }
 
@@ -51,6 +70,19 @@ impl Transport {
         match self {
             Transport::Plain(s) => s.set_write_timeout(timeout),
             Transport::Tls(s) => s.sock.set_write_timeout(timeout),
+            #[cfg(unix)]
+            Transport::Unix(s) => s.set_write_timeout(timeout),
+        }
+    }
+
+    fn peer_leaf_cert_der(&self) -> Option<&[u8]> {
+        match self {
+            Transport::Tls(s) => s
+                .conn
+                .peer_certificates()
+                .and_then(|certs| certs.first())
+                .map(|c| c.as_ref()),
+            _ => None,
         }
     }
 }
@@ -60,6 +92,8 @@ impl Read for Transport {
         match self {
             Transport::Plain(s) => s.read(buf),
             Transport::Tls(s) => s.read(buf),
+            #[cfg(unix)]
+            Transport::Unix(s) => s.read(buf),
         }
     }
 }
@@ -69,6 +103,8 @@ impl Write for Transport {
         match self {
             Transport::Plain(s) => s.write(buf),
             Transport::Tls(s) => s.write(buf),
+            #[cfg(unix)]
+            Transport::Unix(s) => s.write(buf),
         }
     }
 
@@ -76,13 +112,15 @@ impl Write for Transport {
         match self {
             Transport::Plain(s) => s.flush(),
             Transport::Tls(s) => s.flush(),
+            #[cfg(unix)]
+            Transport::Unix(s) => s.flush(),
         }
     }
 }
 
 pub struct Client {
     stream: BufReader<Transport>,
-    pub peer_addr: SocketAddr,
+    pub cancel_addr: CancelAddr,
     pub backend_pid: i32,
     pub backend_secret: i32,
     tx_status: u8,
@@ -90,17 +128,28 @@ pub struct Client {
 
 impl Client {
     pub fn connect(cfg: &ConnectConfig) -> Result<Self, String> {
-        let tcp = connect_tcp(&cfg.host, cfg.port)?;
-        let peer_addr = tcp
-            .peer_addr()
-            .map_err(|e| format!("cannot determine PostgreSQL peer address: {e}"))?;
-        let _ = tcp.set_read_timeout(Some(CONNECT_TIMEOUT));
-        let _ = tcp.set_write_timeout(Some(CONNECT_TIMEOUT));
+        let (transport, cancel_addr) = if cfg.host.starts_with('/') {
+            connect_unix(&cfg.host, cfg.port)?
+        } else {
+            let tcp = connect_tcp(&cfg.host, cfg.port)?;
+            let peer_addr = tcp
+                .peer_addr()
+                .map_err(|e| format!("cannot determine PostgreSQL peer address: {e}"))?;
+            let _ = tcp.set_read_timeout(Some(CONNECT_TIMEOUT));
+            let _ = tcp.set_write_timeout(Some(CONNECT_TIMEOUT));
+            let transport = negotiate_tls(
+                tcp,
+                &cfg.host,
+                cfg.sslmode,
+                cfg.sslcert.as_deref(),
+                cfg.sslkey.as_deref(),
+            )?;
+            (transport, CancelAddr::Tcp(peer_addr))
+        };
 
-        let transport = negotiate_tls(tcp, &cfg.host, cfg.sslmode)?;
         let mut client = Client {
             stream: BufReader::new(transport),
-            peer_addr,
+            cancel_addr,
             backend_pid: 0,
             backend_secret: 0,
             tx_status: b'I',
@@ -132,11 +181,12 @@ impl Client {
         self.write_all_flush(&frame)?;
 
         let mut scram: Option<ScramClient> = None;
+        let mut sspi: Option<SecurityExchange> = None;
 
         loop {
             let (tag, payload) = self.read_message()?;
             match tag {
-                b'R' => self.handle_auth(cfg, &payload, &mut scram)?,
+                b'R' => self.handle_auth(cfg, &payload, &mut scram, &mut sspi)?,
                 b'K' if payload.len() >= 8 => {
                     self.backend_pid = i32::from_be_bytes(payload[0..4].try_into().unwrap());
                     self.backend_secret = i32::from_be_bytes(payload[4..8].try_into().unwrap());
@@ -157,6 +207,7 @@ impl Client {
         cfg: &ConnectConfig,
         payload: &[u8],
         scram: &mut Option<ScramClient>,
+        sspi: &mut Option<SecurityExchange>,
     ) -> Result<(), String> {
         if payload.len() < 4 {
             return Err("malformed PostgreSQL authentication message".into());
@@ -184,6 +235,23 @@ impl Client {
                 write_cstr(&mut body, &hashed);
                 self.send_tagged(b'p', &body)
             }
+            7 | 9 => {
+                // AuthenticationGSS (7) / AuthenticationSSPI (9)
+                let spn = cfg.spn.clone().unwrap_or_else(|| format!("postgres/{}", cfg.host));
+                let (exchange, initial) = SecurityExchange::windows_integrated(&spn, None)?;
+                *sspi = Some(exchange);
+                self.send_tagged(b'p', &initial)
+            }
+            8 => {
+                // AuthenticationGSSContinue
+                let exchange = sspi.as_mut().ok_or("unexpected PostgreSQL GSS/SSPI continue")?;
+                if let Some(reply) = exchange.step(rest)?
+                    && !reply.is_empty()
+                {
+                    self.send_tagged(b'p', &reply)?;
+                }
+                Ok(())
+            }
             10 => {
                 // AuthenticationSASL
                 let mechanisms: Vec<&str> = rest
@@ -191,17 +259,24 @@ impl Client {
                     .filter(|s| !s.is_empty())
                     .filter_map(|s| std::str::from_utf8(s).ok())
                     .collect();
-                if !mechanisms.contains(&"SCRAM-SHA-256") {
+                let _ = require_password(cfg)?;
+                let leaf_cert = self.stream.get_ref().peer_leaf_cert_der().map(<[u8]>::to_vec);
+                let (mechanism, channel_binding) = if mechanisms.contains(&"SCRAM-SHA-256-PLUS")
+                    && let Some(cert_der) = leaf_cert
+                {
+                    ("SCRAM-SHA-256-PLUS", Some(auth::tls_server_endpoint_binding(&cert_der)))
+                } else if mechanisms.contains(&"SCRAM-SHA-256") {
+                    ("SCRAM-SHA-256", None)
+                } else {
                     return Err(format!(
                         "unsupported PostgreSQL SASL mechanism(s): {}",
                         mechanisms.join(", ")
                     ));
-                }
-                let _ = require_password(cfg)?;
-                let client = ScramClient::new()?;
+                };
+                let client = ScramClient::new(channel_binding)?;
                 let first = client.client_first_message();
                 let mut body = Vec::new();
-                write_cstr(&mut body, "SCRAM-SHA-256");
+                write_cstr(&mut body, mechanism);
                 body.extend_from_slice(&(first.len() as i32).to_be_bytes());
                 body.extend_from_slice(first.as_bytes());
                 *scram = Some(client);
@@ -489,19 +564,30 @@ impl Drop for Client {
     }
 }
 
-/// Send an out-of-band PostgreSQL `CancelRequest` on a fresh TCP connection.
-pub fn send_cancel(addr: SocketAddr, pid: i32, secret: i32) {
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
-        return;
-    };
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+/// Send an out-of-band PostgreSQL `CancelRequest` on a fresh TCP or Unix connection.
+pub fn send_cancel(addr: &CancelAddr, pid: i32, secret: i32) {
     let mut msg = [0u8; 16];
     msg[0..4].copy_from_slice(&16i32.to_be_bytes());
     msg[4..8].copy_from_slice(&CANCEL_REQUEST_CODE.to_be_bytes());
     msg[8..12].copy_from_slice(&pid.to_be_bytes());
     msg[12..16].copy_from_slice(&secret.to_be_bytes());
-    let _ = stream.write_all(&msg);
-    let _ = stream.flush();
+    match addr {
+        CancelAddr::Tcp(sock_addr) => {
+            if let Ok(mut stream) = TcpStream::connect_timeout(sock_addr, Duration::from_secs(2)) {
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.write_all(&msg);
+                let _ = stream.flush();
+            }
+        }
+        #[cfg(unix)]
+        CancelAddr::Unix(path) => {
+            if let Ok(mut stream) = UnixStream::connect(path) {
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.write_all(&msg);
+                let _ = stream.flush();
+            }
+        }
+    }
 }
 
 enum PgError {
@@ -516,6 +602,28 @@ fn map_io_err(err: io::Error) -> PgError {
     } else {
         PgError::Other(format!("PostgreSQL connection error: {err}"))
     }
+}
+
+#[cfg(unix)]
+fn connect_unix(host: &str, port: u16) -> Result<(Transport, CancelAddr), String> {
+    let base = Path::new(host);
+    let sock_path = if base.is_dir() || !host.contains(".s.PGSQL.") {
+        base.join(format!(".s.PGSQL.{port}"))
+    } else {
+        base.to_path_buf()
+    };
+    let stream = UnixStream::connect(&sock_path)
+        .map_err(|e| format!("cannot connect to PostgreSQL socket {}: {e}", sock_path.display()))?;
+    let _ = stream.set_read_timeout(Some(CONNECT_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CONNECT_TIMEOUT));
+    Ok((Transport::Unix(stream), CancelAddr::Unix(sock_path)))
+}
+
+#[cfg(not(unix))]
+fn connect_unix(host: &str, _port: u16) -> Result<(Transport, CancelAddr), String> {
+    Err(format!(
+        "PostgreSQL Unix domain socket `{host}` is only supported on Unix systems"
+    ))
 }
 
 fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
@@ -536,7 +644,13 @@ fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
     ))
 }
 
-fn negotiate_tls(mut tcp: TcpStream, host: &str, sslmode: SslMode) -> Result<Transport, String> {
+fn negotiate_tls(
+    mut tcp: TcpStream,
+    host: &str,
+    sslmode: SslMode,
+    sslcert: Option<&Path>,
+    sslkey: Option<&Path>,
+) -> Result<Transport, String> {
     if sslmode == SslMode::Disable {
         return Ok(Transport::Plain(tcp));
     }
@@ -555,12 +669,46 @@ fn negotiate_tls(mut tcp: TcpStream, host: &str, sslmode: SslMode) -> Result<Tra
     match reply[0] {
         b'S' => {
             let provider = Arc::new(rustls::crypto::ring::default_provider());
-            let tls_config = rustls::ClientConfig::builder_with_provider(provider)
+            let builder = rustls::ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()
                 .map_err(|e| format!("TLS setup failed: {e}"))?
                 .with_platform_verifier()
-                .map_err(|e| format!("OS trust store setup failed: {e}"))?
-                .with_no_client_auth();
+                .map_err(|e| format!("OS trust store setup failed: {e}"))?;
+
+            let cert_path = sslcert.map(Path::to_path_buf).or_else(|| {
+                std::env::var_os("PGSSLCERT")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            });
+            let key_path = sslkey.map(Path::to_path_buf).or_else(|| {
+                std::env::var_os("PGSSLKEY")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            });
+
+            let tls_config = match (cert_path, key_path) {
+                (Some(cert_file), Some(key_file)) => {
+                    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&cert_file)
+                        .map_err(|e| format!("cannot read PostgreSQL client cert {}: {e}", cert_file.display()))?
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                        .map_err(|e| format!("invalid PEM in PostgreSQL client cert {}: {e}", cert_file.display()))?;
+                    if certs.is_empty() {
+                        return Err(format!("no certificates found in {}", cert_file.display()));
+                    }
+                    let key = PrivateKeyDer::from_pem_file(&key_file)
+                        .map_err(|e| format!("cannot read PostgreSQL client key {}: {e}", key_file.display()))?;
+                    builder
+                        .with_client_auth_cert(certs, key)
+                        .map_err(|e| format!("invalid PostgreSQL client TLS certificate/key pair: {e}"))?
+                }
+                (Some(_), None) | (None, Some(_)) => {
+                    return Err(
+                        "PostgreSQL client certificate auth requires both `sslcert` and `sslkey` (or PGSSLCERT and PGSSLKEY)".into(),
+                    );
+                }
+                (None, None) => builder.with_no_client_auth(),
+            };
+
             let server_name = ServerName::try_from(host.to_string())
                 .map_err(|e| format!("invalid PostgreSQL TLS host `{host}`: {e}"))?;
             let conn = rustls::ClientConnection::new(Arc::new(tls_config), server_name)

@@ -249,6 +249,10 @@ fn postgres_passes_conformance() {
         database: "app".into(),
         user: Some("alice".into()),
         sslmode: Some(SslMode::Prefer),
+        sslcert: None,
+        sslkey: None,
+        auth: gridpnt::config::PostgresAuth::Standard,
+        spn: None,
         pins: Vec::new(),
     };
     // Connect via Postgres::connect using explicit wire client password via PGPASSFILE.
@@ -463,7 +467,10 @@ fn mssql_passes_conformance() {
         port: server.port,
         database: "app".into(),
         user: Some("readonly".into()),
+        auth: gridpnt::config::MssqlAuth::Sql,
+        spn: None,
         sslmode: Some(SslMode::Prefer),
+        trust_server_certificate: false,
         pins: Vec::new(),
     };
     let ms = Mssql::connect_with_password("ms-conf".into(), &cfg, "ms-secret".into()).unwrap();

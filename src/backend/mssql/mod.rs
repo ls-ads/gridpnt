@@ -18,9 +18,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::backend::auth_ext;
 use crate::backend::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
-use crate::config::{self, SslMode};
-use wire::{Client, ConnectConfig};
+use crate::config::{self, MssqlAuth, SslMode};
+use wire::{Client, ConnectConfig, MssqlWireAuth};
 
 const METADATA_ROW_CAP: usize = 50_000;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
@@ -36,12 +37,20 @@ pub struct Mssql {
 
 impl Mssql {
     pub fn connect(name: String, cfg: &config::Mssql) -> Result<Self> {
-        let password = resolve_password();
+        let password = if cfg.auth == MssqlAuth::Entra {
+            String::new()
+        } else {
+            resolve_password()
+        };
         Self::connect_with_options(name, cfg, password, false)
     }
 
     pub fn connect_writable(name: String, cfg: &config::Mssql) -> Result<Self> {
-        let password = resolve_password();
+        let password = if cfg.auth == MssqlAuth::Entra {
+            String::new()
+        } else {
+            resolve_password()
+        };
         Self::connect_with_options(name, cfg, password, true)
     }
 
@@ -55,15 +64,37 @@ impl Mssql {
         password: String,
         write_enabled: bool,
     ) -> Result<Self> {
-        let user = resolve_user(cfg.user.as_deref());
         let sslmode = cfg.sslmode.unwrap_or_else(|| default_sslmode(&cfg.host));
+        let auth = match cfg.auth {
+            MssqlAuth::Sql => MssqlWireAuth::Sql {
+                user: resolve_user(cfg.user.as_deref()),
+                password,
+            },
+            MssqlAuth::Integrated => MssqlWireAuth::Integrated {
+                spn: cfg.spn.clone(),
+                fallback_user: resolve_optional_user(cfg.user.as_deref()),
+                fallback_password: password,
+            },
+            MssqlAuth::Ntlm => MssqlWireAuth::Ntlm {
+                user: resolve_optional_user(cfg.user.as_deref()).unwrap_or_default(),
+                password,
+            },
+            MssqlAuth::Entra => {
+                let token = if !password.is_empty() {
+                    password
+                } else {
+                    resolve_entra_token()?
+                };
+                MssqlWireAuth::Entra { token }
+            }
+        };
         let client = Client::connect(&ConnectConfig {
             host: cfg.host.clone(),
             port: cfg.port,
             database: cfg.database.clone(),
-            user,
-            password,
+            auth,
             sslmode,
+            trust_server_certificate: cfg.trust_server_certificate,
             read_only_intent: !write_enabled,
         })?;
         Ok(Mssql {
@@ -313,17 +344,21 @@ impl Backend for Mssql {
 }
 
 fn resolve_user(configured: Option<&str>) -> String {
+    resolve_optional_user(configured).unwrap_or_else(|| "sa".into())
+}
+
+fn resolve_optional_user(configured: Option<&str>) -> Option<String> {
     if let Some(u) = configured.filter(|s| !s.is_empty()) {
-        return u.to_string();
+        return Some(u.to_string());
     }
     for var in ["MSSQL_USER", "SQLCMDUSER", "USER", "USERNAME"] {
         if let Ok(v) = std::env::var(var)
             && !v.is_empty()
         {
-            return v;
+            return Some(v);
         }
     }
-    "sa".into()
+    None
 }
 
 fn resolve_password() -> String {
@@ -337,8 +372,18 @@ fn resolve_password() -> String {
     String::new()
 }
 
+fn resolve_entra_token() -> Result<String> {
+    if let Ok(tok) = std::env::var("AZURE_SQL_TOKEN")
+        && !tok.trim().is_empty()
+    {
+        return Ok(tok.trim().to_string());
+    }
+    auth_ext::az_access_token(&["--resource", "https://database.windows.net/"])
+}
+
 fn default_sslmode(host: &str) -> SslMode {
-    if matches!(host, "localhost" | "127.0.0.1" | "::1") {
+    let base = wire::normalize_local_host(host.split('\\').next().unwrap_or(host));
+    if matches!(base.as_str(), "localhost" | "127.0.0.1" | "::1") {
         SslMode::Prefer
     } else {
         SslMode::Require

@@ -14,7 +14,7 @@
 //!   timeout over both plain TCP and TLS (`SAFE-005`).
 
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -23,21 +23,26 @@ use rustls::pki_types::ServerName;
 use rustls_platform_verifier::BuilderVerifierExt;
 
 use super::types::{self, ColumnMeta, Cursor};
+use crate::backend::auth_ext::{SecurityExchange, TrustAnyServerCert};
 use crate::backend::{ResultSet, Value};
 use crate::config::SslMode;
 
 const TDS_VERSION_7_4: u32 = 0x7400_0004;
 const DEFAULT_PACKET_SIZE: usize = 4096;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const BROWSER_TIMEOUT: Duration = Duration::from_secs(3);
+const SQL_BROWSER_PORT: u16 = 1434;
 const POLL_SLICE: Duration = Duration::from_millis(80);
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ROUTING_HOPS: usize = 2;
+const MAX_SSPI_ROUNDS: usize = 8;
 
 // TDS packet types
 const PKT_SQL_BATCH: u8 = 0x01;
 const PKT_ATTENTION: u8 = 0x06;
 const PKT_LOGIN7: u8 = 0x10;
+const PKT_SSPI: u8 = 0x11;
 const PKT_PRELOGIN: u8 = 0x12;
 
 // TDS packet status flags
@@ -59,6 +64,7 @@ const TOK_LOGINACK: u8 = 0xAD;
 const TOK_ROW: u8 = 0xD1;
 const TOK_NBCROW: u8 = 0xD2;
 const TOK_ENVCHANGE: u8 = 0xE3;
+const TOK_SSPI: u8 = 0xED;
 const TOK_DONE: u8 = 0xFD;
 const TOK_DONEPROC: u8 = 0xFE;
 const TOK_DONEINPROC: u8 = 0xFF;
@@ -74,13 +80,32 @@ const DONE_COUNT: u16 = 0x0010;
 const DONE_ATTN: u16 = 0x0020;
 const CMD_SELECT: u16 = 0x00C1;
 
+pub enum MssqlWireAuth {
+    Sql {
+        user: String,
+        password: String,
+    },
+    Integrated {
+        spn: Option<String>,
+        fallback_user: Option<String>,
+        fallback_password: String,
+    },
+    Ntlm {
+        user: String,
+        password: String,
+    },
+    Entra {
+        token: String,
+    },
+}
+
 pub struct ConnectConfig {
     pub host: String,
     pub port: u16,
     pub database: String,
-    pub user: String,
-    pub password: String,
+    pub auth: MssqlWireAuth,
     pub sslmode: SslMode,
+    pub trust_server_certificate: bool,
     pub read_only_intent: bool,
 }
 
@@ -138,11 +163,11 @@ pub struct Client {
 
 impl Client {
     pub fn connect(cfg: &ConnectConfig) -> Result<Self, String> {
-        let mut host = cfg.host.clone();
-        let mut port = cfg.port;
+        let (mut host, mut port) = resolve_named_instance(&cfg.host, cfg.port)?;
+        let mut login_server = cfg.host.clone();
 
         for hop in 0..=MAX_ROUTING_HOPS {
-            match Self::connect_once(&host, port, cfg)? {
+            match Self::connect_once(&host, port, &login_server, cfg)? {
                 ConnectOutcome::Ready(mut client) => {
                     // Guarantee ANSI identifier quoting (`"schema"."table"`) and bounded lock waits.
                     let init_sql = "SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON; SET ANSI_PADDING ON; \
@@ -158,7 +183,8 @@ impl Client {
                     if hop == MAX_ROUTING_HOPS {
                         return Err("SQL Server redirected login too many times".into());
                     }
-                    host = next_host;
+                    host = next_host.clone();
+                    login_server = next_host;
                     port = next_port;
                 }
             }
@@ -166,7 +192,7 @@ impl Client {
         Err("SQL Server login failed".into())
     }
 
-    fn connect_once(host: &str, port: u16, cfg: &ConnectConfig) -> Result<ConnectOutcome, String> {
+    fn connect_once(host: &str, port: u16, login_server: &str, cfg: &ConnectConfig) -> Result<ConnectOutcome, String> {
         let mut tcp = connect_tcp(host, port)?;
         let _ = tcp.set_read_timeout(Some(CONNECT_TIMEOUT));
         let _ = tcp.set_write_timeout(Some(CONNECT_TIMEOUT));
@@ -176,7 +202,8 @@ impl Client {
             SslMode::Prefer => ENC_OFF,
             SslMode::Disable => ENC_NOT_SUP,
         };
-        let server_enc = prelogin(&mut tcp, client_enc)?;
+        let want_fedauth = matches!(cfg.auth, MssqlWireAuth::Entra { .. });
+        let (server_enc, fedauth_echo) = prelogin(&mut tcp, client_enc, want_fedauth)?;
 
         match cfg.sslmode {
             SslMode::Require if server_enc == ENC_NOT_SUP => {
@@ -188,14 +215,22 @@ impl Client {
             _ => {}
         }
 
-        let login_payload = build_login7(host, &cfg.database, &cfg.user, &cfg.password, cfg.read_only_intent);
+        let (login_payload, mut sspi_exchange) = build_login_for_auth(
+            host,
+            port,
+            login_server,
+            &cfg.database,
+            &cfg.auth,
+            fedauth_echo,
+            cfg.read_only_intent,
+        )?;
 
         let transport = if server_enc == ENC_NOT_SUP {
             write_tds_message(&mut tcp, PKT_LOGIN7, &login_payload, DEFAULT_PACKET_SIZE)
                 .map_err(|e| format!("failed to send SQL Server login: {e}"))?;
             Transport::Plain(tcp)
         } else {
-            let mut tls_conn = handshake_tls_over_prelogin(&mut tcp, host)?;
+            let mut tls_conn = handshake_tls_over_prelogin(&mut tcp, host, cfg.trust_server_certificate)?;
             let encrypt_session = client_enc == ENC_ON || matches!(server_enc, ENC_ON | ENC_REQ);
             if encrypt_session {
                 let mut stream = rustls::StreamOwned::new(tls_conn, tcp);
@@ -219,16 +254,31 @@ impl Client {
             tx_desc: 0,
         };
 
-        let raw_reply = client.read_message_blocking()?;
-        if let Some((route_host, route_port)) = client.parse_login_tokens(&raw_reply)? {
-            return Ok(ConnectOutcome::Route {
-                host: route_host,
-                port: route_port,
-            });
+        for _ in 0..=MAX_SSPI_ROUNDS {
+            let raw_reply = client.read_message_blocking()?;
+            match client.parse_login_tokens(&raw_reply)? {
+                LoginReply::Complete => {
+                    let _ = client.transport.set_read_timeout(None);
+                    let _ = client.transport.set_write_timeout(Some(Duration::from_secs(30)));
+                    return Ok(ConnectOutcome::Ready(client));
+                }
+                LoginReply::Route(route_host, route_port) => {
+                    return Ok(ConnectOutcome::Route {
+                        host: route_host,
+                        port: route_port,
+                    });
+                }
+                LoginReply::SspiChallenge(server_tok) => {
+                    let Some(exchange) = sspi_exchange.as_mut() else {
+                        return Err("SQL Server sent an unexpected SSPI challenge".into());
+                    };
+                    let next_tok = exchange.step(&server_tok)?.unwrap_or_default();
+                    write_tds_message(&mut client.transport, PKT_SSPI, &next_tok, client.packet_size)
+                        .map_err(|e| format!("failed to send SQL Server SSPI response: {e}"))?;
+                }
+            }
         }
-        let _ = client.transport.set_read_timeout(None);
-        let _ = client.transport.set_write_timeout(Some(Duration::from_secs(30)));
-        Ok(ConnectOutcome::Ready(client))
+        Err("SQL Server SSPI authentication exceeded maximum round-trips".into())
     }
 
     /// Execute an internal read-only metadata query (catalog browsing).
@@ -649,12 +699,19 @@ enum ConnectOutcome {
     Route { host: String, port: u16 },
 }
 
+enum LoginReply {
+    Complete,
+    Route(String, u16),
+    SspiChallenge(Vec<u8>),
+}
+
 impl Client {
-    fn parse_login_tokens(&mut self, buf: &[u8]) -> Result<Option<(String, u16)>, String> {
+    fn parse_login_tokens(&mut self, buf: &[u8]) -> Result<LoginReply, String> {
         let mut cur = Cursor::new(buf);
         let mut login_ack = false;
         let mut first_error: Option<String> = None;
         let mut route: Option<(String, u16)> = None;
+        let mut sspi_challenge: Option<Vec<u8>> = None;
 
         while cur.remaining() > 0 {
             let token = cur.read_u8()?;
@@ -668,6 +725,10 @@ impl Client {
                     let len = cur.read_u16()? as usize;
                     cur.skip(len)?;
                     login_ack = true;
+                }
+                TOK_SSPI => {
+                    let len = cur.read_u16()? as usize;
+                    sspi_challenge = Some(cur.read_bytes(len)?.to_vec());
                 }
                 TOK_ERROR => {
                     let msg = parse_error_or_info(&mut cur)?;
@@ -698,12 +759,15 @@ impl Client {
             return Err(err);
         }
         if let Some(target) = route {
-            return Ok(Some(target));
+            return Ok(LoginReply::Route(target.0, target.1));
         }
-        if !login_ack {
-            return Err("SQL Server closed login without acknowledgement".into());
+        if login_ack {
+            return Ok(LoginReply::Complete);
         }
-        Ok(None)
+        if let Some(tok) = sspi_challenge {
+            return Ok(LoginReply::SspiChallenge(tok));
+        }
+        Err("SQL Server closed login without acknowledgement".into())
     }
 }
 
@@ -777,6 +841,124 @@ fn buffer_contains_done_attn(buf: &[u8]) -> bool {
     false
 }
 
+/// Resolve `host` and `port`, querying SQL Server Browser on UDP 1434 when
+/// `host` is a named instance (`server\SQLEXPRESS`, `.\SQLEXPRESS`) and `port == 0`.
+pub fn resolve_named_instance(host: &str, port: u16) -> Result<(String, u16), String> {
+    let Some((raw_host, instance)) = host.split_once('\\') else {
+        let resolved_host = normalize_local_host(host);
+        let resolved_port = if port == 0 { 1433 } else { port };
+        return Ok((resolved_host, resolved_port));
+    };
+    let resolved_host = normalize_local_host(raw_host);
+    let instance = instance.trim();
+    if port > 0 {
+        return Ok((resolved_host, port));
+    }
+    if instance.is_empty() {
+        return Ok((resolved_host, 1433));
+    }
+    let browser_port = query_sql_browser(&resolved_host, instance)?;
+    Ok((resolved_host, browser_port))
+}
+
+pub fn normalize_local_host(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed.eq_ignore_ascii_case("(local)") {
+        "localhost".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn query_sql_browser(host: &str, instance: &str) -> Result<u16, String> {
+    let addrs: Vec<SocketAddr> = (host, SQL_BROWSER_PORT)
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve SQL Server Browser host `{host}`: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("SQL Server Browser host `{host}` resolved to no addresses"));
+    }
+
+    // CLNT_UCAST_INST (0x04) + ASCII instance name + NUL
+    let mut req = Vec::with_capacity(2 + instance.len());
+    req.push(0x04);
+    req.extend_from_slice(instance.as_bytes());
+    req.push(0x00);
+
+    let mut last_err = String::new();
+    for addr in addrs {
+        let bind_addr = match addr {
+            SocketAddr::V4(_) => "0.0.0.0:0",
+            SocketAddr::V6(_) => "[::]:0",
+        };
+        let sock = match UdpSocket::bind(bind_addr) {
+            Ok(s) => s,
+            Err(e) => {
+                last_err = e.to_string();
+                continue;
+            }
+        };
+        let _ = sock.set_read_timeout(Some(BROWSER_TIMEOUT));
+        let _ = sock.set_write_timeout(Some(BROWSER_TIMEOUT));
+        if let Err(e) = sock.send_to(&req, addr) {
+            last_err = e.to_string();
+            continue;
+        }
+        let mut buf = [0u8; 4096];
+        match sock.recv(&mut buf) {
+            Ok(n) => {
+                if let Some(port) = parse_sql_browser_port(&buf[..n], instance) {
+                    return Ok(port);
+                }
+                return Err(format!(
+                    "SQL Server Browser on `{host}` returned no TCP port for instance `{instance}`"
+                ));
+            }
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(format!(
+        "could not resolve SQL Server instance `{host}\\{instance}` via SQL Browser UDP 1434 ({last_err}); set an explicit `port =` in connections.ini if SQL Browser is disabled"
+    ))
+}
+
+/// Parse a SQL Server Browser `SVR_RESP` (`0x05`) UDP response payload and
+/// return the `tcp` port for `instance`.
+pub fn parse_sql_browser_port(packet: &[u8], instance: &str) -> Option<u16> {
+    if packet.len() < 3 || packet[0] != 0x05 {
+        return None;
+    }
+    let body_len = u16::from_le_bytes([packet[1], packet[2]]) as usize;
+    let end = (3 + body_len).min(packet.len());
+    let text = std::str::from_utf8(&packet[3..end]).ok()?;
+
+    let mut first_tcp: Option<u16> = None;
+    for record in text.split(";;") {
+        if record.trim().is_empty() {
+            continue;
+        }
+        let mut parts = record.split(';');
+        let mut rec_instance: Option<&str> = None;
+        let mut rec_tcp: Option<u16> = None;
+        while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+            if k.eq_ignore_ascii_case("InstanceName") {
+                rec_instance = Some(v);
+            } else if k.eq_ignore_ascii_case("tcp") {
+                rec_tcp = v.trim().parse::<u16>().ok().filter(|&p| p > 0);
+            }
+        }
+        if let Some(port) = rec_tcp {
+            if rec_instance.is_some_and(|i| i.eq_ignore_ascii_case(instance)) {
+                return Some(port);
+            }
+            if first_tcp.is_none() {
+                first_tcp = Some(port);
+            }
+        }
+    }
+    first_tcp
+}
+
 fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
     let addrs: Vec<_> = (host, port)
         .to_socket_addrs()
@@ -811,6 +993,7 @@ pub fn write_tds_message<W: Write>(w: &mut W, pkt_type: u8, payload: &[u8], pack
     }
     let total_chunks = payload.len().div_ceil(max_body);
     let mut packet_id: u8 = 1;
+    let mut packet = Vec::with_capacity(8 + max_body.min(payload.len()));
     for (idx, chunk) in payload.chunks(max_body).enumerate() {
         let status = if idx + 1 == total_chunks {
             STATUS_EOM
@@ -820,39 +1003,44 @@ pub fn write_tds_message<W: Write>(w: &mut W, pkt_type: u8, payload: &[u8], pack
         let total_len = (8 + chunk.len()) as u16;
         let len_be = total_len.to_be_bytes();
         let hdr = [pkt_type, status, len_be[0], len_be[1], 0, 0, packet_id, 0];
-        w.write_all(&hdr)?;
-        w.write_all(chunk)?;
+        packet.clear();
+        packet.extend_from_slice(&hdr);
+        packet.extend_from_slice(chunk);
+        w.write_all(&packet)?;
         packet_id = packet_id.wrapping_add(1);
     }
     w.flush()
 }
 
-/// Exchange TDS 7.4 `PRELOGIN` packets and return the server's `ENCRYPTION` byte.
-fn prelogin(tcp: &mut TcpStream, client_enc: u8) -> Result<u8, String> {
-    // 5 options (5 bytes each) + 1 terminator byte = 26-byte option header.
-    let mut payload = Vec::with_capacity(64);
+/// Exchange TDS 7.4 `PRELOGIN` packets and return `(server_encryption, fedauth_echo)`.
+fn prelogin(tcp: &mut TcpStream, client_enc: u8, want_fedauth: bool) -> Result<(u8, bool), String> {
+    let mut payload = Vec::with_capacity(80);
     let version = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
     let encryption = [client_enc];
     let instopt = [0x00];
     let thread_id = std::process::id().to_le_bytes();
     let mars = [0x00];
+    let fedauth = [0x01];
 
-    let options: &[(u8, &[u8])] = &[
+    let mut options: Vec<(u8, &[u8])> = vec![
         (0x00, &version),
         (0x01, &encryption),
         (0x02, &instopt),
         (0x03, &thread_id),
         (0x04, &mars),
     ];
+    if want_fedauth {
+        options.push((0x06, &fedauth)); // FEDAUTHREQUIRED
+    }
     let mut offset = (options.len() * 5 + 1) as u16;
-    for &(token, data) in options {
+    for &(token, data) in &options {
         payload.push(token);
         payload.extend_from_slice(&offset.to_be_bytes());
         payload.extend_from_slice(&(data.len() as u16).to_be_bytes());
         offset += data.len() as u16;
     }
     payload.push(0xFF); // TERMINATOR
-    for &(_, data) in options {
+    for &(_, data) in &options {
         payload.extend_from_slice(data);
     }
 
@@ -861,24 +1049,26 @@ fn prelogin(tcp: &mut TcpStream, client_enc: u8) -> Result<u8, String> {
 
     let reply = read_raw_tds_message(tcp).map_err(|e| format!("SQL Server PRELOGIN reply failed: {e}"))?;
 
-    // Scan option directory for token 0x01 (ENCRYPTION).
+    let mut server_enc = ENC_NOT_SUP;
+    let mut fedauth_echo = false;
     let mut i = 0;
     while i < reply.len() {
         let tok = reply[i];
-        if tok == 0xFF {
-            break;
-        }
-        if i + 5 > reply.len() {
+        if tok == 0xFF || i + 5 > reply.len() {
             break;
         }
         let off = u16::from_be_bytes([reply[i + 1], reply[i + 2]]) as usize;
         let len = u16::from_be_bytes([reply[i + 3], reply[i + 4]]) as usize;
-        if tok == 0x01 && len >= 1 && off < reply.len() {
-            return Ok(reply[off]);
+        if len >= 1 && off < reply.len() {
+            if tok == 0x01 {
+                server_enc = reply[off];
+            } else if tok == 0x06 {
+                fedauth_echo = reply[off] != 0;
+            }
         }
         i += 5;
     }
-    Ok(ENC_NOT_SUP)
+    Ok((server_enc, fedauth_echo))
 }
 
 fn read_raw_tds_message<R: Read>(r: &mut R) -> io::Result<Vec<u8>> {
@@ -905,15 +1095,28 @@ fn read_raw_tds_message<R: Read>(r: &mut R) -> io::Result<Vec<u8>> {
 }
 
 /// Bridges `rustls` handshake records into TDS `PRELOGIN` (`0x12`) packets as
-/// required by `[MS-TDS]` 2.2.6.5.
+/// required by `[MS-TDS]` 2.2.6.5. Buffers all TLS records belonging to one
+/// handshake flight and flushes them as a single `PRELOGIN` TDS message.
 struct PreloginTlsBridge<'a> {
     tcp: &'a mut TcpStream,
     rx: Vec<u8>,
     rx_pos: usize,
+    tx: Vec<u8>,
+}
+
+impl PreloginTlsBridge<'_> {
+    fn flush_tx(&mut self) -> io::Result<()> {
+        if !self.tx.is_empty() {
+            write_tds_message(self.tcp, PKT_PRELOGIN, &self.tx, DEFAULT_PACKET_SIZE)?;
+            self.tx.clear();
+        }
+        Ok(())
+    }
 }
 
 impl Read for PreloginTlsBridge<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.flush_tx()?;
         if self.rx_pos >= self.rx.len() {
             self.rx = read_raw_tds_message(self.tcp)?;
             self.rx_pos = 0;
@@ -928,21 +1131,33 @@ impl Read for PreloginTlsBridge<'_> {
 
 impl Write for PreloginTlsBridge<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        write_tds_message(self.tcp, PKT_PRELOGIN, buf, DEFAULT_PACKET_SIZE)?;
+        self.tx.extend_from_slice(buf);
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.flush_tx()?;
         self.tcp.flush()
     }
 }
 
-fn handshake_tls_over_prelogin(tcp: &mut TcpStream, host: &str) -> Result<rustls::ClientConnection, String> {
+fn handshake_tls_over_prelogin(
+    tcp: &mut TcpStream,
+    host: &str,
+    trust_server_certificate: bool,
+) -> Result<rustls::ClientConnection, String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let tls_cfg = rustls::ClientConfig::builder()
-        .with_platform_verifier()
-        .map_err(|e| format!("cannot initialize OS TLS trust store: {e}"))?
-        .with_no_client_auth();
+    let tls_cfg = if trust_server_certificate {
+        rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(TrustAnyServerCert))
+            .with_no_client_auth()
+    } else {
+        rustls::ClientConfig::builder()
+            .with_platform_verifier()
+            .map_err(|e| format!("cannot initialize OS TLS trust store: {e}"))?
+            .with_no_client_auth()
+    };
 
     let server_name =
         ServerName::try_from(host.to_string()).map_err(|_| format!("invalid TLS server name `{host}`"))?;
@@ -953,49 +1168,183 @@ fn handshake_tls_over_prelogin(tcp: &mut TcpStream, host: &str) -> Result<rustls
         tcp,
         rx: Vec::new(),
         rx_pos: 0,
+        tx: Vec::new(),
     };
     while conn.is_handshaking() {
         conn.complete_io(&mut bridge)
             .map_err(|e| format!("SQL Server TLS handshake failed: {e}"))?;
     }
+    while conn.wants_write() {
+        conn.write_tls(&mut bridge)
+            .map_err(|e| format!("SQL Server TLS handshake finish failed: {e}"))?;
+    }
+    bridge
+        .flush()
+        .map_err(|e| format!("SQL Server TLS handshake flush failed: {e}"))?;
     Ok(conn)
 }
 
-/// Build a TDS 7.4 `LOGIN7` packet payload (94-byte fixed header + UTF-16LE fields).
+fn build_login_for_auth(
+    resolved_host: &str,
+    resolved_port: u16,
+    login_server: &str,
+    database: &str,
+    auth: &MssqlWireAuth,
+    fedauth_echo: bool,
+    read_only_intent: bool,
+) -> Result<(Vec<u8>, Option<SecurityExchange>), String> {
+    match auth {
+        MssqlWireAuth::Sql { user, password } => Ok((
+            build_login7_ext(login_server, database, user, password, None, None, read_only_intent),
+            None,
+        )),
+        MssqlWireAuth::Integrated {
+            spn,
+            fallback_user,
+            fallback_password,
+        } => {
+            let target_spn = spn
+                .clone()
+                .unwrap_or_else(|| format!("MSSQLSvc/{resolved_host}:{resolved_port}"));
+            let (exchange, initial) = match SecurityExchange::windows_integrated(&target_spn, None) {
+                Ok(pair) => pair,
+                Err(sspi_err) => {
+                    if let Some(user) = fallback_user.as_deref().filter(|u| !u.is_empty())
+                        && !fallback_password.is_empty()
+                    {
+                        SecurityExchange::ntlm(user, fallback_password)
+                    } else {
+                        return Err(sspi_err);
+                    }
+                }
+            };
+            let pkt = build_login7_ext(login_server, database, "", "", Some(&initial), None, read_only_intent);
+            Ok((pkt, Some(exchange)))
+        }
+        MssqlWireAuth::Ntlm { user, password } => {
+            if user.is_empty() || password.is_empty() {
+                return Err(
+                    "SQL Server NTLM authentication requires `user = DOMAIN\\user` and MSSQL_PASSWORD / SQLCMDPASSWORD"
+                        .into(),
+                );
+            }
+            let (exchange, initial) = SecurityExchange::ntlm(user, password);
+            let pkt = build_login7_ext(login_server, database, "", "", Some(&initial), None, read_only_intent);
+            Ok((pkt, Some(exchange)))
+        }
+        MssqlWireAuth::Entra { token } => {
+            let pkt = build_login7_ext(
+                login_server,
+                database,
+                "",
+                "",
+                None,
+                Some((token.as_str(), fedauth_echo)),
+                read_only_intent,
+            );
+            Ok((pkt, None))
+        }
+    }
+}
+
+/// Build a standard SQL-auth TDS 7.4 `LOGIN7` packet payload.
 pub fn build_login7(host: &str, database: &str, user: &str, password: &str, read_only_intent: bool) -> Vec<u8> {
+    build_login7_ext(host, database, user, password, None, None, read_only_intent)
+}
+
+/// Build a TDS 7.4 `LOGIN7` packet payload supporting SQL auth, SSPI/NTLM
+/// (`fIntSecurity` + `ibSSPI`/`cbSSPI`), and Microsoft Entra ID `FEDAUTH`
+/// (`OptionFlags3.fExtension` + `FeatureExt` `0x02`).
+pub fn build_login7_ext(
+    host: &str,
+    database: &str,
+    user: &str,
+    password: &str,
+    sspi_token: Option<&[u8]>,
+    fedauth: Option<(&str, bool)>,
+    read_only_intent: bool,
+) -> Vec<u8> {
     let client_host = "gridpnt";
     let app_name = "gridpnt";
     let clt_int = "gridpnt";
 
     let host_bytes = types::encode_utf16le(client_host);
     let user_bytes = types::encode_utf16le(user);
-    let pass_bytes = obfuscate_password(password);
+    let pass_bytes = if password.is_empty() {
+        Vec::new()
+    } else {
+        obfuscate_password(password)
+    };
     let app_bytes = types::encode_utf16le(app_name);
     let server_bytes = types::encode_utf16le(host);
     let clt_bytes = types::encode_utf16le(clt_int);
     let lang_bytes: Vec<u8> = Vec::new();
     let db_bytes = types::encode_utf16le(database);
 
-    let mut offset: u16 = 94;
-    let mut place = |bytes: &[u8]| -> (u16, u16) {
-        let start = offset;
+    let mut offset: usize = 94;
+    let mut place_utf16 = |bytes: &[u8]| -> (u16, u16) {
+        let start = offset as u16;
         let chars = (bytes.len() / 2) as u16;
-        offset = offset.saturating_add(bytes.len() as u16);
+        offset += bytes.len();
         (start, chars)
     };
 
-    let (ib_host, cch_host) = place(&host_bytes);
-    let (ib_user, cch_user) = place(&user_bytes);
-    let (ib_pass, cch_pass) = place(&pass_bytes);
-    let (ib_app, cch_app) = place(&app_bytes);
-    let (ib_server, cch_server) = place(&server_bytes);
-    let (ib_clt, cch_clt) = place(&clt_bytes);
-    let (ib_lang, cch_lang) = place(&lang_bytes);
-    let (ib_db, cch_db) = place(&db_bytes);
-    let end_offset = offset;
+    let (ib_host, cch_host) = place_utf16(&host_bytes);
+    let (ib_user, cch_user) = place_utf16(&user_bytes);
+    let (ib_pass, cch_pass) = place_utf16(&pass_bytes);
+    let (ib_app, cch_app) = place_utf16(&app_bytes);
+    let (ib_server, cch_server) = place_utf16(&server_bytes);
+    let (ib_clt, cch_clt) = place_utf16(&clt_bytes);
+    let (ib_lang, cch_lang) = place_utf16(&lang_bytes);
+    let (ib_db, cch_db) = place_utf16(&db_bytes);
 
-    let total_len = end_offset as u32;
+    // Optional 4-byte extension pointer (`ibExtension` / `cbExtension = 4`)
+    let (ib_ext, cb_ext) = if fedauth.is_some() {
+        let start = offset as u16;
+        offset += 4;
+        (start, 4u16)
+    } else {
+        (0u16, 0u16)
+    };
+
+    // Optional SSPI / NTLM token (`ibSSPI` / `cbSSPI` / `cbSSPILong`)
+    let (ib_sspi, cb_sspi, cb_sspi_long) = if let Some(tok) = sspi_token {
+        let start = offset as u16;
+        offset += tok.len();
+        if tok.len() >= 0xFFFF {
+            (start, 0xFFFFu16, tok.len() as u32)
+        } else {
+            (start, tok.len() as u16, 0u32)
+        }
+    } else {
+        (offset as u16, 0u16, 0u32)
+    };
+
+    let trailing_offset = (offset.min(u16::MAX as usize)) as u16;
+
+    // Optional FEATUREEXT block (placed after SSPI so its 32-bit offset is unrestricted).
+    let feature_ext_start = offset as u32;
+    let feature_ext_bytes = if let Some((token, echo)) = fedauth {
+        let tok_u16 = types::encode_utf16le(token);
+        let feature_data_len = (1 + 4 + tok_u16.len()) as u32;
+        let options_byte: u8 = (0x01 << 1) | u8::from(echo); // SecurityToken (0x01) + fFedAuthEcho
+        let mut ext = Vec::with_capacity(1 + 4 + feature_data_len as usize + 1);
+        ext.push(0x02); // FEATUREID_FEDAUTH
+        ext.extend_from_slice(&feature_data_len.to_le_bytes());
+        ext.push(options_byte);
+        ext.extend_from_slice(&(tok_u16.len() as u32).to_le_bytes());
+        ext.extend_from_slice(&tok_u16);
+        ext.push(0xFF); // FEATUREEXT terminator
+        ext
+    } else {
+        Vec::new()
+    };
+
+    let total_len = (offset + feature_ext_bytes.len()) as u32;
     let mut out = Vec::with_capacity(total_len as usize);
+
+    let opt_flags2 = if sspi_token.is_some() { 0x83u8 } else { 0x03u8 }; // + fIntSecurity (0x80)
+    let opt_flags3 = if fedauth.is_some() { 0x10u8 } else { 0x00u8 }; // + fExtension (0x10)
 
     // Fixed 36-byte header
     out.extend_from_slice(&total_len.to_le_bytes()); // Length
@@ -1005,33 +1354,33 @@ pub fn build_login7(host: &str, database: &str, user: &str, password: &str, read
     out.extend_from_slice(&std::process::id().to_le_bytes()); // ClientPID
     out.extend_from_slice(&0u32.to_le_bytes()); // ConnectionID
     out.push(0xE0); // OptionFlags1: fUseDB | fInitDBFatal | fSetLang
-    out.push(0x03); // OptionFlags2: fInitLangFatal | fODBC (ANSI defaults)
+    out.push(opt_flags2); // OptionFlags2
     out.push(if read_only_intent { 0x20 } else { 0x00 }); // TypeFlags: fReadOnlyIntent
-    out.push(0x00); // OptionFlags3
+    out.push(opt_flags3); // OptionFlags3
     out.extend_from_slice(&0i32.to_le_bytes()); // ClientTimeZone
     out.extend_from_slice(&0x0000_0409u32.to_le_bytes()); // ClientLCID (en-US)
 
     // OffsetLength table (58 bytes -> byte 94)
-    for (ib, cch) in [
+    for (ib, count) in [
         (ib_host, cch_host),
         (ib_user, cch_user),
         (ib_pass, cch_pass),
         (ib_app, cch_app),
         (ib_server, cch_server),
-        (0, 0), // ibUnused / cbUnused
+        (ib_ext, cb_ext),
         (ib_clt, cch_clt),
         (ib_lang, cch_lang),
         (ib_db, cch_db),
     ] {
         out.extend_from_slice(&ib.to_le_bytes());
-        out.extend_from_slice(&cch.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
     }
     out.extend_from_slice(&[0u8; 6]); // ClientID
-    for (ib, cb) in [(end_offset, 0u16), (end_offset, 0u16), (end_offset, 0u16)] {
+    for (ib, cb) in [(ib_sspi, cb_sspi), (trailing_offset, 0u16), (trailing_offset, 0u16)] {
         out.extend_from_slice(&ib.to_le_bytes()); // SSPI, AtchDBFile, ChangePassword
         out.extend_from_slice(&cb.to_le_bytes());
     }
-    out.extend_from_slice(&0u32.to_le_bytes()); // cbSSPILong
+    out.extend_from_slice(&cb_sspi_long.to_le_bytes()); // cbSSPILong
     debug_assert_eq!(out.len(), 94);
 
     out.extend_from_slice(&host_bytes);
@@ -1042,6 +1391,14 @@ pub fn build_login7(host: &str, database: &str, user: &str, password: &str, read
     out.extend_from_slice(&clt_bytes);
     out.extend_from_slice(&lang_bytes);
     out.extend_from_slice(&db_bytes);
+    if fedauth.is_some() {
+        out.extend_from_slice(&feature_ext_start.to_le_bytes());
+    }
+    if let Some(tok) = sspi_token {
+        out.extend_from_slice(tok);
+    }
+    out.extend_from_slice(&feature_ext_bytes);
+    debug_assert_eq!(out.len(), total_len as usize);
     out
 }
 
@@ -1111,5 +1468,50 @@ mod tests {
         assert_eq!(pkt[26] & 0x20, 0x20);
         let rw = build_login7("sql.local", "app", "sa", "pw", false);
         assert_eq!(rw[26] & 0x20, 0x00);
+    }
+
+    #[test]
+    fn login7_sspi_and_fedauth_encode_tds74_extensions() {
+        let sspi_pkt = build_login7_ext("sql.local", "app", "", "", Some(b"NTLMSSP\0test"), None, true);
+        assert_eq!(sspi_pkt[25] & 0x80, 0x80); // fIntSecurity
+        let ib_sspi = u16::from_le_bytes([sspi_pkt[78], sspi_pkt[79]]) as usize;
+        let cb_sspi = u16::from_le_bytes([sspi_pkt[80], sspi_pkt[81]]) as usize;
+        assert_eq!(&sspi_pkt[ib_sspi..ib_sspi + cb_sspi], b"NTLMSSP\0test");
+
+        let fed_pkt = build_login7_ext(
+            "az.database.windows.net",
+            "app",
+            "",
+            "",
+            None,
+            Some(("eyJ.jwt", true)),
+            true,
+        );
+        assert_eq!(fed_pkt[27] & 0x10, 0x10); // OptionFlags3.fExtension
+        let ib_ext = u16::from_le_bytes([fed_pkt[56], fed_pkt[57]]) as usize;
+        let cb_ext = u16::from_le_bytes([fed_pkt[58], fed_pkt[59]]) as usize;
+        assert_eq!(cb_ext, 4);
+        let ext_off = u32::from_le_bytes(fed_pkt[ib_ext..ib_ext + 4].try_into().unwrap()) as usize;
+        assert_eq!(fed_pkt[ext_off], 0x02); // FEDAUTH feature ID
+        let data_len = u32::from_le_bytes(fed_pkt[ext_off + 1..ext_off + 5].try_into().unwrap()) as usize;
+        assert_eq!(fed_pkt[ext_off + 5], 0x03); // SecurityToken (0x01 << 1) | echo (1)
+        let tok_len = u32::from_le_bytes(fed_pkt[ext_off + 6..ext_off + 10].try_into().unwrap()) as usize;
+        assert_eq!(data_len, 1 + 4 + tok_len);
+        assert_eq!(
+            &fed_pkt[ext_off + 10..ext_off + 10 + tok_len],
+            &types::encode_utf16le("eyJ.jwt")
+        );
+        assert_eq!(fed_pkt[ext_off + 10 + tok_len], 0xFF);
+    }
+
+    #[test]
+    fn parses_sql_browser_udp_response() {
+        let body = b"ServerName;SQL01;InstanceName;SQLEXPRESS;IsClustered;No;Version;16.0.1000.6;tcp;49821;;ServerName;SQL01;InstanceName;REPORTING;tcp;51234;;";
+        let mut pkt = vec![0x05];
+        pkt.extend_from_slice(&(body.len() as u16).to_le_bytes());
+        pkt.extend_from_slice(body);
+        assert_eq!(parse_sql_browser_port(&pkt, "SQLEXPRESS"), Some(49821));
+        assert_eq!(parse_sql_browser_port(&pkt, "reporting"), Some(51234));
+        assert_eq!(parse_sql_browser_port(&[0x05, 0x00, 0x00], "SQLEXPRESS"), None);
     }
 }

@@ -1,6 +1,7 @@
 //! What every database must provide. One module per database implements
 //! `Backend`; nothing outside that module knows which database it is.
 
+pub mod auth_ext;
 pub mod databricks;
 pub mod mssql;
 pub mod postgres;

@@ -10,14 +10,14 @@ pub mod types;
 pub mod wire;
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::backend::auth_ext;
 use crate::backend::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
-use crate::config::{Postgres as PostgresConfig, SslMode};
-use wire::{Client, ConnectConfig};
+use crate::config::{Postgres as PostgresConfig, PostgresAuth, SslMode};
+use wire::{CancelAddr, Client, ConnectConfig};
 
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 const METADATA_ROW_CAP: usize = 50_000;
@@ -29,14 +29,24 @@ pub struct Postgres {
     /// Pinned schemas (`schema`) or specific relations (`schema.table`).
     /// Empty means list all user schemas.
     pins: BTreeMap<String, Vec<String>>,
-    cancel_target: Arc<Mutex<Option<(SocketAddr, i32, i32)>>>,
+    cancel_target: Arc<Mutex<Option<(CancelAddr, i32, i32)>>>,
     cancel_requested: Arc<AtomicBool>,
 }
 
 impl Postgres {
     pub fn connect(name: String, settings: &PostgresConfig) -> Result<Self> {
         let user = auth::resolve_user(settings.user.as_deref())?;
-        let password = auth::resolve_password(&settings.host, settings.port, &settings.database, &user);
+        let password = match settings.auth {
+            PostgresAuth::Standard => auth::resolve_password(&settings.host, settings.port, &settings.database, &user),
+            PostgresAuth::Azure => match std::env::var("PGPASSWORD").ok().filter(|v| !v.is_empty()) {
+                Some(tok) => Some(tok),
+                None => Some(auth_ext::az_access_token(&["--resource-type", "oss-rdbms"])?),
+            },
+            PostgresAuth::Aws => match std::env::var("PGPASSWORD").ok().filter(|v| !v.is_empty()) {
+                Some(tok) => Some(tok),
+                None => Some(auth_ext::aws_rds_auth_token(&settings.host, settings.port, &user)?),
+            },
+        };
         let sslmode = settings.sslmode.unwrap_or_else(|| default_sslmode(&settings.host));
 
         let client = Client::connect(&ConnectConfig {
@@ -46,10 +56,13 @@ impl Postgres {
             user,
             password,
             sslmode,
+            sslcert: settings.sslcert.clone(),
+            sslkey: settings.sslkey.clone(),
+            spn: settings.spn.clone(),
         })?;
 
         let cancel_target = Arc::new(Mutex::new(Some((
-            client.peer_addr,
+            client.cancel_addr.clone(),
             client.backend_pid,
             client.backend_secret,
         ))));
@@ -296,15 +309,17 @@ impl Backend for Postgres {
         let flag = Arc::clone(&self.cancel_requested);
         Box::new(move || {
             flag.store(true, Ordering::SeqCst);
-            if let Some((addr, pid, secret)) = *target.lock().unwrap() {
-                wire::send_cancel(addr, pid, secret);
+            if let Some((addr, pid, secret)) = target.lock().unwrap().as_ref() {
+                wire::send_cancel(addr, *pid, *secret);
             }
         })
     }
 }
 
 fn default_sslmode(host: &str) -> SslMode {
-    if matches!(host, "localhost" | "127.0.0.1" | "::1") {
+    if host.starts_with('/') {
+        SslMode::Disable
+    } else if matches!(host, "localhost" | "127.0.0.1" | "::1") {
         SslMode::Prefer
     } else {
         SslMode::Require

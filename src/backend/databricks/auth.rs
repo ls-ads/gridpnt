@@ -5,28 +5,42 @@
 //! 1. the connection's own `host`, else the `host` of its profile in
 //!    `~/.databrickscfg`, else `DATABRICKS_HOST`;
 //! 2. for the token: the profile's `token`, else `DATABRICKS_TOKEN`, else
-//!    the Databricks CLI (`databricks auth token`), which covers browser
-//!    (OAuth) logins whose tokens live in the operating system keychain.
+//!    OAuth M2M service principal (`client_id` + `DATABRICKS_CLIENT_SECRET` or
+//!    profile `client_secret` exchanged at `{host}/oidc/v1/token`), else
+//!    the Databricks CLI (`databricks auth token`), with automatic Azure CLI
+//!    Entra ID fallback (`az account get-access-token`) on `*.azuredatabricks.net`.
 //!
 //! A token is only ever used with the host it was configured for, so a
 //! token for one workspace is never sent to another.
 
 use std::process::Command;
+use std::time::Duration;
 
 use serde::Deserialize;
+use ureq::Agent;
+use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::backend::Result;
+use crate::backend::auth_ext;
 use crate::config::{self, Section};
+
+/// Official Azure Databricks Microsoft Entra ID application resource ID.
+const AZURE_DATABRICKS_RESOURCE: &str = "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d";
 
 /// Where the bearer token comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenSource {
     /// A personal access token found in a profile or the environment.
     Fixed(String),
-    /// Ask the Databricks CLI each time one is needed. These tokens expire
-    /// after about an hour, so the client asks again when one is rejected.
-    /// `profile` is the .databrickscfg profile to ask for, when there is
-    /// one for this host; the CLI finds a login by profile more reliably.
+    /// Direct OAuth 2.0 M2M client-credentials flow against `{host}/oidc/v1/token`.
+    OAuthM2m {
+        host: String,
+        client_id: String,
+        client_secret: String,
+    },
+    /// Ask the Databricks CLI each time one is needed (with automatic Azure CLI
+    /// fallback on `*.azuredatabricks.net`). These tokens expire after about
+    /// an hour, so the client asks again when one is rejected.
     Cli { host: String, profile: Option<String> },
 }
 
@@ -74,23 +88,47 @@ pub fn resolve(
             .ok_or("no workspace address: set `host` on the connection or in a .databrickscfg profile")?,
     };
 
-    let profile_token = profile
-        .filter(|_| profile_host.as_ref() == Some(&host))
+    let matching_profile = profile.filter(|_| profile_host.as_ref() == Some(&host));
+    let env_matches_host = env_host.as_ref().is_none_or(|h| *h == host);
+
+    let profile_token = matching_profile
         .and_then(|p| p.get("token"))
         .filter(|token| !token.is_empty());
     // An environment token with no DATABRICKS_HOST beside it is taken to
     // be meant for whichever workspace is being opened.
-    let env_token = var("DATABRICKS_TOKEN").filter(|_| env_host.as_ref().is_none_or(|h| *h == host));
+    let env_token = var("DATABRICKS_TOKEN").filter(|_| env_matches_host);
 
-    let source = match (profile_token, env_token) {
-        (Some(token), _) => TokenSource::Fixed(token.to_string()),
-        (None, Some(token)) => TokenSource::Fixed(token),
-        (None, None) => TokenSource::Cli {
+    let client_id = connection
+        .client_id
+        .clone()
+        .or_else(|| {
+            matching_profile
+                .and_then(|p| p.get("client_id"))
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| var("DATABRICKS_CLIENT_ID").filter(|_| env_matches_host));
+    let client_secret = matching_profile
+        .and_then(|p| p.get("client_secret"))
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .or_else(|| var("DATABRICKS_CLIENT_SECRET").filter(|_| env_matches_host));
+
+    let source = if let Some(token) = profile_token {
+        TokenSource::Fixed(token.to_string())
+    } else if let Some(token) = env_token {
+        TokenSource::Fixed(token)
+    } else if let (Some(client_id), Some(client_secret)) = (client_id, client_secret) {
+        TokenSource::OAuthM2m {
             host: host.clone(),
-            profile: profile
-                .filter(|_| profile_host.as_ref() == Some(&host))
-                .map(|p| p.name.clone()),
-        },
+            client_id,
+            client_secret,
+        }
+    } else {
+        TokenSource::Cli {
+            host: host.clone(),
+            profile: matching_profile.map(|p| p.name.clone()),
+        }
     };
     Ok(Credentials { host, source })
 }
@@ -119,22 +157,97 @@ pub fn normalise_host(host: &str) -> Result<String> {
 }
 
 impl TokenSource {
-    /// Produce a token, running the Databricks CLI if that is the source.
+    /// Produce a token, exchanging OAuth M2M credentials or running the CLI when needed.
     pub fn token(&self) -> Result<String> {
         match self {
             TokenSource::Fixed(token) => Ok(token.clone()),
+            TokenSource::OAuthM2m {
+                host,
+                client_id,
+                client_secret,
+            } => oauth_m2m_token(host, client_id, client_secret),
             TokenSource::Cli { host, profile } => cli_token(host, profile.as_deref()),
         }
     }
 
     pub fn can_refresh(&self) -> bool {
-        matches!(self, TokenSource::Cli { .. })
+        matches!(self, TokenSource::Cli { .. } | TokenSource::OAuthM2m { .. })
     }
 }
 
 #[derive(Deserialize)]
-struct CliToken {
+struct OAuthTokenReply {
     access_token: String,
+}
+
+fn oauth_m2m_token(host: &str, client_id: &str, client_secret: &str) -> Result<String> {
+    let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
+    let config = Agent::config_builder()
+        .tls_config(tls)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
+        .build();
+    let agent = Agent::new_with_config(config);
+
+    let url = format!("{host}/oidc/v1/token");
+    let basic = format!(
+        "Basic {}",
+        base64_encode(format!("{client_id}:{client_secret}").as_bytes())
+    );
+    let mut response = agent
+        .post(&url)
+        .header("Authorization", &basic)
+        .content_type("application/x-www-form-urlencoded")
+        .send("grant_type=client_credentials&scope=all-apis")
+        .map_err(|e| format!("cannot reach Databricks OAuth endpoint {url}: {e}"))?;
+
+    let status = response.status().as_u16();
+    let text = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("could not read Databricks OAuth reply: {e}"))?;
+    if !(200..300).contains(&status) {
+        return Err(format!(
+            "Databricks OAuth M2M token exchange failed (HTTP {status}): {}",
+            text.trim()
+        ));
+    }
+    let parsed: OAuthTokenReply =
+        serde_json::from_str(&text).map_err(|e| format!("unexpected reply from Databricks OAuth endpoint: {e}"))?;
+    if parsed.access_token.is_empty() {
+        return Err("Databricks OAuth endpoint returned an empty access_token".into());
+    }
+    Ok(parsed.access_token)
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 3) << 4) | (b1 >> 4)] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 { TABLE[b2 & 0x3f] as char } else { '=' });
+    }
+    out
+}
+
+fn is_azure_databricks_host(host: &str) -> bool {
+    let without_scheme = host
+        .strip_prefix("https://")
+        .or_else(|| host.strip_prefix("http://"))
+        .unwrap_or(host);
+    let authority = without_scheme.split('/').next().unwrap_or("");
+    let hostname = authority.split(':').next().unwrap_or("");
+    hostname.to_ascii_lowercase().ends_with(".azuredatabricks.net")
 }
 
 fn cli_token(host: &str, profile: Option<&str>) -> Result<String> {
@@ -143,22 +256,40 @@ fn cli_token(host: &str, profile: Option<&str>) -> Result<String> {
         None => ("--host", host),
     };
     let login = format!("databricks auth login {flag} {target}");
-    let output = Command::new("databricks")
+    match Command::new("databricks")
         .args(["auth", "token", flag, target, "--output", "json"])
         .output()
-        .map_err(|_| {
-            format!(
-                "no token for {host}. Either put one in ~/.databrickscfg, set DATABRICKS_TOKEN, \
-                 or install the Databricks CLI and run: {login}"
-            )
-        })?;
-    if !output.status.success() {
-        // Say what the CLI said: it knows why there is no token.
-        let said = String::from_utf8_lossy(&output.stderr);
-        let said = said.trim().trim_start_matches("Error: ");
-        return Err(format!("the Databricks CLI gave no token ({said}). Try: {login}"));
+    {
+        Ok(output) if output.status.success() => serde_json::from_slice::<OAuthTokenReply>(&output.stdout)
+            .map(|parsed| parsed.access_token)
+            .map_err(|_| "the Databricks CLI did not return a token".to_string()),
+        Ok(output) => {
+            if is_azure_databricks_host(host)
+                && let Ok(token) = auth_ext::az_access_token(&["--resource", AZURE_DATABRICKS_RESOURCE])
+            {
+                return Ok(token);
+            }
+            // Say what the CLI said: it knows why there is no token.
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = said.trim().trim_start_matches("Error: ");
+            Err(format!("the Databricks CLI gave no token ({said}). Try: {login}"))
+        }
+        Err(_) => {
+            if is_azure_databricks_host(host)
+                && let Ok(token) = auth_ext::az_access_token(&["--resource", AZURE_DATABRICKS_RESOURCE])
+            {
+                return Ok(token);
+            }
+            let az_hint = if is_azure_databricks_host(host) {
+                ", or sign in with Azure CLI (`az login`)"
+            } else {
+                ""
+            };
+            Err(format!(
+                "no token for {host}. Either put one in ~/.databrickscfg, set DATABRICKS_TOKEN \
+                 (or DATABRICKS_CLIENT_ID + DATABRICKS_CLIENT_SECRET), or install the Databricks CLI \
+                 and run: {login}{az_hint}"
+            ))
+        }
     }
-    serde_json::from_slice::<CliToken>(&output.stdout)
-        .map(|parsed| parsed.access_token)
-        .map_err(|_| "the Databricks CLI did not return a token".to_string())
 }

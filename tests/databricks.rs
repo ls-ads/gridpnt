@@ -668,3 +668,42 @@ fn unity_catalog_pk_and_fk_constraints_are_shown_on_columns() {
     // Constraints come from the existing table GET with zero extra API requests.
     assert_eq!(workspace.seen().len(), 1);
 }
+
+#[test]
+fn oauth_m2m_exchanges_client_credentials_and_refreshes_on_401() {
+    let workspace = Workspace::start(|req, earlier| match (req.method.as_str(), req.target.as_str()) {
+        ("POST", "/oidc/v1/token") => {
+            // `sp-id:sp-secret` -> base64 `c3AtaWQ6c3Atc2VjcmV0`
+            assert_eq!(req.authorization, "Basic c3AtaWQ6c3Atc2VjcmV0");
+            assert_eq!(req.body, "grant_type=client_credentials&scope=all-apis");
+            let tok = if earlier == 0 { "m2m-tok-1" } else { "m2m-tok-2" };
+            (
+                200,
+                json!({"access_token": tok, "token_type": "Bearer", "expires_in": 3600}),
+            )
+        }
+        ("GET", "/api/2.1/unity-catalog/catalogs") => {
+            if req.authorization == "Bearer m2m-tok-1" {
+                (401, json!({"message": "token expired"}))
+            } else {
+                assert_eq!(req.authorization, "Bearer m2m-tok-2");
+                (200, json!({"catalogs": [{"name": "main"}]}))
+            }
+        }
+        _ => (404, json!({"message": "unexpected"})),
+    });
+
+    let credentials = Credentials {
+        host: workspace.url.clone(),
+        source: TokenSource::OAuthM2m {
+            host: workspace.url.clone(),
+            client_id: "sp-id".into(),
+            client_secret: "sp-secret".into(),
+        },
+    };
+    let mut dbx = Databricks::new("sp-work".into(), credentials, "wh1".into(), &[]);
+    let catalogs = dbx.children(&[]).unwrap();
+    assert_eq!(catalogs.len(), 1);
+    assert_eq!(catalogs[0].name, "main");
+    assert_eq!(workspace.count("POST", "/oidc/v1/token"), 2);
+}

@@ -12,7 +12,7 @@ use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::postgres::wire::{Client, ConnectConfig};
 use gridpnt::backend::{Backend, Limits, NodeKind, Value};
 use gridpnt::cache::CatalogCache;
-use gridpnt::config::{AgentPolicy, Postgres as PgConfig, SslMode};
+use gridpnt::config::{AgentPolicy, Postgres as PgConfig, PostgresAuth, SslMode};
 use gridpnt::privacy::AgentSession;
 use gridpnt::{exec, mcp};
 use pg_mock::{AuthMode, FakePg};
@@ -25,6 +25,10 @@ fn connect_mock(port: u16, sslmode: Option<SslMode>, pins: Vec<String>) -> Resul
         database: "app".into(),
         user: Some("alice".into()),
         sslmode,
+        sslcert: None,
+        sslkey: None,
+        auth: PostgresAuth::Standard,
+        spn: None,
         pins,
     };
     Postgres::connect("pgtest".into(), &cfg)
@@ -46,6 +50,9 @@ fn startup_sets_read_only_and_authenticates_trust_cleartext_md5_and_scram() {
             user: "alice".into(),
             password: pw.map(str::to_string),
             sslmode: SslMode::Prefer,
+            sslcert: None,
+            sslkey: None,
+            spn: None,
         })
         .expect("auth handshake should succeed");
         assert_eq!(client.backend_pid, 4242);
@@ -66,6 +73,9 @@ fn startup_sets_read_only_and_authenticates_trust_cleartext_md5_and_scram() {
         user: "alice".into(),
         password: Some("wrong-pw".into()),
         sslmode: SslMode::Disable,
+        sslcert: None,
+        sslkey: None,
+        spn: None,
     })
     .err()
     .expect("wrong SCRAM password must fail");
@@ -219,4 +229,55 @@ fn postgres_cancel_and_timeout_leave_connection_usable() {
     let err = exec::run_within(&mut pg, "SELECT pg_sleep(10)", &limits).unwrap_err();
     assert!(err.starts_with("timed out"), "{err}");
     assert!(exec::run(&mut pg, "SELECT 1").is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn postgres_connects_over_unix_domain_socket() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    let dir = std::env::temp_dir().join(format!("gridpnt-pg-unix-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock_path = dir.join(".s.PGSQL.5432");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).unwrap();
+        let len = i32::from_be_bytes(len_buf) as usize;
+        let mut body = vec![0u8; len - 4];
+        stream.read_exact(&mut body).unwrap();
+
+        // AuthenticationOk + BackendKeyData + ReadyForQuery('I')
+        stream.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0]).unwrap();
+        stream
+            .write_all(&[b'K', 0, 0, 0, 12, 0, 0, 0x04, 0xd2, 0, 0, 0, 99])
+            .unwrap();
+        stream.write_all(&[b'Z', 0, 0, 0, 5, b'I']).unwrap();
+        stream.flush().unwrap();
+
+        // Read Terminate ('X') on drop
+        let mut bye = [0u8; 5];
+        let _ = stream.read_exact(&mut bye);
+    });
+
+    let client = Client::connect(&ConnectConfig {
+        host: dir.to_string_lossy().into_owned(),
+        port: 5432,
+        database: "app".into(),
+        user: "alice".into(),
+        password: None,
+        sslmode: SslMode::Disable,
+        sslcert: None,
+        sslkey: None,
+        spn: None,
+    })
+    .expect("Unix socket startup should succeed");
+    assert_eq!(client.backend_pid, 1234);
+    drop(client);
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }

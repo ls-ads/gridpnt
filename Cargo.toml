@@ -20,6 +20,9 @@ sha2 = "0.10"
 unicode-width = "0.2"
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
 
+[target.'cfg(windows)'.dependencies]
+cross-krb5 = { version = "0.5", default-features = false }
+
 [lints.rust]
 unsafe_code = "forbid"
 

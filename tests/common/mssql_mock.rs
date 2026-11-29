@@ -20,9 +20,17 @@ const PKT_SQL_BATCH: u8 = 0x01;
 const PKT_TABULAR: u8 = 0x04;
 const PKT_ATTENTION: u8 = 0x06;
 const PKT_LOGIN7: u8 = 0x10;
+const PKT_SSPI: u8 = 0x11;
 const PKT_PRELOGIN: u8 = 0x12;
 
 const TX_DESC: u64 = 0x1122_3344_5566_7788;
+
+#[derive(Clone, Copy)]
+pub enum MockAuth {
+    Sql(&'static str),
+    Ntlm { domain: &'static str, user: &'static str },
+    Entra(&'static str),
+}
 
 pub struct FakeMssql {
     pub port: u16,
@@ -35,18 +43,26 @@ pub struct FakeMssql {
 
 impl FakeMssql {
     pub fn start(password: &'static str) -> Self {
-        Self::start_with_options(password, 0x02, None)
+        Self::start_with_options(MockAuth::Sql(password), 0x02, None)
     }
 
     pub fn start_requiring_tls(password: &'static str) -> Self {
-        Self::start_with_options(password, 0x03, None)
+        Self::start_with_options(MockAuth::Sql(password), 0x03, None)
     }
 
     pub fn start_redirecting(password: &'static str, target_port: u16) -> Self {
-        Self::start_with_options(password, 0x02, Some(target_port))
+        Self::start_with_options(MockAuth::Sql(password), 0x02, Some(target_port))
     }
 
-    fn start_with_options(password: &'static str, server_enc: u8, redirect_port: Option<u16>) -> Self {
+    pub fn start_ntlm(domain: &'static str, user: &'static str) -> Self {
+        Self::start_with_options(MockAuth::Ntlm { domain, user }, 0x02, None)
+    }
+
+    pub fn start_entra(expected_token: &'static str) -> Self {
+        Self::start_with_options(MockAuth::Entra(expected_token), 0x02, None)
+    }
+
+    fn start_with_options(auth: MockAuth, server_enc: u8, redirect_port: Option<u16>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -72,7 +88,7 @@ impl FakeMssql {
                         let attn = Arc::clone(&attn);
                         let rbs = Arc::clone(&rbs);
                         thread::spawn(move || {
-                            let _ = handle_conn(stream, password, server_enc, redirect_port, &qlog, &roi, &attn, &rbs);
+                            let _ = handle_conn(stream, auth, server_enc, redirect_port, &qlog, &roi, &attn, &rbs);
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -103,7 +119,7 @@ impl Drop for FakeMssql {
 #[allow(clippy::too_many_arguments)]
 fn handle_conn(
     mut s: TcpStream,
-    expected_pw: &str,
+    auth: MockAuth,
     server_enc: u8,
     redirect_port: Option<u16>,
     queries: &Mutex<Vec<String>>,
@@ -115,11 +131,12 @@ fn handle_conn(
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
 
     // 1. PRELOGIN
-    let (pkt_type, _) = read_tds_msg(&mut s)?;
+    let (pkt_type, prelogin_req) = read_tds_msg(&mut s)?;
     if pkt_type != PKT_PRELOGIN {
         return Ok(());
     }
-    let prelogin_reply = build_prelogin_reply(server_enc);
+    let echo_fedauth = matches!(auth, MockAuth::Entra(_)) && prelogin_has_option(&prelogin_req, 0x06);
+    let prelogin_reply = build_prelogin_reply(server_enc, echo_fedauth);
     write_tds_message(&mut s, PKT_TABULAR, &prelogin_reply, 4096)?;
 
     if server_enc == 0x03 {
@@ -135,22 +152,93 @@ fn handle_conn(
     if login[26] & 0x20 != 0 {
         saw_readonly_intent.store(true, Ordering::SeqCst);
     }
-    let ib_pass = u16::from_le_bytes([login[44], login[45]]) as usize;
-    let cch_pass = u16::from_le_bytes([login[46], login[47]]) as usize;
-    let pass_bytes: Vec<u8> = login
-        .get(ib_pass..ib_pass + cch_pass * 2)
-        .unwrap_or(&[])
-        .iter()
-        .map(|&b| (b ^ 0xA5).rotate_right(4))
-        .collect();
-    let got_pw = decode_utf16le(&pass_bytes);
 
-    if got_pw != expected_pw {
-        let mut resp = Vec::new();
-        push_error(&mut resp, 18456, "Login failed for user.");
-        push_done(&mut resp, 0x0002, 0, 0);
-        write_tds_message(&mut s, PKT_TABULAR, &resp, 4096)?;
-        return Ok(());
+    match auth {
+        MockAuth::Sql(expected_pw) => {
+            let ib_pass = u16::from_le_bytes([login[44], login[45]]) as usize;
+            let cch_pass = u16::from_le_bytes([login[46], login[47]]) as usize;
+            let pass_bytes: Vec<u8> = login
+                .get(ib_pass..ib_pass + cch_pass * 2)
+                .unwrap_or(&[])
+                .iter()
+                .map(|&b| (b ^ 0xA5).rotate_right(4))
+                .collect();
+            let got_pw = decode_utf16le(&pass_bytes);
+
+            if got_pw != expected_pw {
+                let mut resp = Vec::new();
+                push_error(&mut resp, 18456, "Login failed for user.");
+                push_done(&mut resp, 0x0002, 0, 0);
+                write_tds_message(&mut s, PKT_TABULAR, &resp, 4096)?;
+                return Ok(());
+            }
+        }
+        MockAuth::Ntlm { domain, user } => {
+            let int_sec = login[25] & 0x80 != 0;
+            let ib_sspi = u16::from_le_bytes([login[78], login[79]]) as usize;
+            let cb_sspi = u16::from_le_bytes([login[80], login[81]]) as usize;
+            let type1 = login.get(ib_sspi..ib_sspi + cb_sspi).unwrap_or(&[]);
+            if !int_sec
+                || type1.len() < 12
+                || &type1[..8] != b"NTLMSSP\0"
+                || u32::from_le_bytes(type1[8..12].try_into().unwrap()) != 1
+            {
+                let mut resp = Vec::new();
+                push_error(&mut resp, 18452, "Login failed. Not a valid NTLM Type 1 token.");
+                push_done(&mut resp, 0x0002, 0, 0);
+                write_tds_message(&mut s, PKT_TABULAR, &resp, 4096)?;
+                return Ok(());
+            }
+
+            // Send Type 2 NTLM challenge inside TOK_SSPI (0xED)
+            let mut type2 = Vec::new();
+            type2.extend_from_slice(b"NTLMSSP\0");
+            type2.extend_from_slice(&2u32.to_le_bytes());
+            type2.extend_from_slice(&[0u8; 8]); // TargetNameFields
+            type2.extend_from_slice(&0x0008_0201u32.to_le_bytes()); // UNICODE | NTLM | EXTENDED_SECURITY
+            type2.extend_from_slice(&[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]); // challenge
+            type2.extend_from_slice(&[0u8; 8]); // reserved
+
+            let mut chal_resp = Vec::new();
+            chal_resp.push(0xED); // TOK_SSPI
+            chal_resp.extend_from_slice(&(type2.len() as u16).to_le_bytes());
+            chal_resp.extend_from_slice(&type2);
+            write_tds_message(&mut s, PKT_TABULAR, &chal_resp, 4096)?;
+
+            // Read Type 3 NTLM authenticate inside PKT_SSPI (0x11)
+            let (sspi_pkt, type3) = read_tds_msg(&mut s)?;
+            let valid_type3 = sspi_pkt == PKT_SSPI
+                && type3.len() >= 64
+                && &type3[..8] == b"NTLMSSP\0"
+                && u32::from_le_bytes(type3[8..12].try_into().unwrap()) == 3
+                && {
+                    let nt_len = u16::from_le_bytes([type3[20], type3[21]]) as usize;
+                    let dom_len = u16::from_le_bytes([type3[28], type3[29]]) as usize;
+                    let dom_off = u32::from_le_bytes(type3[32..36].try_into().unwrap()) as usize;
+                    let usr_len = u16::from_le_bytes([type3[36], type3[37]]) as usize;
+                    let usr_off = u32::from_le_bytes(type3[40..44].try_into().unwrap()) as usize;
+                    let got_dom = decode_utf16le(type3.get(dom_off..dom_off + dom_len).unwrap_or(&[]));
+                    let got_usr = decode_utf16le(type3.get(usr_off..usr_off + usr_len).unwrap_or(&[]));
+                    nt_len >= 48 && got_dom == domain && got_usr == user
+                };
+            if !valid_type3 {
+                let mut resp = Vec::new();
+                push_error(&mut resp, 18452, "NTLM authentication failed.");
+                push_done(&mut resp, 0x0002, 0, 0);
+                write_tds_message(&mut s, PKT_TABULAR, &resp, 4096)?;
+                return Ok(());
+            }
+        }
+        MockAuth::Entra(expected_token) => {
+            let got_token = extract_fedauth_token(&login);
+            if !echo_fedauth || got_token.as_deref() != Some(expected_token) {
+                let mut resp = Vec::new();
+                push_error(&mut resp, 18456, "Entra FEDAUTH token rejected.");
+                push_done(&mut resp, 0x0002, 0, 0);
+                write_tds_message(&mut s, PKT_TABULAR, &resp, 4096)?;
+                return Ok(());
+            }
+        }
     }
 
     if let Some(target_port) = redirect_port {
@@ -603,20 +691,64 @@ fn read_tds_msg(s: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
     }
 }
 
-fn build_prelogin_reply(enc: u8) -> Vec<u8> {
-    // 2 options: VERSION (6 bytes) + ENCRYPTION (1 byte) + TERMINATOR
+fn prelogin_has_option(req: &[u8], target_tok: u8) -> bool {
+    let mut i = 0;
+    while i < req.len() {
+        let tok = req[i];
+        if tok == 0xFF || i + 5 > req.len() {
+            break;
+        }
+        if tok == target_tok {
+            return true;
+        }
+        i += 5;
+    }
+    false
+}
+
+fn extract_fedauth_token(login: &[u8]) -> Option<String> {
+    if login.len() < 94 || (login[27] & 0x10) == 0 {
+        return None;
+    }
+    let ib_ext = u16::from_le_bytes([login[56], login[57]]) as usize;
+    let cb_ext = u16::from_le_bytes([login[58], login[59]]) as usize;
+    if cb_ext < 4 || ib_ext + 4 > login.len() {
+        return None;
+    }
+    let ext_off = u32::from_le_bytes(login[ib_ext..ib_ext + 4].try_into().ok()?) as usize;
+    if ext_off + 10 > login.len() || login[ext_off] != 0x02 {
+        return None;
+    }
+    let opts = login[ext_off + 5];
+    if opts != 0x03 {
+        // SecurityToken (0x01 << 1) | fFedAuthEcho (1)
+        return None;
+    }
+    let tok_len = u32::from_le_bytes(login[ext_off + 6..ext_off + 10].try_into().ok()?) as usize;
+    let tok_bytes = login.get(ext_off + 10..ext_off + 10 + tok_len)?;
+    Some(decode_utf16le(tok_bytes))
+}
+
+fn build_prelogin_reply(enc: u8, echo_fedauth: bool) -> Vec<u8> {
+    let version = [16u8, 0, 0, 0, 0, 0];
+    let enc_b = [enc];
+    let fed_b = [0x01u8];
+    let mut opts: Vec<(u8, &[u8])> = vec![(0x00, &version), (0x01, &enc_b)];
+    if echo_fedauth {
+        opts.push((0x06, &fed_b));
+    }
     let mut out = Vec::new();
-    let off0: u16 = 11;
-    let off1: u16 = 17;
-    out.push(0x00);
-    out.extend_from_slice(&off0.to_be_bytes());
-    out.extend_from_slice(&6u16.to_be_bytes());
-    out.push(0x01);
-    out.extend_from_slice(&off1.to_be_bytes());
-    out.extend_from_slice(&1u16.to_be_bytes());
+    let mut off = (opts.len() * 5 + 1) as u16;
+    for &(tok, data) in &opts {
+        out.push(tok);
+        out.extend_from_slice(&off.to_be_bytes());
+        out.extend_from_slice(&(data.len() as u16).to_be_bytes());
+        off += data.len() as u16;
+    }
     out.push(0xFF);
-    out.extend_from_slice(&[16, 0, 0, 0, 0, 0]);
-    out.push(enc);
+    for &(_, data) in &opts {
+        out.extend_from_slice(data);
+    }
     out
 }
 

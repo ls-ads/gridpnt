@@ -49,28 +49,49 @@ path = /home/me/scratch.db
 
 [pg_prod]
 type = postgres
-host = db.example.com          ; port defaults to 5432; sslmode defaults to require (prefer on localhost)
+host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
 database = analytics
 user = readonly                ; optional (falls back to PGUSER / USER)
+; auth = standard | azure | aws ; `azure` borrows an Entra token via `az`, `aws` via `aws rds`
+; sslcert = /path/to/client.crt ; optional mTLS client cert & key (or PGSSLCERT / PGSSLKEY)
+; sslkey = /path/to/client.key
+; spn = postgres/db.example.com ; optional SPN override for Windows SSPI / Kerberos
 pin = public, analytics        ; optional schemas or schema.table pins
 env = prod
 
 [mssql_prod]
-type = mssql                   ; or `sqlserver`; port defaults to 1433; sslmode defaults to require (prefer on localhost)
+type = mssql                   ; or `sqlserver`; named instances (`srv\SQLEXPRESS`) resolve via SQL Browser UDP 1434
 host = sql.example.com
 database = analytics
 user = readonly                ; optional (falls back to MSSQL_USER / SQLCMDUSER / USER)
+; auth = sql | windows | ntlm | entra  ; `windows` uses native Windows SSPI/Kerberos (zero-prompt) or NTLMv2 fallback
+; spn = MSSQLSvc/sql.example.com:1433  ; optional SPN override for Kerberos / SSPI
+; trust_server_certificate = on        ; opt-in only for internal/dev self-signed SQL Server certs (default off)
 pin = dbo, sales               ; optional schemas or schema.table pins
 env = prod
 ```
 
-gridpnt stores no credentials. For Databricks it uses, in order: the
-`token` in your `.databrickscfg` profile, `DATABRICKS_TOKEN`, or the
-Databricks CLI (`databricks auth login --host ...` once, then gridpnt asks
-the CLI for a token when it needs one). For PostgreSQL it uses `PGPASSWORD`
-or `~/.pgpass` (`PGPASSFILE`). For SQL Server it uses `MSSQL_PASSWORD` or
-`SQLCMDPASSWORD` (SQL authentication). Plaintext `password =` entries in
-`connections.ini` are refused.
+gridpnt stores no credentials; plaintext `password =`, `token =`, or
+`client_secret =` entries in `connections.ini` are refused:
+
+- **Databricks:** checks the `.databrickscfg` profile `token`,
+  `DATABRICKS_TOKEN`, direct OAuth 2.0 M2M service principal (`client_id` in
+  `connections.ini` / `.databrickscfg` / `DATABRICKS_CLIENT_ID` paired with
+  `DATABRICKS_CLIENT_SECRET`), or `databricks auth token` — with automatic
+  Azure CLI Entra ID fallback (`az login`) on `*.azuredatabricks.net`.
+- **PostgreSQL:** negotiates `SCRAM-SHA-256-PLUS` (TLS channel binding),
+  `SCRAM-SHA-256`, `md5`, cleartext, `trust`, `peer` (over Unix domain sockets),
+  mTLS client certificates (`sslcert`/`sslkey` or `PGSSLCERT`/`PGSSLKEY`),
+  Windows SSPI / Kerberos, Microsoft Entra ID (`auth = azure` via `az`), and
+  AWS RDS IAM (`auth = aws` via `aws`). Passwords come from `PGPASSWORD` or
+  `~/.pgpass` (`PGPASSFILE`).
+- **SQL Server:** supports SQL authentication (`auth = sql` via `MSSQL_PASSWORD`
+  / `SQLCMDPASSWORD`), Windows Integrated Authentication (`auth = windows` /
+  `integrated`, using native Windows SSPI Negotiate/Kerberos with your current
+  domain logon on Windows and NTLMv2 fallback when `DOMAIN\user` + password are
+  supplied), cross-platform NTLMv2 (`auth = ntlm` on Linux, macOS, and Windows),
+  and Microsoft Entra ID (`auth = entra` via `AZURE_SQL_TOKEN` or `az login`),
+  plus named instances (`server\INSTANCE`) via SQL Server Browser (UDP 1434).
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back
