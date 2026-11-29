@@ -193,9 +193,10 @@ impl Snowflake {
             }),
         );
 
-        let mut reply =
-            self.client
-                .post::<StatementResponse>("/api/v2/statements", &[("async", "true")], &Json::Object(body))?;
+        let mut reply = self
+            .client
+            .post::<StatementResponse>("/api/v2/statements", &[("async", "true")], &Json::Object(body))
+            .map_err(|e| self.map_cancel_err(e))?;
 
         let handle = reply.body.statement_handle.clone();
         if !handle.is_empty() {
@@ -234,7 +235,8 @@ impl Snowflake {
             let poll_path = format!("/api/v2/statements/{}", path_segment(&handle));
             reply = self
                 .client
-                .get::<StatementResponse>(&poll_path, &[("partition", "0")])?;
+                .get::<StatementResponse>(&poll_path, &[("partition", "0")])
+                .map_err(|e| self.map_cancel_err(e))?;
         }
 
         self.collect_partitions(&handle, reply.body, limits, started)
@@ -302,7 +304,8 @@ impl Snowflake {
                     let part_str = part.to_string();
                     let next = self
                         .client
-                        .get::<StatementResponse>(&path, &[("partition", &part_str)])?;
+                        .get::<StatementResponse>(&path, &[("partition", &part_str)])
+                        .map_err(|e| self.map_cancel_err(e))?;
                     if !append_chunk(
                         next.body.data,
                         &kinds,
@@ -328,6 +331,14 @@ impl Snowflake {
             rows,
             truncated,
         })
+    }
+
+    fn map_cancel_err(&self, err: String) -> String {
+        if self.running.cancel_requested.load(Ordering::SeqCst) {
+            "cancelled".into()
+        } else {
+            err
+        }
     }
 
     fn run_metadata(&self, sql: &str) -> Result<ResultSet> {
