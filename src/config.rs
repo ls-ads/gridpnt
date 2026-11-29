@@ -86,6 +86,8 @@ pub struct Connection {
     pub name: String,
     /// A label such as `prod` or `dev`, always visible while connected.
     pub env: Option<String>,
+    /// Opt-in guarded write mode (`write = on`). Defaults to `false` (read-only). (SAFE-001, SAFE-006)
+    pub write: bool,
     pub agent: AgentPolicy,
     pub kind: Kind,
 }
@@ -203,6 +205,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
         }
         other => return Err(format!("connection [{name}] has unknown type `{other}`")),
     };
+    let write = optional_bool(section, "write")?.unwrap_or(false);
     let privacy = optional_bool(section, "agent_privacy")?.unwrap_or(true);
     let comments = optional_bool(section, "agent_comments")?.unwrap_or(!privacy);
     let queries = optional_bool(section, "agent_queries")?.unwrap_or(true);
@@ -210,6 +213,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
     Ok(Connection {
         name: name.clone(),
         env: optional("env"),
+        write,
         agent: AgentPolicy {
             privacy,
             comments,

@@ -9,7 +9,8 @@
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use super::catalog::Catalog;
@@ -17,6 +18,8 @@ use super::grid::Grid;
 use super::text;
 use super::theme::Theme;
 use crate::export::{self, Format};
+use crate::guard;
+use crate::review::{ProposalStatus, ReviewItem, ReviewSource, ReviewStore};
 use crate::worker::{Request, Response};
 
 /// Shown by `?`. Kept in step with `on_key` by hand.
@@ -27,8 +30,9 @@ Everywhere
   /              search                 n N      next / previous match
   Tab            other pane             Ctrl-w h/l   catalog / result
   :              run a query            :w FILE  export (.csv .json .md)
+  a              agent review queue     g<       show cut-off message
   Ctrl-c         cancel query           ?        this help
-  g<             show cut-off message   q        quit
+  q              quit
 
 Catalog
   l  h           open / close           Enter    preview table
@@ -38,6 +42,11 @@ Result
   h l  w b       left / right           0 $      first / last column
   s              sort column (▲/▼/off)  f  F     filter rows / clear
   Enter          show the whole cell    y  Y     copy cell / row
+
+Agent review (a)
+  j k / g G      move                   Enter/r  run (writes ask confirm)
+  e              edit in : prompt       x        reject proposal
+  y              copy SQL               R        reload    q/Esc  close
 
 Whole cell or message view
   j k            scroll                 y        copy
@@ -95,6 +104,21 @@ enum Overlay {
         content: String,
         scroll: u16,
     },
+    /// Typed confirmation for a single write or DDL statement in write-enabled
+    /// mode. (SAFE-006)
+    ConfirmWrite {
+        sql: String,
+        kind_label: &'static str,
+        missing_where: bool,
+        expected: String,
+        typed: String,
+        proposal_id: Option<String>,
+    },
+    /// Agent-proposed and agent-run statements for this connection. (AGENT-007)
+    Review {
+        items: Vec<ReviewItem>,
+        cursor: usize,
+    },
 }
 
 pub struct App {
@@ -102,6 +126,9 @@ pub struct App {
     label: String,
     /// Environment label such as `prod`, always shown. (SAFE-007)
     env: Option<String>,
+    /// True only when `write = on` was explicitly enabled in `connections.ini`.
+    write_enabled: bool,
+    review_store: ReviewStore,
     theme: Theme,
     focus: Focus,
     catalog: Catalog,
@@ -136,6 +163,8 @@ impl App {
         App {
             label,
             env,
+            write_enabled: false,
+            review_store: ReviewStore::disabled(),
             theme,
             focus: Focus::Catalog,
             catalog: Catalog::default(),
@@ -158,6 +187,16 @@ impl App {
             clipboard: None,
             quit: false,
         }
+    }
+
+    pub fn with_write_enabled(mut self, enabled: bool) -> Self {
+        self.write_enabled = enabled;
+        self
+    }
+
+    pub fn with_review_store(mut self, store: ReviewStore) -> Self {
+        self.review_store = store;
+        self
     }
 
     /// Requests queued since the last call, for the worker.
@@ -209,9 +248,10 @@ impl App {
     }
 
     /// SQL sent from another program on this machine, such as an editor.
-    /// It is treated exactly like SQL typed at the prompt.
+    /// It is treated exactly like SQL typed at the prompt (writes still require
+    /// typed human confirmation in the TUI).
     pub fn on_remote(&mut self, sql: String) {
-        self.start_query(Request::Run { sql }, true);
+        self.submit_sql(sql, None);
     }
 
     pub fn on_key(&mut self, key: KeyEvent) {
@@ -268,6 +308,7 @@ impl App {
         match (key.code, ctrl) {
             (KeyCode::Char('q'), false) => self.quit = true,
             (KeyCode::Char('?'), false) => self.overlay = Some(Overlay::Help),
+            (KeyCode::Char('a'), false) => self.open_review(),
             (KeyCode::Char(':'), false) => self.open_prompt(PromptKind::Query),
             (KeyCode::Char('/'), false) => self.open_prompt(PromptKind::Search),
             (KeyCode::Char('n'), false) => self.repeat_search(true),
@@ -376,24 +417,172 @@ impl App {
 
     fn on_overlay_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let Some(Overlay::Text { content, scroll, .. }) = &mut self.overlay else {
-            // Any key closes the help.
-            self.overlay = None;
-            return;
-        };
-        match (key.code, ctrl) {
-            (KeyCode::Char('j') | KeyCode::Down, false) => *scroll = scroll.saturating_add(1),
-            (KeyCode::Char('k') | KeyCode::Up, false) => *scroll = scroll.saturating_sub(1),
-            (KeyCode::Char('d'), true) => *scroll = scroll.saturating_add(10),
-            (KeyCode::Char('u'), true) => *scroll = scroll.saturating_sub(10),
-            (KeyCode::Char('g'), false) => *scroll = 0,
-            (KeyCode::Char('y'), false) => {
-                let copy = content.clone();
-                self.yank(copy);
-            }
-            (KeyCode::Char('q') | KeyCode::Esc | KeyCode::Enter, _) => self.overlay = None,
-            _ => {}
+        enum Action {
+            None,
+            Close,
+            Yank(String),
+            RunConfirmed { sql: String, proposal_id: Option<String> },
+            SubmitReview { sql: String, proposal_id: Option<String> },
+            EditReview(String),
+            RejectProposal(String),
+            ReloadReview,
+            SetMessage(String, bool),
         }
+
+        let action = match &mut self.overlay {
+            Some(Overlay::Help) => Action::Close,
+            Some(Overlay::Text { content, scroll, .. }) => match (key.code, ctrl) {
+                (KeyCode::Char('j') | KeyCode::Down, false) => {
+                    *scroll = scroll.saturating_add(1);
+                    Action::None
+                }
+                (KeyCode::Char('k') | KeyCode::Up, false) => {
+                    *scroll = scroll.saturating_sub(1);
+                    Action::None
+                }
+                (KeyCode::Char('d'), true) => {
+                    *scroll = scroll.saturating_add(10);
+                    Action::None
+                }
+                (KeyCode::Char('u'), true) => {
+                    *scroll = scroll.saturating_sub(10);
+                    Action::None
+                }
+                (KeyCode::Char('g'), false) => {
+                    *scroll = 0;
+                    Action::None
+                }
+                (KeyCode::Char('y'), false) => Action::Yank(content.clone()),
+                (KeyCode::Char('q') | KeyCode::Esc | KeyCode::Enter, _) => Action::Close,
+                _ => Action::None,
+            },
+            Some(Overlay::ConfirmWrite {
+                sql,
+                expected,
+                typed,
+                proposal_id,
+                ..
+            }) => match (key.code, ctrl) {
+                (KeyCode::Esc, _) | (KeyCode::Char('c'), true) => Action::SetMessage("write cancelled".into(), false),
+                (KeyCode::Backspace, _) => {
+                    typed.pop();
+                    Action::None
+                }
+                (KeyCode::Char('u'), true) => {
+                    typed.clear();
+                    Action::None
+                }
+                (KeyCode::Enter, _) => {
+                    if typed.trim() == expected.as_str() {
+                        Action::RunConfirmed {
+                            sql: sql.clone(),
+                            proposal_id: proposal_id.clone(),
+                        }
+                    } else {
+                        Action::SetMessage(format!("type \"{expected}\" to confirm, or press Esc to cancel"), true)
+                    }
+                }
+                (KeyCode::Char(c), false) => {
+                    typed.push(c);
+                    Action::None
+                }
+                _ => Action::None,
+            },
+            Some(Overlay::Review { items, cursor }) => match (key.code, ctrl) {
+                (KeyCode::Char('q') | KeyCode::Esc, _) => Action::Close,
+                (KeyCode::Char('j') | KeyCode::Down, false) => {
+                    if !items.is_empty() {
+                        *cursor = (*cursor + 1).min(items.len() - 1);
+                    }
+                    Action::None
+                }
+                (KeyCode::Char('k') | KeyCode::Up, false) => {
+                    *cursor = cursor.saturating_sub(1);
+                    Action::None
+                }
+                (KeyCode::Char('g'), false) => {
+                    *cursor = 0;
+                    Action::None
+                }
+                (KeyCode::Char('G'), false) => {
+                    if !items.is_empty() {
+                        *cursor = items.len() - 1;
+                    }
+                    Action::None
+                }
+                (KeyCode::Enter | KeyCode::Char('r'), false) => match items.get(*cursor) {
+                    Some(item) => Action::SubmitReview {
+                        sql: item.statement.clone(),
+                        proposal_id: item.pending_proposal_id().map(str::to_string),
+                    },
+                    None => Action::None,
+                },
+                (KeyCode::Char('e'), false) => match items.get(*cursor) {
+                    Some(item) => Action::EditReview(item.statement.clone()),
+                    None => Action::None,
+                },
+                (KeyCode::Char('x') | KeyCode::Char('d'), false) => match items.get(*cursor) {
+                    Some(item) => match item.pending_proposal_id() {
+                        Some(id) => Action::RejectProposal(id.to_string()),
+                        None => Action::SetMessage("only pending proposals can be rejected".into(), false),
+                    },
+                    None => Action::None,
+                },
+                (KeyCode::Char('y'), false) => match items.get(*cursor) {
+                    Some(item) => Action::Yank(item.statement.clone()),
+                    None => Action::None,
+                },
+                (KeyCode::Char('R'), false) => Action::ReloadReview,
+                _ => Action::None,
+            },
+            None => Action::None,
+        };
+
+        match action {
+            Action::None => {}
+            Action::Close => self.overlay = None,
+            Action::Yank(copy) => self.yank(copy),
+            Action::RunConfirmed { sql, proposal_id } => {
+                self.overlay = None;
+                if let Some(id) = proposal_id {
+                    let _ = self.review_store.set_status(&id, ProposalStatus::Executed);
+                }
+                self.start_query(Request::RunWrite { sql }, true);
+            }
+            Action::SubmitReview { sql, proposal_id } => {
+                self.overlay = None;
+                self.submit_sql(sql, proposal_id);
+            }
+            Action::EditReview(sql) => {
+                self.overlay = None;
+                self.prompt = Some(Prompt {
+                    kind: PromptKind::Query,
+                    line: sql.replace(['\r', '\n'], " "),
+                    origin: self.position(),
+                    prev_filter: self.grid.filter().to_string(),
+                });
+            }
+            Action::RejectProposal(id) => {
+                let _ = self.review_store.set_status(&id, ProposalStatus::Rejected);
+                self.open_review();
+                self.message = Some(("proposal rejected".into(), false));
+            }
+            Action::ReloadReview => {
+                self.open_review();
+                self.message = Some(("agent review queue reloaded".into(), false));
+            }
+            Action::SetMessage(msg, is_err) => {
+                if !is_err && matches!(self.overlay, Some(Overlay::ConfirmWrite { .. })) {
+                    self.overlay = None;
+                }
+                self.message = Some((msg, is_err));
+            }
+        }
+    }
+
+    fn open_review(&mut self) {
+        let items = self.review_store.load_for_connection(&self.label, 100);
+        self.overlay = Some(Overlay::Review { items, cursor: 0 });
     }
 
     fn open_prompt(&mut self, kind: PromptKind) {
@@ -510,7 +699,56 @@ impl App {
             self.start_export(rest.trim());
             return;
         }
-        self.start_query(Request::Run { sql: line }, true);
+        self.submit_sql(line, None);
+    }
+
+    /// Route SQL from `:`, `gridpnt run`, or the Agent Review queue through the
+    /// guard. Reads execute immediately; in write-enabled mode, single-statement
+    /// writes/DDL open the `SAFE-006` typed confirmation dialog.
+    fn submit_sql(&mut self, sql: String, proposal_id: Option<String>) {
+        if !self.write_enabled {
+            let verdict = guard::classify(&sql);
+            if verdict.allowed_read_only()
+                && let Some(id) = proposal_id
+            {
+                let _ = self.review_store.set_status(&id, ProposalStatus::Executed);
+            }
+            self.start_query(Request::Run { sql }, true);
+            return;
+        }
+
+        let verdict = guard::classify(&sql);
+        if verdict.allowed_read_only() {
+            if let Some(id) = proposal_id {
+                let _ = self.review_store.set_status(&id, ProposalStatus::Executed);
+            }
+            self.start_query(Request::Run { sql }, true);
+        } else if verdict.is_confirmed_write() {
+            if self.running {
+                self.message = Some(("a query is already running (Ctrl-c cancels it)".into(), true));
+                return;
+            }
+            let kind_label = match verdict.kind {
+                guard::Kind::Ddl => "DDL",
+                _ => "WRITE",
+            };
+            let expected = if verdict.missing_where {
+                format!("{} ALL ROWS", self.label)
+            } else {
+                self.label.clone()
+            };
+            self.overlay = Some(Overlay::ConfirmWrite {
+                sql,
+                kind_label,
+                missing_where: verdict.missing_where,
+                expected,
+                typed: String::new(),
+                proposal_id,
+            });
+            self.message = None;
+        } else {
+            self.message = Some((format!("refused: {}", verdict.reason), true));
+        }
     }
 
     fn start_export(&mut self, raw_path: &str) {
@@ -674,6 +912,28 @@ impl App {
             Some(Overlay::Text { title, content, scroll }) => {
                 draw_overlay(frame, panes, title, content, *scroll, &self.theme)
             }
+            Some(Overlay::ConfirmWrite {
+                sql,
+                kind_label,
+                missing_where,
+                expected,
+                typed,
+                ..
+            }) => draw_confirm_write(
+                frame,
+                panes,
+                &self.label,
+                self.env.as_deref(),
+                kind_label,
+                *missing_where,
+                sql,
+                expected,
+                typed,
+                &self.theme,
+            ),
+            Some(Overlay::Review { items, cursor }) => {
+                draw_review(frame, panes, &self.label, items, *cursor, &self.theme)
+            }
             None => {}
         }
 
@@ -689,9 +949,21 @@ impl App {
         }
         let buf = frame.buffer_mut();
 
-        // The read-only badge is always visible. (SAFE-001)
-        let badge = self.theme.badge(self.theme.green);
-        let (mut x, _) = buf.set_stringn(area.x, area.y, " READ-ONLY ", area.width as usize, badge);
+        // The mode badge is always visible. (SAFE-001, SAFE-006)
+        let (mode_label, mode_colour) = if self.write_enabled {
+            let is_prod = self
+                .env
+                .as_deref()
+                .is_some_and(|e| matches!(e.to_lowercase().as_str(), "prod" | "production"));
+            (
+                " WRITE-ENABLED ",
+                if is_prod { self.theme.red } else { self.theme.peach },
+            )
+        } else {
+            (" READ-ONLY ", self.theme.green)
+        };
+        let badge = self.theme.badge(mode_colour);
+        let (mut x, _) = buf.set_stringn(area.x, area.y, mode_label, area.width as usize, badge);
 
         if let Some(env) = &self.env {
             let room = area.right().saturating_sub(x) as usize;
@@ -820,6 +1092,210 @@ fn draw_overlay(frame: &mut Frame, area: Rect, title: &str, content: &str, scrol
         .block(block);
     frame.render_widget(Clear, boxed);
     frame.render_widget(paragraph, boxed);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_confirm_write(
+    frame: &mut Frame,
+    area: Rect,
+    connection: &str,
+    env: Option<&str>,
+    kind_label: &str,
+    missing_where: bool,
+    sql: &str,
+    expected: &str,
+    typed: &str,
+    theme: &Theme,
+) {
+    let margin_x = area.width / 10;
+    let margin_y = area.height / 10;
+    let boxed = Rect::new(
+        area.x + margin_x,
+        area.y + margin_y,
+        area.width - 2 * margin_x,
+        area.height - 2 * margin_y,
+    );
+    if boxed.width < 4 || boxed.height < 4 {
+        return;
+    }
+
+    let env_text = env.map(|e| e.to_uppercase()).unwrap_or_else(|| "(unset)".into());
+    let is_prod = env.is_some_and(|e| matches!(e.to_lowercase().as_str(), "prod" | "production"));
+    let env_style = if is_prod {
+        Style::new().fg(theme.red).add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().fg(theme.blue).add_modifier(Modifier::BOLD)
+    };
+
+    let mut lines: Vec<Line<'_>> = vec![
+        Line::from(vec![
+            Span::styled("Connection: ", Style::new().fg(theme.subtext)),
+            Span::styled(connection, Style::new().fg(theme.text).add_modifier(Modifier::BOLD)),
+            Span::raw("   "),
+            Span::styled("Environment: ", Style::new().fg(theme.subtext)),
+            Span::styled(env_text, env_style),
+        ]),
+        Line::from(""),
+    ];
+
+    if missing_where {
+        lines.push(Line::from(Span::styled(
+            "WARNING: UPDATE/DELETE without WHERE will affect EVERY row!",
+            Style::new().fg(theme.red).add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(""));
+    }
+
+    lines.push(Line::from(Span::styled("Statement:", Style::new().fg(theme.subtext))));
+    for sql_line in text::clean_lines(sql, 4_000).lines().take(12) {
+        lines.push(Line::from(Span::styled(
+            format!("  {sql_line}"),
+            Style::new().fg(theme.text),
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled("Type ", Style::new().fg(theme.subtext)),
+        Span::styled(
+            format!("\"{expected}\""),
+            Style::new().fg(theme.peach).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            " and press Enter to execute (Esc to cancel):",
+            Style::new().fg(theme.subtext),
+        ),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled("> ", Style::new().fg(theme.red).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            format!("{typed}_"),
+            Style::new().fg(theme.text).add_modifier(Modifier::BOLD),
+        ),
+    ]));
+
+    let block = Block::bordered()
+        .title(format!(" CONFIRM {kind_label} "))
+        .border_style(Style::new().fg(theme.red));
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false }).block(block);
+    frame.render_widget(Clear, boxed);
+    frame.render_widget(paragraph, boxed);
+}
+
+fn draw_review(frame: &mut Frame, area: Rect, connection: &str, items: &[ReviewItem], cursor: usize, theme: &Theme) {
+    let margin_x = area.width / 12;
+    let margin_y = area.height / 12;
+    let boxed = Rect::new(
+        area.x + margin_x,
+        area.y + margin_y,
+        area.width - 2 * margin_x,
+        area.height - 2 * margin_y,
+    );
+    if boxed.width < 4 || boxed.height < 4 {
+        return;
+    }
+
+    let block = Block::bordered()
+        .title(format!(" agent review: {connection} "))
+        .border_style(Style::new().fg(theme.mauve));
+    let inner = block.inner(boxed);
+    frame.render_widget(Clear, boxed);
+    frame.render_widget(block, boxed);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let [hint_area, body_area] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+    let hint = Paragraph::new(Line::from(Span::styled(
+        "Enter/r run · e edit · x reject · y copy · R reload · q close",
+        Style::new().fg(theme.overlay),
+    )));
+    frame.render_widget(hint, hint_area);
+
+    if items.is_empty() {
+        let empty = Paragraph::new("No agent statements or proposals recorded for this connection yet.")
+            .style(Style::new().fg(theme.subtext))
+            .wrap(Wrap { trim: false });
+        frame.render_widget(empty, body_area);
+        return;
+    }
+
+    let preview_height = (body_area.height / 3).clamp(3, 8).min(body_area.height);
+    let [list_area, preview_area] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(preview_height)]).areas(body_area);
+
+    let visible_rows = list_area.height as usize;
+    let top = if cursor >= visible_rows && visible_rows > 0 {
+        cursor + 1 - visible_rows
+    } else {
+        0
+    };
+
+    let mut list_lines = Vec::with_capacity(visible_rows);
+    for (idx, item) in items.iter().enumerate().skip(top).take(visible_rows) {
+        let (tag, tag_colour) = match &item.source {
+            ReviewSource::Proposed {
+                status: ProposalStatus::Pending,
+                ..
+            } => (
+                format!("PROPOSED {}", item.classification.to_uppercase()),
+                if item.classification == "read" {
+                    theme.teal
+                } else {
+                    theme.peach
+                },
+            ),
+            ReviewSource::Proposed {
+                status: ProposalStatus::Executed,
+                ..
+            } => ("EXECUTED".into(), theme.green),
+            ReviewSource::Proposed {
+                status: ProposalStatus::Rejected,
+                ..
+            } => ("REJECTED".into(), theme.overlay),
+            ReviewSource::AgentRun { outcome, .. } => (
+                format!("RAN {outcome}"),
+                if outcome == "ok" { theme.blue } else { theme.red },
+            ),
+        };
+        let short_time = item.time.get(11..19).unwrap_or(&item.time);
+        let one_line = text::clean(&item.statement, list_area.width as usize);
+        let mut spans = vec![Span::styled(
+            format!("[{tag}] "),
+            Style::new().fg(tag_colour).add_modifier(Modifier::BOLD),
+        )];
+        if item.missing_where {
+            spans.push(Span::styled(
+                "[NO WHERE] ",
+                Style::new().fg(theme.red).add_modifier(Modifier::BOLD),
+            ));
+        }
+        spans.push(Span::styled(format!("{short_time} "), Style::new().fg(theme.overlay)));
+        spans.push(Span::styled(one_line, Style::new().fg(theme.text)));
+
+        let mut line = Line::from(spans);
+        if idx == cursor {
+            line = line.style(theme.cursor_style(true));
+        }
+        list_lines.push(line);
+    }
+    frame.render_widget(Paragraph::new(list_lines), list_area);
+
+    if let Some(selected) = items.get(cursor) {
+        let mut detail = vec![Line::from(Span::styled(
+            "─".repeat(preview_area.width as usize),
+            Style::new().fg(theme.surface2),
+        ))];
+        if let Some(note) = &selected.note {
+            detail.push(Line::from(Span::styled(
+                format!("Note: {}", text::clean(note, 200)),
+                Style::new().fg(theme.subtext),
+            )));
+        }
+        for line in text::clean_lines(&selected.statement, 4_000).lines() {
+            detail.push(Line::from(Span::styled(line.to_string(), Style::new().fg(theme.text))));
+        }
+        frame.render_widget(Paragraph::new(detail).wrap(Wrap { trim: false }), preview_area);
+    }
 }
 
 fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt, theme: &Theme) {

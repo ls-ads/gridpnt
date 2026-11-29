@@ -4,7 +4,8 @@ A terminal-native database tool. Keyboard only. One binary.
 
 Early development. Today it opens **SQLite** files, **Databricks**
 workspaces, **PostgreSQL** databases, and **SQL Server** databases.
-Everything is read-only.
+Every connection is read-only by default, with optional guarded write mode
+per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -163,7 +164,29 @@ profile tables, and check SQL without getting raw database access:
 ```
 
 Tools: `list_catalog`, `search_catalog`, `describe_table`, `profile_table`,
-`check_candidate_key`, `check_duplicates`, and `run_query`.
+`check_candidate_key`, `check_duplicates`, `propose_statement`, and
+`run_query`.
+
+Agents never execute writes directly. An agent can call `propose_statement` to
+queue a SQL statement (read, write, or DDL) for human review. Press `a` inside
+the gridpnt TUI to inspect agent-proposed and agent-run statements, edit (`e`),
+copy (`y`), reject (`x`), or run (`Enter` — with typed confirmation for any
+write/DDL on a `write = on` connection).
+
+### Guarded write mode (opt-in)
+
+Every connection is read-only by default. To permit interactive single-statement
+writes or DDL in the TUI for a specific connection, add `write = on` to its
+section in `connections.ini`:
+
+- The status line switches from `READ-ONLY` to `WRITE-ENABLED`.
+- Normal reads still run on the backend's read-only path; multi-statement and
+  session commands remain refused.
+- Every write or DDL statement opens a confirmation dialog showing the
+  connection name, environment label, and statement, requiring you to type the
+  connection name to execute (`<connection> ALL ROWS` with a red warning for
+  `UPDATE`/`DELETE` without `WHERE`).
+- `gridpnt mcp` remains strictly read-only even on `write = on` connections.
 
 ### Privacy mode and limits
 
@@ -216,6 +239,7 @@ Press `?` inside gridpnt for the full list.
 | `R` | re-read part of the catalog |
 | `Tab` or `Ctrl-w` `h`/`l` | switch pane |
 | `:` | run a query (`:w FILE` exports the visible `.csv`, `.json`, or `.md`) |
+| `a` | open the agent review queue (proposed & agent-run SQL: `Enter` run, `e` edit, `x` reject) |
 | `Ctrl-c` | cancel a running query |
 | `g<` | show a cut-off message, comment, or column detail in full |
 | `q` | quit |

@@ -102,12 +102,21 @@ pub trait Backend: Send {
         self.relation_sql(path).map(|rel| format!("SELECT * FROM {rel}"))
     }
 
-    /// Run one statement within `limits`.
+    /// Run one read-only statement within `limits`.
     ///
     /// Callers must go through `exec::run`, which applies the guard first.
     /// A backend must also enforce read-only itself wherever the database
     /// allows it, so the guard is never the only barrier.
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet>;
+
+    /// Run one human-confirmed write or DDL statement on a connection where
+    /// `write = on` was explicitly configured in `connections.ini`. (SAFE-006)
+    ///
+    /// Defaults to failing closed so read-only backends never accidentally
+    /// mutate state. Callers must go through `exec::run_confirmed_write`.
+    fn execute_write(&mut self, _sql: &str, _limits: &Limits) -> Result<ResultSet> {
+        Err("refused (read-only): writes are not enabled on this connection".into())
+    }
 
     /// A handle that cancels a running `query` from another thread.
     fn canceller(&self) -> Cancel;

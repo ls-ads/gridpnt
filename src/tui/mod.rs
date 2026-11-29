@@ -23,6 +23,7 @@ pub use theme::Theme;
 
 use crate::backend::Backend;
 use crate::remote;
+use crate::review::ReviewStore;
 use crate::worker::{Response, Worker};
 
 enum Message {
@@ -34,16 +35,18 @@ enum Message {
 
 /// Run the interface until the user quits.
 /// `env` is the connection's environment label, if it has one.
-pub fn run(backend: Box<dyn Backend>, env: Option<String>, theme: Theme) -> io::Result<()> {
+pub fn run(backend: Box<dyn Backend>, env: Option<String>, write_enabled: bool, theme: Theme) -> io::Result<()> {
     let label = backend.label();
-    let mut app = App::with_theme(label.clone(), env, theme);
+    let mut app = App::with_theme(label.clone(), env, theme)
+        .with_write_enabled(write_enabled)
+        .with_review_store(ReviewStore::default_location());
     let (sender, inbox) = mpsc::channel::<Message>();
 
     // Accept statements from `gridpnt run`. If listening is not possible
     // gridpnt still works; only the editor hand-off is unavailable.
     let listener = {
         let sender = sender.clone();
-        remote::listen(&label, move |sql| {
+        remote::listen_with_write(&label, write_enabled, move |sql| {
             let _ = sender.send(Message::Remote(sql));
         })
         .ok()

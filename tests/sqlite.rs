@@ -276,3 +276,37 @@ fn catalog_reports_primary_and_foreign_key_constraints() {
     drop(sqlite);
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn writable_sqlite_keeps_query_read_only_and_commits_confirmed_writes() {
+    let db = TempDb::new(0);
+    let mut sqlite = Sqlite::open_writable(&db.path).unwrap();
+
+    // Even on a write-enabled connection, normal `query()` stays engine-level read-only.
+    assert!(sqlite.query("DELETE FROM people", &exec::LIMITS).is_err());
+    assert_eq!(row_count(&db, "people"), 3);
+
+    // Confirmed single-statement write commits cleanly and returns rows_affected.
+    let res = exec::run_confirmed_write(&mut sqlite, "UPDATE people SET age = 40 WHERE name = 'Ada'").unwrap();
+    assert_eq!(res.columns, ["status", "rows_affected"]);
+    assert_eq!(res.rows, [[Value::Text("ok".into()), Value::Integer(1)]]);
+
+    // `RETURNING *` returns the inserted/updated rows.
+    let ret = exec::run_confirmed_write(
+        &mut sqlite,
+        "INSERT INTO people (id, name, age) VALUES (4, 'Alan', 41) RETURNING id, name",
+    )
+    .unwrap();
+    assert_eq!(ret.columns, ["id", "name"]);
+    assert_eq!(ret.rows, [[Value::Integer(4), Value::Text("Alan".into())]]);
+    assert_eq!(row_count(&db, "people"), 4);
+
+    // Read-only protection is unconditionally restored right after `execute_write`.
+    assert!(sqlite.query("DELETE FROM people", &exec::LIMITS).is_err());
+
+    // Multi-statement writes remain refused even through `run_confirmed_write`.
+    let multi =
+        exec::run_confirmed_write(&mut sqlite, "DELETE FROM people WHERE id = 4; DROP TABLE people").unwrap_err();
+    assert!(multi.starts_with("refused:"), "{multi}");
+    assert_eq!(row_count(&db, "people"), 4);
+}

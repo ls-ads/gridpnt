@@ -280,3 +280,31 @@ fn nothing_but_reads_is_allowed() {
         "ＤＲＯＰ TABLE t",
     ]);
 }
+
+#[test]
+fn unguarded_update_and_delete_without_where_are_flagged() {
+    for risky in [
+        "DELETE FROM people",
+        "UPDATE people SET age = 0",
+        // A WHERE inside a CTE or subquery must NOT hide a missing outer WHERE.
+        "WITH c AS (SELECT id FROM people WHERE age > 10) DELETE FROM people",
+        "UPDATE people SET age = (SELECT max(age) FROM people WHERE id = 1)",
+        "WITH gone AS (DELETE FROM people RETURNING *) SELECT * FROM gone",
+    ] {
+        let v = classify(risky);
+        assert_eq!(v.kind, Kind::Write, "{risky}");
+        assert!(v.missing_where, "expected missing_where=true for: {risky}");
+    }
+
+    for scoped in [
+        "DELETE FROM people WHERE id = 1",
+        "UPDATE people SET age = 40 WHERE name = 'Ada'",
+        "WITH c AS (SELECT 1) DELETE FROM people WHERE id IN (SELECT 1 FROM c)",
+        "INSERT INTO people (name) VALUES ('x')",
+        "CREATE TABLE t (a int)",
+    ] {
+        let v = classify(scoped);
+        assert!(v.is_confirmed_write(), "{scoped}");
+        assert!(!v.missing_where, "expected missing_where=false for: {scoped}");
+    }
+}

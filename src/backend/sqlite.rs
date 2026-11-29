@@ -23,15 +23,33 @@ use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, V
 pub struct Sqlite {
     conn: Connection,
     label: String,
+    write_enabled: bool,
     /// When the running query must stop. SQLite checks this as it works.
     deadline: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Sqlite {
-    /// Open an existing database file. Never creates one.
+    /// Open an existing database file read-only. Never creates one.
     pub fn open(path: &Path) -> Result<Self> {
-        let mut conn = open_read_only(path)?;
+        let conn = open_read_only(path)?;
+        Self::finish_open(conn, path, false)
+    }
 
+    /// Open an existing database file with guarded writes enabled (`write = on`
+    /// in `connections.ini`). Normal `query()` calls still run under `query_only`
+    /// and the read-only authorizer; writes run only through `execute_write()`.
+    pub fn open_writable(path: &Path) -> Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn =
+            Connection::open_with_flags(path, flags).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        conn.pragma_update(None, "query_only", true)
+            .map_err(|e| format!("cannot set read-only mode: {e}"))?;
+        conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+            .map_err(|e| format!("{} is not a readable SQLite database: {e}", path.display()))?;
+        Self::finish_open(conn, path, true)
+    }
+
+    fn finish_open(mut conn: Connection, path: &Path, write_enabled: bool) -> Result<Self> {
         // Installed last, because it would deny the setup above.
         conn.authorizer(Some(allow_reads_only))
             .map_err(|e| format!("cannot install read-only checks: {e}"))?;
@@ -51,7 +69,12 @@ impl Sqlite {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
 
-        Ok(Sqlite { conn, label, deadline })
+        Ok(Sqlite {
+            conn,
+            label,
+            write_enabled,
+            deadline,
+        })
     }
 
     /// Override the connection label (e.g. a section name from `connections.ini`).
@@ -177,6 +200,29 @@ impl Backend for Sqlite {
         }
     }
 
+    fn execute_write(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
+        if !self.write_enabled {
+            return Err("refused (read-only): writes are not enabled on this connection".into());
+        }
+        let deadline = Instant::now() + limits.timeout;
+        *self.deadline.lock().unwrap() = Some(deadline);
+
+        // Temporarily lift the read-only authorizer and `query_only` for this
+        // single confirmed statement, then unconditionally restore both.
+        let _ = self.conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+        let outcome = self.run_write_in_tx(sql, limits.row_cap);
+        let _ = self.conn.pragma_update(None, "query_only", true);
+        let _ = self.conn.authorizer(Some(allow_reads_only));
+        *self.deadline.lock().unwrap() = None;
+
+        match outcome {
+            Err(error) if error == "cancelled" && Instant::now() >= deadline => {
+                Err(format!("timed out after {} s", limits.timeout.as_secs()))
+            }
+            other => other,
+        }
+    }
+
     fn canceller(&self) -> Cancel {
         let handle = self.conn.get_interrupt_handle();
         Box::new(move || handle.interrupt())
@@ -221,6 +267,71 @@ impl Sqlite {
             result.rows.push(cells);
         }
         Ok(result)
+    }
+
+    fn run_write_in_tx(&mut self, sql: &str, row_cap: usize) -> Result<ResultSet> {
+        self.conn
+            .pragma_update(None, "query_only", false)
+            .map_err(|e| format!("cannot enable write transaction: {e}"))?;
+        self.conn.execute_batch("BEGIN IMMEDIATE").map_err(readable)?;
+
+        let step = (|| -> Result<ResultSet> {
+            let mut stmt = self.conn.prepare(sql).map_err(readable)?;
+            if stmt.column_count() > 0 {
+                // `INSERT/UPDATE/DELETE ... RETURNING *` produces rows.
+                let columns: Vec<String> = stmt.column_names().map(str::to_string).collect();
+                let column_types: Vec<String> = stmt
+                    .columns()
+                    .map(|c| c.decl_type().unwrap_or("").to_lowercase())
+                    .collect();
+                let mut result = ResultSet {
+                    columns,
+                    column_types,
+                    ..ResultSet::default()
+                };
+                let mut rows = stmt.query([]).map_err(readable)?;
+                while let Some(row) = rows.next().map_err(readable)? {
+                    if result.rows.len() == row_cap {
+                        result.truncated = true;
+                        break;
+                    }
+                    let mut cells = Vec::with_capacity(result.columns.len());
+                    for i in 0..result.columns.len() {
+                        cells.push(match row.get_ref(i).map_err(readable)? {
+                            ValueRef::Null => Value::Null,
+                            ValueRef::Integer(n) => Value::Integer(n),
+                            ValueRef::Real(x) => Value::Real(x),
+                            ValueRef::Text(bytes) => Value::Text(String::from_utf8_lossy(bytes).into_owned()),
+                            ValueRef::Blob(bytes) => Value::Blob(bytes.len()),
+                        });
+                    }
+                    result.rows.push(cells);
+                }
+                Ok(result)
+            } else {
+                let changed = stmt.execute([]).map_err(readable)?;
+                Ok(ResultSet {
+                    columns: vec!["status".into(), "rows_affected".into()],
+                    column_types: vec!["text".into(), "integer".into()],
+                    rows: vec![vec![Value::Text("ok".into()), Value::Integer(changed as i64)]],
+                    truncated: false,
+                })
+            }
+        })();
+
+        match step {
+            Ok(result) => {
+                if let Err(err) = self.conn.execute_batch("COMMIT").map_err(readable) {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    return Err(err);
+                }
+                Ok(result)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(err)
+            }
+        }
     }
 }
 

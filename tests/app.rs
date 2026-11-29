@@ -57,6 +57,7 @@ impl Session {
                 },
                 Request::Preview { path } => ran(exec::preview(&mut self.sqlite, &path)),
                 Request::Run { sql } => ran(exec::run(&mut self.sqlite, &sql)),
+                Request::RunWrite { sql } => ran(exec::run_confirmed_write(&mut self.sqlite, &sql)),
                 Request::Export { path, format, result } => {
                     let written = export::write_file(&path, format, &result);
                     Response::Exported { path, result: written }
@@ -478,6 +479,9 @@ fn tiny_terminals_draw_without_panicking() {
         app.on_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
         terminal.draw(|frame| app.draw(frame)).unwrap();
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     }
 }
 
@@ -549,7 +553,7 @@ fn f_filters_rows_live_restores_on_escape_clears_with_shift_f_and_exports_visibl
     let file = std::env::temp_dir().join(format!("gridpnt-filtered-export-{}.csv", std::process::id()));
     let _ = std::fs::remove_file(&file);
     s.keys(&format!(":w {}\n", file.display()));
-    assert!(s.status().contains("exported 2 rows"), "{}", s.status());
+    assert!(s.status().contains("exported 2"), "{}", s.status());
     let csv = std::fs::read_to_string(&file).unwrap();
     std::fs::remove_file(&file).unwrap();
     assert_eq!(csv, "id,name,age\n2,Grace,85\n1,Ada,36\n");
@@ -636,4 +640,141 @@ fn catalog_column_detail_shows_in_status_line_and_g_less_overlay() {
 
     drop(sqlite);
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn guarded_write_mode_requires_typed_confirmation_and_warns_without_where() {
+    let db = TempDb::new(0);
+    let sqlite = Sqlite::open_writable(&db.path).unwrap().with_label("dev_db".into());
+    let mut s = Session {
+        app: App::new(sqlite.label(), Some("prod".into())).with_write_enabled(true),
+        sqlite,
+        terminal: Terminal::new(TestBackend::new(100, 24)).unwrap(),
+        _db: db,
+    };
+    s.settle();
+
+    assert!(s.status().contains("WRITE-ENABLED"), "{}", s.status());
+    assert!(s.status().contains("PROD"), "{}", s.status());
+
+    // Scoped UPDATE opens CONFIRM WRITE showing connection, env, and statement.
+    s.keys(":update people set age = 42 where id = 1\n");
+    assert!(s.shows("CONFIRM WRITE"));
+    assert!(s.shows("dev_db") && s.shows("PROD"));
+    assert!(s.shows("update people set age = 42 where id = 1"));
+    assert!(!s.shows("affect EVERY row"));
+
+    // Wrong confirmation does NOT run the write.
+    s.keys("wrong\n");
+    assert!(s.shows("CONFIRM WRITE"));
+    assert!(s.status().contains("type \"dev_db\" to confirm"), "{}", s.status());
+
+    // Clear and type the exact connection name -> executes and commits.
+    s.ctrl('u');
+    s.keys("dev_db\n");
+    assert!(!s.shows("CONFIRM WRITE"));
+    assert!(s.shows("rows_affected"));
+    s.keys(":select age from people where id = 1\n");
+    assert!(s.shows("42"));
+
+    // Remote writes also open CONFIRM WRITE and never auto-execute.
+    s.app.on_remote("DELETE FROM people WHERE id = 3".into());
+    s.settle();
+    assert!(s.shows("CONFIRM WRITE"));
+    s.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(s.status().contains("write cancelled"));
+
+    // Unguarded DELETE without WHERE shows distinct red warning and requires `<conn> ALL ROWS`.
+    s.keys(":delete from people\n");
+    assert!(s.shows("WARNING: UPDATE/DELETE without WHERE will affect EVERY row!"));
+    s.keys("dev_db\n"); // plain connection name is NOT enough!
+    assert!(s.shows("CONFIRM WRITE"));
+    assert!(s.status().contains("dev_db ALL ROWS"), "{}", s.status());
+
+    s.ctrl('u');
+    s.keys("dev_db ALL ROWS\n");
+    assert!(!s.shows("CONFIRM WRITE"));
+    s.keys(":select count(*) as n from people\n");
+    assert!(s.shows("0"));
+
+    // Multi-statement input stays refused even in write-enabled mode.
+    s.keys(":delete from people where id = 1; drop table people\n");
+    assert!(s.status().contains("refused:"), "{}", s.status());
+    assert!(!s.shows("CONFIRM WRITE"));
+}
+
+#[test]
+fn agent_review_overlay_shows_proposals_and_runs_edits_or_rejects_them() {
+    use gridpnt::audit::{AuditEntry, AuditLog};
+    use gridpnt::review::ReviewStore;
+
+    let state_dir = std::env::temp_dir().join(format!("gridpnt-app-review-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state_dir);
+    let store = ReviewStore::in_dir(state_dir.clone());
+    let audit = AuditLog::at(state_dir.join("audit.jsonl"));
+
+    audit
+        .append(&AuditEntry {
+            time: "2026-11-29T10:00:00Z".into(),
+            connection: "dev_db".into(),
+            tool: "run_query",
+            statement: "SELECT name FROM people WHERE id = 2".into(),
+            classification: "read",
+            row_count: Some(1),
+            truncated: false,
+            elapsed_ms: 3,
+            outcome: "ok",
+            error: None,
+        })
+        .unwrap();
+    store
+        .propose(
+            "dev_db",
+            "UPDATE people SET age = 50 WHERE id = 1",
+            "write",
+            false,
+            Some("fix Ada age".into()),
+        )
+        .unwrap();
+    store
+        .propose("dev_db", "DELETE FROM people", "write", true, Some("bad wipe".into()))
+        .unwrap();
+
+    let db = TempDb::new(0);
+    let sqlite = Sqlite::open_writable(&db.path).unwrap().with_label("dev_db".into());
+    let mut s = Session {
+        app: App::new(sqlite.label(), Some("dev".into()))
+            .with_write_enabled(true)
+            .with_review_store(store.clone()),
+        sqlite,
+        terminal: Terminal::new(TestBackend::new(110, 24)).unwrap(),
+        _db: db,
+    };
+    s.settle();
+
+    // Press `a` to open Agent Review overlay.
+    s.keys("a");
+    assert!(s.shows("agent review: dev_db"));
+    assert!(s.shows("[PROPOSED WRITE]") && s.shows("[NO WHERE]"));
+    assert!(s.shows("[RAN ok]"));
+
+    // Reject the top unguarded DELETE proposal with `x`.
+    s.keys("x");
+    assert!(s.status().contains("proposal rejected"));
+    assert!(s.shows("[REJECTED]"));
+
+    // Top item is now the remaining pending UPDATE proposal; run it with Enter -> opens CONFIRM WRITE.
+    s.keys("\n");
+    assert!(s.shows("CONFIRM WRITE"));
+    assert!(s.shows("UPDATE people SET age = 50 WHERE id = 1"));
+    s.keys("dev_db\n");
+    s.keys(":select age from people where id = 1\n");
+    assert!(s.shows("50"));
+
+    // Re-open `a`, navigate down to the agent-run SELECT, edit (`e`) and re-run it.
+    s.keys("aG");
+    s.keys("e\n");
+    assert!(s.shows("Grace"));
+
+    let _ = std::fs::remove_dir_all(&state_dir);
 }

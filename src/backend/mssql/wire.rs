@@ -70,6 +70,7 @@ const TOK_SESSIONSTATE: u8 = 0xE4;
 const TOK_FEATUREEXTACK: u8 = 0xAE;
 
 // DONE token status flags & CurCmd values
+const DONE_COUNT: u16 = 0x0010;
 const DONE_ATTN: u16 = 0x0020;
 const CMD_SELECT: u16 = 0x00C1;
 
@@ -80,6 +81,7 @@ pub struct ConnectConfig {
     pub user: String,
     pub password: String,
     pub sslmode: SslMode,
+    pub read_only_intent: bool,
 }
 
 enum Transport {
@@ -186,7 +188,7 @@ impl Client {
             _ => {}
         }
 
-        let login_payload = build_login7(host, &cfg.database, &cfg.user, &cfg.password);
+        let login_payload = build_login7(host, &cfg.database, &cfg.user, &cfg.password, cfg.read_only_intent);
 
         let transport = if server_enc == ENC_NOT_SUP {
             write_tds_message(&mut tcp, PKT_LOGIN7, &login_payload, DEFAULT_PACKET_SIZE)
@@ -271,6 +273,55 @@ impl Client {
         outcome
     }
 
+    /// Execute one human-confirmed write or DDL statement inside an explicit
+    /// transaction, committing on success and rolling back on error or cancel.
+    /// (SAFE-006)
+    pub fn execute_write(
+        &mut self,
+        sql: &str,
+        row_cap: usize,
+        timeout: Duration,
+        cancel_requested: &AtomicBool,
+    ) -> Result<ResultSet, String> {
+        let never = AtomicBool::new(false);
+        self.exec_batch("BEGIN TRANSACTION;", 0, CONNECT_TIMEOUT, &never, false)?;
+        let outcome = self.exec_batch_with_counts(sql, row_cap, timeout, cancel_requested, false, true);
+        match outcome {
+            Ok(rs) => {
+                if let Err(err) = self.exec_batch(
+                    "IF @@TRANCOUNT > 0 COMMIT TRANSACTION;",
+                    0,
+                    CONNECT_TIMEOUT,
+                    &never,
+                    false,
+                ) {
+                    let _ = self.exec_batch(
+                        "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;",
+                        0,
+                        CONNECT_TIMEOUT,
+                        &never,
+                        false,
+                    );
+                    self.tx_desc = 0;
+                    return Err(err);
+                }
+                self.tx_desc = 0;
+                Ok(rs)
+            }
+            Err(err) => {
+                let _ = self.exec_batch(
+                    "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;",
+                    0,
+                    CONNECT_TIMEOUT,
+                    &never,
+                    false,
+                );
+                self.tx_desc = 0;
+                Err(err)
+            }
+        }
+    }
+
     fn exec_batch(
         &mut self,
         sql: &str,
@@ -278,6 +329,18 @@ impl Client {
         timeout: Duration,
         cancel_requested: &AtomicBool,
         enforce_select_only: bool,
+    ) -> Result<ResultSet, String> {
+        self.exec_batch_with_counts(sql, row_cap, timeout, cancel_requested, enforce_select_only, false)
+    }
+
+    fn exec_batch_with_counts(
+        &mut self,
+        sql: &str,
+        row_cap: usize,
+        timeout: Duration,
+        cancel_requested: &AtomicBool,
+        enforce_select_only: bool,
+        report_write_counts: bool,
     ) -> Result<ResultSet, String> {
         let payload = build_sql_batch(sql, self.tx_desc);
         write_tds_message(&mut self.transport, PKT_SQL_BATCH, &payload, self.packet_size)
@@ -291,7 +354,7 @@ impl Client {
             return Err(reason);
         }
 
-        self.parse_query_reply(&buf, row_cap, enforce_select_only)
+        self.parse_query_reply(&buf, row_cap, enforce_select_only, report_write_counts)
     }
 
     fn parse_query_reply(
@@ -299,12 +362,14 @@ impl Client {
         buf: &[u8],
         row_cap: usize,
         enforce_select_only: bool,
+        report_write_counts: bool,
     ) -> Result<ResultSet, String> {
         let mut cur = Cursor::new(buf);
         let mut col_meta: Vec<ColumnMeta> = Vec::new();
         let mut result = ResultSet::default();
         let mut first_error: Option<String> = None;
         let mut saw_non_select = false;
+        let mut rows_affected: i64 = 0;
 
         while cur.remaining() > 0 {
             let token = cur.read_u8()?;
@@ -358,9 +423,12 @@ impl Client {
                     let _ = parse_error_or_info(&mut cur)?;
                 }
                 TOK_DONE | TOK_DONEPROC | TOK_DONEINPROC => {
-                    let _status = cur.read_u16()?;
+                    let status = cur.read_u16()?;
                     let cur_cmd = cur.read_u16()?;
-                    let _row_count = cur.read_u64()?;
+                    let row_count = cur.read_u64()?;
+                    if status & DONE_COUNT != 0 {
+                        rows_affected = rows_affected.saturating_add(row_count.min(i64::MAX as u64) as i64);
+                    }
                     if enforce_select_only && cur_cmd != 0 && cur_cmd != CMD_SELECT {
                         saw_non_select = true;
                     }
@@ -390,6 +458,11 @@ impl Client {
         }
         if saw_non_select {
             return Err("refused (read-only): SQL Server reported a non-SELECT statement (rolled back)".into());
+        }
+        if report_write_counts && result.columns.is_empty() {
+            result.columns = vec!["status".into(), "rows_affected".into()];
+            result.column_types = vec!["nvarchar".into(), "bigint".into()];
+            result.rows = vec![vec![Value::Text("ok".into()), Value::Integer(rows_affected)]];
         }
         Ok(result)
     }
@@ -889,7 +962,7 @@ fn handshake_tls_over_prelogin(tcp: &mut TcpStream, host: &str) -> Result<rustls
 }
 
 /// Build a TDS 7.4 `LOGIN7` packet payload (94-byte fixed header + UTF-16LE fields).
-pub fn build_login7(host: &str, database: &str, user: &str, password: &str) -> Vec<u8> {
+pub fn build_login7(host: &str, database: &str, user: &str, password: &str, read_only_intent: bool) -> Vec<u8> {
     let client_host = "gridpnt";
     let app_name = "gridpnt";
     let clt_int = "gridpnt";
@@ -933,7 +1006,7 @@ pub fn build_login7(host: &str, database: &str, user: &str, password: &str) -> V
     out.extend_from_slice(&0u32.to_le_bytes()); // ConnectionID
     out.push(0xE0); // OptionFlags1: fUseDB | fInitDBFatal | fSetLang
     out.push(0x03); // OptionFlags2: fInitLangFatal | fODBC (ANSI defaults)
-    out.push(0x20); // TypeFlags: fReadOnlyIntent (ApplicationIntent=ReadOnly)
+    out.push(if read_only_intent { 0x20 } else { 0x00 }); // TypeFlags: fReadOnlyIntent
     out.push(0x00); // OptionFlags3
     out.extend_from_slice(&0i32.to_le_bytes()); // ClientTimeZone
     out.extend_from_slice(&0x0000_0409u32.to_le_bytes()); // ClientLCID (en-US)
@@ -1030,11 +1103,13 @@ mod tests {
         // 'b' = 0x62, 0x00 -> swap: 0x26, 0x00 -> ^0xA5: 0x83, 0xA5
         assert_eq!(obf, [0xB3, 0xA5, 0x83, 0xA5]);
 
-        let pkt = build_login7("sql.local", "app", "sa", "pw");
+        let pkt = build_login7("sql.local", "app", "sa", "pw", true);
         let total = u32::from_le_bytes(pkt[0..4].try_into().unwrap()) as usize;
         assert_eq!(total, pkt.len());
         assert_eq!(u32::from_le_bytes(pkt[4..8].try_into().unwrap()), TDS_VERSION_7_4);
         // TypeFlags at byte 26 must have fReadOnlyIntent (0x20) set.
         assert_eq!(pkt[26] & 0x20, 0x20);
+        let rw = build_login7("sql.local", "app", "sa", "pw", false);
+        assert_eq!(rw[26] & 0x20, 0x00);
     }
 }

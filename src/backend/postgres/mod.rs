@@ -25,6 +25,7 @@ const METADATA_ROW_CAP: usize = 50_000;
 pub struct Postgres {
     name: String,
     client: Client,
+    write_enabled: bool,
     /// Pinned schemas (`schema`) or specific relations (`schema.table`).
     /// Empty means list all user schemas.
     pins: BTreeMap<String, Vec<String>>,
@@ -55,10 +56,16 @@ impl Postgres {
         Ok(Postgres {
             name,
             client,
+            write_enabled: false,
             pins: parse_pins(&settings.pins),
             cancel_target,
             cancel_requested: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub fn with_write_enabled(mut self, enabled: bool) -> Self {
+        self.write_enabled = enabled;
+        self
     }
 
     fn list_schemas(&mut self) -> Result<Vec<CatalogNode>> {
@@ -273,6 +280,15 @@ impl Backend for Postgres {
         self.cancel_requested.store(false, Ordering::SeqCst);
         self.client
             .query(sql, &[], limits.row_cap, limits.timeout, &self.cancel_requested)
+    }
+
+    fn execute_write(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
+        if !self.write_enabled {
+            return Err("refused (read-only): writes are not enabled on this connection".into());
+        }
+        self.cancel_requested.store(false, Ordering::SeqCst);
+        self.client
+            .execute_write(sql, limits.row_cap, limits.timeout, &self.cancel_requested)
     }
 
     fn canceller(&self) -> Cancel {

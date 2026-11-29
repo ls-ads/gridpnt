@@ -90,8 +90,10 @@ fn main() -> ExitCode {
     };
 
     let outcome = tui::theme::load()
-        .and_then(|theme| open(target).map(|opened| (opened, theme)))
-        .and_then(|(opened, theme)| tui::run(opened.backend, opened.env, theme).map_err(|e| e.to_string()));
+        .and_then(|theme| open(target, true).map(|opened| (opened, theme)))
+        .and_then(|(opened, theme)| {
+            tui::run(opened.backend, opened.env, opened.write_enabled, theme).map_err(|e| e.to_string())
+        });
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -105,11 +107,14 @@ struct Opened {
     backend: Box<dyn Backend>,
     name: String,
     env: Option<String>,
+    write_enabled: bool,
     agent: AgentPolicy,
 }
 
 /// Open `target`: a named connection if there is one, otherwise a file.
-fn open(target: &str) -> Result<Opened, String> {
+/// `allow_write` is `true` only for the interactive TUI (never for `mcp`/`lsp`,
+/// enforcing `AGENT-002` at the backend handle level).
+fn open(target: &str, allow_write: bool) -> Result<Opened, String> {
     let connections = config::load_connections()?;
     let Some(connection) = connections.into_iter().find(|c| c.name == target) else {
         let sqlite = Sqlite::open(Path::new(target))?;
@@ -118,28 +123,51 @@ fn open(target: &str) -> Result<Opened, String> {
             backend: Box::new(sqlite),
             name,
             env: None,
+            write_enabled: false,
             agent: AgentPolicy::default(),
         });
     };
-    let Connection { name, env, agent, kind } = connection;
+    let Connection {
+        name,
+        env,
+        write,
+        agent,
+        kind,
+    } = connection;
+    let write_enabled = allow_write && write;
     let backend: Box<dyn Backend> = match kind {
-        Kind::Sqlite { path } => Box::new(Sqlite::open(&path)?.with_label(name.clone())),
+        Kind::Sqlite { path } => {
+            let sqlite = if write_enabled {
+                Sqlite::open_writable(&path)?
+            } else {
+                Sqlite::open(&path)?
+            };
+            Box::new(sqlite.with_label(name.clone()))
+        }
         Kind::Databricks(settings) => {
             let credentials = auth::from_system(&settings)?;
-            Box::new(Databricks::new(
-                name.clone(),
-                credentials,
-                settings.warehouse,
-                &settings.pins,
-            ))
+            Box::new(
+                Databricks::new(name.clone(), credentials, settings.warehouse, &settings.pins)
+                    .with_write_enabled(write_enabled),
+            )
         }
-        Kind::Postgres(settings) => Box::new(Postgres::connect(name.clone(), &settings)?),
-        Kind::Mssql(settings) => Box::new(Mssql::connect(name.clone(), &settings)?),
+        Kind::Postgres(settings) => {
+            Box::new(Postgres::connect(name.clone(), &settings)?.with_write_enabled(write_enabled))
+        }
+        Kind::Mssql(settings) => {
+            let ms = if write_enabled {
+                Mssql::connect_writable(name.clone(), &settings)?
+            } else {
+                Mssql::connect(name.clone(), &settings)?
+            };
+            Box::new(ms)
+        }
     };
     Ok(Opened {
         backend,
         name,
         env,
+        write_enabled,
         agent,
     })
 }
@@ -152,7 +180,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     if target.starts_with('-') {
         return Err("usage: gridpnt mcp <connection|file>".into());
     }
-    let opened = open(target)?;
+    let opened = open(target, false)?;
     let session = AgentSession::new(
         opened.backend,
         opened.name,

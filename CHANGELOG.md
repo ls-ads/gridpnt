@@ -6,6 +6,20 @@ This project follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Guarded write mode (opt-in per connection):** add `write = on` in
+  `connections.ini` to enable interactive single-statement writes/DDL in the
+  TUI while keeping reads on each backend's read-only path, multi-statement
+  input refused, and `gridpnt mcp` strictly read-only. Every write/DDL shows
+  the connection name, environment badge, and statement and requires typing the
+  connection name (`<connection> ALL ROWS` with a distinct warning for
+  `UPDATE`/`DELETE` without a top-level `WHERE`). Supported across SQLite,
+  PostgreSQL, SQL Server, and Databricks.
+- **Agent statement review queue (`a` in the TUI + MCP `propose_statement`):**
+  agents can queue read, write, or DDL statements for human review without
+  executing them; pressing `a` in the TUI shows pending proposals alongside
+  recent agent-run statements from `audit.jsonl`, letting the human run
+  (`Enter`/`r`, gated by typed confirmation for writes), edit in `:` (`e`),
+  copy (`y`), or reject (`x`).
 - **SQL Server backend:** blocking MS-TDS 7.4 wire client with OS trust-store
   TLS (`sslmode = require | prefer | disable`), SQL auth via `MSSQL_PASSWORD`
   / `SQLCMDPASSWORD` (refusing plaintext `password =` in `connections.ini`),

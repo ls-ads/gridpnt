@@ -50,13 +50,32 @@ fn instance_dir() -> Option<PathBuf> {
 
 /// Start listening and announce this instance in the default place.
 pub fn listen(label: &str, deliver: impl Fn(String) + Send + 'static) -> Result<Listener, String> {
+    listen_with_write(label, false, deliver)
+}
+
+/// Start listening, allowing write/DDL statements to be forwarded to the TUI's
+/// typed confirmation dialog when `write_enabled` is true. (SAFE-006)
+pub fn listen_with_write(
+    label: &str,
+    write_enabled: bool,
+    deliver: impl Fn(String) + Send + 'static,
+) -> Result<Listener, String> {
     let dir = instance_dir().ok_or("no place to announce this instance")?;
-    listen_in(&dir, label, deliver)
+    listen_in_with_write(&dir, label, write_enabled, deliver)
 }
 
 /// Start listening, announcing the instance in `dir`. `deliver` is called
 /// with each statement that arrives and passes the guard.
 pub fn listen_in(dir: &Path, label: &str, deliver: impl Fn(String) + Send + 'static) -> Result<Listener, String> {
+    listen_in_with_write(dir, label, false, deliver)
+}
+
+pub fn listen_in_with_write(
+    dir: &Path,
+    label: &str,
+    write_enabled: bool,
+    deliver: impl Fn(String) + Send + 'static,
+) -> Result<Listener, String> {
     let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
     let port = socket.local_addr().map_err(|e| e.to_string())?.port();
 
@@ -74,7 +93,7 @@ pub fn listen_in(dir: &Path, label: &str, deliver: impl Fn(String) + Send + 'sta
     thread::spawn(move || {
         for stream in socket.incoming().flatten() {
             // One bad connection must not stop the listener.
-            let _ = answer(stream, &secret, &deliver);
+            let _ = answer(stream, &secret, write_enabled, &deliver);
         }
     });
     Ok(Listener { file })
@@ -100,7 +119,7 @@ fn write_private(dir: &Path, file: &Path, content: &str) -> std::io::Result<()> 
 }
 
 /// Handle one connection: check the secret, check the SQL, pass it on.
-fn answer(mut stream: TcpStream, secret: &str, deliver: &impl Fn(String)) -> std::io::Result<()> {
+fn answer(mut stream: TcpStream, secret: &str, write_enabled: bool, deliver: &impl Fn(String)) -> std::io::Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
 
@@ -120,9 +139,11 @@ fn answer(mut stream: TcpStream, secret: &str, deliver: &impl Fn(String)) -> std
         // Refuse here as well as in the interface, so the sender is told
         // straight away instead of having to look at the other pane.
         let verdict = guard::classify(sql);
-        if verdict.allowed_read_only() {
+        if verdict.allowed_read_only() || (write_enabled && verdict.is_confirmed_write()) {
             deliver(sql.to_string());
             "sent".to_string()
+        } else if write_enabled {
+            format!("refused: {}", verdict.reason)
         } else {
             format!("refused (read-only): {}", verdict.reason)
         }

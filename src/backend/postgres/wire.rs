@@ -236,14 +236,44 @@ impl Client {
         timeout: Duration,
         cancel_requested: &AtomicBool,
     ) -> Result<ResultSet, String> {
+        self.run_in_tx(sql, params, row_cap, timeout, cancel_requested, false)
+    }
+
+    /// Execute one human-confirmed write/DDL statement inside `BEGIN TRANSACTION
+    /// READ WRITE` (overriding session-level `default_transaction_read_only = on`)
+    /// using Extended Query for single-statement enforcement, committing on
+    /// success and rolling back on error or cancel. (SAFE-003, SAFE-006)
+    pub fn execute_write(
+        &mut self,
+        sql: &str,
+        row_cap: usize,
+        timeout: Duration,
+        cancel_requested: &AtomicBool,
+    ) -> Result<ResultSet, String> {
+        self.run_in_tx(sql, &[], row_cap, timeout, cancel_requested, true)
+    }
+
+    fn run_in_tx(
+        &mut self,
+        sql: &str,
+        params: &[&str],
+        row_cap: usize,
+        timeout: Duration,
+        cancel_requested: &AtomicBool,
+        writable: bool,
+    ) -> Result<ResultSet, String> {
         // Ensure any previously aborted transaction is cleaned up.
         if self.tx_status != b'I' {
             let _ = self.simple_control("ROLLBACK");
         }
 
-        // Start a read-only transaction and apply the timeout on the server.
+        let begin = if writable {
+            "BEGIN TRANSACTION READ WRITE"
+        } else {
+            "BEGIN TRANSACTION READ ONLY"
+        };
         let timeout_ms = timeout.as_millis().clamp(1, i32::MAX as u128);
-        self.simple_control("BEGIN TRANSACTION READ ONLY")?;
+        self.simple_control(begin)?;
         if let Err(err) = self.simple_control(&format!("SET LOCAL statement_timeout = {timeout_ms}")) {
             let _ = self.simple_control("ROLLBACK");
             return Err(err);
@@ -255,26 +285,39 @@ impl Client {
         let _ = self.stream.get_ref().set_read_timeout(Some(socket_timeout));
         let started = Instant::now();
 
-        let outcome = self.run_extended(sql, params, row_cap);
+        let outcome = self.run_extended(sql, params, row_cap, writable);
 
         let _ = self.stream.get_ref().set_read_timeout(None);
-        if self.tx_status != b'I' {
-            let _ = self.simple_control("ROLLBACK");
-        }
-
         match outcome {
-            Ok(rs) => Ok(rs),
-            Err(PgError::QueryCanceled(msg)) => {
-                if cancel_requested.load(Ordering::SeqCst) {
-                    Err("cancelled".into())
-                } else if msg.contains("statement timeout") || started.elapsed() >= timeout {
-                    Err(format!("timed out after {} s", timeout.as_secs()))
-                } else {
-                    Err("cancelled".into())
+            Ok(rs) => {
+                if writable {
+                    if let Err(err) = self.simple_control("COMMIT") {
+                        let _ = self.simple_control("ROLLBACK");
+                        return Err(err);
+                    }
+                } else if self.tx_status != b'I' {
+                    let _ = self.simple_control("ROLLBACK");
+                }
+                Ok(rs)
+            }
+            Err(err) => {
+                if self.tx_status != b'I' {
+                    let _ = self.simple_control("ROLLBACK");
+                }
+                match err {
+                    PgError::QueryCanceled(msg) => {
+                        if cancel_requested.load(Ordering::SeqCst) {
+                            Err("cancelled".into())
+                        } else if msg.contains("statement timeout") || started.elapsed() >= timeout {
+                            Err(format!("timed out after {} s", timeout.as_secs()))
+                        } else {
+                            Err("cancelled".into())
+                        }
+                    }
+                    PgError::TimedOut => Err(format!("timed out after {} s", timeout.as_secs())),
+                    PgError::Other(msg) => Err(msg),
                 }
             }
-            Err(PgError::TimedOut) => Err(format!("timed out after {} s", timeout.as_secs())),
-            Err(PgError::Other(msg)) => Err(msg),
         }
     }
 
@@ -300,7 +343,13 @@ impl Client {
         }
     }
 
-    fn run_extended(&mut self, sql: &str, params: &[&str], row_cap: usize) -> Result<ResultSet, PgError> {
+    fn run_extended(
+        &mut self,
+        sql: &str,
+        params: &[&str],
+        row_cap: usize,
+        writable: bool,
+    ) -> Result<ResultSet, PgError> {
         let mut wire = Vec::with_capacity(sql.len() + 128);
 
         // 1. Parse (unnamed statement `""`)
@@ -343,6 +392,7 @@ impl Client {
 
         let mut oids: Vec<u32> = Vec::new();
         let mut result = ResultSet::default();
+        let mut command_tag = String::new();
         let mut error: Option<PgError> = None;
 
         loop {
@@ -368,6 +418,10 @@ impl Client {
                     // PortalSuspended: more rows existed beyond `fetch_limit`.
                     result.truncated = true;
                 }
+                b'C' => {
+                    let end = payload.iter().position(|&b| b == 0).unwrap_or(payload.len());
+                    command_tag = String::from_utf8_lossy(&payload[..end]).into_owned();
+                }
                 b'E' => {
                     error = Some(parse_pg_error(&payload));
                 }
@@ -375,12 +429,19 @@ impl Client {
                     self.tx_status = payload.first().copied().unwrap_or(b'I');
                     return match error {
                         Some(err) => Err(err),
-                        None => Ok(result),
+                        None => {
+                            if writable && result.columns.is_empty() && !command_tag.is_empty() {
+                                result.columns = vec!["command".into()];
+                                result.column_types = vec!["text".into()];
+                                result.rows = vec![vec![crate::backend::Value::Text(command_tag)]];
+                            }
+                            Ok(result)
+                        }
                     };
                 }
-                // ParseComplete, BindComplete, CloseComplete, CommandComplete,
-                // NoData, EmptyQueryResponse, NoticeResponse, ParameterStatus
-                b'1' | b'2' | b'3' | b'C' | b'n' | b'I' | b'N' | b'S' => {}
+                // ParseComplete, BindComplete, CloseComplete, NoData,
+                // EmptyQueryResponse, NoticeResponse, ParameterStatus
+                b'1' | b'2' | b'3' | b'n' | b'I' | b'N' | b'S' => {}
                 _ => {}
             }
         }

@@ -307,4 +307,12 @@ fn agent_policy_defaults_to_strict_privacy_and_fails_closed_on_typos() {
     ))
     .unwrap_err();
     assert!(typo.contains("invalid `agent_privacy`"), "{typo}");
+
+    // `write` defaults to false (read-only) and requires explicit `write = on`.
+    assert!(!conns[0].write);
+    let writable = config::connections(&parse_ini("[rw]\ntype = sqlite\npath = /tmp/rw.db\nwrite = on")).unwrap();
+    assert!(writable[0].write);
+    let bad_write =
+        config::connections(&parse_ini("[badw]\ntype = sqlite\npath = /tmp/rw.db\nwrite = maybe")).unwrap_err();
+    assert!(bad_write.contains("invalid `write`"), "{bad_write}");
 }

@@ -183,3 +183,28 @@ fn oversized_and_non_utf8_requests_are_rejected_without_crashing_listener() {
     send_in(&dir.0, "SELECT 7", Some("work")).unwrap();
     assert_eq!(inbox.recv_timeout(Duration::from_secs(2)).unwrap(), "SELECT 7");
 }
+
+#[test]
+fn write_enabled_listener_forwards_single_writes_but_refuses_multi_statement() {
+    let dir = Dir::new("remote-write");
+    let (delivered, inbox) = mpsc::channel();
+    let _listener =
+        gridpnt::remote::listen_in_with_write(&dir.0, "dev", true, move |sql| delivered.send(sql).unwrap()).unwrap();
+
+    // Single write/DDL is delivered to the TUI (which requires typed confirmation).
+    send_in(&dir.0, "DELETE FROM people WHERE id = 1", Some("dev")).unwrap();
+    assert_eq!(
+        inbox.recv_timeout(Duration::from_secs(2)).unwrap(),
+        "DELETE FROM people WHERE id = 1"
+    );
+
+    // Multi-statement input is still refused before delivery.
+    let err = send_in(
+        &dir.0,
+        "DELETE FROM people WHERE id = 1; DROP TABLE people",
+        Some("dev"),
+    )
+    .unwrap_err();
+    assert!(err.starts_with("refused:"), "{err}");
+    assert!(inbox.try_recv().is_err());
+}

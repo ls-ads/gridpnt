@@ -23,6 +23,7 @@ use crate::backend::{Backend, CatalogNode, NodeKind, ResultSet, Value};
 use crate::cache::CatalogCache;
 use crate::config::AgentPolicy;
 use crate::profile::{DuplicateCheck, KeyCheck, TableProfile};
+use crate::review::ReviewStore;
 use crate::{exec, guard, profile, worker};
 
 /// Most rows returned by `run_query` when privacy mode is explicitly turned
@@ -231,6 +232,15 @@ pub enum QueryView {
     Rows(BoundedRows),
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ProposalReceipt {
+    pub id: String,
+    pub connection: String,
+    pub status: &'static str,
+    pub classification: &'static str,
+    pub missing_where: bool,
+}
+
 pub struct AgentSession {
     backend: Box<dyn Backend>,
     connection: String,
@@ -238,6 +248,7 @@ pub struct AgentSession {
     policy: AgentPolicy,
     cache: CatalogCache,
     audit: AuditLog,
+    review: ReviewStore,
 }
 
 impl AgentSession {
@@ -252,7 +263,9 @@ impl AgentSession {
             .cache_name()
             .map(|name| CatalogCache::for_connection(&name))
             .unwrap_or_default();
-        Self::with_cache(backend, connection, env, policy, cache, audit)
+        let mut session = Self::with_cache(backend, connection, env, policy, cache, audit);
+        session.review = ReviewStore::default_location();
+        session
     }
 
     pub fn with_cache(
@@ -270,7 +283,13 @@ impl AgentSession {
             policy,
             cache,
             audit,
+            review: ReviewStore::disabled(),
         }
+    }
+
+    pub fn with_review(mut self, review: ReviewStore) -> Self {
+        self.review = review;
+        self
     }
 
     pub fn connection(&self) -> &str {
@@ -443,6 +462,56 @@ impl AgentSession {
                 Err(error)
             }
         }
+    }
+
+    /// Queue one SQL statement (read, write, or DDL) for the human to review,
+    /// edit, run (with typed confirmation for writes/DDL), or reject in the
+    /// TUI. Never executes SQL against the database. (AGENT-002, AGENT-007)
+    pub fn propose_statement(&mut self, sql: &str, reason: Option<&str>) -> Result<ProposalReceipt, SafeError> {
+        let trimmed = sql.trim();
+        let verdict = guard::classify(trimmed);
+        if !verdict.allowed_read_only() && !verdict.is_confirmed_write() {
+            let error = SafeError::own(format!("refused proposal: {}", verdict.reason));
+            self.record_audit(
+                "propose_statement",
+                trimmed,
+                verdict.kind,
+                None,
+                false,
+                0,
+                "refused",
+                Some(&error),
+            );
+            return Err(error);
+        }
+        let kind_str = audit::kind_name(verdict.kind);
+        let proposal = self
+            .review
+            .propose(
+                &self.connection,
+                trimmed,
+                kind_str,
+                verdict.missing_where,
+                reason.map(str::to_string),
+            )
+            .map_err(|e| SafeError::own(format!("could not save proposal: {e}")))?;
+        self.record_audit(
+            "propose_statement",
+            trimmed,
+            verdict.kind,
+            None,
+            false,
+            0,
+            "proposed",
+            None,
+        );
+        Ok(ProposalReceipt {
+            id: proposal.id,
+            connection: self.connection.clone(),
+            status: "queued_for_human_review",
+            classification: kind_str,
+            missing_where: verdict.missing_where,
+        })
     }
 
     pub fn profile_table(&mut self, path: &[String], columns: Option<&[String]>) -> Result<TableProfile, SafeError> {

@@ -32,5 +32,6 @@ pub mod mcp;
 pub mod privacy;
 pub mod profile;
 pub mod remote;
+pub mod review;
 pub mod tui;
 pub mod worker;

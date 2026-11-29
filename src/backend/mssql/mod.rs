@@ -28,6 +28,7 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Mssql {
     name: String,
     client: Client,
+    write_enabled: bool,
     /// Schema -> optional table allowlist (empty Vec means all tables in schema).
     pins: BTreeMap<String, Vec<String>>,
     cancel_requested: Arc<AtomicBool>,
@@ -36,10 +37,24 @@ pub struct Mssql {
 impl Mssql {
     pub fn connect(name: String, cfg: &config::Mssql) -> Result<Self> {
         let password = resolve_password();
-        Self::connect_with_password(name, cfg, password)
+        Self::connect_with_options(name, cfg, password, false)
+    }
+
+    pub fn connect_writable(name: String, cfg: &config::Mssql) -> Result<Self> {
+        let password = resolve_password();
+        Self::connect_with_options(name, cfg, password, true)
     }
 
     pub fn connect_with_password(name: String, cfg: &config::Mssql, password: String) -> Result<Self> {
+        Self::connect_with_options(name, cfg, password, false)
+    }
+
+    pub fn connect_with_options(
+        name: String,
+        cfg: &config::Mssql,
+        password: String,
+        write_enabled: bool,
+    ) -> Result<Self> {
         let user = resolve_user(cfg.user.as_deref());
         let sslmode = cfg.sslmode.unwrap_or_else(|| default_sslmode(&cfg.host));
         let client = Client::connect(&ConnectConfig {
@@ -49,10 +64,12 @@ impl Mssql {
             user,
             password,
             sslmode,
+            read_only_intent: !write_enabled,
         })?;
         Ok(Mssql {
             name,
             client,
+            write_enabled,
             pins: parse_pins(&cfg.pins),
             cancel_requested: Arc::new(AtomicBool::new(false)),
         })
@@ -276,6 +293,15 @@ impl Backend for Mssql {
         self.cancel_requested.store(false, Ordering::SeqCst);
         self.client
             .query(sql, limits.row_cap, limits.timeout, &self.cancel_requested)
+    }
+
+    fn execute_write(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
+        if !self.write_enabled {
+            return Err("refused (read-only): writes are not enabled on this connection".into());
+        }
+        self.cancel_requested.store(false, Ordering::SeqCst);
+        self.client
+            .execute_write(sql, limits.row_cap, limits.timeout, &self.cancel_requested)
     }
 
     fn canceller(&self) -> Cancel {

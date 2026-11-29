@@ -51,3 +51,22 @@ pub fn run_within(backend: &mut dyn Backend, sql: &str, limits: &Limits) -> Resu
     }
     backend.query(sql, limits)
 }
+
+/// Run a single human-confirmed write or DDL statement on a write-enabled
+/// connection. Multi-statement, session, empty, and unknown inputs remain
+/// refused fail-closed. (SAFE-003, SAFE-006)
+pub fn run_confirmed_write(backend: &mut dyn Backend, sql: &str) -> Result<ResultSet> {
+    run_confirmed_write_within(backend, sql, &LIMITS)
+}
+
+pub fn run_confirmed_write_within(backend: &mut dyn Backend, sql: &str, limits: &Limits) -> Result<ResultSet> {
+    let sql = sql.strip_prefix('\u{feff}').unwrap_or(sql);
+    let verdict = guard::classify(sql);
+    if verdict.allowed_read_only() {
+        return backend.query(sql, limits);
+    }
+    if !verdict.is_confirmed_write() {
+        return Err(format!("refused: {}", verdict.reason));
+    }
+    backend.execute_write(sql, limits)
+}

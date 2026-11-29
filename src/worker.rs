@@ -21,8 +21,11 @@ pub enum Request {
     Preview { path: Vec<String> },
     /// Build a runnable `SELECT` skeleton for the table or view at `path`. (EDIT-004)
     Skeleton { path: Vec<String> },
-    /// Run SQL the user typed.
+    /// Run read-only SQL the user typed.
     Run { sql: String },
+    /// Run a single human-confirmed write or DDL statement on a write-enabled
+    /// connection. (SAFE-006)
+    RunWrite { sql: String },
     /// Write a loaded result set to disk off the UI thread. (GRID-003, PERF-002)
     Export {
         path: PathBuf,
@@ -94,6 +97,7 @@ fn handle(backend: &mut dyn Backend, cache: Option<&mut CatalogCache>, request: 
         },
         Request::Preview { path } => timed(|| exec::preview(backend, &path)),
         Request::Run { sql } => timed(|| exec::run(backend, &sql)),
+        Request::RunWrite { sql } => timed(|| exec::run_confirmed_write(backend, &sql)),
         Request::Export { path, format, result } => {
             let written = export::write_file(&path, format, &result);
             Response::Exported { path, result: written }

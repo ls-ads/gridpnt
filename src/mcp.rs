@@ -105,7 +105,8 @@ fn initialize(session: &AgentSession, params: &Json) -> Json {
     let instructions = format!(
         "Connected read-only to '{}'{env_note} ({mode}). \
          Use list_catalog, search_catalog, and describe_table to explore schema; \
-         profile_table, check_candidate_key, and check_duplicates to profile tables.{query_note}",
+         profile_table, check_candidate_key, and check_duplicates to profile tables; \
+         propose_statement to queue SQL for human review in the TUI (never executed automatically).{query_note}",
         session.connection()
     );
 
@@ -139,6 +140,7 @@ fn call_tool(session: &mut AgentSession, id: Json, params: &Json) -> Json {
         "profile_table" => handle_profile_table(session, &args),
         "check_candidate_key" => handle_check_candidate_key(session, &args),
         "check_duplicates" => handle_check_duplicates(session, &args),
+        "propose_statement" => handle_propose_statement(session, &args),
         _ => return rpc_error(id, -32602, &format!("unknown tool: {name}")),
     };
 
@@ -202,6 +204,12 @@ fn handle_check_duplicates(session: &mut AgentSession, args: &Json) -> Result<St
     let path = required_string_list(args, "path")?;
     let columns = required_string_list(args, "columns")?;
     to_compact_json(session.check_duplicates(&path, &columns)?)
+}
+
+fn handle_propose_statement(session: &mut AgentSession, args: &Json) -> Result<String, SafeError> {
+    let sql = required_str(args, "sql")?;
+    let reason = args.get("reason").and_then(Json::as_str);
+    to_compact_json(session.propose_statement(sql, reason)?)
 }
 
 fn to_compact_json(value: impl Serialize) -> Result<String, SafeError> {
@@ -363,6 +371,19 @@ fn tools_manifest(policy: AgentPolicy) -> Vec<Json> {
                 "properties": {
                     "path": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Table or view path." },
                     "columns": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Column names to group by." }
+                }
+            },
+            "annotations": annotations
+        }),
+        json!({
+            "name": "propose_statement",
+            "description": "Queue a single SQL statement (read, write, or DDL) for the human to review, edit, run, or reject inside the gridpnt TUI (`a`). Never executes SQL against the database.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["sql"],
+                "properties": {
+                    "sql": { "type": "string", "minLength": 1, "description": "Single SQL statement to propose for human review." },
+                    "reason": { "type": "string", "description": "Optional short note explaining why this statement is proposed." }
                 }
             },
             "annotations": annotations

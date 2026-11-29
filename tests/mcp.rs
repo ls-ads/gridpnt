@@ -117,6 +117,7 @@ fn handshake_notifications_and_error_codes() {
             "profile_table",
             "check_candidate_key",
             "check_duplicates",
+            "propose_statement",
             "run_query"
         ]
     );
@@ -363,4 +364,55 @@ fn run_query_respects_privacy_mode_row_bounds_guard_and_disable_flag() {
     let (prof, err) = call(&mut nq_session, "profile_table", json!({"path": ["people"]}));
     assert!(!err, "{prof}");
     assert_eq!(prof["row_count"], 3);
+}
+
+#[test]
+fn propose_statement_queues_for_human_review_without_executing() {
+    let dir = Dir::new("mcp-propose");
+    let db = TempDb::new(0);
+    let sqlite = Sqlite::open(&db.path).unwrap();
+    let review = gridpnt::review::ReviewStore::in_dir(dir.0.clone());
+    let mut session = AgentSession::with_cache(
+        Box::new(sqlite),
+        "testdb".into(),
+        Some("prod".into()),
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(dir.0.join("audit.jsonl")),
+    )
+    .with_review(review.clone());
+
+    let (receipt, err) = call(
+        &mut session,
+        "propose_statement",
+        json!({
+            "sql": "DELETE FROM people",
+            "reason": "clear staging rows"
+        }),
+    );
+    assert!(!err, "{receipt}");
+    assert_eq!(receipt["status"], "queued_for_human_review");
+    assert_eq!(receipt["classification"], "write");
+    assert_eq!(receipt["missing_where"], true);
+
+    // Multi-statement proposals are refused fail-closed.
+    let (bad, err) = call(
+        &mut session,
+        "propose_statement",
+        json!({"sql": "DELETE FROM people WHERE id = 1; DROP TABLE people"}),
+    );
+    assert!(err);
+    assert!(bad.as_str().unwrap().contains("refused proposal"));
+
+    // Database was NEVER mutated by `propose_statement`.
+    let conn = rusqlite::Connection::open(&db.path).unwrap();
+    let count: i64 = conn.query_row("SELECT count(*) FROM people", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 3);
+
+    // Proposal is visible to the TUI through `ReviewStore`.
+    let items = review.load_for_connection("testdb", 20);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].statement, "DELETE FROM people");
+    assert!(items[0].missing_where);
+    assert_eq!(items[0].note.as_deref(), Some("clear staging rows"));
 }

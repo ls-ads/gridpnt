@@ -29,7 +29,7 @@ use serde_json::json;
 use self::auth::Credentials;
 use self::client::{Client, path_segment};
 use self::values::ColumnKind;
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
 
 /// Upper bound on pages read for one listing, so a misbehaving server
 /// cannot keep gridpnt reading forever.
@@ -50,6 +50,7 @@ pub struct Databricks {
     running: Arc<Running>,
     /// Set once the user has been told a stopped warehouse will be started.
     start_announced: bool,
+    write_enabled: bool,
 }
 
 /// A part of the catalog the user chose to see: a whole catalog, or one
@@ -213,7 +214,13 @@ impl Databricks {
             pins,
             running: Arc::new(Running::default()),
             start_announced: false,
+            write_enabled: false,
         }
+    }
+
+    pub fn with_write_enabled(mut self, enabled: bool) -> Self {
+        self.write_enabled = enabled;
+        self
     }
 
     /// Read every page of a Unity Catalog listing.
@@ -516,6 +523,19 @@ impl Backend for Databricks {
                 _ => return Ok(result),
             }
         }
+    }
+
+    fn execute_write(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
+        if !self.write_enabled {
+            return Err("refused (read-only): writes are not enabled on this connection".into());
+        }
+        let mut result = self.query(sql, limits)?;
+        if result.columns.is_empty() {
+            result.columns = vec!["status".into()];
+            result.column_types = vec!["string".into()];
+            result.rows = vec![vec![Value::Text("ok".into())]];
+        }
+        Ok(result)
     }
 
     fn canceller(&self) -> Cancel {

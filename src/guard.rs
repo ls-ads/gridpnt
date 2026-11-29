@@ -46,6 +46,9 @@ pub enum Kind {
 pub struct Verdict {
     pub kind: Kind,
     pub reason: String,
+    /// True when a `Write` statement is an `UPDATE` or `DELETE` with no
+    /// top-level `WHERE` clause (so it would affect every row). (SAFE-006)
+    pub missing_where: bool,
 }
 
 impl Verdict {
@@ -53,12 +56,20 @@ impl Verdict {
         Verdict {
             kind,
             reason: reason.into(),
+            missing_where: false,
         }
     }
 
     /// Read-only mode runs reads and nothing else.
     pub fn allowed_read_only(&self) -> bool {
         self.kind == Kind::Read
+    }
+
+    /// Write-enabled mode permits confirmed single-statement `Write` and `Ddl`
+    /// statements in addition to reads (still refusing multi-statement,
+    /// session, empty, and unknown input). (SAFE-003, SAFE-006)
+    pub fn is_confirmed_write(&self) -> bool {
+        matches!(self.kind, Kind::Write | Kind::Ddl)
     }
 }
 
@@ -92,6 +103,7 @@ enum Token {
     Word(String),
     Semicolon,
     OpenParen,
+    CloseParen,
     /// Anything else: strings, quoted names, numbers, operators. The
     /// classifier never needs to look inside these.
     Other,
@@ -145,6 +157,9 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
             i += 1;
         } else if c == '(' {
             tokens.push(Token::OpenParen);
+            i += 1;
+        } else if c == ')' {
+            tokens.push(Token::CloseParen);
             i += 1;
         } else if c.is_alphabetic() || c == '_' {
             let start = i;
@@ -335,7 +350,11 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
         }
 
         "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "MERGE" | "UPSERT" | "COPY" | "LOAD" => {
-            Verdict::new(Kind::Write, format!("{first} changes data"))
+            let mut verdict = Verdict::new(Kind::Write, format!("{first} changes data"));
+            if matches!(first.as_str(), "UPDATE" | "DELETE") {
+                verdict.missing_where = !has_where_at_same_depth(&tokens[1..]);
+            }
+            verdict
         }
 
         "CREATE" | "DROP" | "ALTER" | "TRUNCATE" | "RENAME" | "COMMENT" | "GRANT" | "REVOKE" | "DENY" => {
@@ -362,8 +381,31 @@ fn scan_read(tokens: &[Token]) -> Verdict {
         let is_replace_statement = word == "REPLACE" && tokens.get(i + 1) != Some(&Token::OpenParen);
 
         if is_replace_statement || CHANGE_WORDS.contains(&word.as_str()) {
-            return Verdict::new(Kind::Write, format!("contains {word}, which can change data"));
+            let mut verdict = Verdict::new(Kind::Write, format!("contains {word}, which can change data"));
+            // Catch `WITH c AS (SELECT ... WHERE ...) DELETE FROM t` and
+            // `WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone`
+            // missing a `WHERE` clause at the same nesting level. (SAFE-006)
+            if matches!(word.as_str(), "UPDATE" | "DELETE") {
+                verdict.missing_where = !has_where_at_same_depth(&tokens[i + 1..]);
+            }
+            return verdict;
         }
     }
     Verdict::new(Kind::Read, "read")
+}
+
+/// True when `tokens` contains a `WHERE` keyword at the same parenthesis depth
+/// (ignoring `WHERE` inside nested subqueries or after leaving an enclosing CTE).
+fn has_where_at_same_depth(tokens: &[Token]) -> bool {
+    let mut rel_depth: usize = 0;
+    for token in tokens {
+        match token {
+            Token::OpenParen => rel_depth += 1,
+            Token::CloseParen if rel_depth == 0 => return false,
+            Token::CloseParen => rel_depth -= 1,
+            Token::Word(w) if rel_depth == 0 && w == "WHERE" => return true,
+            _ => {}
+        }
+    }
+    false
 }
