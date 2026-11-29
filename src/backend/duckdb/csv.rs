@@ -14,7 +14,11 @@ pub(super) struct Output {
 
 pub(super) fn read(reader: impl BufRead, null: &str, cap: usize) -> Result<Output> {
     let mut bytes = reader.bytes();
-    let header = record(&mut bytes)?.ok_or("DuckDB returned no CSV header")?;
+    // Before 1.5 a result with no rows prints nothing, not even the header.
+    // (A failure is told apart by the exit status.)
+    let Some(header) = record(&mut bytes)? else {
+        return Ok(Output::default());
+    };
     let mut output = Output {
         header: header.into_iter().map(|field| field.text).collect(),
         ..Output::default()
@@ -127,9 +131,14 @@ mod tests {
     }
 
     #[test]
+    fn headerless_empty_output_is_an_empty_result() {
+        let empty = read("".as_bytes(), "n", 10).unwrap();
+        assert!(empty.header.is_empty() && empty.rows.is_empty() && !empty.truncated);
+    }
+
+    #[test]
     fn malformed_or_incomplete_output_is_an_error() {
         for input in [
-            "",
             "x,y\nonly one field\n",
             "x\n\"unfinished",
             "x\na\"b\n",

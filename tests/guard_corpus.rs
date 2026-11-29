@@ -62,6 +62,9 @@ fn plain_reads_are_allowed() {
             "SELECT 1 -- trailing comment",
             "SELECT 1 --",
             "SELECT 1 --\nFROM t",
+            "SELECT 1 --\r\nFROM t",
+            "SELECT 1 -- ünïcode ☃ and a \\ that ends nothing\nFROM t",
+            "SELECT $name, $1 FROM t WHERE s = '☃$'",
         ],
         Kind::Read,
     );
@@ -116,11 +119,6 @@ fn writes_hidden_inside_reads_are_recognised() {
             "SELECT 1 REPLACE INTO t VALUES (1)",
             "(((DELETE FROM t)))",
             "SELECT 1 UNION SELECT 2 /* x */ DELETE FROM t",
-            // Bare CR and Unicode line breaks end `--` comments in some dialects.
-            "SELECT 1 -- hi\rDELETE FROM t",
-            "SELECT 1 -- hi\u{0085}DELETE FROM t",
-            "SELECT 1 -- hi\u{2028}DELETE FROM t",
-            "SELECT 1 -- hi\u{2029}DELETE FROM t",
             // Write words hidden after SHOW / DESCRIBE / DESC.
             "SHOW TABLES DELETE FROM t",
             "DESC t DELETE FROM t",
@@ -136,7 +134,8 @@ fn writes_hidden_inside_reads_are_recognised() {
             "SELECT 1 DENY SELECT ON t TO u",
             "SHOW CREATE TABLE t DROP TABLE x",
             "DESCRIBE t DROP TABLE x",
-            "DESCRIBE t -- x\rDROP TABLE t",
+            // Non-ASCII after `$name` must not swallow the following keyword into the parameter token.
+            "SELECT $a\u{a0}DROP TABLE t",
         ],
         Kind::Multiple,
     );
@@ -156,10 +155,13 @@ fn writes_hidden_inside_reads_are_recognised() {
             "SELECT 1 SET ROWCOUNT 0",
             "SELECT * FROM OPENROWSET('SQLNCLI', 'x', 'DELETE FROM t')",
             "SELECT pg_read_file('/etc/passwd')",
+            "SELECT \"pg_read_file\"('/etc/passwd')",
+            "SELECT pg_catalog.\"pg_read_file\"('/etc/passwd')",
             "SELECT pg_ls_dir('/etc')",
             "SELECT lo_export(1234, '/tmp/pwn')",
             "SELECT load_extension('/tmp/evil.so')",
             "SELECT load_file('/etc/passwd')",
+            "SELECT `load_file`('/etc/passwd')",
             "SELECT * FROM t INTO OUTFILE '/tmp/x'",
             "SELECT * FROM t INTO DUMPFILE '/tmp/x'",
         ],
@@ -168,7 +170,10 @@ fn writes_hidden_inside_reads_are_recognised() {
 
     // Column names that match dangerous function names without `(` remain readable.
     check(
-        &["SELECT pg_read_file, load_extension, load_file, outfile FROM audit_cols"],
+        &[
+            "SELECT pg_read_file, load_extension, load_file, outfile FROM audit_cols",
+            "SELECT \"pg_read_file\", `load_file` FROM audit_cols",
+        ],
         Kind::Read,
     );
 }
@@ -267,10 +272,13 @@ fn text_that_databases_read_differently_is_unknown() {
             // MySQL runs the inside of this comment.
             "SELECT 1 /*! ; DROP TABLE t */",
             "/*!50000 DROP TABLE t */",
-            // `[...]` is a name in some and an array index in others.
+            // `[...]` is a name in some and an array index/constructor in others.
             "SELECT [']; DROP TABLE t; --']",
             "SELECT [a; DROP TABLE t; --]",
             "SELECT [a]] DROP TABLE t]",
+            "SELECT ARRAY[pg_read_file(chr(47))]",
+            "SELECT ARRAY[pg_catalog.pg_read_file(chr(47))]",
+            "SELECT ARRAY[(DELETE FROM t RETURNING id)]",
             // Dollar-quoted string in PostgreSQL only.
             "SELECT $$ ' $$; DROP TABLE t; --'",
             "SELECT $tag$ ' $tag$; DROP TABLE t; --'",
@@ -282,6 +290,28 @@ fn text_that_databases_read_differently_is_unknown() {
             "SELECT 1 --foo\nDELETE FROM t",
             "SELECT 1--comment",
             "SELECT 'a'; DELETE FROM t; --'",
+            // PostgreSQL, SQL Server, and DuckDB end `--` comments only at `\n` or `\r`,
+            // so the quote or keyword after these separators is read differently across engines.
+            "SELECT 1 -- x\u{2028}'\n; DROP TABLE t; -- '",
+            "SELECT 1 -- x\u{2029}'\n; DROP TABLE t; -- '",
+            "SELECT 1 -- x\u{0085}'\n; DROP TABLE t; -- '",
+            "SELECT 1 -- hi\u{0085}DELETE FROM t",
+            "SELECT 1 -- hi\u{2028}DELETE FROM t",
+            "SELECT 1 -- hi\u{2029}DELETE FROM t",
+            // SQLite and MySQL end them only at `\n`.
+            "SELECT 1 -- x\r'\n; DROP TABLE t; -- '",
+            "SELECT 1 -- hi\rDELETE FROM t",
+            "DESCRIBE t -- x\rDROP TABLE t",
+            // Databricks continues a comment after a trailing backslash.
+            "SELECT 1 -- x\\\n'\n; DROP TABLE t; -- '",
+            "SELECT 1 -- x\\\r\n'\n; DROP TABLE t; -- '",
+            // MySQL needs an ASCII space after `--`.
+            "SELECT 1 --\u{a0}x",
+            // In PostgreSQL and DuckDB any character beyond ASCII can be part
+            // of a dollar-quote tag.
+            "SELECT $☃$ ' $☃$; DROP TABLE t; -- '",
+            "SELECT $a\u{2028}$ ' $a\u{2028}$; DROP TABLE t; -- '",
+            "SELECT $é_1$ ' $é_1$; DROP TABLE t; -- '",
         ],
         Kind::Unknown,
     );

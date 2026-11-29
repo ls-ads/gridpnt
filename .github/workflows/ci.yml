@@ -69,6 +69,71 @@ jobs:
         env:
           GRIDPNT_REQUIRE_DUCKDB: '1'
         run: cargo test --locked
+      - name: Test legacy DuckDB CLI releases (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: python
+        run: |
+          import hashlib
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          from urllib.request import urlretrieve
+
+          releases = [
+              ("v1.2.0", "duckdb_cli-linux-amd64.zip", "5221744caf224994bf563bff8e8bd039a9b63437ef05ccfdcc14d2c1cece8d3e"),
+              ("v1.4.5", "duckdb_cli-linux-amd64.zip", "ff4ef9ec59fe3e1a1f3dd1004c6218d1fd59c0533c185c968c4403fd0240d02b"),
+          ]
+          for tag, asset, expected in releases:
+              dest = Path(os.environ["RUNNER_TEMP"]) / f"duckdb-{tag}"
+              dest.mkdir()
+              archive = dest / asset
+              urlretrieve(f"https://github.com/duckdb/duckdb/releases/download/{tag}/{asset}", archive)
+              if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+                  raise SystemExit(f"SHA-256 mismatch for {tag}/{asset}")
+              shutil.unpack_archive(archive, dest)
+              binary = next(path for path in dest.rglob("duckdb") if path.is_file())
+              binary.chmod(0o755)
+              env = os.environ.copy()
+              env["PATH"] = f"{binary.parent}{os.pathsep}{env['PATH']}"
+              env["GRIDPNT_REQUIRE_DUCKDB"] = "1"
+              subprocess.run(["cargo", "test", "--locked", "--test", "duckdb"], env=env, check=True)
+              subprocess.run(
+                  ["cargo", "test", "--locked", "--test", "conformance", "duckdb_passes_conformance"],
+                  env=env,
+                  check=True,
+              )
+      - name: Test legacy DuckDB CLI v1.4.5 (Windows -init NUL path)
+        if: matrix.os == 'windows-latest'
+        shell: python
+        run: |
+          import hashlib
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          from urllib.request import urlretrieve
+
+          tag = "v1.4.5"
+          asset = "duckdb_cli-windows-amd64.zip"
+          expected = "d51e5368ac9dc1645df0cf08197cdb6e9dfee38369d732cfb719d63f2c79708b"
+          dest = Path(os.environ["RUNNER_TEMP"]) / f"duckdb-{tag}"
+          dest.mkdir()
+          archive = dest / asset
+          urlretrieve(f"https://github.com/duckdb/duckdb/releases/download/{tag}/{asset}", archive)
+          if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+              raise SystemExit(f"SHA-256 mismatch for {tag}/{asset}")
+          shutil.unpack_archive(archive, dest)
+          binary = next(path for path in dest.rglob("duckdb.exe") if path.is_file())
+          env = os.environ.copy()
+          env["PATH"] = f"{binary.parent}{os.pathsep}{env['PATH']}"
+          env["GRIDPNT_REQUIRE_DUCKDB"] = "1"
+          subprocess.run(["cargo", "test", "--locked", "--test", "duckdb"], env=env, check=True)
+          subprocess.run(
+              ["cargo", "test", "--locked", "--test", "conformance", "duckdb_passes_conformance"],
+              env=env,
+              check=True,
+          )
       - name: Build release
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}

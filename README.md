@@ -32,10 +32,11 @@ cargo build --release --locked
 
 ### DuckDB and data files
 
-Install the DuckDB command-line program **2.0.1 or newer** and put `duckdb`
-on your `PATH`. You can open a DuckDB database directly, regardless of its
-filename, or query a single Parquet, CSV, TSV, JSON, JSONL, or NDJSON file.
-Extensions are case-insensitive.
+Install the DuckDB command-line program **1.2.0 or newer** (older releases do
+not allow disabling file read/write functions) and put `duckdb` on your `PATH`.
+You can open a DuckDB database directly, regardless of its filename, or query a
+single Parquet, CSV, TSV, JSON, JSONL, or NDJSON file. Extensions are
+case-insensitive.
 
 ```sh
 gridpnt analytics.duckdb
@@ -47,15 +48,23 @@ gridpnt lsp orders.csv
 A data file appears as a view named after its file stem. For example,
 `SELECT * FROM "daily-sales"` reads `daily-sales.parquet`. Use a literal
 path without DuckDB glob characters (`*`, `?`, `[`). Each operation starts
-a fresh CLI process and releases the file when it finishes. `Ctrl-c`, a
-timeout, or quitting stops it. Each process also carries DuckDB's own time
-limit, so if gridpnt itself is killed (its terminal closed, say), a query
-cannot run on for more than about ten minutes.
+a fresh CLI process in a private temporary directory (`0700` on Unix) and
+releases the file when it finishes. `Ctrl-c`, a timeout, quitting, or closing
+the terminal stops the process tree. On DuckDB 2.0+, each process also carries
+DuckDB's own execution time limit.
 
-DuckDB opens database files read-only. For a data file it creates a view in
-an in-memory database and restricts file access to that path. **Only
-gridpnt’s SQL guard protects the selected data file from writes.** DuckDB
-connections reject `write = on`.
+DuckDB opens database files read-only, turns off external access, extension
+loading, and persistent secrets, locks configuration, and runs every user query
+through DuckDB's `system.main.query(...)` read-only wrapper so DuckDB itself
+enforces single-`SELECT` execution. Two caveats come with that wrapper and
+legacy CLI versions:
+
+- Dynamic `PIVOT` without an explicit `IN (...)` value list is not supported;
+  specify the pivot values with `IN (...)`.
+- On DuckDB releases older than 1.5.0, CSV output truncates string values at
+  embedded NUL (`\0`) bytes.
+
+DuckDB connections reject `write = on`.
 
 ## Connections
 

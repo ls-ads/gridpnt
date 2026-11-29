@@ -16,27 +16,29 @@ impl DuckDb {
             }
             (Source::DataFile { view, .. }, [name]) if name == view => columns("main", name),
             // DuckDB marks its default schema internal, even in a user database
-            // where main is the home of ordinary tables and views.
-            (Source::Database(_), []) => "SELECT schema_name, 'schema', comment
-                FROM duckdb_schemas() WHERE database_name = current_database()
+            // where main is the home of ordinary tables and views. Qualify all
+            // system table functions with `system.main.` so user macros cannot
+            // shadow catalog browsing.
+            (Source::Database { .. }, []) => "SELECT schema_name, 'schema', comment
+                FROM system.main.duckdb_schemas() WHERE database_name = current_database()
                 AND (NOT internal OR schema_name = 'main') ORDER BY schema_name"
                 .into(),
-            (Source::Database(_), [schema]) => {
+            (Source::Database { .. }, [schema]) => {
                 let filter = format!(
                     "database_name = current_database() AND NOT internal AND schema_name = {}",
                     literal(schema)
                 );
                 format!(
-                    "SELECT table_name AS name, 'table', comment FROM duckdb_tables() WHERE {filter}
-                         UNION ALL SELECT view_name, 'view', comment FROM duckdb_views() WHERE {filter}
+                    "SELECT table_name AS name, 'table', comment FROM system.main.duckdb_tables() WHERE {filter}
+                         UNION ALL SELECT view_name, 'view', comment FROM system.main.duckdb_views() WHERE {filter}
                          ORDER BY name"
                 )
             }
-            (Source::Database(_), [schema, table]) => columns(schema, table),
+            (Source::Database { .. }, [schema, table]) => columns(schema, table),
             _ => return Ok(Vec::new()),
         };
         let operation = Operation::start(&self.cancelled, Duration::from_secs(30));
-        let output = self.sql(&sql, 50_000, &operation)?;
+        let output = self.raw_csv(&sql, 50_000, &operation)?;
         if output.truncated {
             return Err("DuckDB catalog listing exceeds 50,000 entries".into());
         }
@@ -75,7 +77,7 @@ fn columns(schema: &str, table: &str) -> String {
         "WITH key_columns AS (
                  SELECT unnest(constraint_column_names) AS col, constraint_type,
                         referenced_table || '.' || unnest(referenced_column_names) AS target
-                 FROM duckdb_constraints() WHERE {filter} AND constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY')
+                 FROM system.main.duckdb_constraints() WHERE {filter} AND constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY')
              ), notes AS (
                  SELECT col, bool_or(constraint_type = 'PRIMARY KEY') AS pk,
                         string_agg(DISTINCT target, ', ' ORDER BY target) AS targets
@@ -85,7 +87,7 @@ fn columns(schema: &str, table: &str) -> String {
                     lower(data_type) || CASE WHEN pk THEN ' pk' ELSE '' END ||
                     CASE WHEN is_nullable THEN '' ELSE ' not null' END ||
                     coalesce(' fk -> ' || targets, '')
-             FROM duckdb_columns() LEFT JOIN notes ON column_name = col
+             FROM system.main.duckdb_columns() LEFT JOIN notes ON column_name = col
              WHERE {filter} AND NOT internal ORDER BY column_index"
     )
 }

@@ -109,6 +109,13 @@ fn csv_values_and_declared_types() {
             "DOUBLE"
         ]
     );
+    let ver = cli::version().unwrap();
+    let expected_mixed = if ver >= (1, 5, 0) {
+        Value::Text("雪\r\n\0end".into())
+    } else {
+        // DuckDB < 1.5 truncates CSV string fields at NUL bytes.
+        Value::Text("雪\r\n".into())
+    };
     let row = &result.rows[0];
     assert_eq!(
         &row[..14],
@@ -116,7 +123,7 @@ fn csv_values_and_declared_types() {
             Value::Null,
             Value::Text("".into()),
             Value::Text("a,b\"c".into()),
-            Value::Text("雪\r\n\0end".into()),
+            expected_mixed,
             Value::Decimal("12345678901234567890.123456789012345678".into()),
             Value::Decimal("18446744073709551615".into()),
             Value::Decimal("-9223372036854775809".into()),
@@ -142,8 +149,25 @@ fn csv_values_and_declared_types() {
     assert!(
         plan.rows
             .iter()
-            .any(|row| matches!(&row[0], Value::Text(s) if s.contains("Projection")))
+            .any(|row| matches!(&row[0], Value::Text(s) if s.contains("Projection") || s.contains("PROJECTION")))
     );
+    let analyze = exec::run(&mut backend, "EXPLAIN ANALYZE\nSELECT\n  count(*) FROM seed").unwrap();
+    assert_eq!(analyze.columns, ["plan"]);
+    assert!(
+        analyze
+            .rows
+            .iter()
+            .all(|row| !matches!(&row[0], Value::Text(s) if s.contains("system.main.query"))),
+        "EXPLAIN ANALYZE leaked wrapper: {:?}",
+        analyze.rows
+    );
+    // Bare CR inside quoted values and column names survives CSV decoding cleanly.
+    let bare_cr = exec::run(&mut backend, "SELECT 'a' || chr(13) || 'b' AS \"col\rcr\"").unwrap();
+    assert_eq!(bare_cr.columns, ["col\rcr"]);
+    assert_eq!(bare_cr.rows, [vec![Value::Text("a\rb".into())]]);
+    // SHOW t works cleanly without stdout warning corruption (even on 2.0.1).
+    let shown = exec::run(&mut backend, "SHOW seed").unwrap();
+    assert!(shown.rows.iter().any(|r| r.first() == Some(&Value::Text("i".into()))));
 }
 
 fn other_file_is_refused(backend: &mut DuckDb, other: &Path) {
@@ -162,35 +186,59 @@ fn engine_refuses_writes_and_external_reads() {
     fs::write(&other, "private test value").unwrap();
     other_file_is_refused(&mut backend, &other);
     let error = backend.query("INSERT INTO people VALUES (1)", &LIMITS).unwrap_err();
-    assert!(error.contains("read-only"), "{error}");
+    assert!(
+        error.contains("read-only") || error.contains("Expected a single SELECT"),
+        "{error}"
+    );
     assert!(
         backend
             .query(".tables", &LIMITS)
             .unwrap_err()
             .contains("shell commands")
     );
+    // Even if the guard is bypassed, `system.main.query` refuses multi-statement
+    // SQL, COPY, and lexer-smuggled statements at the engine level.
+    let victim = dir.0.join("victim.csv");
+    fs::write(&victim, "k\nkeep\n").unwrap();
+    let copy_sql = format!(
+        "COPY (SELECT 'pwned') TO {} (FORMAT CSV, USE_TMP_FILE false)",
+        literal(&victim)
+    );
+    for smuggled in [
+        "SELECT 1; SELECT 2".to_string(),
+        format!("SELECT 1; {copy_sql}"),
+        format!("SELECT 1 -- x\u{2028}'\n; {copy_sql}; -- '"),
+        format!("SELECT $☃$ ' $☃$; {copy_sql}; -- '"),
+    ] {
+        let err = backend.query(&smuggled, &LIMITS).unwrap_err();
+        assert!(!err.contains("system.main.query("), "wrapper leaked in error: {err}");
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "k\nkeep\n");
+    }
+
     let settings = backend
         .query(
             "SELECT current_setting('enable_external_access'), current_setting('lock_configuration'),
         current_setting('autoload_known_extensions'), current_setting('autoinstall_known_extensions'),
-        current_setting('allow_community_extensions')",
+        current_setting('allow_community_extensions'), current_setting('allow_persistent_secrets')",
             &LIMITS,
         )
         .unwrap();
     assert_eq!(
         settings.rows[0],
-        ["false", "true", "false", "false", "false"].map(|s| Value::Text(s.into()))
+        ["false", "true", "false", "false", "false", "false"].map(|s| Value::Text(s.into()))
     );
-    // DuckDB's own clock stops a query even if gridpnt is gone.
-    let limit = backend
-        .query("SELECT current_setting('max_execution_time')", &LIMITS)
-        .unwrap();
-    let millis: u128 = match &limit.rows[0][0] {
-        Value::Integer(n) => *n as u128,
-        Value::Text(text) => text.parse().unwrap(),
-        other => panic!("unexpected {other:?}"),
-    };
-    assert!(millis > LIMITS.timeout.as_millis(), "{millis}");
+    // DuckDB 2.0+ sets an engine-side clock as well.
+    if cli::version().is_some_and(|v| v >= (2, 0, 0)) {
+        let limit = backend
+            .query("SELECT current_setting('max_execution_time')", &LIMITS)
+            .unwrap();
+        let millis: u128 = match &limit.rows[0][0] {
+            Value::Integer(n) => *n as u128,
+            Value::Text(text) => text.parse().unwrap(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(millis > LIMITS.timeout.as_millis(), "{millis}");
+    }
     assert_eq!(
         exec::run(&mut backend, "SELECT count(*) FROM people").unwrap().rows,
         [vec![Value::Integer(0)]]
@@ -276,19 +324,141 @@ fn cap_cancel_timeout_and_failure_after_output() {
     });
     assert_eq!(backend.query(cli::SLOW, &cap).unwrap_err(), "cancelled");
     killer.join().unwrap();
-    // Bypass the single-statement guard to make the real CLI flush a successful
-    // result before the next statement fails. The caller must see only the error.
-    let sql = "SELECT 1 AS n; SELECT CAST('bad value' AS INT) AS n";
+    // A single streaming SELECT that flushes rows before failing on a later row
+    // (within the row cap) must still surface only the error, never a partial result.
+    let sql = "SELECT CASE WHEN i = 5000 THEN CAST('bad value' AS INT) ELSE i END AS n FROM range(6000) t(i)";
     let error = backend.query(sql, &LIMITS).unwrap_err();
     assert!(
         error.starts_with("Conversion Error:") && error.contains("bad value"),
         "{error}"
     );
+    assert!(!error.contains("system.main.query("), "wrapper leaked: {error}");
     let error = backend
         .query("SELECT error(repeat('x', 300000)) AS n", &cap)
         .unwrap_err();
     assert!(error.starts_with("Invalid Input Error:") && error.ends_with('…') && error.len() < 9000);
     assert_eq!(backend.query("SELECT 1", &cap).unwrap().rows, [vec![Value::Integer(1)]]);
+}
+
+#[test]
+fn hive_paths_tsv_commas_schema_collisions_macros_and_pivot_hint() {
+    let Some(dir) = cli::workspace("corners") else { return };
+
+    // 1. Hive-style directories (`country=US/year=2020/`) must not add phantom columns.
+    let hive = dir.0.join("country=US").join("year=2020");
+    fs::create_dir_all(&hive).unwrap();
+    let hive_csv = hive.join("sales.csv");
+    let hive_json = hive.join("sales.json");
+    let hive_pq = hive.join("sales.parquet");
+    fs::write(&hive_csv, "a,b\n1,x\n").unwrap();
+    fs::write(&hive_json, r#"[{"a":1,"b":"x"}]"#).unwrap();
+    cli::setup(
+        Path::new(":memory:"),
+        &format!(
+            "COPY (SELECT 1 AS a, 'x' AS b) TO {} (FORMAT PARQUET)",
+            literal(&hive_pq)
+        ),
+    );
+    for file in [&hive_csv, &hive_json, &hive_pq] {
+        let mut b = DuckDb::open(file).unwrap();
+        let cols = b.children(&["sales".into()]).unwrap();
+        assert_eq!(
+            cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["a", "b"],
+            "phantom hive columns in {}",
+            file.display()
+        );
+    }
+
+    // 2. TSV containing commas must split on tabs, never commas.
+    let tsv = dir.0.join("commas.tsv");
+    fs::write(&tsv, "name\tnote\na,1\tb,2,c\nd,3\te,4,f\n").unwrap();
+    let mut b_tsv = DuckDb::open(&tsv).unwrap();
+    let preview = exec::preview(&mut b_tsv, &["commas".into()]).unwrap();
+    assert_eq!(preview.columns, ["name", "note"]);
+    assert_eq!(
+        preview.rows[0],
+        [Value::Text("a,1".into()), Value::Text("b,2,c".into())]
+    );
+
+    // 3. Schema named like DB file (`analytics`), `temp`, `system`, `memory`,
+    //    dotted DB file (`My.Data.duckdb`), plus shadowing macros & dynamic PIVOT hint.
+    let ver = cli::version().unwrap();
+    let analytics = dir.0.join("analytics.duckdb");
+    let extra_macro = if ver >= (1, 5, 0) {
+        // Before 1.5, DuckDB's own system.main.duckdb_tables() macro resolves
+        // its body unqualified against user macros in the same database.
+        "CREATE MACRO duckdb_tables() AS TABLE SELECT 'SHADOWED' AS table_name;"
+    } else {
+        ""
+    };
+    cli::setup(
+        &analytics,
+        &format!(
+            r#"
+        CREATE TABLE main_t(x INT); INSERT INTO main_t VALUES (1);
+        CREATE SCHEMA analytics; CREATE TABLE analytics.analytics.t(x INT); INSERT INTO analytics.analytics.t VALUES (2);
+        CREATE SCHEMA "temp"; CREATE TABLE analytics."temp".t(x INT); INSERT INTO analytics."temp".t VALUES (3);
+        CREATE SCHEMA "system"; CREATE TABLE analytics."system".t(x INT); INSERT INTO analytics."system".t VALUES (4);
+        CREATE SCHEMA "memory"; CREATE TABLE analytics."memory".t(x INT); INSERT INTO analytics."memory".t VALUES (5);
+        CREATE MACRO query(s) AS TABLE SELECT 'SHADOWED' AS s;
+        {extra_macro}
+        "#
+        ),
+    );
+    let mut b_db = DuckDb::open(&analytics).unwrap();
+    // Macro shadowing must not affect catalog listing or query execution.
+    let main_tables = b_db.children(&["main".into()]).unwrap();
+    assert!(main_tables.iter().any(|n| n.name == "main_t"));
+    assert!(!main_tables.iter().any(|n| n.name == "SHADOWED"));
+    assert_eq!(
+        exec::run(&mut b_db, "SELECT x FROM main_t").unwrap().rows,
+        [vec![Value::Integer(1)]]
+    );
+    for (schema, expected) in [("analytics", 2), ("temp", 3), ("system", 4), ("memory", 5)] {
+        let p = [schema.to_string(), "t".to_string()];
+        let rs = exec::preview(&mut b_db, &p).unwrap();
+        assert_eq!(rs.rows, [vec![Value::Integer(expected)]], "schema {schema}");
+    }
+    // Dynamic PIVOT without IN (...) explains the read-only wrapper limitation cleanly.
+    let pivot_err = exec::run(&mut b_db, "SELECT * FROM (PIVOT main_t ON x USING count(*))").unwrap_err();
+    assert!(
+        pivot_err.contains("IN (") && !pivot_err.contains("system.main.query("),
+        "{pivot_err}"
+    );
+    // Empty SHOW TABLES returns column metadata even on DuckDB < 1.5.
+    let empty_db = dir.0.join("empty.duckdb");
+    cli::setup(&empty_db, "SELECT 1");
+    let mut b_empty = DuckDb::open(&empty_db).unwrap();
+    let show_empty = exec::run(&mut b_empty, "SHOW TABLES").unwrap();
+    assert_eq!(show_empty.columns, ["name"]);
+    assert_eq!(show_empty.column_types, ["VARCHAR"]);
+    assert!(show_empty.rows.is_empty());
+
+    // Dotted DB file (`My.Data.duckdb`) whose current_database() is `My`.
+    let dotted = dir.0.join("My.Data.duckdb");
+    cli::setup(
+        &dotted,
+        r#"CREATE SCHEMA "My"; CREATE TABLE "My"."My".t(x INT); INSERT INTO "My"."My".t VALUES (9);"#,
+    );
+    let mut b_dot = DuckDb::open(&dotted).unwrap();
+    let rs = exec::preview(&mut b_dot, &["My".into(), "t".into()]).unwrap();
+    assert_eq!(rs.rows, [vec![Value::Integer(9)]]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn oversized_linux_argument_is_explained() {
+    let Some(dir) = cli::workspace("linux-limit") else {
+        return;
+    };
+    let db = dir.0.join("sample.db");
+    cli::setup(&db, "CREATE TABLE seed(i INT)");
+    let mut backend = DuckDb::open(&db).unwrap();
+    let error = backend
+        .query(&format!("SELECT '{}'", "a".repeat(140_000)), &LIMITS)
+        .unwrap_err();
+    assert!(error.contains("command-line argument limit"), "{error}");
 }
 
 #[cfg(windows)]
@@ -387,4 +557,59 @@ fn mcp_and_lsp_open_paths_and_named_connections() {
     }
     assert!(!config.join("catalog-named-db.json").exists());
     assert!(!config.join("catalog-named-csv.json").exists());
+    // The private spill temp directory is removed once each DuckDB child exits.
+    let tmp_root = config.join("duckdb-tmp");
+    assert!(
+        tmp_root.is_dir() && fs::read_dir(&tmp_root).unwrap().next().is_none(),
+        "leftover entries in {}",
+        tmp_root.display()
+    );
+}
+
+#[test]
+fn corrupt_database_fails_at_open() {
+    let Some(dir) = cli::workspace("corrupt") else { return };
+    let bad = dir.0.join("corrupt.duckdb");
+    let mut bytes = vec![0u8; 8];
+    bytes.extend_from_slice(b"DUCK");
+    bytes.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+    fs::write(&bad, bytes).unwrap();
+    assert!(recognizes(&bad));
+    assert!(DuckDb::open(&bad).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn fake_old_and_hanging_duckdb_binaries_are_rejected_cleanly() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(dir) = cli::workspace("fake-cli") else { return };
+    let csv = dir.0.join("sample.csv");
+    fs::write(&csv, "id\n1\n").unwrap();
+
+    for (name, script, needle) in [
+        ("old", "#!/bin/sh\necho 'v1.1.3 19864453f7'\n", "1.2.0"),
+        ("garbage", "#!/bin/sh\necho 'not a version'\n", "1.2.0"),
+        ("hang", "#!/bin/sh\nsleep 30\n", "timed out"),
+    ] {
+        let bin_dir = dir.0.join(name);
+        fs::create_dir(&bin_dir).unwrap();
+        let fake = bin_dir.join("duckdb");
+        fs::write(&fake, script).unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let path_env = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+        let output = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+            .args(["mcp", csv.to_str().unwrap()])
+            .env("PATH", path_env)
+            .env("XDG_CONFIG_HOME", &dir.0)
+            .env("XDG_CACHE_HOME", &dir.0)
+            .env("XDG_STATE_HOME", &dir.0)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{name} unexpectedly succeeded");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(needle), "{name}: unexpected stderr: {stderr}");
+    }
 }

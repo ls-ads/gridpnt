@@ -556,15 +556,20 @@ impl App {
                 self.overlay = None;
                 self.submit_sql(sql, proposal_id);
             }
-            Action::EditReview(sql) => {
-                self.overlay = None;
-                self.prompt = Some(Prompt {
-                    kind: PromptKind::Query,
-                    line: sql.replace(['\r', '\n'], " "),
-                    origin: self.position(),
-                    prev_filter: self.grid.filter().to_string(),
-                });
-            }
+            Action::EditReview(sql) => match flatten_for_prompt(&sql) {
+                Ok(line) => {
+                    self.overlay = None;
+                    self.prompt = Some(Prompt {
+                        kind: PromptKind::Query,
+                        line,
+                        origin: self.position(),
+                        prev_filter: self.grid.filter().to_string(),
+                    });
+                }
+                Err(reason) => {
+                    self.message = Some((reason.into(), true));
+                }
+            },
             Action::RejectProposal(id) => {
                 let _ = self.review_store.set_status(&id, ProposalStatus::Rejected);
                 self.open_review();
@@ -1350,4 +1355,80 @@ fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt, theme: &Theme) {
         .saturating_add(used as u16)
         .min(area.right().saturating_sub(1));
     frame.set_cursor_position((cursor_x, area.y));
+}
+
+/// Flatten multiline SQL for the single-line `:` prompt only when doing so
+/// cannot change its meaning (no `--` comment preceding further SQL, and no
+/// newline inside a quoted literal).
+fn flatten_for_prompt(sql: &str) -> Result<String, &'static str> {
+    if !sql.contains(['\r', '\n']) {
+        return Ok(sql.to_string());
+    }
+    let chars: Vec<char> = sql.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            q @ ('\'' | '"' | '`') => {
+                i += 1;
+                while i < chars.len() {
+                    if matches!(chars[i], '\r' | '\n') {
+                        return Err("multiline string literal cannot be edited in : — press y to copy to your editor");
+                    }
+                    if chars[i] == q {
+                        if chars.get(i + 1) == Some(&q) {
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            '-' if chars.get(i + 1) == Some(&'-') => {
+                i += 2;
+                while i < chars.len() && !matches!(chars[i], '\r' | '\n') {
+                    i += 1;
+                }
+                if chars[i..].iter().any(|c| !c.is_whitespace()) {
+                    return Err("multiline SQL has '--' before a newline — press y to copy to your editor");
+                }
+            }
+            '/' if chars.get(i + 1) == Some(&'*') => {
+                i += 2;
+                while i < chars.len() {
+                    if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(sql.replace(['\r', '\n'], " "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::flatten_for_prompt;
+
+    #[test]
+    fn flatten_for_prompt_refuses_comments_before_code_and_multiline_strings() {
+        assert_eq!(
+            flatten_for_prompt("UPDATE users\nSET active = false\nWHERE id = 1").unwrap(),
+            "UPDATE users SET active = false WHERE id = 1"
+        );
+        assert_eq!(
+            flatten_for_prompt("SELECT 1 -- trailing comment\n").unwrap(),
+            "SELECT 1 -- trailing comment "
+        );
+        assert!(flatten_for_prompt("UPDATE users SET active = false -- note\nWHERE id = 1").is_err());
+        assert!(flatten_for_prompt("SELECT 'line1\nline2'").is_err());
+        assert_eq!(
+            flatten_for_prompt("SELECT '-- not a comment'\nFROM t").unwrap(),
+            "SELECT '-- not a comment' FROM t"
+        );
+    }
 }

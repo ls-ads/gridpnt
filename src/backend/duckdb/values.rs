@@ -2,10 +2,12 @@ use super::csv::Output;
 use crate::backend::{ResultSet, Value};
 
 pub(super) fn result(output: Output, describe: Option<Output>) -> ResultSet {
-    let count = output.header.len();
-    let column_types = describe
-        .and_then(|d| types(d, count))
-        .unwrap_or_else(|| vec![String::new(); count]);
+    let header_len = output.header.len();
+    let described = describe.and_then(|d| columns_and_types(d, header_len));
+    let (columns, column_types) = match described {
+        Some((names, types)) => (names, types),
+        None => (output.header, vec![String::new(); header_len]),
+    };
     let rows = output
         .rows
         .into_iter()
@@ -20,27 +22,37 @@ pub(super) fn result(output: Output, describe: Option<Output>) -> ResultSet {
         })
         .collect();
     ResultSet {
-        columns: output.header,
+        columns,
         column_types,
         rows,
         truncated: output.truncated,
     }
 }
 
-fn types(describe: Output, count: usize) -> Option<Vec<String>> {
-    // A writer can change the table between processes. Never apply a partial
-    // description to a different number of columns.
-    if describe.truncated || describe.rows.len() != count {
+/// Extract `(column_names, column_types)` from `DESCRIBE`.
+///
+/// Using names from `DESCRIBE` both restores duplicate column names (which
+/// `SELECT * FROM system.main.query(...)` renames to `a_1`) and populates the
+/// header for DuckDB < 1.5, which emits no CSV header when a query returns 0
+/// rows.
+fn columns_and_types(describe: Output, header_len: usize) -> Option<(Vec<String>, Vec<String>)> {
+    if describe.truncated || describe.rows.is_empty() {
         return None;
     }
-    let index = describe.header.iter().position(|name| name == "column_type")?;
-    Some(
-        describe
-            .rows
-            .into_iter()
-            .map(|mut row| row[index].take().unwrap_or_default())
-            .collect(),
-    )
+    // A writer can change a table between processes. When the main query
+    // emitted a header, refuse to apply a description of a different width.
+    if header_len > 0 && describe.rows.len() != header_len {
+        return None;
+    }
+    let name_idx = describe.header.iter().position(|name| name == "column_name")?;
+    let type_idx = describe.header.iter().position(|name| name == "column_type")?;
+    let mut names = Vec::with_capacity(describe.rows.len());
+    let mut types = Vec::with_capacity(describe.rows.len());
+    for mut row in describe.rows {
+        names.push(row[name_idx].take().unwrap_or_default());
+        types.push(row[type_idx].take().unwrap_or_default());
+    }
+    Some((names, types))
 }
 
 fn value(text: String, ty: &str) -> Value {
@@ -96,5 +108,37 @@ mod tests {
             Value::Decimal("-18446744073709551616".into())
         );
         assert_eq!(value("42".into(), "UHUGEINT"), Value::Integer(42));
+    }
+
+    #[test]
+    fn describe_restores_duplicate_names_and_empty_pre_1_5_headers() {
+        let describe = Output {
+            header: vec!["column_name".into(), "column_type".into()],
+            rows: vec![
+                vec![Some("a".into()), Some("INTEGER".into())],
+                vec![Some("a".into()), Some("VARCHAR".into())],
+            ],
+            truncated: false,
+        };
+        let wrapped_rows = Output {
+            header: vec!["a".into(), "a_1".into()],
+            rows: vec![vec![Some("1".into()), Some("x".into())]],
+            truncated: false,
+        };
+        let rs = result(wrapped_rows, Some(describe));
+        assert_eq!(rs.columns, ["a", "a"]);
+        assert_eq!(rs.column_types, ["INTEGER", "VARCHAR"]);
+        assert_eq!(rs.rows, [vec![Value::Integer(1), Value::Text("x".into())]]);
+
+        let empty_pre_15 = Output::default();
+        let describe_empty = Output {
+            header: vec!["column_name".into(), "column_type".into()],
+            rows: vec![vec![Some("id".into()), Some("BIGINT".into())]],
+            truncated: false,
+        };
+        let rs_empty = result(empty_pre_15, Some(describe_empty));
+        assert_eq!(rs_empty.columns, ["id"]);
+        assert_eq!(rs_empty.column_types, ["BIGINT"]);
+        assert!(rs_empty.rows.is_empty());
     }
 }

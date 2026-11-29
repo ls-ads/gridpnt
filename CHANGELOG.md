@@ -7,6 +7,34 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **SQL guard hardening against comment-line-ending, non-ASCII dollar-quote, and
+  quoted/bracketed function-call bypasses (SAFE-002, SAFE-003):** refuse bare
+  `\r`, `U+0085`, `U+2028`, `U+2029`, and trailing `\` before a newline inside
+  `--` line comments (closing a confirmed SQL Server and DuckDB comment-end
+  smuggling vector), require ASCII whitespace after `--`, reject non-ASCII
+  dollar-quote tags (`$☃$`) via lookahead without absorbing non-ASCII characters
+  into `$` parameter tokens, and block quoted (`"pg_read_file"(...)`,
+  `` `load_file`(...) ``) and bracketed (`ARRAY[pg_read_file(...)]`) dangerous
+  function calls.
+- **DuckDB engine-level single-SELECT wrapping, legacy 1.2.0–2.0.1 support, and
+  hardening (DB-007, D-030):** execute all DuckDB user queries through
+  `SELECT * FROM system.main.query('<sql>') LIMIT <cap + 1>` (with `EXPLAIN` /
+  `EXPLAIN ANALYZE` handled outside the wrapper and error/plan output scrubbed,
+  duplicate and pre-1.5 empty-result headers restored via `DESCRIBE`, and a
+  hint for dynamic `PIVOT` without `IN (...)`), lower the minimum DuckDB CLI
+  version from 2.0.1 to 1.2.0 with version-adaptive flags (`-no-init` /
+  `-init`, `-no-agent`, `logging_level`, `max_execution_time`,
+  `lock_configuration`), add a 5 s timeout on version checks, disable
+  `hive_partitioning` and persistent secrets, force tab delimiters for `.tsv`,
+  use 3-part catalog qualification when a schema collides with the database or
+  built-in catalog names, isolate spill files in a private `0700` cache
+  subdirectory cleaned on drop, keep DuckDB in the terminal's process group
+  while killing full descendant trees on cancel/timeout, and report Linux
+  `E2BIG` command-line limits clearly.
+- **TUI agent review editing (`e`):** refuse flattening multiline SQL that
+  contains `--` comments before trailing code or embedded newlines in string
+  literals into the single-line `:` prompt, advising `y` to copy into an editor
+  instead of silently altering the query.
 - Quitting gridpnt now cancels a read that is still running, on every
   backend. A confirmed write is left to finish.
 - **Profiling compatibility on MySQL 5.7:** rewrite `check_candidate_key` and
@@ -37,7 +65,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 - **DuckDB backend (DB-007).** The TUI, MCP, and LSP can open DuckDB databases
   and individual Parquet, CSV, TSV, JSON, JSONL, and NDJSON files through the
-  installed DuckDB 2.0.1+ CLI. Queries support cancellation, streaming row
+  installed DuckDB 1.2.0+ CLI. Queries support cancellation, streaming row
   limits, and exact decimals. The catalog shows primary and foreign keys.
 - **MySQL / MariaDB backend:** pure-Rust blocking MySQL wire protocol v10 (4.1)
   client (zero new crates, zero `tokio`, zero `unsafe`) supporting `type = mysql`

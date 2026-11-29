@@ -297,16 +297,22 @@ fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
             .unwrap()
             .contains("TABLE_OR_VIEW_NOT_FOUND")
     );
-    // PIVOT (plain and CR-smuggled) refused; literal 'PIVOT' succeeded shape-only.
-    for idx in [9, 10] {
-        assert_eq!(replies[idx]["result"]["isError"], true);
-        assert!(
-            replies[idx]["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("PIVOT")
-        );
-    }
+    // Plain PIVOT is refused by privacy mode; bare-CR-smuggled PIVOT is refused
+    // even earlier by the guard; literal 'PIVOT' succeeded shape-only.
+    assert_eq!(replies[9]["result"]["isError"], true);
+    assert!(
+        replies[9]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PIVOT")
+    );
+    assert_eq!(replies[10]["result"]["isError"], true);
+    assert!(
+        replies[10]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("refused")
+    );
     assert_eq!(replies[11]["result"]["isError"], false);
 
     // MAP and VARIANT columns reported null distinct_count instead of failing.

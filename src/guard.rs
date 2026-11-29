@@ -101,11 +101,15 @@ pub fn classify(sql: &str) -> Verdict {
 enum Token {
     /// A bare word (keyword or unquoted name), upper-cased.
     Word(String),
+    /// A double-quoted or backtick-quoted identifier, unescaped and upper-cased.
+    /// Checked only against server-filesystem function calls so ordinary quoted
+    /// column names (like `"delete"`) remain harmless.
+    QuotedIdent(String),
     Semicolon,
     OpenParen,
     CloseParen,
-    /// Anything else: strings, quoted names, numbers, operators. The
-    /// classifier never needs to look inside these.
+    /// Anything else: strings, numbers, operators. The classifier never needs
+    /// to look inside these.
     Other,
 }
 
@@ -132,27 +136,26 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
         } else if c.is_control() {
             return Err("contains a control character".into());
         } else if c == '-' && next == Some('-') {
-            // MySQL only treats `--` as a comment when followed by whitespace
-            // (or end of input), whereas other databases treat `--foo` as a
-            // comment. Refuse `--` without following whitespace so an attacker
-            // cannot hide SQL in the dialect disagreement.
+            // MySQL only treats `--` as a comment when followed by ASCII
+            // whitespace (or end of input). Refuse anything else, including
+            // non-ASCII spaces such as U+00A0.
             if let Some(after) = chars.get(i + 2).copied()
-                && !after.is_whitespace()
+                && !after.is_ascii_whitespace()
             {
-                return Err("'--' without following whitespace is read differently across databases".into());
+                return Err("'--' without following ASCII whitespace is read differently across databases".into());
             }
-            // Line comment: stop at any line break that any dialect could
-            // treat as ending the comment (`\n`, bare `\r`, NEL, LS, PS).
-            while i < chars.len() && !is_line_break(chars[i]) {
-                i += 1;
-            }
+            i = skip_line_comment(&chars, i)?;
         } else if c == '/' && next == Some('*') {
             i = skip_block_comment(&chars, i)?;
         } else if c == '#' {
             return Err("'#' is a comment in some databases and an operator in others".into());
         } else if c == '\'' || c == '"' || c == '`' {
-            i = skip_quoted(&chars, i)?;
-            tokens.push(Token::Other);
+            let (next_i, ident) = skip_quoted(&chars, i)?;
+            i = next_i;
+            match ident {
+                Some(name) => tokens.push(Token::QuotedIdent(name)),
+                None => tokens.push(Token::Other),
+            }
         } else if c == '[' {
             i = skip_bracketed(&chars, i)?;
             tokens.push(Token::Other);
@@ -187,8 +190,42 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn is_line_break(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+/// Skip a `--` line comment up to `\n` or `\r\n`. Refuses characters that
+/// dialects disagree on as line-comment terminators or continuations:
+/// - bare `\r` (not followed by `\n`): ends comments in PG/DuckDB/MSSQL, not SQLite/MySQL;
+/// - U+0085, U+2028, U+2029: ignored by PG/DuckDB/MSSQL, treated as breaks elsewhere;
+/// - `\` immediately before `\n` or `\r\n`: Databricks continues the comment onto the next line.
+fn skip_line_comment(chars: &[char], start: usize) -> Result<usize, String> {
+    let mut i = start + 2;
+    while i < chars.len() {
+        match chars[i] {
+            '\n' => {
+                if i > start + 2 && chars[i - 1] == '\\' {
+                    return Err(
+                        "'--' comment ending with '\\' before a newline is read differently across databases".into(),
+                    );
+                }
+                return Ok(i + 1);
+            }
+            '\r' => {
+                if chars.get(i + 1) == Some(&'\n') {
+                    if i > start + 2 && chars[i - 1] == '\\' {
+                        return Err(
+                            "'--' comment ending with '\\' before a newline is read differently across databases"
+                                .into(),
+                        );
+                    }
+                    return Ok(i + 2);
+                }
+                return Err("bare carriage return in '--' comment is read differently across databases".into());
+            }
+            '\u{0085}' | '\u{2028}' | '\u{2029}' => {
+                return Err("Unicode line separator in '--' comment is read differently across databases".into());
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(i)
 }
 
 /// Skip a `/* ... */` comment starting at `start`. Returns the index after it.
@@ -214,9 +251,12 @@ fn skip_block_comment(chars: &[char], start: usize) -> Result<usize, String> {
 }
 
 /// Skip a string or quoted name delimited by `quote` (one of ' " `).
-/// A doubled quote inside is the standard escape. Returns the index after it.
-fn skip_quoted(chars: &[char], start: usize) -> Result<usize, String> {
+/// A doubled quote inside is the standard escape. Returns the index after it,
+/// plus the unescaped upper-cased name for identifier quotes (`"` and `` ` ``).
+fn skip_quoted(chars: &[char], start: usize) -> Result<(usize, Option<String>), String> {
     let quote = chars[start];
+    let capture_ident = quote == '"' || quote == '`';
+    let mut ident = String::new();
     let mut i = start + 1;
     while i < chars.len() {
         if chars[i] == '\\' && chars.get(i + 1) == Some(&quote) {
@@ -226,29 +266,46 @@ fn skip_quoted(chars: &[char], start: usize) -> Result<usize, String> {
         }
         if chars[i] == quote {
             if chars.get(i + 1) == Some(&quote) {
+                if capture_ident {
+                    ident.push(quote);
+                }
                 i += 2; // doubled quote: still inside
                 continue;
             }
-            return Ok(i + 1);
+            return Ok((i + 1, capture_ident.then(|| ident.to_uppercase())));
+        }
+        if capture_ident {
+            ident.push(chars[i]);
         }
         i += 1;
     }
     Err(format!("unterminated {quote} quote"))
 }
 
-/// Skip `[ ... ]`. This is a quoted name in SQLite and SQL Server but an
-/// array index elsewhere, so it is only accepted when the contents would
-/// mean the same thing either way. Returns the index after it.
+/// Skip `[ ... ]`. This is a quoted name in SQLite and SQL Server (such as
+/// `[Amount (USD)]`) but an array index or constructor elsewhere, so it is
+/// only accepted when its contents cannot smuggle a dangerous function call
+/// or nested statement (such as `ARRAY[pg_read_file(...)]`).
 fn skip_bracketed(chars: &[char], start: usize) -> Result<usize, String> {
     let mut i = start + 1;
+    let mut saw_paren = false;
     while i < chars.len() {
         match chars[i] {
             ']' if chars.get(i + 1) == Some(&']') => {
                 return Err("doubled ']]' inside '[...]' is read differently across databases".into());
             }
-            ']' => return Ok(i + 1),
+            ']' => {
+                if saw_paren {
+                    check_bracketed_call(&chars[start + 1..i])?;
+                }
+                return Ok(i + 1);
+            }
             '\'' | '"' | '`' | ';' | '[' | '-' | '/' | '$' | '#' => {
                 return Err("'[...]' with punctuation inside is read differently across databases".into());
+            }
+            '(' | ')' => {
+                saw_paren = true;
+                i += 1;
             }
             _ => i += 1,
         }
@@ -256,15 +313,56 @@ fn skip_bracketed(chars: &[char], start: usize) -> Result<usize, String> {
     Err("unterminated '['".into())
 }
 
-/// Skip a `$name` or `$1` parameter. Refuses `$$` and `$tag$`, which start
-/// a string in PostgreSQL but not elsewhere. Returns the index after it.
-fn skip_dollar(chars: &[char], start: usize) -> Result<usize, String> {
-    let mut i = start + 1;
-    while i < chars.len() && is_word_char(chars[i]) {
-        i += 1;
+/// Refuse dangerous function calls (`ARRAY[pg_read_file(...)]`) or nested
+/// mutation/DDL/session keywords inside parenthesised `[...]` expressions,
+/// while still allowing ordinary bracketed column names like `[Amount (USD)]`.
+fn check_bracketed_call(inner: &[char]) -> Result<(), String> {
+    let mut i = 0;
+    while i < inner.len() {
+        let c = inner[i];
+        if c.is_alphabetic() || c == '_' {
+            let start = i;
+            while i < inner.len() && is_word_char(inner[i]) {
+                i += 1;
+            }
+            let word: String = inner[start..i].iter().collect();
+            let upper = word.to_uppercase();
+            let mut next = i;
+            while next < inner.len() && inner[next].is_whitespace() {
+                next += 1;
+            }
+            let followed_by_paren = inner.get(next) == Some(&'(');
+            if (followed_by_paren && DANGEROUS_FUNCTIONS.contains(&upper.as_str()))
+                || WRITE_WORDS.contains(&upper.as_str())
+                || EMBEDDED_DDL_WORDS.contains(&upper.as_str())
+                || SESSION_WORDS.contains(&upper.as_str())
+            {
+                return Err(format!("'[...]' containing {upper} with parentheses is not allowed"));
+            }
+        } else {
+            i += 1;
+        }
     }
-    if chars.get(i) == Some(&'$') {
+    Ok(())
+}
+
+/// Skip a `$name` or `$1` parameter. Refuses `$$` and `$tag$`, which start
+/// a string in PostgreSQL and DuckDB (where tags may include any non-ASCII
+/// character) but not elsewhere. Looks ahead over non-ASCII without consuming
+/// it so a keyword can never hide inside a `$` token.
+fn skip_dollar(chars: &[char], start: usize) -> Result<usize, String> {
+    let mut probe = start + 1;
+    while probe < chars.len()
+        && (chars[probe].is_ascii_alphanumeric() || chars[probe] == '_' || !chars[probe].is_ascii())
+    {
+        probe += 1;
+    }
+    if chars.get(probe) == Some(&'$') {
         return Err("dollar-quoted strings are read differently across databases".into());
+    }
+    let mut i = start + 1;
+    while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+        i += 1;
     }
     Ok(i)
 }
@@ -391,8 +489,14 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
 /// session/admin word, or server-filesystem function call appears in it.
 fn scan_read(tokens: &[Token]) -> Verdict {
     for (i, token) in tokens.iter().enumerate() {
-        let Token::Word(word) = token else { continue };
         let next_is_paren = tokens.get(i + 1) == Some(&Token::OpenParen);
+        if let Token::QuotedIdent(ident) = token {
+            if next_is_paren && DANGEROUS_FUNCTIONS.contains(&ident.as_str()) {
+                return Verdict::new(Kind::Session, format!("{ident}() accesses server files or extensions"));
+            }
+            continue;
+        }
+        let Token::Word(word) = token else { continue };
 
         if next_is_paren && DANGEROUS_FUNCTIONS.contains(&word.as_str()) {
             return Verdict::new(Kind::Session, format!("{word}() accesses server files or extensions"));
