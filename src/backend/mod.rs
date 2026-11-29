@@ -2,6 +2,7 @@
 //! `Backend`; nothing outside that module knows which database it is.
 
 pub mod databricks;
+pub mod mssql;
 pub mod postgres;
 pub mod sqlite;
 

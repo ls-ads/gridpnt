@@ -1,0 +1,412 @@
+//! SQL Server backend over the in-house blocking TDS 7.4 wire client. (DB-003, D-026)
+//!
+//! - Uses OS trust-store TLS (`DIST-003`) via `PRELOGIN`-encapsulated rustls.
+//! - Borrows credentials from `MSSQL_PASSWORD` / `SQLCMDPASSWORD` (never stored
+//!   in `connections.ini`, `SAFE-009`).
+//! - Sets `fReadOnlyIntent` (`ApplicationIntent=ReadOnly`) in `LOGIN7`, wraps
+//!   every user query in a rolled-back transaction with `SET ROWCOUNT (cap + 1)`,
+//!   rejects any non-SELECT `DONE.CurCmd` (`SAFE-004`, `PERF-003`), and cancels
+//!   server-side via TDS `ATTENTION` packets (`SAFE-005`).
+//! - Lazy `schema -> table/view -> column` browsing via `sys.*` with PK/FK
+//!   constraints (`CAT-004`), pins (`CAT-002`), and disk caching (`CAT-003`).
+
+pub mod types;
+pub mod wire;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use crate::backend::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use crate::config::{self, SslMode};
+use wire::{Client, ConnectConfig};
+
+const METADATA_ROW_CAP: usize = 50_000;
+const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub struct Mssql {
+    name: String,
+    client: Client,
+    /// Schema -> optional table allowlist (empty Vec means all tables in schema).
+    pins: BTreeMap<String, Vec<String>>,
+    cancel_requested: Arc<AtomicBool>,
+}
+
+impl Mssql {
+    pub fn connect(name: String, cfg: &config::Mssql) -> Result<Self> {
+        let password = resolve_password();
+        Self::connect_with_password(name, cfg, password)
+    }
+
+    pub fn connect_with_password(name: String, cfg: &config::Mssql, password: String) -> Result<Self> {
+        let user = resolve_user(cfg.user.as_deref());
+        let sslmode = cfg.sslmode.unwrap_or_else(|| default_sslmode(&cfg.host));
+        let client = Client::connect(&ConnectConfig {
+            host: cfg.host.clone(),
+            port: cfg.port,
+            database: cfg.database.clone(),
+            user,
+            password,
+            sslmode,
+        })?;
+        Ok(Mssql {
+            name,
+            client,
+            pins: parse_pins(&cfg.pins),
+            cancel_requested: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    fn list_schemas(&mut self) -> Result<Vec<CatalogNode>> {
+        if !self.pins.is_empty() {
+            return Ok(self
+                .pins
+                .keys()
+                .map(|schema| CatalogNode {
+                    name: schema.clone(),
+                    kind: NodeKind::Schema,
+                    detail: String::new(),
+                    has_children: true,
+                })
+                .collect());
+        }
+
+        let sql = "SELECT s.name, COALESCE(CAST(ep.value AS NVARCHAR(4000)), N'') \
+                   FROM sys.schemas s \
+                   LEFT JOIN sys.extended_properties ep \
+                     ON ep.major_id = s.schema_id AND ep.minor_id = 0 AND ep.class = 3 AND ep.name = N'MS_Description' \
+                   WHERE s.name NOT IN (\
+                     N'sys', N'INFORMATION_SCHEMA', N'guest', \
+                     N'db_owner', N'db_accessadmin', N'db_securityadmin', N'db_ddladmin', \
+                     N'db_backupoperator', N'db_datareader', N'db_datawriter', \
+                     N'db_denydatareader', N'db_denydatawriter'\
+                   ) \
+                   ORDER BY s.name";
+        let rs = self
+            .client
+            .query_metadata(sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
+        Ok(rs
+            .rows
+            .into_iter()
+            .filter_map(|row| {
+                let name = as_text(row.first()?)?;
+                let comment = row.get(1).and_then(as_text).unwrap_or_default();
+                Some(CatalogNode {
+                    name,
+                    kind: NodeKind::Schema,
+                    detail: comment,
+                    has_children: true,
+                })
+            })
+            .collect())
+    }
+
+    fn list_relations(&mut self, schema: &str) -> Result<Vec<CatalogNode>> {
+        let schema_lit = quote_tsql_literal(schema)?;
+        let sql = format!(
+            "SELECT o.name, o.type, COALESCE(CAST(ep.value AS NVARCHAR(4000)), N'') \
+             FROM sys.objects o \
+             JOIN sys.schemas s ON s.schema_id = o.schema_id \
+             LEFT JOIN sys.extended_properties ep \
+               ON ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.class = 1 AND ep.name = N'MS_Description' \
+             WHERE s.name = {schema_lit} AND o.type IN ('U', 'V') AND o.is_ms_shipped = 0 \
+             ORDER BY o.name"
+        );
+        let rs = self
+            .client
+            .query_metadata(&sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
+        let allowed_tables = self.pins.get(schema).filter(|tables| !tables.is_empty());
+
+        Ok(rs
+            .rows
+            .into_iter()
+            .filter_map(|row| {
+                let name = as_text(row.first()?)?;
+                if let Some(allowed) = allowed_tables
+                    && !allowed.iter().any(|t| t == &name)
+                {
+                    return None;
+                }
+                let kind_code = row.get(1).and_then(as_text).unwrap_or_default();
+                let kind = if kind_code.trim() == "V" {
+                    NodeKind::View
+                } else {
+                    NodeKind::Table
+                };
+                let comment = row.get(2).and_then(as_text).unwrap_or_default();
+                Some(CatalogNode {
+                    name,
+                    kind,
+                    detail: comment,
+                    has_children: true,
+                })
+            })
+            .collect())
+    }
+
+    fn list_columns(&mut self, schema: &str, table: &str) -> Result<Vec<CatalogNode>> {
+        let fks = self.list_foreign_keys(schema, table)?;
+        let schema_lit = quote_tsql_literal(schema)?;
+        let table_lit = quote_tsql_literal(table)?;
+        let sql = format!(
+            "SELECT c.name, t.name, c.max_length, c.precision, c.scale, c.is_nullable, \
+                    CASE WHEN EXISTS (\
+                      SELECT 1 FROM sys.indexes i \
+                      JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
+                      WHERE i.object_id = c.object_id AND i.is_primary_key = 1 AND ic.column_id = c.column_id\
+                    ) THEN 1 ELSE 0 END AS is_pk \
+             FROM sys.columns c \
+             JOIN sys.objects o ON o.object_id = c.object_id \
+             JOIN sys.schemas s ON s.schema_id = o.schema_id \
+             JOIN sys.types t ON t.user_type_id = c.user_type_id \
+             WHERE s.name = {schema_lit} AND o.name = {table_lit} \
+             ORDER BY c.column_id"
+        );
+        let rs = self
+            .client
+            .query_metadata(&sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
+
+        Ok(rs
+            .rows
+            .into_iter()
+            .filter_map(|row| {
+                let name = as_text(row.first()?)?;
+                let base_type = row.get(1).and_then(as_text).unwrap_or_default();
+                let max_len = row.get(2).and_then(as_i64).unwrap_or(0);
+                let precision = row.get(3).and_then(as_i64).unwrap_or(0);
+                let scale = row.get(4).and_then(as_i64).unwrap_or(0);
+                let is_nullable = row.get(5).is_some_and(as_bool);
+                let is_pk = row.get(6).is_some_and(as_bool);
+
+                let mut detail = format_mssql_type(&base_type, max_len, precision, scale);
+                if is_pk {
+                    detail.push_str(" pk");
+                }
+                if !is_nullable {
+                    detail.push_str(" not null");
+                }
+                if let Some(targets) = fks.get(&name) {
+                    detail.push_str(" fk -> ");
+                    detail.push_str(&targets.join(", "));
+                }
+                Some(CatalogNode {
+                    name,
+                    kind: NodeKind::Column,
+                    detail: detail.trim().to_string(),
+                    has_children: false,
+                })
+            })
+            .collect())
+    }
+
+    fn list_foreign_keys(&mut self, schema: &str, table: &str) -> Result<BTreeMap<String, Vec<String>>> {
+        let schema_lit = quote_tsql_literal(schema)?;
+        let table_lit = quote_tsql_literal(table)?;
+        let sql = format!(
+            "SELECT c_src.name, s_ref.name, o_ref.name, c_ref.name \
+             FROM sys.foreign_key_columns fkc \
+             JOIN sys.objects o_src ON o_src.object_id = fkc.parent_object_id \
+             JOIN sys.schemas s_src ON s_src.schema_id = o_src.schema_id \
+             JOIN sys.columns c_src ON c_src.object_id = fkc.parent_object_id AND c_src.column_id = fkc.parent_column_id \
+             JOIN sys.objects o_ref ON o_ref.object_id = fkc.referenced_object_id \
+             JOIN sys.schemas s_ref ON s_ref.schema_id = o_ref.schema_id \
+             JOIN sys.columns c_ref ON c_ref.object_id = fkc.referenced_object_id AND c_ref.column_id = fkc.referenced_column_id \
+             WHERE s_src.name = {schema_lit} AND o_src.name = {table_lit} \
+             ORDER BY fkc.constraint_object_id, fkc.constraint_column_id"
+        );
+        let rs = self
+            .client
+            .query_metadata(&sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
+
+        let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in rs.rows {
+            let Some(src_col) = row.first().and_then(as_text) else {
+                continue;
+            };
+            let Some(ref_schema) = row.get(1).and_then(as_text) else {
+                continue;
+            };
+            let Some(ref_table) = row.get(2).and_then(as_text) else {
+                continue;
+            };
+            let Some(ref_col) = row.get(3).and_then(as_text) else {
+                continue;
+            };
+            let target = if ref_schema == schema {
+                format!("{ref_table}.{ref_col}")
+            } else {
+                format!("{ref_schema}.{ref_table}.{ref_col}")
+            };
+            let entry = map.entry(src_col).or_default();
+            if !entry.contains(&target) {
+                entry.push(target);
+            }
+        }
+        Ok(map)
+    }
+}
+
+impl Backend for Mssql {
+    fn label(&self) -> String {
+        self.name.clone()
+    }
+
+    fn cache_name(&self) -> Option<String> {
+        Some(self.name.clone())
+    }
+
+    fn children(&mut self, path: &[String]) -> Result<Vec<CatalogNode>> {
+        match path {
+            [] => self.list_schemas(),
+            [schema] => self.list_relations(schema),
+            [schema, table] => self.list_columns(schema, table),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn relation_sql(&self, path: &[String]) -> Option<String> {
+        match path {
+            [schema, table] => Some(format!("{}.{}", self.quote_ident(schema), self.quote_ident(table))),
+            _ => None,
+        }
+    }
+
+    fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
+        self.cancel_requested.store(false, Ordering::SeqCst);
+        self.client
+            .query(sql, limits.row_cap, limits.timeout, &self.cancel_requested)
+    }
+
+    fn canceller(&self) -> Cancel {
+        let flag = Arc::clone(&self.cancel_requested);
+        Box::new(move || {
+            flag.store(true, Ordering::SeqCst);
+        })
+    }
+}
+
+fn resolve_user(configured: Option<&str>) -> String {
+    if let Some(u) = configured.filter(|s| !s.is_empty()) {
+        return u.to_string();
+    }
+    for var in ["MSSQL_USER", "SQLCMDUSER", "USER", "USERNAME"] {
+        if let Ok(v) = std::env::var(var)
+            && !v.is_empty()
+        {
+            return v;
+        }
+    }
+    "sa".into()
+}
+
+fn resolve_password() -> String {
+    for var in ["MSSQL_PASSWORD", "SQLCMDPASSWORD"] {
+        if let Ok(v) = std::env::var(var)
+            && !v.is_empty()
+        {
+            return v;
+        }
+    }
+    String::new()
+}
+
+fn default_sslmode(host: &str) -> SslMode {
+    if matches!(host, "localhost" | "127.0.0.1" | "::1") {
+        SslMode::Prefer
+    } else {
+        SslMode::Require
+    }
+}
+
+fn parse_pins(raw: &[String]) -> BTreeMap<String, Vec<String>> {
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for entry in raw {
+        if let Some((schema, table)) = entry.split_once('.') {
+            let schema = schema.trim();
+            let table = table.trim();
+            if !schema.is_empty() && !table.is_empty() {
+                map.entry(schema.to_string()).or_default().push(table.to_string());
+            }
+        } else {
+            let schema = entry.trim();
+            if !schema.is_empty() {
+                map.insert(schema.to_string(), Vec::new());
+            }
+        }
+    }
+    map
+}
+
+/// Safe T-SQL Unicode string literal (`N'...'`). In T-SQL `'` is the only
+/// character with special meaning inside a string literal (`\` is literal).
+fn quote_tsql_literal(value: &str) -> Result<String> {
+    if value.contains('\0') {
+        return Err("identifier contains a NUL byte".into());
+    }
+    Ok(format!("N'{}'", value.replace('\'', "''")))
+}
+
+fn format_mssql_type(base: &str, max_length: i64, precision: i64, scale: i64) -> String {
+    let lower = base.to_ascii_lowercase();
+    match lower.as_str() {
+        "nvarchar" | "nchar" => {
+            if max_length < 0 {
+                format!("{lower}(max)")
+            } else {
+                format!("{lower}({})", max_length / 2)
+            }
+        }
+        "varchar" | "char" | "varbinary" | "binary" => {
+            if max_length < 0 {
+                format!("{lower}(max)")
+            } else {
+                format!("{lower}({max_length})")
+            }
+        }
+        "decimal" | "numeric" => format!("{lower}({precision},{scale})"),
+        "datetime2" | "datetimeoffset" | "time" if scale != 7 => format!("{lower}({scale})"),
+        _ => lower,
+    }
+}
+
+fn as_text(val: &Value) -> Option<String> {
+    match val {
+        Value::Text(s) => Some(s.clone()),
+        Value::Integer(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn as_i64(val: &Value) -> Option<i64> {
+    match val {
+        Value::Integer(n) => Some(*n),
+        Value::Text(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+fn as_bool(val: &Value) -> bool {
+    match val {
+        Value::Integer(n) => *n != 0,
+        Value::Text(s) => matches!(s.to_ascii_lowercase().as_str(), "true" | "1" | "t"),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_mssql_catalog_column_types() {
+        assert_eq!(format_mssql_type("nvarchar", 100, 0, 0), "nvarchar(50)");
+        assert_eq!(format_mssql_type("nvarchar", -1, 0, 0), "nvarchar(max)");
+        assert_eq!(format_mssql_type("varchar", 255, 0, 0), "varchar(255)");
+        assert_eq!(format_mssql_type("varbinary", -1, 0, 0), "varbinary(max)");
+        assert_eq!(format_mssql_type("decimal", 9, 10, 2), "decimal(10,2)");
+        assert_eq!(format_mssql_type("datetime2", 8, 27, 7), "datetime2");
+        assert_eq!(format_mssql_type("datetime2", 7, 23, 3), "datetime2(3)");
+        assert_eq!(format_mssql_type("bigint", 8, 19, 0), "bigint");
+    }
+}

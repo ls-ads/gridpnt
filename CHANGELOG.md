@@ -6,6 +6,17 @@ This project follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **SQL Server backend:** blocking MS-TDS 7.4 wire client with OS trust-store
+  TLS (`sslmode = require | prefer | disable`), SQL auth via `MSSQL_PASSWORD`
+  / `SQLCMDPASSWORD` (refusing plaintext `password =` in `connections.ini`),
+  `ApplicationIntent=ReadOnly`, Azure SQL / Availability Group login routing,
+  rolled-back transactions with `SET ROWCOUNT` and non-`SELECT` completion
+  checks, server-side TDS `ATTENTION` cancellation and timeouts, full T-SQL
+  type decoding (`DECIMAL`/`NUMERIC`, `MONEY`, `DATE`, `TIME`, `DATETIME2`,
+  `DATETIMEOFFSET`, `UNIQUEIDENTIFIER`, `PLP` `MAX`/`XML`, `sql_variant`),
+  lazy `sys.*` schema/table/column/PK/FK catalog browsing with pins and disk
+  cache, SQL Server error-number privacy scrubbing, plus full `gridpnt mcp`,
+  `gridpnt lsp`, and 4-backend conformance suite coverage.
 - **Primary & foreign key constraints in catalog, LSP, and MCP:** columns
   annotate `pk` and `fk -> target.column` across SQLite (`pragma_foreign_key_list`),
   Databricks Unity Catalog (`table_constraints`, zero extra API requests), and

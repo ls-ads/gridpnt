@@ -6,6 +6,8 @@
 
 mod common;
 
+#[path = "common/mssql_mock.rs"]
+mod mssql_mock;
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
 
@@ -19,11 +21,13 @@ use std::time::Duration;
 use common::TempDb;
 use gridpnt::backend::databricks::Databricks;
 use gridpnt::backend::databricks::auth::{Credentials, TokenSource};
+use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::{Backend, Limits, NodeKind, Value};
-use gridpnt::config::{Postgres as PgConfig, SslMode};
+use gridpnt::config::{Mssql as MssqlConfig, Postgres as PgConfig, SslMode};
 use gridpnt::exec;
+use mssql_mock::FakeMssql;
 use pg_mock::{AuthMode, FakePg};
 
 trait ConformanceFixture {
@@ -410,4 +414,59 @@ fn handle_dbx_http(stream: &mut std::net::TcpStream, cancelled: &AtomicBool) -> 
     );
     stream.write_all(response.as_bytes())?;
     stream.flush()
+}
+
+// ---------------------------------------------------------------------------
+// 4. SQL Server conformance (via loopback TDS 7.4 server)
+// ---------------------------------------------------------------------------
+
+struct MssqlFixture {
+    _server: FakeMssql,
+    ms: Mssql,
+}
+
+impl ConformanceFixture for MssqlFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.ms
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["dbo".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["dbo".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["dbo".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn mssql_passes_conformance() {
+    let server = FakeMssql::start("ms-secret");
+    let cfg = MssqlConfig {
+        host: "127.0.0.1".into(),
+        port: server.port,
+        database: "app".into(),
+        user: Some("readonly".into()),
+        sslmode: Some(SslMode::Prefer),
+        pins: Vec::new(),
+    };
+    let ms = Mssql::connect_with_password("ms-conf".into(), &cfg, "ms-secret".into()).unwrap();
+    let mut fixture = MssqlFixture { _server: server, ms };
+    run_conformance(&mut fixture);
 }

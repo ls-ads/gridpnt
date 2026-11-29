@@ -3,7 +3,8 @@
 A terminal-native database tool. Keyboard only. One binary.
 
 Early development. Today it opens **SQLite** files, **Databricks**
-workspaces, and **PostgreSQL** databases. Everything is read-only.
+workspaces, **PostgreSQL** databases, and **SQL Server** databases.
+Everything is read-only.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -52,14 +53,30 @@ database = analytics
 user = readonly                ; optional (falls back to PGUSER / USER)
 pin = public, analytics        ; optional schemas or schema.table pins
 env = prod
+
+[mssql_prod]
+type = mssql                   ; or `sqlserver`; port defaults to 1433; sslmode defaults to require (prefer on localhost)
+host = sql.example.com
+database = analytics
+user = readonly                ; optional (falls back to MSSQL_USER / SQLCMDUSER / USER)
+pin = dbo, sales               ; optional schemas or schema.table pins
+env = prod
 ```
 
 gridpnt stores no credentials. For Databricks it uses, in order: the
 `token` in your `.databrickscfg` profile, `DATABRICKS_TOKEN`, or the
 Databricks CLI (`databricks auth login --host ...` once, then gridpnt asks
 the CLI for a token when it needs one). For PostgreSQL it uses `PGPASSWORD`
-or `~/.pgpass` (`PGPASSFILE`), and refuses plaintext `password =` entries in
-`connections.ini`.
+or `~/.pgpass` (`PGPASSFILE`). For SQL Server it uses `MSSQL_PASSWORD` or
+`SQLCMDPASSWORD` (SQL authentication). Plaintext `password =` entries in
+`connections.ini` are refused.
+
+Note on SQL Server read-only defence in depth: gridpnt sets
+`ApplicationIntent=ReadOnly`, runs every query inside a rolled-back
+transaction with server-side `SET ROWCOUNT`, rejects non-`SELECT` statement
+completions, and applies the read-only SQL guard — because SQL Server has no
+session-level read-only mode on a writable primary, always use a
+least-privilege login (such as `db_datareader`) as the primary boundary.
 
 Certificates are checked against your operating system's trust store, so a
 corporate root certificate works with no setup. `HTTPS_PROXY` is honoured.

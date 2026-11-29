@@ -301,8 +301,9 @@ fn select_columns<'a, E>(
 }
 
 /// Columns whose database types have no equality operator (`MAP`/`VARIANT` on
-/// Databricks, `json`/`xml` on PostgreSQL) cannot be used in `COUNT(DISTINCT)`
-/// or `GROUP BY`. (`jsonb` on PostgreSQL *is* comparable and remains allowed.)
+/// Databricks, `json`/`xml` on PostgreSQL, `xml`/`ntext`/`image`/`geography`/
+/// `geometry` on SQL Server) cannot be used in `COUNT(DISTINCT)` or `GROUP BY`.
+/// (`jsonb` on PostgreSQL *is* comparable and remains allowed.)
 fn is_comparable_type(detail: &str) -> bool {
     // Ignore any trailing `fk -> target` suffix so target names never masquerade as types.
     let type_part = detail.split(" fk -> ").next().unwrap_or(detail);
@@ -313,6 +314,10 @@ fn is_comparable_type(detail: &str) -> bool {
                 || word.eq_ignore_ascii_case("variant")
                 || word.eq_ignore_ascii_case("json")
                 || word.eq_ignore_ascii_case("xml")
+                || word.eq_ignore_ascii_case("ntext")
+                || word.eq_ignore_ascii_case("image")
+                || word.eq_ignore_ascii_case("geography")
+                || word.eq_ignore_ascii_case("geometry")
         })
 }
 
@@ -340,6 +345,11 @@ mod tests {
         assert!(!is_comparable_type("struct<v: variant>"));
         assert!(!is_comparable_type("json"));
         assert!(!is_comparable_type("xml not null"));
+        assert!(!is_comparable_type("ntext"));
+        assert!(!is_comparable_type("image"));
+        assert!(!is_comparable_type("geography"));
+        assert!(!is_comparable_type("geometry not null"));
+        assert!(is_comparable_type("nvarchar(max) not null"));
         assert!(is_comparable_type("jsonb not null"));
         // FK targets containing non-comparable type names must not poison column profiling.
         assert!(is_comparable_type("bigint not null fk -> events.json"));

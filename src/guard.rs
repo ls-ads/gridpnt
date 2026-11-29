@@ -221,6 +221,9 @@ fn skip_bracketed(chars: &[char], start: usize) -> Result<usize, String> {
     let mut i = start + 1;
     while i < chars.len() {
         match chars[i] {
+            ']' if chars.get(i + 1) == Some(&']') => {
+                return Err("doubled ']]' inside '[...]' is read differently across databases".into());
+            }
             ']' => return Ok(i + 1),
             '\'' | '"' | '`' | ';' | '[' | '-' | '/' | '$' | '#' => {
                 return Err("'[...]' with punctuation inside is read differently across databases".into());
@@ -254,8 +257,44 @@ fn skip_dollar(chars: &[char], start: usize) -> Result<usize, String> {
 /// without a semicolon. A column that happens to share one of these names
 /// must be quoted to get past; that is the price of failing closed.
 const CHANGE_WORDS: &[&str] = &[
-    "INSERT", "UPDATE", "DELETE", "MERGE", "INTO", "CREATE", "DROP", "ALTER", "TRUNCATE", "GRANT", "REVOKE", "ATTACH",
-    "DETACH", "PRAGMA", "VACUUM", "REINDEX", "CALL", "EXEC", "EXECUTE",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "MERGE",
+    "INTO",
+    "CREATE",
+    "DROP",
+    "ALTER",
+    "TRUNCATE",
+    "GRANT",
+    "REVOKE",
+    "DENY",
+    "ATTACH",
+    "DETACH",
+    "PRAGMA",
+    "VACUUM",
+    "REINDEX",
+    "CALL",
+    "EXEC",
+    "EXECUTE",
+    "DBCC",
+    "SHUTDOWN",
+    "BACKUP",
+    "RESTORE",
+    "BULK",
+    "KILL",
+    "RECONFIGURE",
+    "CHECKPOINT",
+    "WAITFOR",
+    "OPENROWSET",
+    "OPENDATASOURCE",
+    "OPENQUERY",
+    "WRITETEXT",
+    "UPDATETEXT",
+    "COMMIT",
+    "ROLLBACK",
+    "USE",
+    "SET",
 ];
 
 fn classify_statement(tokens: &[Token]) -> Verdict {
@@ -299,7 +338,7 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
             Verdict::new(Kind::Write, format!("{first} changes data"))
         }
 
-        "CREATE" | "DROP" | "ALTER" | "TRUNCATE" | "RENAME" | "COMMENT" | "GRANT" | "REVOKE" => {
+        "CREATE" | "DROP" | "ALTER" | "TRUNCATE" | "RENAME" | "COMMENT" | "GRANT" | "REVOKE" | "DENY" => {
             Verdict::new(Kind::Ddl, format!("{first} changes structure or permissions"))
         }
 

@@ -95,6 +95,7 @@ pub enum Kind {
     Sqlite { path: PathBuf },
     Databricks(Databricks),
     Postgres(Postgres),
+    Mssql(Mssql),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +107,18 @@ pub enum SslMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Postgres {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub user: Option<String>,
+    /// `None` means `prefer` on loopback hosts and `require` everywhere else.
+    pub sslmode: Option<SslMode>,
+    /// Optional `schema` or `schema.table` pins. Empty means list all user schemas.
+    pub pins: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mssql {
     pub host: String,
     pub port: u16,
     pub database: String,
@@ -160,26 +173,26 @@ fn connection(section: &Section) -> Result<Connection, String> {
                     "connection [{name}] must not store `password` in connections.ini; use PGPASSWORD or ~/.pgpass"
                 ));
             }
-            let port = match optional("port") {
-                Some(raw) => raw
-                    .parse::<u16>()
-                    .map_err(|_| format!("connection [{name}] has invalid `port` value `{raw}`"))?,
-                None => 5432,
-            };
-            let sslmode = match optional("sslmode") {
-                Some(raw) => Some(match raw.to_ascii_lowercase().as_str() {
-                    "disable" => SslMode::Disable,
-                    "prefer" => SslMode::Prefer,
-                    "require" | "verify-full" => SslMode::Require,
-                    _ => {
-                        return Err(format!(
-                            "connection [{name}] has invalid `sslmode` value `{raw}` (use `require`, `prefer`, or `disable`)"
-                        ));
-                    }
-                }),
-                None => None,
-            };
+            let port = parse_port(name, optional("port"), 5432)?;
+            let sslmode = parse_sslmode(name, optional("sslmode"))?;
             Kind::Postgres(Postgres {
+                host: required("host")?.to_string(),
+                port,
+                database: required("database")?.to_string(),
+                user: optional("user"),
+                sslmode,
+                pins: parse_pins(section.get("pin")),
+            })
+        }
+        "mssql" | "sqlserver" => {
+            if section.get("password").is_some_and(|v| !v.is_empty()) {
+                return Err(format!(
+                    "connection [{name}] must not store `password` in connections.ini; use MSSQL_PASSWORD or SQLCMDPASSWORD"
+                ));
+            }
+            let port = parse_port(name, optional("port"), 1433)?;
+            let sslmode = parse_sslmode(name, optional("sslmode"))?;
+            Kind::Mssql(Mssql {
                 host: required("host")?.to_string(),
                 port,
                 database: required("database")?.to_string(),
@@ -219,6 +232,31 @@ fn optional_bool(section: &Section, key: &str) -> Result<Option<bool>, String> {
             "connection [{}] has invalid `{key}` value `{raw}` (use `on` or `off`)",
             section.name
         )),
+    }
+}
+
+fn parse_port(name: &str, raw: Option<String>, default: u16) -> Result<u16, String> {
+    match raw {
+        Some(raw) => raw
+            .parse::<u16>()
+            .map_err(|_| format!("connection [{name}] has invalid `port` value `{raw}`")),
+        None => Ok(default),
+    }
+}
+
+fn parse_sslmode(name: &str, raw: Option<String>) -> Result<Option<SslMode>, String> {
+    match raw {
+        Some(raw) => Ok(Some(match raw.to_ascii_lowercase().as_str() {
+            "disable" => SslMode::Disable,
+            "prefer" => SslMode::Prefer,
+            "require" | "verify-full" => SslMode::Require,
+            _ => {
+                return Err(format!(
+                    "connection [{name}] has invalid `sslmode` value `{raw}` (use `require`, `prefer`, or `disable`)"
+                ));
+            }
+        })),
+        None => Ok(None),
     }
 }
 

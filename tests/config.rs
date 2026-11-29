@@ -54,6 +54,49 @@ fn mistakes_in_a_connection_are_explained() {
     ))
     .unwrap_err();
     assert!(pg_bad_ssl.contains("invalid `sslmode`"), "{pg_bad_ssl}");
+
+    let mssql_no_pw = config::connections(&parse_ini(
+        "[ms]\ntype = mssql\nhost = localhost\ndatabase = app\npassword = secret",
+    ))
+    .unwrap_err();
+    assert!(mssql_no_pw.contains("must not store `password`"), "{mssql_no_pw}");
+}
+
+#[test]
+fn mssql_connections_parse_with_defaults_and_options() {
+    let sections = parse_ini(
+        "[ms_prod]
+         type = mssql
+         host = sql.example.com
+         port = 1434
+         database = analytics
+         user = readonly
+         sslmode = require
+         pin = dbo, sales.orders
+         env = prod
+
+         [ms_local]
+         type = sqlserver
+         host = localhost
+         database = dev",
+    );
+    let conns = config::connections(&sections).unwrap();
+    let Kind::Mssql(prod) = &conns[0].kind else {
+        panic!("not mssql")
+    };
+    assert_eq!(prod.host, "sql.example.com");
+    assert_eq!(prod.port, 1434);
+    assert_eq!(prod.database, "analytics");
+    assert_eq!(prod.user.as_deref(), Some("readonly"));
+    assert_eq!(prod.sslmode, Some(SslMode::Require));
+    assert_eq!(prod.pins, ["dbo", "sales.orders"]);
+
+    let Kind::Mssql(local) = &conns[1].kind else {
+        panic!("not mssql")
+    };
+    assert_eq!(local.port, 1433);
+    assert_eq!(local.sslmode, None);
+    assert!(local.pins.is_empty());
 }
 
 #[test]

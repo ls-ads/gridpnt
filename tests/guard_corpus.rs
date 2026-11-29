@@ -111,6 +111,15 @@ fn writes_hidden_inside_reads_are_recognised() {
             // SQL Server accepts a second statement with no semicolon.
             "SELECT 1 DROP TABLE t",
             "SELECT 1 EXEC sp_who",
+            "SELECT 1 DBCC CHECKDB",
+            "SELECT 1 DENY SELECT ON t TO u",
+            "SELECT 1 SHUTDOWN",
+            "SELECT 1 BACKUP DATABASE app TO DISK = '/tmp/x'",
+            "SELECT 1 WAITFOR DELAY '00:00:10'",
+            "SELECT 1 COMMIT",
+            "SELECT 1 USE master",
+            "SELECT 1 SET ROWCOUNT 0",
+            "SELECT * FROM OPENROWSET('SQLNCLI', 'x', 'DELETE FROM t')",
             "(((DELETE FROM t)))",
             "SELECT 1 UNION SELECT 2 /* x */ DELETE FROM t",
             // Bare CR and Unicode line breaks end `--` comments in some dialects.
@@ -222,6 +231,7 @@ fn text_that_databases_read_differently_is_unknown() {
             // `[...]` is a name in some and an array index in others.
             "SELECT [']; DROP TABLE t; --']",
             "SELECT [a; DROP TABLE t; --]",
+            "SELECT [a]] DROP TABLE t]",
             // Dollar-quoted string in PostgreSQL only.
             "SELECT $$ ' $$; DROP TABLE t; --'",
             "SELECT $tag$ ' $tag$; DROP TABLE t; --'",
