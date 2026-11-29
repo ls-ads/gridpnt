@@ -17,7 +17,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -725,7 +725,7 @@ fn connect_tcp(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, St
 
 #[cfg(unix)]
 fn connect_unix(path: &str, timeout: Duration) -> Result<Transport, String> {
-    let socket = Path::new(path);
+    let socket = std::path::Path::new(path);
     let stream = UnixStream::connect(socket)
         .map_err(|e| format!("cannot connect to MySQL Unix socket `{}`: {e}", socket.display()))?;
     let _ = stream.set_read_timeout(Some(timeout));
