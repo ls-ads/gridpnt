@@ -107,6 +107,8 @@ fn handle_conn(
     poll_counts: &Mutex<HashMap<String, usize>>,
     next_id: &AtomicUsize,
 ) -> std::io::Result<()> {
+    // Windows Winsock inherits non-blocking mode from the listening socket.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut raw = Vec::new();
     let mut buf = [0u8; 4096];
@@ -632,7 +634,9 @@ fn write_json(stream: &mut TcpStream, status: u16, body: &Json, gzip: bool) -> s
     );
     stream.write_all(header.as_bytes())?;
     stream.write_all(&payload)?;
-    stream.flush()
+    stream.flush()?;
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    Ok(())
 }
 
 /// Produce a valid RFC 1952 gzip stream using uncompressed DEFLATE stored blocks,
