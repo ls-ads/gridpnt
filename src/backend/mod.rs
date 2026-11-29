@@ -7,6 +7,7 @@ pub mod duckdb;
 pub mod mssql;
 pub mod mysql;
 pub mod postgres;
+pub mod snowflake;
 pub mod sqlite;
 
 use std::time::Duration;

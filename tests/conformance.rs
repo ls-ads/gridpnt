@@ -14,6 +14,8 @@ mod mssql_mock;
 mod mysql_mock;
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
+#[path = "common/snowflake_mock.rs"]
+mod snowflake_mock;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -29,6 +31,8 @@ use gridpnt::backend::duckdb::DuckDb;
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::postgres::Postgres;
+use gridpnt::backend::snowflake::Snowflake;
+use gridpnt::backend::snowflake::auth::{Credentials as SfCredentials, TokenSource as SfTokenSource};
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::{Backend, Limits, NodeKind, Value};
 use gridpnt::config::{Mssql as MssqlConfig, Mysql as MysqlConfig, Postgres as PgConfig, SslMode};
@@ -36,6 +40,7 @@ use gridpnt::exec;
 use mssql_mock::FakeMssql;
 use mysql_mock::FakeMysql;
 use pg_mock::{AuthMode, FakePg};
+use snowflake_mock::FakeSnowflake;
 
 trait ConformanceFixture {
     fn backend(&mut self) -> &mut dyn Backend;
@@ -586,5 +591,60 @@ fn mysql_passes_conformance() {
     };
     let my = Mysql::connect_with_password("my-conf".into(), &cfg, Some("my-secret".into())).unwrap();
     let mut fixture = MysqlFixture { _server: server, my };
+    run_conformance(&mut fixture);
+}
+
+// ---------------------------------------------------------------------------
+// 6. Snowflake conformance (via loopback SQL REST API v2 server)
+// ---------------------------------------------------------------------------
+
+struct SnowflakeFixture {
+    _server: FakeSnowflake,
+    sf: Snowflake,
+}
+
+impl ConformanceFixture for SnowflakeFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.sf
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["ANALYTICS".into(), "PUBLIC".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["ANALYTICS".into(), "PUBLIC".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["ANALYTICS".into(), "PUBLIC".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn snowflake_passes_conformance() {
+    let server = FakeSnowflake::start();
+    let creds = SfCredentials {
+        host: server.url.clone(),
+        source: SfTokenSource::Pat("sf-conf-pat".into()),
+        warehouse: Some("COMPUTE_WH".into()),
+        role: Some("ANALYST_RO".into()),
+        database: Some("ANALYTICS".into()),
+        schema: Some("PUBLIC".into()),
+    };
+    let sf = Snowflake::new("sf-conf".into(), creds, &[]);
+    let mut fixture = SnowflakeFixture { _server: server, sf };
     run_conformance(&mut fixture);
 }

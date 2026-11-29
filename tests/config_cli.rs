@@ -1,0 +1,222 @@
+//! End-to-end tests for `gridpnt config` (interactive wizard, flags, list, show,
+//! remove, check, comment preservation, and secret-flag refusal).
+
+#[path = "common/dir.rs"]
+mod dir;
+
+use std::fs;
+use std::io::Cursor;
+use std::path::PathBuf;
+use std::process::Command;
+
+use dir::Dir;
+use gridpnt::config_cli::run_with_io;
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+fn call(cfg: PathBuf, argv: &[&str], stdin_text: &str) -> Result<String, String> {
+    let mut input = Cursor::new(stdin_text.as_bytes());
+    let mut out = Vec::new();
+    run_with_io(&args(argv), Some(cfg), &mut input, &mut out)?;
+    Ok(String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn flag_mode_adds_lists_shows_overwrites_checks_and_removes_connections() {
+    let dir = Dir::new("cfg-cli-flags");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+
+    // Seed a hand-written comment to ensure `config add` preserves it verbatim.
+    fs::write(&cfg, "# hand-written header\n").unwrap();
+
+    let out = call(
+        cfg.clone(),
+        &[
+            "add",
+            "sf_free",
+            "--type",
+            "snowflake",
+            "--account",
+            "myorg-free",
+            "--warehouse",
+            "COMPUTE_WH",
+            "--pin",
+            "SNOWFLAKE_SAMPLE_DATA.TPCH_SF1",
+            "--env",
+            "dev",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(out.contains("Saved [sf_free]"), "{out}");
+    assert!(out.contains("Open with: gridpnt sf_free"), "{out}");
+    assert!(out.contains("Auth hint:"), "{out}");
+
+    // Duplicate without --force fails cleanly and leaves file untouched.
+    let err = call(
+        cfg.clone(),
+        &["add", "sf_free", "--type", "sqlite", "--path", "/tmp/x.db"],
+        "",
+    )
+    .unwrap_err();
+    assert!(err.contains("already exists"), "{err}");
+
+    // Plaintext secret flags are refused before touching disk (SAFE-009).
+    for flag in ["--password", "--token", "--private-key", "--client-secret"] {
+        let err = call(
+            cfg.clone(),
+            &["add", "bad", "--type", "snowflake", "--account", "a", flag, "secret"],
+            "",
+        )
+        .unwrap_err();
+        assert!(err.contains("never stores secrets"), "{flag}: {err}");
+    }
+
+    // Add a second connection and list/show/check.
+    call(
+        cfg.clone(),
+        &[
+            "add",
+            "pg_local",
+            "--type",
+            "postgres",
+            "--host",
+            "127.0.0.1",
+            "--database",
+            "app",
+            "--write",
+            "on",
+        ],
+        "",
+    )
+    .unwrap();
+
+    let listed = call(cfg.clone(), &["list"], "").unwrap();
+    assert!(
+        listed.contains("sf_free") && listed.contains("snowflake") && listed.contains("env=dev"),
+        "{listed}"
+    );
+    assert!(listed.contains("pg_local") && listed.contains("write=on"), "{listed}");
+
+    let shown = call(cfg.clone(), &["show", "sf_free"], "").unwrap();
+    assert!(
+        shown.contains("[sf_free]") && shown.contains("account = myorg-free"),
+        "{shown}"
+    );
+
+    let checked = call(cfg.clone(), &["check"], "").unwrap();
+    assert!(
+        checked.contains("OK:") && checked.contains("2 connections"),
+        "{checked}"
+    );
+
+    // Overwrite with --force preserves comments and other sections.
+    call(
+        cfg.clone(),
+        &[
+            "add",
+            "sf_free",
+            "--type",
+            "snowflake",
+            "--profile",
+            "sf_free",
+            "--force",
+        ],
+        "",
+    )
+    .unwrap();
+    let disk = fs::read_to_string(&cfg).unwrap();
+    assert!(disk.contains("# hand-written header"), "{disk}");
+    assert!(disk.contains("profile = sf_free"), "{disk}");
+    assert!(!disk.contains("account = myorg-free"), "{disk}");
+    assert!(disk.contains("[pg_local]"), "{disk}");
+
+    // Remove leaves the other section intact.
+    let removed = call(cfg.clone(), &["remove", "sf_free"], "").unwrap();
+    assert!(removed.contains("Removed [sf_free]"), "{removed}");
+    let disk = fs::read_to_string(&cfg).unwrap();
+    assert!(!disk.contains("[sf_free]") && disk.contains("[pg_local]"), "{disk}");
+
+    // Invalid colors.ini in the same config directory is caught by `config check`.
+    fs::write(dir.0.join("colors.ini"), "theme = nonexistent-theme\n").unwrap();
+    let err = call(cfg, &["check"], "").unwrap_err();
+    assert!(err.contains("colors.ini"), "{err}");
+}
+
+#[test]
+fn interactive_wizard_creates_snowflake_keypair_and_postgres_connections() {
+    let dir = Dir::new("cfg-cli-wizard");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+
+    // Interactive Snowflake key-pair setup:
+    // name -> type (2 = snowflake) -> profile (empty) -> account -> user -> warehouse ->
+    // role (empty) -> database (empty) -> schema (empty) -> auth (keypair) ->
+    // private_key_file -> pin -> env -> write (off) -> agent_privacy (on)
+    let answers = concat!(
+        "sf_kp\n",
+        "2\n",
+        "\n",
+        "myorg-free\n",
+        "andrew\n",
+        "COMPUTE_WH\n",
+        "\n",
+        "\n",
+        "\n",
+        "keypair\n",
+        "~/.snowflake/sf_kp.p8\n",
+        "SNOWFLAKE_SAMPLE_DATA.TPCH_SF1\n",
+        "dev\n",
+        "\n",
+        "\n",
+    );
+    let out = call(cfg.clone(), &["add"], answers).unwrap();
+    assert!(out.contains("Saved [sf_kp]"), "{out}");
+    assert!(out.contains("RSA_PUBLIC_KEY"), "{out}");
+
+    // Interactive overwrite cancellation leaves file unchanged.
+    let cancel_err = call(cfg.clone(), &["add", "sf_kp"], "n\n").unwrap_err();
+    assert_eq!(cancel_err, "cancelled");
+
+    // Verify the saved file passes `config check`.
+    let ok = call(cfg, &["check"], "").unwrap();
+    assert!(ok.contains("1 connection"), "{ok}");
+}
+
+#[test]
+fn binary_subcommand_honours_xdg_config_home_and_appdata() {
+    let dir = Dir::new("cfg-cli-bin");
+    fs::create_dir_all(&dir.0).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+            .args(args)
+            .env("XDG_CONFIG_HOME", &dir.0)
+            .env("APPDATA", &dir.0)
+            .output()
+            .unwrap()
+    };
+
+    let p = run(&["config", "path"]);
+    assert!(p.status.success(), "{}", String::from_utf8_lossy(&p.stderr));
+    let path_str = String::from_utf8(p.stdout).unwrap();
+    assert!(path_str.trim().ends_with("connections.ini"), "{path_str}");
+
+    let add = run(&[
+        "config",
+        "add",
+        "demo",
+        "--type",
+        "duckdb",
+        "--path",
+        "/tmp/sales.parquet",
+    ]);
+    assert!(add.status.success(), "{}", String::from_utf8_lossy(&add.stderr));
+
+    let check = run(&["config", "check"]);
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+    assert!(String::from_utf8_lossy(&check.stdout).contains("1 connection"));
+}

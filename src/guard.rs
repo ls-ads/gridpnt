@@ -147,6 +147,8 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
             i = skip_line_comment(&chars, i)?;
         } else if c == '/' && next == Some('*') {
             i = skip_block_comment(&chars, i)?;
+        } else if c == '/' && next == Some('/') {
+            return Err("'//' is a comment in some databases and an operator in others".into());
         } else if c == '#' {
             return Err("'#' is a comment in some databases and an operator in others".into());
         } else if c == '\'' || c == '"' || c == '`' {
@@ -378,7 +380,9 @@ const WRITE_WORDS: &[&str] = &["INSERT", "UPDATE", "DELETE", "MERGE", "INTO"];
 /// DDL / permission words that cannot appear inside a read query except via a
 /// semicolon-less second statement (e.g. T-SQL `SELECT 1 DROP TABLE t`).
 /// Classified as `Kind::Multiple` so they are refused even on `write = on`.
-const EMBEDDED_DDL_WORDS: &[&str] = &["CREATE", "DROP", "ALTER", "TRUNCATE", "GRANT", "REVOKE", "DENY"];
+const EMBEDDED_DDL_WORDS: &[&str] = &[
+    "CREATE", "DROP", "UNDROP", "ALTER", "TRUNCATE", "GRANT", "REVOKE", "DENY",
+];
 
 /// Session, admin, stored-procedure, or out-of-band words that must NEVER run
 /// (neither in read-only mode, `write = on`, nor `propose_statement`).
@@ -455,7 +459,18 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
         "EXPLAIN" => {
             // Some databases execute the statement under EXPLAIN ANALYZE, so
             // an EXPLAIN is only as safe as the statement it explains.
-            let options = ["QUERY", "PLAN", "ANALYZE", "VERBOSE", "EXTENDED", "FORMATTED"];
+            let options = [
+                "QUERY",
+                "PLAN",
+                "ANALYZE",
+                "VERBOSE",
+                "EXTENDED",
+                "FORMATTED",
+                "USING",
+                "TEXT",
+                "JSON",
+                "TABULAR",
+            ];
             let rest = tokens[1..]
                 .iter()
                 .position(|t| !matches!(t, Token::Word(w) if options.contains(&w.as_str())))
@@ -471,7 +486,7 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
             verdict
         }
 
-        "CREATE" | "DROP" | "ALTER" | "TRUNCATE" | "RENAME" | "COMMENT" | "GRANT" | "REVOKE" | "DENY" => {
+        "CREATE" | "DROP" | "UNDROP" | "ALTER" | "TRUNCATE" | "RENAME" | "COMMENT" | "GRANT" | "REVOKE" | "DENY" => {
             Verdict::new(Kind::Ddl, format!("{first} changes structure or permissions"))
         }
 

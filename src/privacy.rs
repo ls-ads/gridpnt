@@ -90,7 +90,30 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
-    if raw.contains("is stopped. Running a query will start it") {
+    // Snowflake errors carry a fixed `[Snowflake <code>]` prefix before the
+    // server message, so match only that prefix to prevent quoted cell values
+    // from influencing the scrubbed category.
+    if let Some(rest) = raw.strip_prefix("[Snowflake ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "002003" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "000904" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "001003" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "100035" | "100038" | "100040" | "100071" => {
+                "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+            }
+            "100051" => "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",
+            "002028" => "database error: AMBIGUOUS_REFERENCE (details withheld in privacy mode)",
+            "002139" | "002140" | "002141" => "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)",
+            "003001" | "003003" | "003041" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "390100" | "390114" | "390144" | "390432" => "authentication failed (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    if raw.contains("is stopped. Running a query will start it")
+        || raw.contains("is suspended. Running a query will start it")
+    {
         return "warehouse is stopped; running a query will start it (costs money). Run again to go ahead.";
     }
     if raw.contains("TABLE_OR_VIEW_NOT_FOUND")

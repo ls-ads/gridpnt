@@ -312,6 +312,9 @@ fn text_that_databases_read_differently_is_unknown() {
             "SELECT $☃$ ' $☃$; DROP TABLE t; -- '",
             "SELECT $a\u{2028}$ ' $a\u{2028}$; DROP TABLE t; -- '",
             "SELECT $é_1$ ' $é_1$; DROP TABLE t; -- '",
+            // `//` starts a single-line comment in Snowflake only.
+            "SELECT 1 // '\n; DROP TABLE t; -- '",
+            "SELECT 1 // comment",
         ],
         Kind::Unknown,
     );
@@ -378,6 +381,35 @@ fn duckdb_commands_are_refused() {
         ".tables",
         ".read commands.sql",
         "FROM people SELECT id",
+    ]);
+}
+
+#[test]
+fn snowflake_commands_and_reads_are_classified() {
+    check(
+        &[
+            "SELECT 'https://example.com' AS url",
+            "SHOW TERSE DATABASES",
+            "SHOW SCHEMAS IN DATABASE \"MY_DB\"",
+            "SHOW TABLES IN SCHEMA \"MY_DB\".\"PUBLIC\"",
+            "SHOW PRIMARY KEYS IN TABLE \"MY_DB\".\"PUBLIC\".\"ORDERS\"",
+            "SHOW IMPORTED KEYS IN TABLE \"MY_DB\".\"PUBLIC\".\"ORDERS\"",
+            "DESCRIBE TABLE \"MY_DB\".\"PUBLIC\".\"ORDERS\"",
+            "EXPLAIN USING TEXT SELECT 1",
+            "EXPLAIN USING JSON SELECT * FROM orders",
+        ],
+        Kind::Read,
+    );
+    check(&["UNDROP TABLE orders"], Kind::Ddl);
+    check_refused(&[
+        "PUT file:///tmp/a.csv @my_stage",
+        "GET @my_stage file:///tmp/",
+        "REMOVE @my_stage/a.csv",
+        "COPY INTO orders FROM @my_stage",
+        "EXECUTE IMMEDIATE 'DROP TABLE orders'",
+        "EXPLAIN USING TEXT DELETE FROM orders",
+        "UNDROP TABLE orders",
+        "SELECT 1 // ';\nDELETE FROM orders; -- '",
     ]);
 }
 

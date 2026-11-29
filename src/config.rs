@@ -97,6 +97,7 @@ pub enum Kind {
     Sqlite { path: PathBuf },
     DuckDb { path: PathBuf },
     Databricks(Databricks),
+    Snowflake(Snowflake),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -220,6 +221,49 @@ pub struct Databricks {
     pub pins: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SnowflakeAuth {
+    /// Detect from private key file, `~/.snowflake/connections.toml` authenticator,
+    /// or `SNOWFLAKE_TOKEN`.
+    #[default]
+    Auto,
+    /// Programmatic Access Token (`PROGRAMMATIC_ACCESS_TOKEN`).
+    Pat,
+    /// RSA Key-Pair JWT (`KEYPAIR_JWT`), signed locally with `ring`.
+    KeyPair,
+    /// OAuth 2.0 Bearer token (`OAUTH`).
+    OAuth,
+    /// Microsoft Entra ID External OAuth token borrowed via Azure CLI (`az`).
+    Azure,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Snowflake {
+    /// Account identifier (`org-account` or `xy12345.us-east-2.aws`).
+    pub account: Option<String>,
+    /// Explicit endpoint URL (overrides `account` hostname; useful for proxies or tests).
+    pub host: Option<String>,
+    /// Profile name in `~/.snowflake/connections.toml` or `~/.snowflake/config.toml`.
+    pub profile: Option<String>,
+    /// Snowflake user name (required for key-pair JWT authentication).
+    pub user: Option<String>,
+    /// Virtual warehouse for queries (never sent on metadata `SHOW` commands).
+    pub warehouse: Option<String>,
+    /// Optional Snowflake role.
+    pub role: Option<String>,
+    /// Optional default database context.
+    pub database: Option<String>,
+    /// Optional default schema context.
+    pub schema: Option<String>,
+    pub auth: SnowflakeAuth,
+    /// Path to an unencrypted PKCS#8 PEM private key for `KEYPAIR_JWT`.
+    pub private_key_file: Option<PathBuf>,
+    /// Scope or resource URI for `auth = azure` (`az account get-access-token`).
+    pub oauth_resource: Option<String>,
+    /// Optional `DATABASE` or `DATABASE.SCHEMA` catalog pins.
+    pub pins: Vec<String>,
+}
+
 /// Turn parsed sections into connections.
 pub fn connections(sections: &[Section]) -> Result<Vec<Connection>, String> {
     sections.iter().map(connection).collect()
@@ -255,6 +299,48 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 profile: optional("profile"),
                 client_id: optional("client_id"),
                 warehouse: required("warehouse")?.to_string(),
+                pins: parse_pins(section.get("pin")),
+            })
+        }
+        "snowflake" => {
+            if section.get("password").is_some_and(|v| !v.is_empty())
+                || section.get("token").is_some_and(|v| !v.is_empty())
+                || section.get("private_key").is_some_and(|v| !v.is_empty())
+                || section.get("client_secret").is_some_and(|v| !v.is_empty())
+            {
+                return Err(format!(
+                    "connection [{name}] must not store secrets in connections.ini; use SNOWFLAKE_TOKEN, private_key_file, or ~/.snowflake/connections.toml"
+                ));
+            }
+            let auth = match optional("auth") {
+                None => SnowflakeAuth::Auto,
+                Some(raw) => match raw.to_ascii_lowercase().as_str() {
+                    "auto" => SnowflakeAuth::Auto,
+                    "pat" | "programmatic_access_token" => SnowflakeAuth::Pat,
+                    "keypair" | "key_pair" | "jwt" | "snowflake_jwt" => SnowflakeAuth::KeyPair,
+                    "oauth" => SnowflakeAuth::OAuth,
+                    "azure" | "entra" | "aad" => SnowflakeAuth::Azure,
+                    _ => {
+                        return Err(format!(
+                            "connection [{name}] has invalid `auth` value `{raw}` (use `auto`, `pat`, `keypair`, `oauth`, or `azure`)"
+                        ));
+                    }
+                },
+            };
+            Kind::Snowflake(Snowflake {
+                account: optional("account"),
+                host: optional("host"),
+                profile: optional("profile"),
+                user: optional("user"),
+                warehouse: optional("warehouse"),
+                role: optional("role"),
+                database: optional("database"),
+                schema: optional("schema"),
+                auth,
+                private_key_file: optional("private_key_file")
+                    .or_else(|| optional("private_key_path"))
+                    .map(PathBuf::from),
+                oauth_resource: optional("oauth_resource").or_else(|| optional("scope")),
                 pins: parse_pins(section.get("pin")),
             })
         }

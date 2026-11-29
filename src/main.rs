@@ -8,12 +8,13 @@ use gridpnt::backend::duckdb::{self, DuckDb};
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::postgres::Postgres;
+use gridpnt::backend::snowflake::{self, Snowflake};
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::{self, AgentPolicy, Connection, Kind};
 use gridpnt::lsp::LspServer;
 use gridpnt::privacy::AgentSession;
-use gridpnt::{mcp, remote, tui};
+use gridpnt::{config_cli, mcp, remote, tui};
 
 const USAGE: &str = "\
 gridpnt — a terminal-native database tool
@@ -21,6 +22,7 @@ gridpnt — a terminal-native database tool
 Usage:
   gridpnt <connection>   open a connection from connections.ini
   gridpnt <file>         open SQLite, DuckDB, or a CSV, TSV, Parquet, or JSON file
+  gridpnt config [...]   add, list, show, edit, remove, or validate connections.ini
   gridpnt mcp <target>   run an MCP server on stdio for a connection or file
   gridpnt lsp <target>   run an LSP server (completion & hover) on stdio
   gridpnt run [--to TARGET] [FILE]
@@ -42,6 +44,16 @@ Keys:
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.first().is_some_and(|arg| arg == "config") {
+        return match config_cli::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("gridpnt: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
 
     if args.first().is_some_and(|arg| arg == "run") {
         return match send(&args[1..]) {
@@ -162,6 +174,10 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
                 Databricks::new(name.clone(), credentials, settings.warehouse, &settings.pins)
                     .with_write_enabled(write_enabled),
             )
+        }
+        Kind::Snowflake(settings) => {
+            let credentials = snowflake::auth::from_system(&settings)?;
+            Box::new(Snowflake::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
         }
         Kind::Postgres(settings) => {
             Box::new(Postgres::connect(name.clone(), &settings)?.with_write_enabled(write_enabled))

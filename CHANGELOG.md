@@ -63,6 +63,29 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`gridpnt config` subcommand:** interactive wizard and flag-based CLI
+  (`add`, `list`, `show`, `remove`, `path`, `edit`, `check`) for creating,
+  updating, and validating `connections.ini` (and `colors.ini`) while
+  preserving existing comments/sections, discovering existing `~/.databrickscfg`
+  and `~/.snowflake/connections.toml` profiles, and refusing plaintext secret
+  flags (`--password`, `--token`, `--private-key`, `--client-secret`).
+- **Snowflake backend (DB-005):** pure-Rust blocking Snowflake SQL REST API v2
+  (`/api/v2/statements`) client supporting Programmatic Access Tokens (PAT),
+  native `ring` RS256 `KEYPAIR_JWT` signing from PKCS#8 PEM files, OAuth 2.0
+  bearer tokens, Microsoft Entra ID External OAuth (`auth = azure` via `az`),
+  and `~/.snowflake/connections.toml` / `config.toml` profiles while refusing
+  plaintext secrets in `connections.ini`. Browses databases, schemas, tables,
+  views, columns, primary keys, and foreign keys on Cloud Services without
+  waking a suspended warehouse (with pins and disk catalog caching), warns once
+  before resuming a suspended warehouse, enforces `MULTI_STATEMENT_COUNT = 1`
+  and `QUERY_TAG = 'gridpnt'`, decodes gzip-compressed multi-partition `jsonv2`
+  results (`FIXED`, `REAL`, `DATE`/`TIME`/`TIMESTAMP_*`, `BINARY`, `VARIANT`/
+  `OBJECT`/`ARRAY`), cancels server-side via `/cancel`, supports guarded
+  `write = on`, hardens the guard against Snowflake `//` line-comment smuggling
+  and `UNDROP`/`EXPLAIN USING ...`, scrubs `[Snowflake <code>]` errors by
+  prefix in MCP privacy mode, skips non-comparable `VARIANT`/`OBJECT`/`ARRAY`/
+  `GEOGRAPHY`/`GEOMETRY`/`VECTOR` columns during profiling, and joins the
+  7-backend conformance suite.
 - **DuckDB backend (DB-007).** The TUI, MCP, and LSP can open DuckDB databases
   and individual Parquet, CSV, TSV, JSON, JSONL, and NDJSON files through the
   installed DuckDB 1.2.0+ CLI. Queries support cancellation, streaming row

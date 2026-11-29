@@ -1,7 +1,7 @@
 //! Connection settings and how Databricks credentials are found.
 
 use gridpnt::backend::databricks::auth::{Credentials, TokenSource, normalise_host, resolve};
-use gridpnt::config::{self, AgentPolicy, Kind, MssqlAuth, MysqlAuth, PostgresAuth, SslMode, parse_ini};
+use gridpnt::config::{self, AgentPolicy, Kind, MssqlAuth, MysqlAuth, PostgresAuth, SnowflakeAuth, SslMode, parse_ini};
 
 const HOST: &str = "https://adb-1.azuredatabricks.net";
 
@@ -541,4 +541,70 @@ fn databricks_resolves_oauth_m2m_only_for_matching_host() {
             profile: None
         }
     );
+}
+
+#[test]
+fn snowflake_connections_parse_and_refuse_plaintext_secrets() {
+    let text = "\
+[sf_pat]
+type = snowflake
+account = myorg-free
+user = andrew
+warehouse = COMPUTE_WH
+role = PUBLIC
+database = SNOWFLAKE_SAMPLE_DATA
+schema = TPCH_SF1
+auth = pat
+pin = SNOWFLAKE_SAMPLE_DATA.TPCH_SF1
+
+[sf_kp]
+type = snowflake
+profile = prod
+auth = keypair
+private_key_file = ~/.snowflake/prod.p8
+write = on
+env = prod
+
+[sf_az]
+type = snowflake
+account = corp-prod
+auth = azure
+oauth_resource = api://snowflake-app/session:role:ANALYST
+";
+    let conns = config::connections(&parse_ini(text)).unwrap();
+    assert_eq!(conns.len(), 3);
+    let Kind::Snowflake(sf_pat) = &conns[0].kind else {
+        panic!("expected Snowflake")
+    };
+    assert_eq!(sf_pat.account.as_deref(), Some("myorg-free"));
+    assert_eq!(sf_pat.warehouse.as_deref(), Some("COMPUTE_WH"));
+    assert_eq!(sf_pat.auth, SnowflakeAuth::Pat);
+    assert_eq!(sf_pat.pins, ["SNOWFLAKE_SAMPLE_DATA.TPCH_SF1"]);
+
+    let Kind::Snowflake(sf_kp) = &conns[1].kind else {
+        panic!("expected Snowflake")
+    };
+    assert_eq!(sf_kp.profile.as_deref(), Some("prod"));
+    assert_eq!(sf_kp.auth, SnowflakeAuth::KeyPair);
+    assert!(conns[1].write);
+
+    let Kind::Snowflake(sf_az) = &conns[2].kind else {
+        panic!("expected Snowflake")
+    };
+    assert_eq!(sf_az.auth, SnowflakeAuth::Azure);
+    assert_eq!(
+        sf_az.oauth_resource.as_deref(),
+        Some("api://snowflake-app/session:role:ANALYST")
+    );
+
+    // Plaintext secrets in connections.ini are refused (SAFE-009).
+    for bad in [
+        "[sf]\ntype = snowflake\naccount = a\ntoken = secret",
+        "[sf]\ntype = snowflake\naccount = a\npassword = secret",
+        "[sf]\ntype = snowflake\naccount = a\nprivate_key = PEM",
+        "[sf]\ntype = snowflake\naccount = a\nclient_secret = secret",
+    ] {
+        let err = config::connections(&parse_ini(bad)).unwrap_err();
+        assert!(err.contains("must not store secrets"), "{bad}: {err}");
+    }
 }

@@ -1,0 +1,978 @@
+//! `gridpnt config` subcommand: create, inspect, validate, and edit
+//! `connections.ini` without ever storing passwords or tokens. (D-006, SAFE-009)
+
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::backend::snowflake::auth as sf_auth;
+use crate::config::{self, Kind, SnowflakeAuth};
+use crate::tui::theme;
+
+const CONFIG_USAGE: &str = "\
+gridpnt config — manage connections.ini (never stores passwords or tokens)
+
+Usage:
+  gridpnt config                    show config paths and configured connections
+  gridpnt config add [NAME] [FLAGS] add or update a connection (interactive if flags omitted)
+  gridpnt config list               list configured connections
+  gridpnt config show NAME          print one connection's block from connections.ini
+  gridpnt config remove NAME        remove a connection from connections.ini
+  gridpnt config path               print the path to connections.ini
+  gridpnt config edit               open connections.ini in $VISUAL / $EDITOR and validate it
+  gridpnt config check              validate connections.ini and colors.ini
+
+Common flags for `gridpnt config add NAME`:
+  --type TYPE        databricks | snowflake | postgres | mssql | mysql | duckdb | sqlite
+  --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
+  --account ID       Snowflake account (e.g. org-account)
+  --host HOST        endpoint URL, hostname, or Unix socket path
+  --port PORT        TCP port
+  --database NAME    database name
+  --schema NAME      schema name
+  --user USER        database username
+  --warehouse ID     warehouse id (Databricks) or name (Snowflake)
+  --role ROLE        Snowflake role
+  --auth MODE        backend auth mode (e.g. pat, keypair, oauth, azure, aws, windows, ntlm)
+  --path FILE        file path (SQLite, DuckDB, Parquet, CSV, TSV, JSON)
+  --private-key-file PKCS#8 PEM private key path (Snowflake key-pair JWT)
+  --oauth-resource   Entra ID scope or resource URI (Snowflake auth = azure)
+  --client-id ID     OAuth M2M client_id (Databricks)
+  --sslmode MODE     require | prefer | disable
+  --sslcert FILE     client certificate path (mTLS)
+  --sslkey FILE      client private key path (mTLS)
+  --spn SPN          Kerberos / SSPI service principal name
+  --trust-server-certificate on|off
+  --pin PINS         comma-separated catalog/schema pins
+  --env LABEL        environment badge (e.g. prod, dev)
+  --write on|off     opt-in guarded write mode (default off)
+  --agent-privacy on|off
+  --agent-comments on|off
+  --agent-queries on|off
+  --force            overwrite an existing connection without prompting";
+
+const STARTER_INI: &str = "\
+# gridpnt connections — credentials are never stored here.
+# Run `gridpnt config add` for an interactive setup wizard.
+#
+# [sf_free]
+# type = snowflake
+# profile = sf_free
+#
+# [work]
+# type = databricks
+# profile = DEFAULT
+# warehouse = 1234567890abcdef
+# env = prod
+# pin = main.sales
+";
+
+const BACKEND_CHOICES: &[(&str, &str)] = &[
+    ("databricks", "Databricks SQL warehouse + Unity Catalog"),
+    ("snowflake", "Snowflake SQL REST API v2"),
+    ("postgres", "PostgreSQL (TCP or Unix socket)"),
+    ("mssql", "SQL Server / Azure SQL"),
+    ("mysql", "MySQL / MariaDB (TCP or Unix socket)"),
+    ("duckdb", "DuckDB database or Parquet/CSV/TSV/JSON file"),
+    ("sqlite", "SQLite database file"),
+];
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    run_with_io(args, None, &mut stdin.lock(), &mut stdout.lock())
+}
+
+/// Testable entry point with explicit config file override and stdio streams.
+pub fn run_with_io(
+    args: &[String],
+    config_file_override: Option<PathBuf>,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let path = match config_file_override {
+        Some(p) => p,
+        None => config::config_dir()
+            .map(|d| d.join("connections.ini"))
+            .ok_or("cannot determine gridpnt config directory (HOME / XDG_CONFIG_HOME / APPDATA not set)")?,
+    };
+
+    let sub = args.first().map(String::as_str);
+    match sub {
+        None => cmd_overview(&path, out),
+        Some("--help" | "-h" | "help") => writeln!(out, "{CONFIG_USAGE}").map_err(|e| e.to_string()),
+        Some("path") => writeln!(out, "{}", path.display()).map_err(|e| e.to_string()),
+        Some("list" | "ls") => cmd_list(&path, out),
+        Some("show") => {
+            let [_, name] = args else {
+                return Err("usage: gridpnt config show <connection>".into());
+            };
+            cmd_show(&path, name, out)
+        }
+        Some("remove" | "rm" | "delete") => {
+            let [_, name] = args else {
+                return Err("usage: gridpnt config remove <connection>".into());
+            };
+            cmd_remove(&path, name, out)
+        }
+        Some("check" | "validate") => cmd_check(&path, out),
+        Some("edit") => cmd_edit(&path, out),
+        Some("add" | "new" | "set") => cmd_add(&path, &args[1..], input, out),
+        Some(other) => Err(format!(
+            "unknown `gridpnt config` subcommand `{other}`\n\n{CONFIG_USAGE}"
+        )),
+    }
+}
+
+fn cmd_overview(path: &Path, out: &mut dyn Write) -> Result<(), String> {
+    let colors = path.parent().map(|d| d.join("colors.ini"));
+    writeln!(out, "connections: {}", path.display()).map_err(|e| e.to_string())?;
+    if let Some(c) = colors {
+        writeln!(out, "colors:      {}", c.display()).map_err(|e| e.to_string())?;
+    }
+    writeln!(out).map_err(|e| e.to_string())?;
+    cmd_list(path, out)
+}
+
+fn cmd_list(path: &Path, out: &mut dyn Write) -> Result<(), String> {
+    let text = read_existing(path)?;
+    let conns = config::connections(&config::parse_ini(&text)).map_err(|e| format!("{}: {e}", path.display()))?;
+    if conns.is_empty() {
+        writeln!(
+            out,
+            "No connections configured yet. Run `gridpnt config add` to create one."
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    for conn in &conns {
+        let mut tags = Vec::new();
+        if let Some(env) = &conn.env {
+            tags.push(format!("env={env}"));
+        }
+        if conn.write {
+            tags.push("write=on".into());
+        }
+        if !conn.agent.privacy {
+            tags.push("agent_privacy=off".into());
+        }
+        let suffix = if tags.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", tags.join(", "))
+        };
+        writeln!(
+            out,
+            "  {:<16} {:<11} {}{suffix}",
+            conn.name,
+            kind_name(&conn.kind),
+            summary(&conn.kind)
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn cmd_show(path: &Path, name: &str, out: &mut dyn Write) -> Result<(), String> {
+    let text = read_existing(path)?;
+    let Some(block) = extract_section(&text, name) else {
+        return Err(format!("connection [{name}] not found in {}", path.display()));
+    };
+    writeln!(out, "{block}").map_err(|e| e.to_string())
+}
+
+fn cmd_remove(path: &Path, name: &str, out: &mut dyn Write) -> Result<(), String> {
+    let text = read_existing(path)?;
+    let Some(updated) = remove_section(&text, name) else {
+        return Err(format!("connection [{name}] not found in {}", path.display()));
+    };
+    // Ensure remaining file still parses cleanly before writing.
+    config::connections(&config::parse_ini(&updated))
+        .map_err(|e| format!("internal error after removing [{name}]: {e}"))?;
+    write_config_file(path, &updated)?;
+    writeln!(out, "Removed [{name}] from {}", path.display()).map_err(|e| e.to_string())
+}
+
+fn cmd_check(path: &Path, out: &mut dyn Write) -> Result<(), String> {
+    let text = read_existing(path)?;
+    let conns = config::connections(&config::parse_ini(&text)).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Also check colors.ini if present in the same directory.
+    if let Some(colors_path) = path.parent().map(|d| d.join("colors.ini"))
+        && colors_path.exists()
+    {
+        let colors_text =
+            fs::read_to_string(&colors_path).map_err(|e| format!("cannot read {}: {e}", colors_path.display()))?;
+        theme::parse_colors(&colors_text).map_err(|e| format!("{}: {e}", colors_path.display()))?;
+    }
+    writeln!(
+        out,
+        "OK: {} ({} connection{})",
+        path.display(),
+        conns.len(),
+        if conns.len() == 1 { "" } else { "s" }
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn cmd_edit(path: &Path, out: &mut dyn Write) -> Result<(), String> {
+    if !path.exists() {
+        write_config_file(path, STARTER_INI)?;
+    }
+    let editor = std::env::var("VISUAL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("EDITOR").ok().filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| if cfg!(windows) { "notepad".into() } else { "vi".into() });
+
+    let mut parts = editor.split_whitespace();
+    let program = parts.next().ok_or("EDITOR is empty")?;
+    let status = Command::new(program)
+        .args(parts)
+        .arg(path)
+        .status()
+        .map_err(|e| format!("could not launch editor `{editor}`: {e}"))?;
+    if !status.success() {
+        return Err(format!("editor `{editor}` exited with {status}"));
+    }
+    cmd_check(path, out)
+}
+
+// ---------------------------------------------------------------------------
+// `gridpnt config add [NAME] [FLAGS]`
+// ---------------------------------------------------------------------------
+
+struct AddFlags {
+    name: Option<String>,
+    force: bool,
+    entries: Vec<(String, String)>,
+}
+
+fn cmd_add(path: &Path, args: &[String], input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(), String> {
+    let parsed = parse_add_args(args)?;
+    let existing_text = read_existing(path)?;
+    let existing_sections = config::parse_ini(&existing_text);
+
+    let (name, entries) = if !parsed.entries.is_empty() {
+        // Non-interactive flag mode.
+        let name = parsed
+            .name
+            .ok_or("non-interactive `gridpnt config add` requires a connection NAME before flags")?;
+        validate_name(&name)?;
+        let exists = existing_sections.iter().any(|s| s.name == name);
+        if exists && !parsed.force {
+            return Err(format!(
+                "connection [{name}] already exists in {} (pass --force to overwrite)",
+                path.display()
+            ));
+        }
+        (name, parsed.entries)
+    } else {
+        // Interactive wizard mode.
+        interactive_add(parsed.name, parsed.force, &existing_sections, input, out)?
+    };
+
+    let block = format_section(&name, &entries);
+    let updated = upsert_section(&existing_text, &name, &block);
+
+    // Validate the resulting file with the real config parser before touching disk!
+    let all_conns =
+        config::connections(&config::parse_ini(&updated)).map_err(|e| format!("invalid connection config: {e}"))?;
+    let saved = all_conns
+        .iter()
+        .find(|c| c.name == name)
+        .ok_or("internal error: saved connection missing after parse")?;
+
+    write_config_file(path, &updated)?;
+    writeln!(out, "\nSaved [{name}] to {}:\n", path.display()).map_err(|e| e.to_string())?;
+    write!(out, "{block}").map_err(|e| e.to_string())?;
+    writeln!(out, "\nOpen with: gridpnt {name}").map_err(|e| e.to_string())?;
+    if let Some(hint) = credential_hint(&saved.kind) {
+        writeln!(out, "Auth hint: {hint}").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn parse_add_args(args: &[String]) -> Result<AddFlags, String> {
+    let mut name = None;
+    let mut force = false;
+    let mut entries = Vec::new();
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--force" || arg == "-f" {
+            force = true;
+            i += 1;
+            continue;
+        }
+        if let Some(raw_flag) = arg.strip_prefix("--") {
+            let (flag_name, inline_val) = match raw_flag.split_once('=') {
+                Some((k, v)) => (k, Some(v.to_string())),
+                None => (raw_flag, None),
+            };
+            // Reject plaintext secret flags outright (SAFE-009).
+            if matches!(
+                flag_name,
+                "password" | "token" | "private-key" | "private_key" | "client-secret" | "client_secret"
+            ) {
+                return Err(format!(
+                    "--{flag_name} is refused: gridpnt never stores secrets in connections.ini"
+                ));
+            }
+            let key = flag_to_ini_key(flag_name)
+                .ok_or_else(|| format!("unknown flag `--{flag_name}` (run `gridpnt config --help`)"))?;
+            let val = match inline_val {
+                Some(v) => {
+                    i += 1;
+                    v
+                }
+                None => {
+                    let next = args
+                        .get(i + 1)
+                        .ok_or_else(|| format!("flag `--{flag_name}` requires a value"))?;
+                    i += 2;
+                    next.clone()
+                }
+            };
+            entries.push((key.to_string(), val));
+        } else if !arg.starts_with('-') && name.is_none() {
+            name = Some(arg.clone());
+            i += 1;
+        } else {
+            return Err(format!("unexpected argument `{arg}` (run `gridpnt config --help`)"));
+        }
+    }
+    Ok(AddFlags { name, force, entries })
+}
+
+fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
+    match flag {
+        "type" => Some("type"),
+        "profile" => Some("profile"),
+        "account" => Some("account"),
+        "host" => Some("host"),
+        "port" => Some("port"),
+        "database" => Some("database"),
+        "schema" => Some("schema"),
+        "user" => Some("user"),
+        "warehouse" => Some("warehouse"),
+        "role" => Some("role"),
+        "auth" => Some("auth"),
+        "path" => Some("path"),
+        "private-key-file" | "private_key_file" | "private-key-path" | "private_key_path" => Some("private_key_file"),
+        "oauth-resource" | "oauth_resource" | "scope" => Some("oauth_resource"),
+        "client-id" | "client_id" => Some("client_id"),
+        "sslmode" => Some("sslmode"),
+        "sslcert" => Some("sslcert"),
+        "sslkey" => Some("sslkey"),
+        "spn" => Some("spn"),
+        "trust-server-certificate" | "trust_server_certificate" => Some("trust_server_certificate"),
+        "pin" => Some("pin"),
+        "env" => Some("env"),
+        "write" => Some("write"),
+        "agent-privacy" | "agent_privacy" => Some("agent_privacy"),
+        "agent-comments" | "agent_comments" => Some("agent_comments"),
+        "agent-queries" | "agent_queries" => Some("agent_queries"),
+        _ => None,
+    }
+}
+
+fn interactive_add(
+    initial_name: Option<String>,
+    force: bool,
+    existing: &[config::Section],
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> Result<(String, Vec<(String, String)>), String> {
+    writeln!(
+        out,
+        "Add a gridpnt connection (credentials are never stored in connections.ini)\n"
+    )
+    .map_err(|e| e.to_string())?;
+
+    let name = match initial_name {
+        Some(n) => {
+            validate_name(&n)?;
+            n
+        }
+        None => {
+            let n = prompt_required(input, out, "Connection name (e.g. work, sf_free)")?;
+            validate_name(&n)?;
+            n
+        }
+    };
+
+    if existing.iter().any(|s| s.name == name) && !force {
+        let ans = prompt_optional(
+            input,
+            out,
+            &format!("Connection [{name}] already exists. Overwrite? [y/N]"),
+        )?;
+        if !matches!(ans.as_deref(), Some("y" | "Y" | "yes" | "YES")) {
+            return Err("cancelled".into());
+        }
+    }
+
+    writeln!(out, "\nBackend type:").map_err(|e| e.to_string())?;
+    for (idx, (kind, desc)) in BACKEND_CHOICES.iter().enumerate() {
+        writeln!(out, "  {}) {:<11} {desc}", idx + 1, kind).map_err(|e| e.to_string())?;
+    }
+    let raw_type = prompt_required(input, out, "Type (1-7 or name)")?;
+    let backend = parse_backend_choice(&raw_type)?;
+
+    let mut entries = vec![("type".to_string(), backend.to_string())];
+
+    match backend {
+        "databricks" => {
+            let found = discover_databricks_profiles();
+            let profile_prompt = if found.is_empty() {
+                "Profile in ~/.databrickscfg [optional]".into()
+            } else {
+                format!("Profile in ~/.databrickscfg (found: {}) [optional]", found.join(", "))
+            };
+            let profile = prompt_optional(input, out, &profile_prompt)?;
+            let host = if profile.is_none() {
+                prompt_optional(
+                    input,
+                    out,
+                    "Workspace host (e.g. adb-123.azuredatabricks.net) [optional if DATABRICKS_HOST set]",
+                )?
+            } else {
+                None
+            };
+            let warehouse = prompt_required(input, out, "SQL warehouse id")?;
+            let client_id = prompt_optional(input, out, "OAuth M2M client_id [optional]")?;
+            let pin = prompt_optional(
+                input,
+                out,
+                "Catalog/schema pins (e.g. main.sales, main.finance) [optional]",
+            )?;
+            push_opt(&mut entries, "profile", profile);
+            push_opt(&mut entries, "host", host);
+            entries.push(("warehouse".into(), warehouse));
+            push_opt(&mut entries, "client_id", client_id);
+            push_opt(&mut entries, "pin", pin);
+        }
+        "snowflake" => {
+            let found = discover_snowflake_profiles();
+            let profile_prompt = if found.is_empty() {
+                "Profile in ~/.snowflake/connections.toml [optional]".into()
+            } else {
+                format!(
+                    "Profile in ~/.snowflake/connections.toml (found: {}) [optional]",
+                    found.join(", ")
+                )
+            };
+            let profile = prompt_optional(input, out, &profile_prompt)?;
+            push_opt(&mut entries, "profile", profile.clone());
+            if profile.is_none() {
+                let account = prompt_required(
+                    input,
+                    out,
+                    "Account identifier (e.g. org-account or xy12345.us-east-2.aws)",
+                )?;
+                entries.push(("account".into(), account));
+                push_opt(
+                    &mut entries,
+                    "user",
+                    prompt_optional(input, out, "User (required for keypair) [optional]")?,
+                );
+                push_opt(
+                    &mut entries,
+                    "warehouse",
+                    prompt_optional(input, out, "Warehouse (e.g. COMPUTE_WH) [optional]")?,
+                );
+                push_opt(&mut entries, "role", prompt_optional(input, out, "Role [optional]")?);
+                push_opt(
+                    &mut entries,
+                    "database",
+                    prompt_optional(input, out, "Default database [optional]")?,
+                );
+                push_opt(
+                    &mut entries,
+                    "schema",
+                    prompt_optional(input, out, "Default schema [optional]")?,
+                );
+                let auth = prompt_optional(input, out, "Auth (auto / pat / keypair / oauth / azure) [auto]")?;
+                if let Some(a) = &auth
+                    && !a.eq_ignore_ascii_case("auto")
+                {
+                    entries.push(("auth".into(), a.clone()));
+                }
+                if auth
+                    .as_deref()
+                    .is_some_and(|a| matches!(a.to_ascii_lowercase().as_str(), "keypair" | "key_pair" | "jwt"))
+                {
+                    let key = prompt_required(input, out, "Private key file (PKCS#8 PEM, e.g. ~/.snowflake/key.p8)")?;
+                    entries.push(("private_key_file".into(), key));
+                } else if auth
+                    .as_deref()
+                    .is_some_and(|a| matches!(a.to_ascii_lowercase().as_str(), "azure" | "entra" | "aad"))
+                {
+                    let res = prompt_required(input, out, "Entra oauth_resource (scope or URI)")?;
+                    entries.push(("oauth_resource".into(), res));
+                }
+            }
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(
+                    input,
+                    out,
+                    "Catalog/schema pins (e.g. SNOWFLAKE_SAMPLE_DATA.TPCH_SF1) [optional]",
+                )?,
+            );
+        }
+        "postgres" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Host (or Unix socket directory)")?,
+            ));
+            push_opt(&mut entries, "port", prompt_optional(input, out, "Port [5432]")?);
+            entries.push(("database".into(), prompt_required(input, out, "Database")?));
+            push_opt(&mut entries, "user", prompt_optional(input, out, "User [optional]")?);
+            let auth = prompt_optional(input, out, "Auth (standard / azure / aws) [standard]")?;
+            if let Some(a) = auth
+                && !a.eq_ignore_ascii_case("standard")
+            {
+                entries.push(("auth".into(), a));
+            }
+            push_opt(
+                &mut entries,
+                "sslmode",
+                prompt_optional(input, out, "SSL mode (require / prefer / disable) [auto]")?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Schema pins (e.g. public, analytics) [optional]")?,
+            );
+        }
+        "mssql" => {
+            let host = prompt_required(input, out, "Host (or server\\INSTANCE)")?;
+            let default_port = if host.contains('\\') { "0 (SQL Browser)" } else { "1433" };
+            entries.push(("host".into(), host));
+            push_opt(
+                &mut entries,
+                "port",
+                prompt_optional(input, out, &format!("Port [{default_port}]"))?,
+            );
+            entries.push(("database".into(), prompt_required(input, out, "Database")?));
+            let auth = prompt_optional(input, out, "Auth (sql / windows / ntlm / entra) [sql]")?;
+            if let Some(a) = auth
+                && !a.eq_ignore_ascii_case("sql")
+            {
+                entries.push(("auth".into(), a));
+            }
+            push_opt(&mut entries, "user", prompt_optional(input, out, "User [optional]")?);
+            push_opt(
+                &mut entries,
+                "sslmode",
+                prompt_optional(input, out, "SSL mode (require / prefer / disable) [auto]")?,
+            );
+            let tsc = prompt_optional(input, out, "Trust self-signed server cert (on / off) [off]")?;
+            if tsc
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("yes"))
+            {
+                entries.push(("trust_server_certificate".into(), "on".into()));
+            }
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Schema pins (e.g. dbo, sales) [optional]")?,
+            );
+        }
+        "mysql" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Host (or Unix socket path)")?,
+            ));
+            push_opt(&mut entries, "port", prompt_optional(input, out, "Port [3306]")?);
+            push_opt(
+                &mut entries,
+                "database",
+                prompt_optional(input, out, "Default database/schema [optional]")?,
+            );
+            push_opt(&mut entries, "user", prompt_optional(input, out, "User [optional]")?);
+            let auth = prompt_optional(input, out, "Auth (standard / azure / aws) [standard]")?;
+            if let Some(a) = auth
+                && !a.eq_ignore_ascii_case("standard")
+            {
+                entries.push(("auth".into(), a));
+            }
+            push_opt(
+                &mut entries,
+                "sslmode",
+                prompt_optional(input, out, "SSL mode (require / prefer / disable) [auto]")?,
+            );
+            let tsc = prompt_optional(input, out, "Trust self-signed server cert (on / off) [off]")?;
+            if tsc
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("yes"))
+            {
+                entries.push(("trust_server_certificate".into(), "on".into()));
+            }
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Schema pins (e.g. app, billing) [optional]")?,
+            );
+        }
+        "duckdb" => {
+            entries.push((
+                "path".into(),
+                prompt_required(input, out, "Path to DuckDB database or .parquet/.csv/.tsv/.json file")?,
+            ));
+        }
+        "sqlite" => {
+            entries.push((
+                "path".into(),
+                prompt_required(input, out, "Path to SQLite database file")?,
+            ));
+        }
+        _ => unreachable!(),
+    }
+
+    push_opt(
+        &mut entries,
+        "env",
+        prompt_optional(input, out, "Environment label (e.g. prod, dev) [optional]")?,
+    );
+    if backend != "duckdb" {
+        let write = prompt_optional(input, out, "Guarded write mode in TUI (on / off) [off]")?;
+        if write
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("yes"))
+        {
+            entries.push(("write".into(), "on".into()));
+        }
+    }
+    let privacy = prompt_optional(input, out, "MCP privacy mode (on / off) [on]")?;
+    if privacy
+        .as_deref()
+        .is_some_and(|v| v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("no"))
+    {
+        entries.push(("agent_privacy".into(), "off".into()));
+    }
+
+    Ok((name, entries))
+}
+
+fn push_opt(entries: &mut Vec<(String, String)>, key: &str, value: Option<String>) {
+    if let Some(val) = value
+        && !val.is_empty()
+    {
+        entries.push((key.to_string(), val));
+    }
+}
+
+fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "databricks" | "dbx" => Ok("databricks"),
+        "2" | "snowflake" | "sf" => Ok("snowflake"),
+        "3" | "postgres" | "postgresql" | "pg" => Ok("postgres"),
+        "4" | "mssql" | "sqlserver" => Ok("mssql"),
+        "5" | "mysql" | "mariadb" => Ok("mysql"),
+        "6" | "duckdb" => Ok("duckdb"),
+        "7" | "sqlite" => Ok("sqlite"),
+        other => Err(format!(
+            "unknown backend `{other}` (choose 1-7: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite)"
+        )),
+    }
+}
+
+fn prompt_required(input: &mut dyn BufRead, out: &mut dyn Write, label: &str) -> Result<String, String> {
+    loop {
+        write!(out, "{label}: ").map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        let n = input.read_line(&mut line).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err(format!("missing required value for `{label}` (end of input)"));
+        }
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+        writeln!(out, "  (required)").map_err(|e| e.to_string())?;
+    }
+}
+
+fn prompt_optional(input: &mut dyn BufRead, out: &mut dyn Write, label: &str) -> Result<Option<String>, String> {
+    write!(out, "{label}: ").map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    let n = input.read_line(&mut line).map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Ok(None);
+    }
+    let trimmed = line.trim();
+    Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
+}
+
+fn validate_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("connection name cannot be empty".into());
+    }
+    if name.contains(['[', ']', '=', '\r', '\n']) || name.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "invalid connection name `{name}` (no whitespace, brackets, or `=`)"
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// INI text manipulation (preserves existing comments & sections)
+// ---------------------------------------------------------------------------
+
+fn format_section(name: &str, entries: &[(String, String)]) -> String {
+    let mut out = format!("[{name}]\n");
+    for (k, v) in entries {
+        out.push_str(&format!("{k} = {v}\n"));
+    }
+    out
+}
+
+/// Locate the byte range `[start, end)` of section `[name]` inside INI text,
+/// stopping before any comment/blank lines that introduce the following section.
+fn find_section_bounds(text: &str, name: &str) -> Option<(usize, usize)> {
+    let mut lines: Vec<(usize, &str)> = Vec::new();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        lines.push((offset, line));
+        offset += line.len();
+    }
+
+    let mut start_idx = None;
+    let mut next_section_idx = lines.len();
+    for (idx, (_, line)) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if start_idx.is_some() {
+                next_section_idx = idx;
+                break;
+            }
+            if sec.trim() == name {
+                start_idx = Some(idx);
+            }
+        }
+    }
+    let start_idx = start_idx?;
+    let mut end_idx = next_section_idx;
+    if next_section_idx < lines.len() {
+        // Keep leading comments and blank lines right before the next `[section]`.
+        while end_idx > start_idx + 1 {
+            let trimmed = lines[end_idx - 1].1.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                end_idx -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+    let start = lines[start_idx].0;
+    let end = if end_idx < lines.len() {
+        lines[end_idx].0
+    } else {
+        text.len()
+    };
+    Some((start, end))
+}
+
+fn extract_section<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let (start, end) = find_section_bounds(text, name)?;
+    Some(text[start..end].trim_end())
+}
+
+fn upsert_section(existing: &str, name: &str, block: &str) -> String {
+    if let Some((start, end)) = find_section_bounds(existing, name) {
+        let mut out = String::with_capacity(existing.len() + block.len());
+        out.push_str(&existing[..start]);
+        out.push_str(block);
+        let tail = &existing[end..];
+        if !tail.is_empty() {
+            if !tail.starts_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(tail);
+        }
+        out
+    } else if existing.trim().is_empty() {
+        block.to_string()
+    } else {
+        let mut out = existing.trim_end_matches('\n').to_string();
+        out.push_str("\n\n");
+        out.push_str(block);
+        out
+    }
+}
+
+fn remove_section(existing: &str, name: &str) -> Option<String> {
+    let (start, end) = find_section_bounds(existing, name)?;
+    let before = existing[..start].trim_end_matches('\n');
+    let after = existing[end..].trim_start_matches('\n');
+    let mut out = String::new();
+    if !before.is_empty() {
+        out.push_str(before);
+        out.push('\n');
+    }
+    if !after.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(after);
+    }
+    Some(out)
+}
+
+fn read_existing(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+fn write_config_file(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension(format!("ini.tmp.{}", std::process::id()));
+    fs::write(&tmp, content).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("cannot save {}: {e}", path.display())
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Profile discovery & display helpers
+// ---------------------------------------------------------------------------
+
+fn discover_databricks_profiles() -> Vec<String> {
+    let file = std::env::var("DATABRICKS_CONFIG_FILE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| config::home_dir().map(|h| h.join(".databrickscfg")));
+    let Some(text) = file.and_then(|p| fs::read_to_string(p).ok()) else {
+        return Vec::new();
+    };
+    config::parse_ini(&text).into_iter().map(|s| s.name).collect()
+}
+
+fn discover_snowflake_profiles() -> Vec<String> {
+    let dir = std::env::var("SNOWFLAKE_HOME")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| config::home_dir().map(|h| h.join(".snowflake")));
+    let Some(dir) = dir else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for file in ["connections.toml", "config.toml"] {
+        if let Ok(text) = fs::read_to_string(dir.join(file)) {
+            for p in sf_auth::parse_snowflake_toml(&text).profiles {
+                if !names.contains(&p.name) {
+                    names.push(p.name);
+                }
+            }
+        }
+    }
+    names
+}
+
+fn kind_name(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Sqlite { .. } => "sqlite",
+        Kind::DuckDb { .. } => "duckdb",
+        Kind::Databricks(_) => "databricks",
+        Kind::Snowflake(_) => "snowflake",
+        Kind::Postgres(_) => "postgres",
+        Kind::Mssql(_) => "mssql",
+        Kind::Mysql(_) => "mysql",
+    }
+}
+
+fn summary(kind: &Kind) -> String {
+    match kind {
+        Kind::Sqlite { path } | Kind::DuckDb { path } => path.display().to_string(),
+        Kind::Databricks(d) => {
+            let target = d.host.as_deref().or(d.profile.as_deref()).unwrap_or("env");
+            format!("{target} (warehouse {})", d.warehouse)
+        }
+        Kind::Snowflake(s) => {
+            let target = s
+                .account
+                .as_deref()
+                .or(s.host.as_deref())
+                .or(s.profile.as_deref())
+                .unwrap_or("env");
+            match &s.warehouse {
+                Some(wh) => format!("{target} (warehouse {wh})"),
+                None => target.to_string(),
+            }
+        }
+        Kind::Postgres(p) => format!("{}:{}/{}", p.host, p.port, p.database),
+        Kind::Mssql(m) => {
+            if m.port == 0 {
+                format!("{}/{}", m.host, m.database)
+            } else {
+                format!("{}:{}/{}", m.host, m.port, m.database)
+            }
+        }
+        Kind::Mysql(m) => match &m.database {
+            Some(db) => format!("{}:{}/{db}", m.host, m.port),
+            None => format!("{}:{}", m.host, m.port),
+        },
+    }
+}
+
+fn credential_hint(kind: &Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Sqlite { .. } | Kind::DuckDb { .. } => None,
+        Kind::Databricks(_) => Some(
+            "set token in ~/.databrickscfg, DATABRICKS_TOKEN, DATABRICKS_CLIENT_SECRET, or run `databricks auth login`",
+        ),
+        Kind::Snowflake(s) => Some(match s.auth {
+            SnowflakeAuth::KeyPair => "register your RSA public key with `ALTER USER <user> SET RSA_PUBLIC_KEY='...'`",
+            SnowflakeAuth::Azure => "run `az login` before opening this connection",
+            SnowflakeAuth::OAuth => "export SNOWFLAKE_TOKEN or put `token` in ~/.snowflake/connections.toml",
+            SnowflakeAuth::Pat | SnowflakeAuth::Auto => {
+                "export SNOWFLAKE_TOKEN (PAT), set `private_key_file`, or add a profile to ~/.snowflake/connections.toml"
+            }
+        }),
+        Kind::Postgres(_) => Some("set PGPASSWORD or ~/.pgpass (0600), or run `az login` / `aws` for IAM auth"),
+        Kind::Mssql(_) => Some("set MSSQL_PASSWORD / SQLCMDPASSWORD, use Windows SSPI, or run `az login` for Entra"),
+        Kind::Mysql(_) => Some("set MYSQL_PWD or ~/.my.cnf [client] (0600), or run `az login` / `aws` for IAM auth"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upsert_and_remove_preserve_comments_and_other_sections() {
+        let initial = "# header comment\n\n[first]\ntype = sqlite\npath = /tmp/a.db\n\n# keep me\n[second]\ntype = duckdb\npath = /tmp/b.csv\n";
+        let updated = upsert_section(initial, "first", "[first]\ntype = sqlite\npath = /tmp/new.db\n");
+        assert!(updated.contains("# header comment"));
+        assert!(updated.contains("# keep me"));
+        assert!(updated.contains("path = /tmp/new.db"));
+        assert!(updated.contains("path = /tmp/b.csv"));
+
+        let removed = remove_section(&updated, "first").unwrap();
+        assert!(!removed.contains("[first]"));
+        assert!(removed.contains("# keep me"));
+        assert!(removed.contains("[second]"));
+    }
+}

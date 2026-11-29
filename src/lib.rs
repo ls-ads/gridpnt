@@ -24,6 +24,7 @@ pub mod audit;
 pub mod backend;
 pub mod cache;
 pub mod config;
+pub mod config_cli;
 pub mod exec;
 pub mod export;
 pub mod guard;

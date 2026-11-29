@@ -3,9 +3,9 @@
 A terminal-native database tool. Keyboard only. One binary.
 
 Early development. Today it opens **SQLite** and **DuckDB** files, **Databricks**
-workspaces, **PostgreSQL** databases, **SQL Server** databases, and
-**MySQL / MariaDB** databases. Every connection is read-only by default, with
-optional guarded write mode per connection.
+and **Snowflake** workspaces, **PostgreSQL** databases, **SQL Server**
+databases, and **MySQL / MariaDB** databases. Every connection is read-only by
+default, with optional guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -68,7 +68,21 @@ DuckDB connections reject `write = on`.
 
 ## Connections
 
-Define them in `~/.config/gridpnt/connections.ini`
+Use `gridpnt config` to add, inspect, edit, or validate connections without
+hand-editing INI files:
+
+```sh
+gridpnt config add                  # interactive wizard (auto-detects ~/.databrickscfg and ~/.snowflake profiles)
+gridpnt config add sf_free --type snowflake --profile sf_free
+gridpnt config list                 # list configured connections
+gridpnt config show sf_free         # print one connection block
+gridpnt config check                # validate connections.ini and colors.ini
+gridpnt config edit                 # open connections.ini in $VISUAL / $EDITOR and validate on save
+gridpnt config remove sf_free       # remove a connection
+gridpnt config path                 # print path to connections.ini
+```
+
+Connections live in `~/.config/gridpnt/connections.ini`
 (`%APPDATA%\gridpnt\connections.ini` on Windows):
 
 ```ini
@@ -86,6 +100,18 @@ path = /home/me/scratch.db
 [sales]
 type = duckdb
 path = /home/me/data/daily-sales.parquet  ; also accepts a DuckDB database
+
+[sf_prod]
+type = snowflake
+account = myorg-prod           ; or `profile = prod` in ~/.snowflake/connections.toml
+user = analyst_ro              ; required for `auth = keypair`
+warehouse = COMPUTE_WH         ; optional; catalog browsing never wakes a warehouse
+role = ANALYST_RO              ; optional; use a least-privilege read-only role
+; auth = auto | pat | keypair | oauth | azure
+; private_key_file = ~/.snowflake/prod.p8 ; PKCS#8 PEM for native RS256 KEYPAIR_JWT
+; oauth_resource = api://snowflake-app/session:role:ANALYST ; for `auth = azure`
+pin = ANALYTICS.SALES          ; optional DATABASE or DATABASE.SCHEMA pins
+env = prod
 
 [pg_prod]
 type = postgres
@@ -132,6 +158,18 @@ gridpnt stores no credentials; plaintext `password =`, `token =`, or
   `connections.ini` / `.databrickscfg` / `DATABRICKS_CLIENT_ID` paired with
   `DATABRICKS_CLIENT_SECRET`), or `databricks auth token` — with automatic
   Azure CLI Entra ID fallback (`az login`) on `*.azuredatabricks.net`.
+- **Snowflake:** uses the SQL REST API v2 (`/api/v2/statements`) over HTTPS
+  with OS trust-store TLS and proxy support. Supports Programmatic Access
+  Tokens (`SNOWFLAKE_TOKEN` or `~/.snowflake/connections.toml` / `config.toml`;
+  note that Snowflake requires a network policy on the user or account for
+  PATs), native RS256 Key-Pair JWTs (`private_key_file` or
+  `SNOWFLAKE_PRIVATE_KEY_FILE`, PKCS#8 PEM), OAuth bearer tokens (`auth = oauth`),
+  and Microsoft Entra ID External OAuth (`auth = azure` via `az`). Catalog
+  browsing (`SHOW` / `DESCRIBE`) runs on Cloud Services without waking a
+  suspended warehouse, and gridpnt warns once before a query would resume a
+  suspended warehouse. Because the Snowflake SQL REST API has no session
+  read-only toggle, use a least-privilege read-only Snowflake role alongside
+  gridpnt's guard and engine-enforced `MULTI_STATEMENT_COUNT = 1`.
 - **PostgreSQL:** negotiates `SCRAM-SHA-256-PLUS` (TLS channel binding),
   `SCRAM-SHA-256`, `md5`, cleartext, `trust`, `peer` (over Unix domain sockets),
   mTLS client certificates (`sslcert`/`sslkey` or `PGSSLCERT`/`PGSSLKEY`),

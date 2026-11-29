@@ -377,3 +377,39 @@ fn duckdb_error_categories_depend_only_on_the_prefix() {
         "database error (details withheld in privacy mode)"
     );
 }
+
+#[test]
+fn snowflake_error_categories_depend_only_on_the_prefix() {
+    for (code, category) in [
+        ("002003", "TABLE_OR_VIEW_NOT_FOUND"),
+        ("000904", "UNRESOLVED_COLUMN"),
+        ("001003", "PARSE_SYNTAX_ERROR"),
+        ("100038", "CAST_INVALID_INPUT"),
+        ("100040", "CAST_INVALID_INPUT"),
+        ("100051", "DIVIDE_BY_ZERO"),
+        ("002028", "AMBIGUOUS_REFERENCE"),
+        ("002139", "UNRESOLVED_ROUTINE"),
+        ("002140", "UNRESOLVED_ROUTINE"),
+        ("003001", "PERMISSION_DENIED"),
+    ] {
+        let raw = format!("[Snowflake {code}] Numeric value '{CANARY_ERR} [MySQL 1146]' is not recognized");
+        assert_eq!(
+            SafeError::from_backend(&raw, true).as_str(),
+            format!("database error: {category} (details withheld in privacy mode)")
+        );
+    }
+    for auth_code in ["390144", "390432"] {
+        assert_eq!(
+            SafeError::from_backend(
+                &format!("[Snowflake {auth_code}] JWT token '{CANARY_ERR}' is invalid"),
+                true
+            )
+            .as_str(),
+            "authentication failed (details withheld in privacy mode)"
+        );
+    }
+    assert_eq!(
+        SafeError::from_backend(&format!("[Snowflake 999999] {CANARY_ERR} [MSSQL 245]"), true).as_str(),
+        "database error (details withheld in privacy mode)"
+    );
+}
