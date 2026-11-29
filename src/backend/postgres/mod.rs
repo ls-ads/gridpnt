@@ -1,0 +1,274 @@
+//! PostgreSQL backend. (DB-004, D-025)
+//!
+//! Read-only is enforced at both the session and transaction levels
+//! (`default_transaction_read_only = on` + `BEGIN TRANSACTION READ ONLY`),
+//! single-statement execution and row caps are enforced by PostgreSQL's
+//! Extended Query protocol, and cancellation sends a real `CancelRequest`.
+
+pub mod auth;
+pub mod types;
+pub mod wire;
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::backend::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use crate::config::{Postgres as PostgresConfig, SslMode};
+use wire::{Client, ConnectConfig};
+
+const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+const METADATA_ROW_CAP: usize = 50_000;
+
+pub struct Postgres {
+    name: String,
+    client: Client,
+    /// Pinned schemas (`schema`) or specific relations (`schema.table`).
+    /// Empty means list all user schemas.
+    pins: BTreeMap<String, Vec<String>>,
+    cancel_target: Arc<Mutex<Option<(SocketAddr, i32, i32)>>>,
+    cancel_requested: Arc<AtomicBool>,
+}
+
+impl Postgres {
+    pub fn connect(name: String, settings: &PostgresConfig) -> Result<Self> {
+        let user = auth::resolve_user(settings.user.as_deref())?;
+        let password = auth::resolve_password(&settings.host, settings.port, &settings.database, &user);
+        let sslmode = settings.sslmode.unwrap_or_else(|| default_sslmode(&settings.host));
+
+        let client = Client::connect(&ConnectConfig {
+            host: settings.host.clone(),
+            port: settings.port,
+            database: settings.database.clone(),
+            user,
+            password,
+            sslmode,
+        })?;
+
+        let cancel_target = Arc::new(Mutex::new(Some((
+            client.peer_addr,
+            client.backend_pid,
+            client.backend_secret,
+        ))));
+        Ok(Postgres {
+            name,
+            client,
+            pins: parse_pins(&settings.pins),
+            cancel_target,
+            cancel_requested: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    fn list_schemas(&mut self) -> Result<Vec<CatalogNode>> {
+        if !self.pins.is_empty() {
+            return Ok(self
+                .pins
+                .keys()
+                .map(|schema| CatalogNode {
+                    name: schema.clone(),
+                    kind: NodeKind::Schema,
+                    detail: String::new(),
+                    has_children: true,
+                })
+                .collect());
+        }
+
+        let sql = "SELECT n.nspname, COALESCE(obj_description(n.oid, 'pg_namespace'), '') \
+                   FROM pg_catalog.pg_namespace n \
+                   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') \
+                     AND n.nspname NOT LIKE 'pg_toast%' \
+                     AND n.nspname NOT LIKE 'pg_temp_%' \
+                   ORDER BY n.nspname";
+        let rs = self
+            .client
+            .query(sql, &[], METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
+        Ok(rs
+            .rows
+            .into_iter()
+            .filter_map(|row| {
+                let name = as_text(row.first()?)?;
+                let detail = row.get(1).and_then(as_text).unwrap_or_default();
+                Some(CatalogNode {
+                    name,
+                    kind: NodeKind::Schema,
+                    detail,
+                    has_children: true,
+                })
+            })
+            .collect())
+    }
+
+    fn list_relations(&mut self, schema: &str) -> Result<Vec<CatalogNode>> {
+        let pinned_tables = self.pins.get(schema).cloned().unwrap_or_default();
+        let sql = "SELECT c.relname, c.relkind::text, COALESCE(obj_description(c.oid, 'pg_class'), '') \
+                   FROM pg_catalog.pg_class c \
+                   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                   WHERE n.nspname = $1 \
+                     AND c.relkind IN ('r', 'p', 'v', 'm', 'f') \
+                   ORDER BY c.relname";
+        let rs = self.client.query(
+            sql,
+            &[schema],
+            METADATA_ROW_CAP,
+            METADATA_TIMEOUT,
+            &self.cancel_requested,
+        )?;
+
+        let mut nodes: Vec<CatalogNode> = rs
+            .rows
+            .into_iter()
+            .filter_map(|row| {
+                let name = as_text(row.first()?)?;
+                if !pinned_tables.is_empty() && !pinned_tables.iter().any(|p| p == &name) {
+                    return None;
+                }
+                let relkind = row.get(1).and_then(as_text).unwrap_or_default();
+                let kind = match relkind.as_str() {
+                    "v" | "m" => NodeKind::View,
+                    _ => NodeKind::Table,
+                };
+                let detail = row.get(2).and_then(as_text).unwrap_or_default();
+                Some(CatalogNode {
+                    name,
+                    kind,
+                    detail,
+                    has_children: true,
+                })
+            })
+            .collect();
+        nodes.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(nodes)
+    }
+
+    fn list_columns(&mut self, schema: &str, table: &str) -> Result<Vec<CatalogNode>> {
+        let sql = "SELECT a.attname, \
+                          pg_catalog.format_type(a.atttypid, a.atttypmod), \
+                          a.attnotnull, \
+                          EXISTS ( \
+                              SELECT 1 FROM pg_catalog.pg_index i \
+                              WHERE i.indrelid = c.oid \
+                                AND i.indisprimary \
+                                AND a.attnum = ANY(i.indkey) \
+                          ) AS is_pk \
+                   FROM pg_catalog.pg_attribute a \
+                   JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                   WHERE n.nspname = $1 \
+                     AND c.relname = $2 \
+                     AND a.attnum > 0 \
+                     AND NOT a.attisdropped \
+                   ORDER BY a.attnum";
+        let rs = self.client.query(
+            sql,
+            &[schema, table],
+            METADATA_ROW_CAP,
+            METADATA_TIMEOUT,
+            &self.cancel_requested,
+        )?;
+
+        Ok(rs
+            .rows
+            .into_iter()
+            .filter_map(|row| {
+                let name = as_text(row.first()?)?;
+                let mut detail = row.get(1).and_then(as_text).unwrap_or_default();
+                let not_null = row.get(2).and_then(as_text).is_some_and(|v| v == "t");
+                let is_pk = row.get(3).and_then(as_text).is_some_and(|v| v == "t");
+                if is_pk {
+                    detail.push_str(" pk");
+                }
+                if not_null {
+                    detail.push_str(" not null");
+                }
+                Some(CatalogNode {
+                    name,
+                    kind: NodeKind::Column,
+                    detail: detail.trim().to_string(),
+                    has_children: false,
+                })
+            })
+            .collect())
+    }
+}
+
+impl Backend for Postgres {
+    fn label(&self) -> String {
+        self.name.clone()
+    }
+
+    fn cache_name(&self) -> Option<String> {
+        Some(self.name.clone())
+    }
+
+    fn children(&mut self, path: &[String]) -> Result<Vec<CatalogNode>> {
+        match path {
+            [] => self.list_schemas(),
+            [schema] => self.list_relations(schema),
+            [schema, table] => self.list_columns(schema, table),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn relation_sql(&self, path: &[String]) -> Option<String> {
+        match path {
+            [schema, table] => Some(format!("{}.{}", self.quote_ident(schema), self.quote_ident(table))),
+            _ => None,
+        }
+    }
+
+    fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
+        self.cancel_requested.store(false, Ordering::SeqCst);
+        self.client
+            .query(sql, &[], limits.row_cap, limits.timeout, &self.cancel_requested)
+    }
+
+    fn canceller(&self) -> Cancel {
+        let target = Arc::clone(&self.cancel_target);
+        let flag = Arc::clone(&self.cancel_requested);
+        Box::new(move || {
+            flag.store(true, Ordering::SeqCst);
+            if let Some((addr, pid, secret)) = *target.lock().unwrap() {
+                wire::send_cancel(addr, pid, secret);
+            }
+        })
+    }
+}
+
+fn default_sslmode(host: &str) -> SslMode {
+    if matches!(host, "localhost" | "127.0.0.1" | "::1") {
+        SslMode::Prefer
+    } else {
+        SslMode::Require
+    }
+}
+
+fn parse_pins(raw: &[String]) -> BTreeMap<String, Vec<String>> {
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for entry in raw {
+        if let Some((schema, table)) = entry.split_once('.') {
+            let schema = schema.trim();
+            let table = table.trim();
+            if !schema.is_empty() && !table.is_empty() {
+                map.entry(schema.to_string()).or_default().push(table.to_string());
+            }
+        } else {
+            let schema = entry.trim();
+            if !schema.is_empty() {
+                // Pinning the whole schema clears any narrower table filter.
+                map.insert(schema.to_string(), Vec::new());
+            }
+        }
+    }
+    map
+}
+
+fn as_text(val: &Value) -> Option<String> {
+    match val {
+        Value::Text(s) => Some(s.clone()),
+        Value::Integer(n) => Some(n.to_string()),
+        Value::Decimal(s) => Some(s.clone()),
+        _ => None,
+    }
+}

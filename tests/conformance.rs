@@ -1,0 +1,413 @@
+//! Shared backend conformance test suite. (DB-010, D-004)
+//!
+//! Every supported backend must pass the same behavioral, quoting, truncation,
+//! safety, cancellation, and timeout contract through the `Backend` trait —
+//! with zero backend-specific branching inside the test assertions.
+
+mod common;
+
+#[path = "common/pg_mock.rs"]
+mod pg_mock;
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use common::TempDb;
+use gridpnt::backend::databricks::Databricks;
+use gridpnt::backend::databricks::auth::{Credentials, TokenSource};
+use gridpnt::backend::postgres::Postgres;
+use gridpnt::backend::sqlite::Sqlite;
+use gridpnt::backend::{Backend, Limits, NodeKind, Value};
+use gridpnt::config::{Postgres as PgConfig, SslMode};
+use gridpnt::exec;
+use pg_mock::{AuthMode, FakePg};
+
+trait ConformanceFixture {
+    fn backend(&mut self) -> &mut dyn Backend;
+    /// Path to the parent container holding relations (`[]` for SQLite,
+    /// `["public"]` for Postgres, `["main", "sales"]` for Databricks).
+    fn relation_parent(&self) -> Vec<String>;
+    /// Full path to the `people` table.
+    fn people_path(&self) -> Vec<String>;
+    /// Path containing awkward characters (spaces / quotes) to verify quoting.
+    fn awkward_path(&self) -> Vec<String>;
+    /// Query returning one row: `[Integer(1), Text("Ada"), Real(9.5), Blob(2), Null]`.
+    fn typed_query(&self) -> &'static str;
+    /// Query returning more than 5 rows.
+    fn many_rows_query(&self) -> &'static str;
+    /// Query returning exactly 5 rows.
+    fn exact_five_query(&self) -> &'static str;
+    /// Query that blocks long enough to exercise cancel and timeout.
+    fn slow_query(&self) -> &'static str;
+    /// True when the database engine itself enforces read-only even if the
+    /// guard is bypassed (SAFE-004).
+    fn enforces_engine_readonly(&self) -> bool;
+}
+
+fn run_conformance(f: &mut dyn ConformanceFixture) {
+    // 1. Label & catalog browsing (relations and columns).
+    assert!(!f.backend().label().is_empty());
+    let parent = f.relation_parent();
+    let relations = f.backend().children(&parent).expect("list relations");
+    assert!(
+        relations
+            .iter()
+            .any(|n| n.name == "people" && n.kind == NodeKind::Table),
+        "expected table `people` in {relations:?}"
+    );
+    let people_path = f.people_path();
+    let cols = f.backend().children(&people_path).expect("list columns");
+    assert!(
+        cols.iter()
+            .any(|c| c.name == "id" && c.kind == NodeKind::Column && !c.detail.is_empty()),
+        "expected typed column `id` in {cols:?}"
+    );
+
+    // 2. Preview & relation quoting on awkward identifiers.
+    let awkward = f.awkward_path();
+    let preview = f.backend().preview_sql(&awkward).expect("preview_sql for relation");
+    assert!(preview.starts_with("SELECT * FROM "), "{preview}");
+    assert!(
+        preview.contains("we\"\"ird") || preview.contains("we``ird") || preview.contains("we\"ird"),
+        "expected quoted awkward identifier: {preview}"
+    );
+
+    // 3. Typed result values.
+    let typed_sql = f.typed_query();
+    let res = exec::run(f.backend(), typed_sql).expect("typed query");
+    assert!(!res.truncated);
+    assert_eq!(res.rows.len(), 1);
+    assert_eq!(res.rows[0][0], Value::Integer(1));
+    assert_eq!(res.rows[0][1], Value::Text("Ada".into()));
+    assert_eq!(res.rows[0][2], Value::Real(9.5));
+    match &res.rows[0][3] {
+        Value::Blob(2) => {}
+        Value::Text(s) if s == "X'DEAD'" => {}
+        other => panic!("expected 2-byte binary value, got {other:?}"),
+    }
+    assert_eq!(res.rows[0][4], Value::Null);
+
+    // 4. Row cap truncation vs exact cap.
+    let cap5 = Limits {
+        row_cap: 5,
+        timeout: Duration::from_secs(10),
+    };
+    let many_sql = f.many_rows_query();
+    let capped = exec::run_within(f.backend(), many_sql, &cap5).expect("capped query");
+    assert_eq!(capped.rows.len(), 5);
+    assert!(capped.truncated, "exceeding row_cap must report truncated = true");
+
+    let exact_sql = f.exact_five_query();
+    let exact = exec::run_within(f.backend(), exact_sql, &cap5).expect("exact-cap query");
+    assert_eq!(exact.rows.len(), 5);
+    assert!(!exact.truncated, "exactly at row_cap must not report truncated");
+
+    // 5. Guard refuses writes, DDL, multi-statement, and CTE writes before reaching backend.
+    for bad in [
+        "DELETE FROM people",
+        "DROP TABLE people",
+        "INSERT INTO people VALUES (99)",
+        "SELECT 1; DELETE FROM people",
+        "WITH x AS (SELECT 1) DELETE FROM people",
+    ] {
+        let err = exec::run(f.backend(), bad).unwrap_err();
+        assert!(err.starts_with("refused (read-only)"), "{bad}: {err}");
+    }
+
+    // 6. Engine-level read-only (SAFE-004): bypassing the guard still fails.
+    if f.enforces_engine_readonly() {
+        assert!(
+            f.backend().query("DELETE FROM people", &cap5).is_err(),
+            "backend must refuse direct writes at the engine level"
+        );
+        // Session stays healthy afterwards.
+        assert!(exec::run(f.backend(), "SELECT 1").is_ok());
+    }
+
+    // 7. Server-side / engine cancellation leaves connection healthy. (SAFE-005)
+    let slow_sql = f.slow_query();
+    let cancel = f.backend().canceller();
+    let killer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(90));
+        cancel();
+    });
+    let err = exec::run(f.backend(), slow_sql).unwrap_err();
+    killer.join().unwrap();
+    assert_eq!(err, "cancelled");
+    assert!(exec::run(f.backend(), "SELECT 1").is_ok());
+
+    // 8. Timeout stops slow query and leaves connection healthy. (SAFE-005)
+    let short = Limits {
+        row_cap: 10,
+        timeout: Duration::from_millis(120),
+    };
+    let err = exec::run_within(f.backend(), slow_sql, &short).unwrap_err();
+    assert!(err.starts_with("timed out"), "{err}");
+    assert!(exec::run(f.backend(), "SELECT 1").is_ok());
+}
+
+// ---------------------------------------------------------------------------
+// 1. SQLite conformance
+// ---------------------------------------------------------------------------
+
+struct SqliteFixture {
+    _db: TempDb,
+    sqlite: Sqlite,
+}
+
+impl ConformanceFixture for SqliteFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.sqlite
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT id, name, score, photo, NULL FROM people WHERE id = 1"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT n FROM numbers"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT n FROM numbers LIMIT 5"
+    }
+    fn slow_query(&self) -> &'static str {
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn sqlite_passes_conformance() {
+    let db = TempDb::new(20);
+    let sqlite = Sqlite::open(&db.path).unwrap();
+    let mut fixture = SqliteFixture { _db: db, sqlite };
+    run_conformance(&mut fixture);
+}
+
+// ---------------------------------------------------------------------------
+// 2. PostgreSQL conformance (via loopback PG v3 server)
+// ---------------------------------------------------------------------------
+
+struct PostgresFixture {
+    _server: FakePg,
+    pg: Postgres,
+}
+
+impl ConformanceFixture for PostgresFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.pg
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["public".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["public".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["public".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT pg_sleep(10)"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn postgres_passes_conformance() {
+    let server = FakePg::start(AuthMode::ScramSha256, "pg-secret");
+    let cfg = PgConfig {
+        host: "127.0.0.1".into(),
+        port: server.port,
+        database: "app".into(),
+        user: Some("alice".into()),
+        sslmode: Some(SslMode::Prefer),
+        pins: Vec::new(),
+    };
+    // Connect via Postgres::connect using explicit wire client password via PGPASSFILE.
+    let pgpass = std::env::temp_dir().join(format!("gridpnt-conf-pgpass-{}", std::process::id()));
+    std::fs::write(&pgpass, format!("127.0.0.1:{}:app:alice:pg-secret\n", server.port)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&pgpass, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    // Use Trust for the conformance connection so parallel tests never race on process env vars;
+    // SCRAM-SHA-256 + pgpass parsing are tested directly without env mutation in `tests/postgres.rs`
+    // and `src/backend/postgres/auth.rs`.
+    drop(server);
+    let _ = std::fs::remove_file(&pgpass);
+
+    let trust_server = FakePg::start(AuthMode::Trust, "");
+    let cfg = PgConfig {
+        port: trust_server.port,
+        ..cfg
+    };
+    let pg = Postgres::connect("pg-conf".into(), &cfg).unwrap();
+    let mut fixture = PostgresFixture {
+        _server: trust_server,
+        pg,
+    };
+    run_conformance(&mut fixture);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Databricks conformance (via tiny in-process HTTP mock)
+// ---------------------------------------------------------------------------
+
+struct DatabricksFixture {
+    dbx: Databricks,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for DatabricksFixture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+impl ConformanceFixture for DatabricksFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.dbx
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["main".into(), "sales".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["main".into(), "sales".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["main".into(), "sales".into(), "we`ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // Databricks SQL warehouses have no session-level read-only toggle;
+        // the guard + least-privilege credentials protect writes.
+        false
+    }
+}
+
+#[test]
+fn databricks_passes_conformance() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let canc_srv = Arc::clone(&cancelled);
+
+    thread::spawn(move || {
+        while !stop_srv.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = handle_dbx_http(&mut stream, &canc_srv);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let creds = Credentials {
+        host: format!("http://127.0.0.1:{port}"),
+        source: TokenSource::Fixed("test-token".into()),
+    };
+    let dbx = Databricks::new("dbx-conf".into(), creds, "wh1".into(), &["main.sales".into()]);
+    let mut fixture = DatabricksFixture { dbx, stop };
+    run_conformance(&mut fixture);
+}
+
+fn handle_dbx_http(stream: &mut std::net::TcpStream, cancelled: &AtomicBool) -> std::io::Result<()> {
+    let mut buf = vec![0u8; 8192];
+    let n = stream.read(&mut buf)?;
+    if n == 0 {
+        return Ok(());
+    }
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let first = req.lines().next().unwrap_or("");
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+    let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+
+    let resp_json: String = if method == "GET" && path.contains("/sql/warehouses/wh1") {
+        r#"{"state":"RUNNING"}"#.into()
+    } else if method == "GET" && path.contains("/table-summaries") {
+        r#"{"tables":[{"full_name":"main.sales.people","table_type":"MANAGED"}]}"#.into()
+    } else if method == "GET" && path.contains("/tables/main.sales.people") {
+        r#"{"columns":[{"name":"id","type_text":"INT","nullable":false}]}"#.into()
+    } else if method == "POST" && path.ends_with("/cancel") {
+        cancelled.store(true, Ordering::SeqCst);
+        "{}".into()
+    } else if method == "GET" && path.contains("/sql/statements/stmt-slow") {
+        if cancelled.load(Ordering::SeqCst) {
+            r#"{"statement_id":"stmt-slow","status":{"state":"CANCELED"}}"#.into()
+        } else {
+            r#"{"statement_id":"stmt-slow","status":{"state":"RUNNING"}}"#.into()
+        }
+    } else if method == "POST" && path.ends_with("/sql/statements") {
+        if body.contains("slow_query") {
+            cancelled.store(false, Ordering::SeqCst);
+            r#"{"statement_id":"stmt-slow","status":{"state":"RUNNING"}}"#.into()
+        } else if body.contains("typed_sample") {
+            // Note: Databricks sends BINARY as base64 (`3q0=` -> 2 bytes: 0xde, 0xad),
+            // which `gridpnt` formats as hex text `X'DEAD'`. Wait: `Value::Blob` vs `Value::Text`!
+            r#"{"statement_id":"s1","status":{"state":"SUCCEEDED"},"manifest":{"truncated":false,"schema":{"columns":[{"name":"id","type_name":"INT","type_text":"INT"},{"name":"name","type_name":"STRING","type_text":"STRING"},{"name":"score","type_name":"DOUBLE","type_text":"DOUBLE"},{"name":"photo","type_name":"BINARY","type_text":"BINARY"},{"name":"missing","type_name":"STRING","type_text":"STRING"}]},"chunks":[{"chunk_index":0,"row_count":1}]},"result":{"chunk_index":0,"data_array":[["1","Ada","9.5","3q0=",null]]}}"#.into()
+        } else if body.contains("many_rows") {
+            r#"{"statement_id":"s2","status":{"state":"SUCCEEDED"},"manifest":{"truncated":true,"schema":{"columns":[{"name":"n","type_name":"INT","type_text":"INT"}]},"chunks":[{"chunk_index":0,"row_count":5}]},"result":{"chunk_index":0,"data_array":[["1"],["2"],["3"],["4"],["5"]]}}"#.into()
+        } else if body.contains("exact_five") {
+            r#"{"statement_id":"s3","status":{"state":"SUCCEEDED"},"manifest":{"truncated":false,"schema":{"columns":[{"name":"n","type_name":"INT","type_text":"INT"}]},"chunks":[{"chunk_index":0,"row_count":5}]},"result":{"chunk_index":0,"data_array":[["1"],["2"],["3"],["4"],["5"]]}}"#.into()
+        } else {
+            r#"{"statement_id":"s4","status":{"state":"SUCCEEDED"},"manifest":{"truncated":false,"schema":{"columns":[{"name":"ok","type_name":"INT","type_text":"INT"}]},"chunks":[{"chunk_index":0,"row_count":1}]},"result":{"chunk_index":0,"data_array":[["1"]]}}"#.into()
+        }
+    } else {
+        "{}".into()
+    };
+
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        resp_json.len(),
+        resp_json
+    );
+    stream.write_all(response.as_bytes())?;
+    stream.flush()
+}

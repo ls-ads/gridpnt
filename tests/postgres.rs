@@ -1,0 +1,207 @@
+//! PostgreSQL wire protocol v3.0 backend tests against an in-process loopback
+//! server (no external database required for CI). (DB-004, D-025)
+
+#[path = "common/pg_mock.rs"]
+mod pg_mock;
+
+use std::io::Cursor;
+use std::time::Duration;
+
+use gridpnt::audit::AuditLog;
+use gridpnt::backend::postgres::Postgres;
+use gridpnt::backend::postgres::wire::{Client, ConnectConfig};
+use gridpnt::backend::{Backend, Limits, NodeKind, Value};
+use gridpnt::cache::CatalogCache;
+use gridpnt::config::{AgentPolicy, Postgres as PgConfig, SslMode};
+use gridpnt::privacy::AgentSession;
+use gridpnt::{exec, mcp};
+use pg_mock::{AuthMode, FakePg};
+use serde_json::{Value as Json, json};
+
+fn connect_mock(port: u16, sslmode: Option<SslMode>, pins: Vec<String>) -> Result<Postgres, String> {
+    let cfg = PgConfig {
+        host: "127.0.0.1".into(),
+        port,
+        database: "app".into(),
+        user: Some("alice".into()),
+        sslmode,
+        pins,
+    };
+    Postgres::connect("pgtest".into(), &cfg)
+}
+
+#[test]
+fn startup_sets_read_only_and_authenticates_trust_cleartext_md5_and_scram() {
+    for (mode, pw) in [
+        (AuthMode::Trust, None),
+        (AuthMode::Cleartext, Some("clear-pw")),
+        (AuthMode::Md5, Some("md5-pw")),
+        (AuthMode::ScramSha256, Some("scram-pw-2026")),
+    ] {
+        let server = FakePg::start(mode, pw.unwrap_or(""));
+        let client = Client::connect(&ConnectConfig {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            database: "app".into(),
+            user: "alice".into(),
+            password: pw.map(str::to_string),
+            sslmode: SslMode::Prefer,
+        })
+        .expect("auth handshake should succeed");
+        assert_eq!(client.backend_pid, 4242);
+
+        let opts = server.received_options.lock().unwrap();
+        assert!(
+            opts.iter().any(|o| o.contains("default_transaction_read_only=on")),
+            "missing read-only startup option: {opts:?}"
+        );
+    }
+
+    // Wrong password fails cleanly for SCRAM-SHA-256.
+    let server = FakePg::start(AuthMode::ScramSha256, "right-pw");
+    let err = Client::connect(&ConnectConfig {
+        host: "127.0.0.1".into(),
+        port: server.port,
+        database: "app".into(),
+        user: "alice".into(),
+        password: Some("wrong-pw".into()),
+        sslmode: SslMode::Disable,
+    })
+    .err()
+    .expect("wrong SCRAM password must fail");
+    assert!(err.contains("28P01"), "{err}");
+}
+
+#[test]
+fn sslmode_require_refuses_plaintext_server_while_prefer_falls_back() {
+    let server = FakePg::start(AuthMode::Trust, "");
+
+    let err = connect_mock(server.port, Some(SslMode::Require), Vec::new())
+        .err()
+        .expect("sslmode = require must reject plaintext server");
+    assert!(err.contains("does not support TLS"), "{err}");
+
+    let pg = connect_mock(server.port, Some(SslMode::Prefer), Vec::new())
+        .expect("sslmode = prefer should fall back to plaintext when server replies N");
+    assert_eq!(pg.label(), "pgtest");
+}
+
+#[test]
+fn catalog_browsing_pins_and_identifier_quoting() {
+    let server = FakePg::start(AuthMode::Trust, "");
+    let mut pg = connect_mock(server.port, Some(SslMode::Disable), Vec::new()).unwrap();
+
+    let schemas = pg.children(&[]).unwrap();
+    assert_eq!(schemas.len(), 1);
+    assert_eq!(schemas[0].name, "public");
+    assert_eq!(schemas[0].kind, NodeKind::Schema);
+
+    let tables = pg.children(&["public".into()]).unwrap();
+    let names: Vec<(&str, NodeKind)> = tables.iter().map(|n| (n.name.as_str(), n.kind)).collect();
+    assert_eq!(
+        names,
+        [
+            ("adults", NodeKind::View),
+            ("numbers", NodeKind::Table),
+            ("people", NodeKind::Table)
+        ]
+    );
+
+    let cols = pg.children(&["public".into(), "people".into()]).unwrap();
+    assert_eq!(cols[0].name, "id");
+    assert_eq!(cols[0].detail, "integer pk not null");
+    assert_eq!(cols[4].name, "raw_json");
+    assert_eq!(cols[4].detail, "json");
+
+    // Awkward schema/table names are double-quoted cleanly.
+    let preview = pg.preview_sql(&["my schema".into(), "we\"ird".into()]).unwrap();
+    assert_eq!(preview, "SELECT * FROM \"my schema\".\"we\"\"ird\"");
+
+    // Pinned schemas return directly without querying the server.
+    let server2 = FakePg::start(AuthMode::Trust, "");
+    let mut pinned = connect_mock(server2.port, Some(SslMode::Disable), vec!["public.people".into()]).unwrap();
+    let root = pinned.children(&[]).unwrap();
+    assert_eq!(root.len(), 1);
+    assert_eq!(root[0].name, "public");
+    assert!(server2.queries.lock().unwrap().is_empty());
+
+    let filtered = pinned.children(&["public".into()]).unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].name, "people");
+}
+
+#[test]
+fn errors_recover_transaction_and_mcp_scrubs_postgres_sqlstates() {
+    let server = FakePg::start(AuthMode::Trust, "");
+    let mut pg = connect_mock(server.port, Some(SslMode::Disable), Vec::new()).unwrap();
+
+    // Error inside a query rolls back cleanly and leaves the session usable.
+    let err = exec::run(&mut pg, "SELECT * FROM no_such_table").unwrap_err();
+    assert!(err.contains("[42P01]"), "{err}");
+    let ok = exec::run(&mut pg, "SELECT 1").unwrap();
+    assert_eq!(ok.rows, [[Value::Integer(1)]]);
+
+    // MCP privacy mode scrubs PostgreSQL errors and skips `json` (not `jsonb`) in profiling.
+    let mut session = AgentSession::with_cache(
+        Box::new(pg),
+        "pgtest".into(),
+        Some("prod".into()),
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::disabled(),
+    );
+    let requests = [
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT trigger_cast_err"}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT trigger_perm_err"}}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["public","people"]}}}),
+    ];
+    let raw_in = requests.iter().map(Json::to_string).collect::<Vec<_>>().join("\n") + "\n";
+    let mut raw_out = Vec::new();
+    mcp::serve(&mut session, Cursor::new(raw_in), &mut raw_out).unwrap();
+    let out_str = String::from_utf8(raw_out).unwrap();
+    assert!(!out_str.contains("SECRET_PG_CANARY_99"), "PRIVACY LEAK:\n{out_str}");
+
+    let replies: Vec<Json> = out_str.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(
+        replies[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("CAST_INVALID_INPUT")
+    );
+    assert!(
+        replies[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PERMISSION_DENIED")
+    );
+    let prof: Json = serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    // `raw_json` (type `json`) has null distinct_count, while `meta` (`jsonb`) is profiled.
+    assert!(prof["columns"][4]["distinct_count"].is_null());
+    assert!(!prof["columns"][5]["distinct_count"].is_null());
+}
+
+#[test]
+fn postgres_cancel_and_timeout_leave_connection_usable() {
+    let server = FakePg::start(AuthMode::Trust, "");
+    let mut pg = connect_mock(server.port, Some(SslMode::Disable), Vec::new()).unwrap();
+
+    // Cancel via CancelRequest
+    let cancel = pg.canceller();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        cancel();
+    });
+    let err = exec::run(&mut pg, "SELECT pg_sleep(10)").unwrap_err();
+    t.join().unwrap();
+    assert_eq!(err, "cancelled");
+    assert!(exec::run(&mut pg, "SELECT 1").is_ok());
+
+    // Timeout via statement_timeout
+    let limits = Limits {
+        row_cap: 10,
+        timeout: Duration::from_millis(100),
+    };
+    let err = exec::run_within(&mut pg, "SELECT pg_sleep(10)", &limits).unwrap_err();
+    assert!(err.starts_with("timed out"), "{err}");
+    assert!(exec::run(&mut pg, "SELECT 1").is_ok());
+}

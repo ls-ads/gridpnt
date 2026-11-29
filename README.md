@@ -2,8 +2,8 @@
 
 A terminal-native database tool. Keyboard only. One binary.
 
-Early development. Today it opens **SQLite** files and **Databricks**
-workspaces. Everything is read-only.
+Early development. Today it opens **SQLite** files, **Databricks**
+workspaces, and **PostgreSQL** databases. Everything is read-only.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -44,12 +44,22 @@ pin = main.sales, main.finance ; the only parts of the catalog to list
 [scratch]
 type = sqlite
 path = /home/me/scratch.db
+
+[pg_prod]
+type = postgres
+host = db.example.com          ; port defaults to 5432; sslmode defaults to require (prefer on localhost)
+database = analytics
+user = readonly                ; optional (falls back to PGUSER / USER)
+pin = public, analytics        ; optional schemas or schema.table pins
+env = prod
 ```
 
 gridpnt stores no credentials. For Databricks it uses, in order: the
 `token` in your `.databrickscfg` profile, `DATABRICKS_TOKEN`, or the
 Databricks CLI (`databricks auth login --host ...` once, then gridpnt asks
-the CLI for a token when it needs one).
+the CLI for a token when it needs one). For PostgreSQL it uses `PGPASSWORD`
+or `~/.pgpass` (`PGPASSFILE`), and refuses plaintext `password =` entries in
+`connections.ini`.
 
 Certificates are checked against your operating system's trust store, so a
 corporate root certificate works with no setup. `HTTPS_PROXY` is honoured.

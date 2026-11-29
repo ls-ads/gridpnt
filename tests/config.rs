@@ -1,7 +1,7 @@
 //! Connection settings and how Databricks credentials are found.
 
 use gridpnt::backend::databricks::auth::{Credentials, TokenSource, normalise_host, resolve};
-use gridpnt::config::{self, AgentPolicy, Kind, parse_ini};
+use gridpnt::config::{self, AgentPolicy, Kind, SslMode, parse_ini};
 
 const HOST: &str = "https://adb-1.azuredatabricks.net";
 
@@ -42,6 +42,55 @@ fn mistakes_in_a_connection_are_explained() {
 
     let unknown = config::connections(&parse_ini("[x]\ntype = oracle")).unwrap_err();
     assert_eq!(unknown, "connection [x] has unknown type `oracle`");
+
+    let pg_no_pw = config::connections(&parse_ini(
+        "[pg]\ntype = postgres\nhost = localhost\ndatabase = app\npassword = secret",
+    ))
+    .unwrap_err();
+    assert!(pg_no_pw.contains("must not store `password`"), "{pg_no_pw}");
+
+    let pg_bad_ssl = config::connections(&parse_ini(
+        "[pg]\ntype = postgres\nhost = localhost\ndatabase = app\nsslmode = bogus",
+    ))
+    .unwrap_err();
+    assert!(pg_bad_ssl.contains("invalid `sslmode`"), "{pg_bad_ssl}");
+}
+
+#[test]
+fn postgres_connections_parse_with_defaults_and_options() {
+    let sections = parse_ini(
+        "[pg_prod]
+         type = postgres
+         host = db.example.com
+         port = 5433
+         database = analytics
+         user = readonly
+         sslmode = require
+         pin = public, analytics.events
+         env = prod
+
+         [pg_local]
+         type = postgres
+         host = localhost
+         database = dev",
+    );
+    let conns = config::connections(&sections).unwrap();
+    let Kind::Postgres(prod) = &conns[0].kind else {
+        panic!("not postgres")
+    };
+    assert_eq!(prod.host, "db.example.com");
+    assert_eq!(prod.port, 5433);
+    assert_eq!(prod.database, "analytics");
+    assert_eq!(prod.user.as_deref(), Some("readonly"));
+    assert_eq!(prod.sslmode, Some(SslMode::Require));
+    assert_eq!(prod.pins, ["public", "analytics.events"]);
+
+    let Kind::Postgres(local) = &conns[1].kind else {
+        panic!("not postgres")
+    };
+    assert_eq!(local.port, 5432);
+    assert_eq!(local.sslmode, None);
+    assert!(local.pins.is_empty());
 }
 
 fn settings(host: Option<&str>, profile: Option<&str>) -> config::Databricks {

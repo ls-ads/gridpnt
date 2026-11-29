@@ -511,8 +511,12 @@ dependencies = [
  "getrandom 0.2.17",
  "ratatui",
  "rusqlite",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "sha2",
  "unicode-width",
  "ureq",
 ]

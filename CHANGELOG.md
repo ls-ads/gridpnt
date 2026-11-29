@@ -6,6 +6,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **PostgreSQL backend:** blocking wire protocol v3.0 client with OS
+  trust-store TLS (`sslmode = require | prefer | disable`), SCRAM-SHA-256 /
+  MD5 / cleartext / trust auth via `PGPASSWORD` and `~/.pgpass`, engine-level
+  read-only (`default_transaction_read_only = on` + `BEGIN TRANSACTION READ ONLY`),
+  Extended Query single-statement enforcement and row caps, `CancelRequest`
+  server-side cancel, `statement_timeout`, lazy schema/table/column browsing
+  with pins and disk cache, plus full `gridpnt mcp` and `gridpnt lsp` support.
+- **Shared backend conformance suite:** cross-backend test harness verifying
+  catalog browsing, quoting, typed values, caps, guard refusal, engine-level
+  read-only, cancel, and timeout across SQLite, Databricks, and PostgreSQL.
 - **SQLite backend:** engine-level read-only (`SQLITE_OPEN_READ_ONLY`,
   `query_only`, authorizer hook, `stmt.readonly()`), catalog tree, previews,
   query timeouts, and interrupt-based cancellation.

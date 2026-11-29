@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use gridpnt::audit::AuditLog;
 use gridpnt::backend::Backend;
 use gridpnt::backend::databricks::{Databricks, auth};
+use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::{self, AgentPolicy, Connection, Kind};
@@ -131,6 +132,7 @@ fn open(target: &str) -> Result<Opened, String> {
                 &settings.pins,
             ))
         }
+        Kind::Postgres(settings) => Box::new(Postgres::connect(name.clone(), &settings)?),
     };
     Ok(Opened {
         backend,
@@ -184,6 +186,13 @@ fn serve_lsp(args: &[String]) -> Result<u8, String> {
                     Box::new(Databricks::new(name.clone(), creds, settings.warehouse, &settings.pins))
                         as Box<dyn Backend>
                 });
+                (backend, cache)
+            }
+            Kind::Postgres(settings) => {
+                let cache = CatalogCache::for_connection(&name);
+                let backend = Postgres::connect(name.clone(), &settings)
+                    .ok()
+                    .map(|pg| Box::new(pg) as Box<dyn Backend>);
                 (backend, cache)
             }
         };

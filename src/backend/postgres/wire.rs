@@ -1,0 +1,656 @@
+//! Blocking PostgreSQL wire protocol v3.0 client over TCP / rustls. (D-025)
+//!
+//! Uses Extended Query (`Parse` / `Bind` / `Describe` / `Execute` / `Sync`) so
+//! PostgreSQL enforces single-statement execution (`SAFE-003`) and row caps
+//! (`PERF-003`) on the server, wrapped in `BEGIN TRANSACTION READ ONLY`
+//! (`SAFE-004`) with `CancelRequest` for server-side cancellation (`SAFE-005`).
+
+use std::io::{self, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use rustls::pki_types::ServerName;
+use rustls_platform_verifier::BuilderVerifierExt;
+
+use super::auth::{self, ScramClient};
+use super::types;
+use crate::backend::ResultSet;
+use crate::config::SslMode;
+
+const PROTOCOL_VERSION_3: i32 = 196_608; // 3 << 16
+const SSL_REQUEST_CODE: i32 = 80_877_103;
+const CANCEL_REQUEST_CODE: i32 = 80_877_102;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+pub struct ConnectConfig {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    pub password: Option<String>,
+    pub sslmode: SslMode,
+}
+
+enum Transport {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl Transport {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            Transport::Plain(s) => s.set_read_timeout(timeout),
+            Transport::Tls(s) => s.sock.set_read_timeout(timeout),
+        }
+    }
+
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            Transport::Plain(s) => s.set_write_timeout(timeout),
+            Transport::Tls(s) => s.sock.set_write_timeout(timeout),
+        }
+    }
+}
+
+impl Read for Transport {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Transport::Plain(s) => s.read(buf),
+            Transport::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Transport {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Transport::Plain(s) => s.write(buf),
+            Transport::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Transport::Plain(s) => s.flush(),
+            Transport::Tls(s) => s.flush(),
+        }
+    }
+}
+
+pub struct Client {
+    stream: BufReader<Transport>,
+    pub peer_addr: SocketAddr,
+    pub backend_pid: i32,
+    pub backend_secret: i32,
+    tx_status: u8,
+}
+
+impl Client {
+    pub fn connect(cfg: &ConnectConfig) -> Result<Self, String> {
+        let tcp = connect_tcp(&cfg.host, cfg.port)?;
+        let peer_addr = tcp
+            .peer_addr()
+            .map_err(|e| format!("cannot determine PostgreSQL peer address: {e}"))?;
+        let _ = tcp.set_read_timeout(Some(CONNECT_TIMEOUT));
+        let _ = tcp.set_write_timeout(Some(CONNECT_TIMEOUT));
+
+        let transport = negotiate_tls(tcp, &cfg.host, cfg.sslmode)?;
+        let mut client = Client {
+            stream: BufReader::new(transport),
+            peer_addr,
+            backend_pid: 0,
+            backend_secret: 0,
+            tx_status: b'I',
+        };
+
+        client.startup(cfg)?;
+        let _ = client.stream.get_ref().set_read_timeout(None);
+        let _ = client.stream.get_ref().set_write_timeout(Some(Duration::from_secs(30)));
+        Ok(client)
+    }
+
+    fn startup(&mut self, cfg: &ConnectConfig) -> Result<(), String> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&PROTOCOL_VERSION_3.to_be_bytes());
+        write_cstr(&mut body, "user");
+        write_cstr(&mut body, &cfg.user);
+        write_cstr(&mut body, "database");
+        write_cstr(&mut body, &cfg.database);
+        write_cstr(&mut body, "application_name");
+        write_cstr(&mut body, "gridpnt");
+        // Engine-level read-only default for the entire session. (SAFE-004)
+        write_cstr(&mut body, "options");
+        write_cstr(&mut body, "-c default_transaction_read_only=on");
+        body.push(0);
+
+        let mut frame = Vec::with_capacity(4 + body.len());
+        frame.extend_from_slice(&((4 + body.len()) as i32).to_be_bytes());
+        frame.extend_from_slice(&body);
+        self.write_all_flush(&frame)?;
+
+        let mut scram: Option<ScramClient> = None;
+
+        loop {
+            let (tag, payload) = self.read_message()?;
+            match tag {
+                b'R' => self.handle_auth(cfg, &payload, &mut scram)?,
+                b'K' if payload.len() >= 8 => {
+                    self.backend_pid = i32::from_be_bytes(payload[0..4].try_into().unwrap());
+                    self.backend_secret = i32::from_be_bytes(payload[4..8].try_into().unwrap());
+                }
+                b'S' | b'N' => {} // ParameterStatus / NoticeResponse
+                b'Z' => {
+                    self.tx_status = payload.first().copied().unwrap_or(b'I');
+                    return Ok(());
+                }
+                b'E' => return Err(format_error_response(&payload)),
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_auth(
+        &mut self,
+        cfg: &ConnectConfig,
+        payload: &[u8],
+        scram: &mut Option<ScramClient>,
+    ) -> Result<(), String> {
+        if payload.len() < 4 {
+            return Err("malformed PostgreSQL authentication message".into());
+        }
+        let code = i32::from_be_bytes(payload[0..4].try_into().unwrap());
+        let rest = &payload[4..];
+        match code {
+            0 => Ok(()), // AuthenticationOk
+            3 => {
+                // AuthenticationCleartextPassword
+                let pw = require_password(cfg)?;
+                let mut body = Vec::with_capacity(pw.len() + 1);
+                write_cstr(&mut body, pw);
+                self.send_tagged(b'p', &body)
+            }
+            5 => {
+                // AuthenticationMD5Password
+                if rest.len() < 4 {
+                    return Err("malformed MD5 salt from PostgreSQL".into());
+                }
+                let salt: [u8; 4] = rest[0..4].try_into().unwrap();
+                let pw = require_password(cfg)?;
+                let hashed = auth::md5_password(&cfg.user, pw, salt);
+                let mut body = Vec::with_capacity(hashed.len() + 1);
+                write_cstr(&mut body, &hashed);
+                self.send_tagged(b'p', &body)
+            }
+            10 => {
+                // AuthenticationSASL
+                let mechanisms: Vec<&str> = rest
+                    .split(|&b| b == 0)
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| std::str::from_utf8(s).ok())
+                    .collect();
+                if !mechanisms.contains(&"SCRAM-SHA-256") {
+                    return Err(format!(
+                        "unsupported PostgreSQL SASL mechanism(s): {}",
+                        mechanisms.join(", ")
+                    ));
+                }
+                let _ = require_password(cfg)?;
+                let client = ScramClient::new()?;
+                let first = client.client_first_message();
+                let mut body = Vec::new();
+                write_cstr(&mut body, "SCRAM-SHA-256");
+                body.extend_from_slice(&(first.len() as i32).to_be_bytes());
+                body.extend_from_slice(first.as_bytes());
+                *scram = Some(client);
+                self.send_tagged(b'p', &body)
+            }
+            11 => {
+                // AuthenticationSASLContinue
+                let pw = require_password(cfg)?;
+                let server_first = std::str::from_utf8(rest).map_err(|_| "invalid UTF-8 in SCRAM server-first")?;
+                let client = scram.as_mut().ok_or("unexpected SCRAM continue")?;
+                let final_msg = client.client_final_message(pw, server_first)?;
+                self.send_tagged(b'p', final_msg.as_bytes())
+            }
+            12 => {
+                // AuthenticationSASLFinal
+                let server_final = std::str::from_utf8(rest).map_err(|_| "invalid UTF-8 in SCRAM server-final")?;
+                let client = scram.as_ref().ok_or("unexpected SCRAM final")?;
+                client.verify_server_final(server_final)
+            }
+            other => Err(format!("unsupported PostgreSQL authentication method ({other})")),
+        }
+    }
+
+    /// Execute one read-only SQL statement inside `BEGIN TRANSACTION READ ONLY`
+    /// with a server-side `statement_timeout`, using Extended Query so
+    /// PostgreSQL enforces single-statement execution and server-side row caps.
+    pub fn query(
+        &mut self,
+        sql: &str,
+        params: &[&str],
+        row_cap: usize,
+        timeout: Duration,
+        cancel_requested: &AtomicBool,
+    ) -> Result<ResultSet, String> {
+        // Ensure any previously aborted transaction is cleaned up.
+        if self.tx_status != b'I' {
+            let _ = self.simple_control("ROLLBACK");
+        }
+
+        // Start a read-only transaction and apply the timeout on the server.
+        let timeout_ms = timeout.as_millis().clamp(1, i32::MAX as u128);
+        self.simple_control("BEGIN TRANSACTION READ ONLY")?;
+        if let Err(err) = self.simple_control(&format!("SET LOCAL statement_timeout = {timeout_ms}")) {
+            let _ = self.simple_control("ROLLBACK");
+            return Err(err);
+        }
+
+        // Socket read timeout gives a safety net slightly beyond server
+        // `statement_timeout` if the TCP peer goes completely silent.
+        let socket_timeout = timeout.saturating_add(Duration::from_secs(5));
+        let _ = self.stream.get_ref().set_read_timeout(Some(socket_timeout));
+        let started = Instant::now();
+
+        let outcome = self.run_extended(sql, params, row_cap);
+
+        let _ = self.stream.get_ref().set_read_timeout(None);
+        if self.tx_status != b'I' {
+            let _ = self.simple_control("ROLLBACK");
+        }
+
+        match outcome {
+            Ok(rs) => Ok(rs),
+            Err(PgError::QueryCanceled(msg)) => {
+                if cancel_requested.load(Ordering::SeqCst) {
+                    Err("cancelled".into())
+                } else if msg.contains("statement timeout") || started.elapsed() >= timeout {
+                    Err(format!("timed out after {} s", timeout.as_secs()))
+                } else {
+                    Err("cancelled".into())
+                }
+            }
+            Err(PgError::TimedOut) => Err(format!("timed out after {} s", timeout.as_secs())),
+            Err(PgError::Other(msg)) => Err(msg),
+        }
+    }
+
+    fn simple_control(&mut self, sql: &str) -> Result<(), String> {
+        let mut body = Vec::with_capacity(sql.len() + 1);
+        write_cstr(&mut body, sql);
+        self.send_tagged(b'Q', &body)?;
+
+        let mut error = None;
+        loop {
+            let (tag, payload) = self.read_message()?;
+            match tag {
+                b'E' => error = Some(format_error_response(&payload)),
+                b'Z' => {
+                    self.tx_status = payload.first().copied().unwrap_or(b'I');
+                    return match error {
+                        Some(err) => Err(err),
+                        None => Ok(()),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn run_extended(&mut self, sql: &str, params: &[&str], row_cap: usize) -> Result<ResultSet, PgError> {
+        let mut wire = Vec::with_capacity(sql.len() + 128);
+
+        // 1. Parse (unnamed statement `""`)
+        let mut parse = Vec::with_capacity(sql.len() + 8);
+        parse.push(0); // statement name ""
+        write_cstr(&mut parse, sql);
+        parse.extend_from_slice(&0i16.to_be_bytes()); // let server infer param types
+        push_tagged(&mut wire, b'P', &parse);
+
+        // 2. Bind (unnamed portal `""` -> unnamed statement `""`, all text format)
+        let mut bind = Vec::new();
+        bind.push(0); // portal ""
+        bind.push(0); // statement ""
+        bind.extend_from_slice(&0i16.to_be_bytes()); // param format codes: default text
+        bind.extend_from_slice(&(params.len() as i16).to_be_bytes());
+        for p in params {
+            bind.extend_from_slice(&(p.len() as i32).to_be_bytes());
+            bind.extend_from_slice(p.as_bytes());
+        }
+        bind.extend_from_slice(&0i16.to_be_bytes()); // result format codes: default text
+        push_tagged(&mut wire, b'B', &bind);
+
+        // 3. Describe portal `""`
+        push_tagged(&mut wire, b'D', &[b'P', 0]);
+
+        // 4. Execute portal `""` requesting `row_cap + 1` rows so we can detect
+        // truncation with certainty (exact `row_cap` rows is not truncated).
+        let fetch_limit = (row_cap.saturating_add(1)).min(i32::MAX as usize) as i32;
+        let mut exec = Vec::with_capacity(5);
+        exec.push(0); // portal ""
+        exec.extend_from_slice(&fetch_limit.to_be_bytes());
+        push_tagged(&mut wire, b'E', &exec);
+
+        // 5. Close portal & statement, then Sync.
+        push_tagged(&mut wire, b'C', &[b'P', 0]);
+        push_tagged(&mut wire, b'C', &[b'S', 0]);
+        push_tagged(&mut wire, b'S', &[]);
+
+        self.write_all_flush(&wire).map_err(PgError::Other)?;
+
+        let mut oids: Vec<u32> = Vec::new();
+        let mut result = ResultSet::default();
+        let mut error: Option<PgError> = None;
+
+        loop {
+            let (tag, payload) = self.read_message_io()?;
+            match tag {
+                b'T' => {
+                    // RowDescription
+                    let desc = parse_row_description(&payload).map_err(PgError::Other)?;
+                    result.columns = desc.names;
+                    result.column_types = desc.types;
+                    oids = desc.oids;
+                }
+                b'D' => {
+                    // DataRow
+                    if result.rows.len() == row_cap {
+                        result.truncated = true;
+                        continue;
+                    }
+                    let row = parse_data_row(&payload, &oids).map_err(PgError::Other)?;
+                    result.rows.push(row);
+                }
+                b's' => {
+                    // PortalSuspended: more rows existed beyond `fetch_limit`.
+                    result.truncated = true;
+                }
+                b'E' => {
+                    error = Some(parse_pg_error(&payload));
+                }
+                b'Z' => {
+                    self.tx_status = payload.first().copied().unwrap_or(b'I');
+                    return match error {
+                        Some(err) => Err(err),
+                        None => Ok(result),
+                    };
+                }
+                // ParseComplete, BindComplete, CloseComplete, CommandComplete,
+                // NoData, EmptyQueryResponse, NoticeResponse, ParameterStatus
+                b'1' | b'2' | b'3' | b'C' | b'n' | b'I' | b'N' | b'S' => {}
+                _ => {}
+            }
+        }
+    }
+
+    fn send_tagged(&mut self, tag: u8, body: &[u8]) -> Result<(), String> {
+        let mut frame = Vec::with_capacity(5 + body.len());
+        push_tagged(&mut frame, tag, body);
+        self.write_all_flush(&frame)
+    }
+
+    fn write_all_flush(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let transport = self.stream.get_mut();
+        transport
+            .write_all(bytes)
+            .and_then(|()| transport.flush())
+            .map_err(|e| format!("PostgreSQL write failed: {e}"))
+    }
+
+    fn read_message(&mut self) -> Result<(u8, Vec<u8>), String> {
+        self.read_message_io().map_err(|e| match e {
+            PgError::TimedOut => "timed out waiting for PostgreSQL".into(),
+            PgError::QueryCanceled(m) | PgError::Other(m) => m,
+        })
+    }
+
+    fn read_message_io(&mut self) -> Result<(u8, Vec<u8>), PgError> {
+        let mut header = [0u8; 5];
+        self.stream.read_exact(&mut header).map_err(map_io_err)?;
+        let tag = header[0];
+        let len = i32::from_be_bytes(header[1..5].try_into().unwrap());
+        if len < 4 || (len as usize) > MAX_FRAME_BYTES {
+            return Err(PgError::Other(format!("invalid PostgreSQL message length: {len}")));
+        }
+        let mut payload = vec![0u8; (len as usize) - 4];
+        self.stream.read_exact(&mut payload).map_err(map_io_err)?;
+        Ok((tag, payload))
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // Politely send Terminate (`X`) so the server cleans up immediately.
+        let _ = self.send_tagged(b'X', &[]);
+    }
+}
+
+/// Send an out-of-band PostgreSQL `CancelRequest` on a fresh TCP connection.
+pub fn send_cancel(addr: SocketAddr, pid: i32, secret: i32) {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+        return;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let mut msg = [0u8; 16];
+    msg[0..4].copy_from_slice(&16i32.to_be_bytes());
+    msg[4..8].copy_from_slice(&CANCEL_REQUEST_CODE.to_be_bytes());
+    msg[8..12].copy_from_slice(&pid.to_be_bytes());
+    msg[12..16].copy_from_slice(&secret.to_be_bytes());
+    let _ = stream.write_all(&msg);
+    let _ = stream.flush();
+}
+
+enum PgError {
+    QueryCanceled(String),
+    TimedOut,
+    Other(String),
+}
+
+fn map_io_err(err: io::Error) -> PgError {
+    if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+        PgError::TimedOut
+    } else {
+        PgError::Other(format!("PostgreSQL connection error: {err}"))
+    }
+}
+
+fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve {host}:{port}: {e}"))?
+        .collect();
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(format!(
+        "cannot connect to PostgreSQL at {host}:{port}: {}",
+        last_err.map_or_else(|| "no addresses resolved".into(), |e| e.to_string())
+    ))
+}
+
+fn negotiate_tls(mut tcp: TcpStream, host: &str, sslmode: SslMode) -> Result<Transport, String> {
+    if sslmode == SslMode::Disable {
+        return Ok(Transport::Plain(tcp));
+    }
+
+    let mut req = [0u8; 8];
+    req[0..4].copy_from_slice(&8i32.to_be_bytes());
+    req[4..8].copy_from_slice(&SSL_REQUEST_CODE.to_be_bytes());
+    tcp.write_all(&req)
+        .and_then(|()| tcp.flush())
+        .map_err(|e| format!("PostgreSQL SSLRequest failed: {e}"))?;
+
+    let mut reply = [0u8; 1];
+    tcp.read_exact(&mut reply)
+        .map_err(|e| format!("PostgreSQL SSLRequest reply failed: {e}"))?;
+
+    match reply[0] {
+        b'S' => {
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let tls_config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|e| format!("TLS setup failed: {e}"))?
+                .with_platform_verifier()
+                .map_err(|e| format!("OS trust store setup failed: {e}"))?
+                .with_no_client_auth();
+            let server_name = ServerName::try_from(host.to_string())
+                .map_err(|e| format!("invalid PostgreSQL TLS host `{host}`: {e}"))?;
+            let conn = rustls::ClientConnection::new(Arc::new(tls_config), server_name)
+                .map_err(|e| format!("TLS handshake setup failed: {e}"))?;
+            Ok(Transport::Tls(Box::new(rustls::StreamOwned::new(conn, tcp))))
+        }
+        b'N' => {
+            if sslmode == SslMode::Require {
+                Err(format!(
+                    "PostgreSQL server at {host} does not support TLS (set `sslmode = disable` or `prefer` for unencrypted local servers)"
+                ))
+            } else {
+                Ok(Transport::Plain(tcp))
+            }
+        }
+        other => Err(format!("unexpected PostgreSQL SSLRequest reply byte: 0x{other:02x}")),
+    }
+}
+
+fn require_password(cfg: &ConnectConfig) -> Result<&str, String> {
+    cfg.password.as_deref().ok_or_else(|| {
+        format!(
+            "PostgreSQL server requires a password for user `{}` (set PGPASSWORD or add an entry to ~/.pgpass)",
+            cfg.user
+        )
+    })
+}
+
+fn push_tagged(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
+    out.push(tag);
+    out.extend_from_slice(&((4 + body.len()) as i32).to_be_bytes());
+    out.extend_from_slice(body);
+}
+
+fn write_cstr(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(text.as_bytes());
+    out.push(0);
+}
+
+struct RowDesc {
+    names: Vec<String>,
+    types: Vec<String>,
+    oids: Vec<u32>,
+}
+
+fn parse_row_description(payload: &[u8]) -> Result<RowDesc, String> {
+    if payload.len() < 2 {
+        return Err("malformed RowDescription".into());
+    }
+    let count = i16::from_be_bytes(payload[0..2].try_into().unwrap()).max(0) as usize;
+    let mut names = Vec::with_capacity(count);
+    let mut types = Vec::with_capacity(count);
+    let mut oids = Vec::with_capacity(count);
+    let mut i = 2;
+
+    for _ in 0..count {
+        let Some(nul) = payload[i..].iter().position(|&b| b == 0) else {
+            return Err("unterminated column name in RowDescription".into());
+        };
+        let name = String::from_utf8_lossy(&payload[i..i + nul]).into_owned();
+        i += nul + 1;
+        if i + 18 > payload.len() {
+            return Err("truncated column metadata in RowDescription".into());
+        }
+        // table_oid (4) + attr_num (2) + type_oid (4) + type_size (2) + type_mod (4) + format (2)
+        let type_oid = u32::from_be_bytes(payload[i + 6..i + 10].try_into().unwrap());
+        i += 18;
+        names.push(name);
+        types.push(types::type_name(type_oid).to_string());
+        oids.push(type_oid);
+    }
+    Ok(RowDesc { names, types, oids })
+}
+
+fn parse_data_row(payload: &[u8], oids: &[u32]) -> Result<Vec<crate::backend::Value>, String> {
+    if payload.len() < 2 {
+        return Err("malformed DataRow".into());
+    }
+    let count = i16::from_be_bytes(payload[0..2].try_into().unwrap()).max(0) as usize;
+    let mut cells = Vec::with_capacity(count);
+    let mut i = 2;
+    for col in 0..count {
+        if i + 4 > payload.len() {
+            return Err("truncated DataRow length".into());
+        }
+        let len = i32::from_be_bytes(payload[i..i + 4].try_into().unwrap());
+        i += 4;
+        let oid = oids.get(col).copied().unwrap_or(types::OID_TEXT);
+        if len < 0 {
+            cells.push(types::decode_text(oid, None));
+        } else {
+            let len = len as usize;
+            if i + len > payload.len() {
+                return Err("truncated DataRow value".into());
+            }
+            cells.push(types::decode_text(oid, Some(&payload[i..i + len])));
+            i += len;
+        }
+    }
+    Ok(cells)
+}
+
+fn parse_error_fields(payload: &[u8]) -> (String, String, String) {
+    let mut code = String::new();
+    let mut message = String::new();
+    let mut detail = String::new();
+    let mut i = 0;
+    while i < payload.len() {
+        let kind = payload[i];
+        i += 1;
+        if kind == 0 {
+            break;
+        }
+        let Some(nul) = payload[i..].iter().position(|&b| b == 0) else {
+            break;
+        };
+        let value = String::from_utf8_lossy(&payload[i..i + nul]).into_owned();
+        i += nul + 1;
+        match kind {
+            b'C' => code = value,
+            b'M' => message = value,
+            b'D' => detail = value,
+            _ => {}
+        }
+    }
+    (code, message, detail)
+}
+
+fn format_error_response(payload: &[u8]) -> String {
+    let (code, message, detail) = parse_error_fields(payload);
+    let mut out = if code.is_empty() {
+        message
+    } else {
+        format!("[{code}] {message}")
+    };
+    if !detail.is_empty() {
+        out.push_str(": ");
+        out.push_str(&detail);
+    }
+    if out.is_empty() {
+        "PostgreSQL returned an error".into()
+    } else {
+        out
+    }
+}
+
+fn parse_pg_error(payload: &[u8]) -> PgError {
+    let (code, message, _) = parse_error_fields(payload);
+    if code == "57014" {
+        PgError::QueryCanceled(message)
+    } else {
+        PgError::Other(format_error_response(payload))
+    }
+}

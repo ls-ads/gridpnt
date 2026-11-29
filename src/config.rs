@@ -94,6 +94,26 @@ pub struct Connection {
 pub enum Kind {
     Sqlite { path: PathBuf },
     Databricks(Databricks),
+    Postgres(Postgres),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SslMode {
+    Disable,
+    Prefer,
+    Require,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Postgres {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub user: Option<String>,
+    /// `None` means `prefer` on loopback hosts and `require` everywhere else.
+    pub sslmode: Option<SslMode>,
+    /// Optional `schema` or `schema.table` pins. Empty means list all user schemas.
+    pub pins: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -132,14 +152,42 @@ fn connection(section: &Section) -> Result<Connection, String> {
             host: optional("host"),
             profile: optional("profile"),
             warehouse: required("warehouse")?.to_string(),
-            pins: section
-                .get("pin")
-                .unwrap_or("")
-                .split(',')
-                .map(|pin| pin.trim().to_string())
-                .filter(|pin| !pin.is_empty())
-                .collect(),
+            pins: parse_pins(section.get("pin")),
         }),
+        "postgres" | "postgresql" => {
+            if section.get("password").is_some_and(|v| !v.is_empty()) {
+                return Err(format!(
+                    "connection [{name}] must not store `password` in connections.ini; use PGPASSWORD or ~/.pgpass"
+                ));
+            }
+            let port = match optional("port") {
+                Some(raw) => raw
+                    .parse::<u16>()
+                    .map_err(|_| format!("connection [{name}] has invalid `port` value `{raw}`"))?,
+                None => 5432,
+            };
+            let sslmode = match optional("sslmode") {
+                Some(raw) => Some(match raw.to_ascii_lowercase().as_str() {
+                    "disable" => SslMode::Disable,
+                    "prefer" => SslMode::Prefer,
+                    "require" | "verify-full" => SslMode::Require,
+                    _ => {
+                        return Err(format!(
+                            "connection [{name}] has invalid `sslmode` value `{raw}` (use `require`, `prefer`, or `disable`)"
+                        ));
+                    }
+                }),
+                None => None,
+            };
+            Kind::Postgres(Postgres {
+                host: required("host")?.to_string(),
+                port,
+                database: required("database")?.to_string(),
+                user: optional("user"),
+                sslmode,
+                pins: parse_pins(section.get("pin")),
+            })
+        }
         other => return Err(format!("connection [{name}] has unknown type `{other}`")),
     };
     let privacy = optional_bool(section, "agent_privacy")?.unwrap_or(true);
@@ -172,6 +220,14 @@ fn optional_bool(section: &Section, key: &str) -> Result<Option<bool>, String> {
             section.name
         )),
     }
+}
+
+fn parse_pins(raw: Option<&str>) -> Vec<String> {
+    raw.unwrap_or("")
+        .split(',')
+        .map(|pin| pin.trim().to_string())
+        .filter(|pin| !pin.is_empty())
+        .collect()
 }
 
 /// The user's home directory, from the environment.

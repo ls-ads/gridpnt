@@ -78,34 +78,34 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     if raw.contains("is stopped. Running a query will start it") {
         return "warehouse is stopped; running a query will start it (costs money). Run again to go ahead.";
     }
-    if raw.contains("TABLE_OR_VIEW_NOT_FOUND") || raw.starts_with("no such table:") {
+    if raw.contains("TABLE_OR_VIEW_NOT_FOUND") || raw.starts_with("no such table:") || raw.contains("[42P01]") {
         return "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)";
     }
-    if raw.contains("UNRESOLVED_COLUMN") || raw.starts_with("no such column:") {
+    if raw.contains("UNRESOLVED_COLUMN") || raw.starts_with("no such column:") || raw.contains("[42703]") {
         return "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)";
     }
-    if raw.contains("PARSE_SYNTAX_ERROR") || raw.contains("syntax error") {
+    if raw.contains("PARSE_SYNTAX_ERROR") || raw.contains("syntax error") || raw.contains("[42601]") {
         return "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)";
     }
-    if raw.contains("CAST_INVALID_INPUT") || raw.contains("INVALID_PARAMETER_VALUE") {
+    if raw.contains("CAST_INVALID_INPUT") || raw.contains("INVALID_PARAMETER_VALUE") || raw.contains("[22P02]") {
         return "database error: CAST_INVALID_INPUT (details withheld in privacy mode)";
     }
-    if raw.contains("DATATYPE_MISMATCH") {
+    if raw.contains("DATATYPE_MISMATCH") || raw.contains("[42804]") {
         return "database error: DATATYPE_MISMATCH (details withheld in privacy mode)";
     }
-    if raw.contains("DIVIDE_BY_ZERO") {
+    if raw.contains("DIVIDE_BY_ZERO") || raw.contains("[22012]") {
         return "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)";
     }
-    if raw.contains("AMBIGUOUS_REFERENCE") {
+    if raw.contains("AMBIGUOUS_REFERENCE") || raw.contains("[42702]") {
         return "database error: AMBIGUOUS_REFERENCE (details withheld in privacy mode)";
     }
-    if raw.contains("UNRESOLVED_ROUTINE") || raw.starts_with("no such function:") {
+    if raw.contains("UNRESOLVED_ROUTINE") || raw.starts_with("no such function:") || raw.contains("[42883]") {
         return "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)";
     }
-    if raw.contains("PERMISSION_DENIED") || raw.contains("(HTTP 403)") {
+    if raw.contains("PERMISSION_DENIED") || raw.contains("(HTTP 403)") || raw.contains("[42501]") {
         return "database error: PERMISSION_DENIED (details withheld in privacy mode)";
     }
-    if raw.contains("(HTTP 401)") {
+    if raw.contains("(HTTP 401)") || raw.contains("[28P01]") || raw.contains("[28000]") {
         return "authentication failed (details withheld in privacy mode)";
     }
     "database error (details withheld in privacy mode)"

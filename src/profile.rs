@@ -300,12 +300,18 @@ fn select_columns<'a, E>(
     }
 }
 
-/// Spark / Databricks cannot run `COUNT(DISTINCT col)` or `GROUP BY col` on
-/// `MAP` or `VARIANT` columns (even nested inside structs/arrays).
+/// Columns whose database types have no equality operator (`MAP`/`VARIANT` on
+/// Databricks, `json`/`xml` on PostgreSQL) cannot be used in `COUNT(DISTINCT)`
+/// or `GROUP BY`. (`jsonb` on PostgreSQL *is* comparable and remains allowed.)
 fn is_comparable_type(detail: &str) -> bool {
     !detail
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .any(|word| word.eq_ignore_ascii_case("map") || word.eq_ignore_ascii_case("variant"))
+        .any(|word| {
+            word.eq_ignore_ascii_case("map")
+                || word.eq_ignore_ascii_case("variant")
+                || word.eq_ignore_ascii_case("json")
+                || word.eq_ignore_ascii_case("xml")
+        })
 }
 
 fn cell_u64(result: &ResultSet, index: usize) -> Option<u64> {
@@ -330,5 +336,8 @@ mod tests {
         assert!(!is_comparable_type("array<map<string, int>>"));
         assert!(!is_comparable_type("VARIANT"));
         assert!(!is_comparable_type("struct<v: variant>"));
+        assert!(!is_comparable_type("json"));
+        assert!(!is_comparable_type("xml not null"));
+        assert!(is_comparable_type("jsonb not null"));
     }
 }
