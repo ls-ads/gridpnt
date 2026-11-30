@@ -14,8 +14,12 @@ mod bigquery_mock;
 mod clickhouse_mock;
 #[path = "common/cql_mock.rs"]
 mod cql_mock;
+#[path = "common/d1_mock.rs"]
+mod d1_mock;
 #[path = "common/duckdb.rs"]
 mod duckdb;
+#[path = "common/dynamodb_mock.rs"]
+mod dynamodb_mock;
 #[path = "common/libsql_mock.rs"]
 mod libsql_mock;
 #[path = "common/mongodb_mock.rs"]
@@ -1483,4 +1487,121 @@ fn mongodb_passes_conformance() {
     let server = mongodb_mock::FakeMongo::start();
     let db = server.backend();
     run_conformance(&mut MongoFixture { _server: server, db });
+}
+
+// ---------------------------------------------------------------------------
+// Amazon DynamoDB conformance (via loopback JSON API server)
+// ---------------------------------------------------------------------------
+
+struct DynamoFixture {
+    _server: dynamodb_mock::FakeDynamo,
+    ddb: gridpnt::backend::dynamodb::DynamoDb,
+}
+
+impl ConformanceFixture for DynamoFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.ddb
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec![]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT * FROM \"typed_sample\""
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT * FROM \"many_rows\""
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT * FROM \"exact_five\""
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT * FROM \"slow_query\""
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks the PartiQL guard itself; IAM is the server side.
+        true
+    }
+    fn health_query(&self) -> &'static str {
+        "SELECT * FROM \"health\""
+    }
+}
+
+#[test]
+fn dynamodb_passes_conformance() {
+    use gridpnt::backend::cloud_auth::AwsCredentials;
+    use gridpnt::backend::dynamodb::{Credentials, DynamoDb};
+
+    let server = dynamodb_mock::FakeDynamo::start();
+    let creds = Credentials {
+        base_url: server.url.clone(),
+        region: "us-east-1".into(),
+        aws: AwsCredentials {
+            access_key_id: "AKIDEXAMPLE".into(),
+            secret_access_key: "secret".into(),
+            session_token: None,
+        },
+        trust_server_certificate: false,
+    };
+    let ddb = DynamoDb::new("ddb-conf".into(), creds, &[]);
+    run_conformance(&mut DynamoFixture { _server: server, ddb });
+}
+
+// ---------------------------------------------------------------------------
+// Cloudflare D1 conformance (via loopback Cloudflare API server)
+// ---------------------------------------------------------------------------
+
+struct D1Fixture {
+    _server: d1_mock::FakeD1,
+    d1: gridpnt::backend::d1::D1,
+}
+
+impl ConformanceFixture for D1Fixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.d1
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec![]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks the SQL guard itself; a D1 Read token is the server side.
+        true
+    }
+}
+
+#[test]
+fn d1_passes_conformance() {
+    use gridpnt::backend::d1::{Credentials, D1};
+
+    let server = d1_mock::FakeD1::start();
+    let creds = Credentials {
+        database_url: server.database_url(),
+        authorization: Some(format!("Bearer {}", d1_mock::TOKEN)),
+        trust_server_certificate: false,
+    };
+    let d1 = D1::new("d1-conf".into(), creds, &[]);
+    run_conformance(&mut D1Fixture { _server: server, d1 });
 }

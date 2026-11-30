@@ -283,6 +283,41 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // DynamoDB errors carry the exception name, `[DynamoDB <ExceptionName>]`.
+    if let Some(rest) = raw.strip_prefix("[DynamoDB ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "ValidationException" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "ResourceNotFoundException" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "AccessDeniedException" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "UnrecognizedClientException"
+            | "InvalidSignatureException"
+            | "MissingAuthenticationTokenException"
+            | "ExpiredTokenException"
+            | "IncompleteSignatureException" => "authentication failed (details withheld in privacy mode)",
+            "ProvisionedThroughputExceededException"
+            | "ThrottlingException"
+            | "RequestLimitExceeded"
+            | "LimitExceededException" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Cloudflare D1 errors carry Cloudflare's numeric code, `[D1 <code>]`.
+    if let Some(rest) = raw.strip_prefix("[D1 ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "7500" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "10000" | "http_401" => "authentication failed (details withheld in privacy mode)",
+            "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "http_429" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    if raw == crate::backend::dynamodb::SCAN_WARNING {
+        return "DynamoDB full-table read warning: run the query again to go ahead";
+    }
     if raw.starts_with("ALLOW FILTERING makes every ") && raw.ends_with("Run the query again to go ahead.") {
         return "ALLOW FILTERING reads every partition on every node; run the query again to go ahead";
     }

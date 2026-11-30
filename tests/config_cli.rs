@@ -598,3 +598,72 @@ fn mongodb_choice_24_and_flags_write_the_same_settings() {
         .contains("only reads")
     );
 }
+
+#[test]
+fn dynamodb_choice_asks_for_aws_settings_and_never_offers_writes() {
+    let dir = Dir::new("dynamodb-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "orders"],
+        "25\neu-west-1\nreader\n\norders\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("25) dynamodb"), "{out}");
+    assert!(
+        out.contains("type = dynamodb") && out.contains("region = eu-west-1") && out.contains("pin = orders"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("AWS credentials"), "{out}");
+    let err = call(
+        cfg,
+        &[
+            "add",
+            "bad",
+            "--type",
+            "dynamodb",
+            "--region",
+            "us-east-1",
+            "--write",
+            "on",
+        ],
+        "",
+    )
+    .unwrap_err();
+    assert!(err.contains("only reads"), "{err}");
+}
+
+#[test]
+fn d1_choice_asks_for_account_and_database_ids_and_never_offers_writes() {
+    let dir = Dir::new("d1-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(cfg.clone(), &["add", "edge"], "30\nacct123\n0000-db\nusers\n\n\n\n").unwrap();
+    assert!(out.contains("30) d1"), "{out}");
+    assert!(
+        out.contains("type = d1") && out.contains("account_id = acct123") && out.contains("database_id = 0000-db"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("CLOUDFLARE_API_TOKEN"), "{out}");
+    let err = call(
+        cfg,
+        &[
+            "add",
+            "bad",
+            "--type",
+            "d1",
+            "--account-id",
+            "a",
+            "--database-id",
+            "b",
+            "--write",
+            "on",
+        ],
+        "",
+    )
+    .unwrap_err();
+    assert!(err.contains("only reads"), "{err}");
+}

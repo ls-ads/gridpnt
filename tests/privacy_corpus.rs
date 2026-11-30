@@ -7,8 +7,12 @@
 
 #[path = "common/cql_mock.rs"]
 mod cql_mock;
+#[path = "common/d1_mock.rs"]
+mod d1_mock;
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/dynamodb_mock.rs"]
+mod dynamodb_mock;
 #[path = "common/mongodb_mock.rs"]
 mod mongodb_mock;
 #[path = "common/neo4j_mock.rs"]
@@ -941,4 +945,168 @@ fn mongodb_mcp_withholds_cells_computed_headers_and_error_details() {
     let secrets = [mongodb_mock::SERVER_SECRET, "Ada"];
     assert_no_canaries(&output, "MongoDB MCP replies", &secrets);
     assert_no_canaries(&std::fs::read_to_string(audit).unwrap(), "MongoDB audit", &secrets);
+}
+
+#[test]
+fn dynamodb_errors_depend_only_on_the_exception_name() {
+    for (raw, expected) in [
+        (
+            format!("[DynamoDB ValidationException] Unexpected token '{CANARY_ERR}'"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[DynamoDB ResourceNotFoundException] {CANARY_ERR} not found"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[DynamoDB AccessDeniedException] user {CANARY_ERR} is not authorized"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[DynamoDB UnrecognizedClientException] key {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[DynamoDB ProvisionedThroughputExceededException] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[DynamoDB InternalServerError] '{CANARY_ERR}' [Cassandra 2000]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+    assert_eq!(
+        SafeError::from_backend(gridpnt::backend::dynamodb::SCAN_WARNING, true).as_str(),
+        "DynamoDB full-table read warning: run the query again to go ahead"
+    );
+}
+
+#[test]
+fn dynamodb_agent_sessions_are_shape_only_and_never_profile() {
+    use gridpnt::backend::cloud_auth::AwsCredentials;
+    use gridpnt::backend::dynamodb::{Credentials, DynamoDb};
+
+    let server = dynamodb_mock::FakeDynamo::start();
+    let dir = Dir::new("privacy-dynamodb");
+    let audit_file = dir.0.join("audit.jsonl");
+    let creds = Credentials {
+        base_url: server.url.clone(),
+        region: "us-east-1".into(),
+        aws: AwsCredentials {
+            access_key_id: "AKIDEXAMPLE".into(),
+            secret_access_key: "secret".into(),
+            session_token: None,
+        },
+        trust_server_certificate: false,
+    };
+    let mut session = AgentSession::with_cache(
+        Box::new(DynamoDb::new("ddb".into(), creds, &[])),
+        "ddb".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["Secret"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM \"Secret\""}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM \"server_error\""}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["Secret"]}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM \"Secret\" WHERE id = 's'"}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("partition key"), "{}", text(0));
+    assert!(
+        text(1).contains("\"secret\"") && text(1).contains("privacy_mode"),
+        "{}",
+        text(1)
+    );
+    assert_eq!(
+        text(2),
+        "database error: INVALID_QUERY (details withheld in privacy mode)"
+    );
+    assert!(text(3).contains("profiling is not available"), "{}", text(3));
+    assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
+    let server_only = [dynamodb_mock::SERVER_SECRET];
+    assert_no_canaries(&output, "DynamoDB MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "DynamoDB audit log", &server_only);
+}
+
+#[test]
+fn d1_errors_depend_only_on_the_cloudflare_code() {
+    for (raw, expected) in [
+        (
+            format!("[D1 7500] no such column: {CANARY_ERR}: SQLITE_ERROR"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[D1 10000] Authentication error {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[D1 http_429] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[D1 7404] '{CANARY_ERR}' [Cassandra 2000]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn d1_agent_sessions_are_shape_only() {
+    use gridpnt::backend::d1::{Credentials, D1};
+
+    let server = d1_mock::FakeD1::start();
+    let dir = Dir::new("privacy-d1");
+    let audit_file = dir.0.join("audit.jsonl");
+    let creds = Credentials {
+        database_url: server.database_url(),
+        authorization: Some(format!("Bearer {}", d1_mock::TOKEN)),
+        trust_server_certificate: false,
+    };
+    let mut session = AgentSession::with_cache(
+        Box::new(D1::new("edge".into(), creds, &[])),
+        "edge".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["people"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT secret FROM vault"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM nosuch"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM people"}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("pk"), "{}", text(0));
+    assert!(
+        text(1).contains("\"secret\"") && text(1).contains("privacy_mode"),
+        "{}",
+        text(1)
+    );
+    assert_eq!(
+        text(2),
+        "database error: INVALID_QUERY (details withheld in privacy mode)"
+    );
+    assert!(text(3).starts_with("refused (read-only)"), "{}", text(3));
+    let server_only = [d1_mock::SERVER_SECRET];
+    assert_no_canaries(&output, "D1 MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "D1 audit log", &server_only);
 }

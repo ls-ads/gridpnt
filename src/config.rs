@@ -19,12 +19,16 @@
 //! database vendor's own tooling.
 
 mod cassandra;
+mod d1;
+mod dynamodb;
 mod enterprise;
 mod mongodb;
 mod neo4j;
 mod redis;
 mod search;
 pub use cassandra::{Cassandra, CqlFlavor};
+pub use d1::D1;
+pub use dynamodb::DynamoDb;
 pub use enterprise::{Db2, Enterprise, Hana, Oracle};
 pub use mongodb::MongoDb;
 pub use neo4j::Neo4j;
@@ -125,6 +129,8 @@ pub enum Kind {
     Neo4j(Neo4j),
     Redis(Redis),
     MongoDb(MongoDb),
+    DynamoDb(DynamoDb),
+    D1(D1),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -650,6 +656,8 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "redis" => redis::connection(section, RedisFlavor::Redis)?,
         "valkey" => redis::connection(section, RedisFlavor::Valkey)?,
         "mongodb" => mongodb::connection(section)?,
+        "dynamodb" => dynamodb::connection(section)?,
+        "d1" | "cloudflare-d1" => d1::connection(section)?,
         "cassandra" => cassandra::connection(section, CqlFlavor::Cassandra)?,
         "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
         "neo4j" => neo4j::connection(section)?,
@@ -838,6 +846,12 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     if write && matches!(kind, Kind::MongoDb(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from MongoDB"));
+    }
+    if write && matches!(kind, Kind::DynamoDb(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from DynamoDB"));
+    }
+    if write && matches!(kind, Kind::D1(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Cloudflare D1"));
     }
     if write && let Kind::Cassandra(cql) = &kind {
         return Err(format!(

@@ -555,7 +555,6 @@ fn each_language_is_checked_by_its_own_classifier() {
 #[test]
 fn languages_without_a_classifier_are_refused() {
     for (language, text) in [
-        (QueryLanguage::PartiQl, "SELECT * FROM \"people\""),
         (QueryLanguage::Kql, "people | take 10"),
         (QueryLanguage::Firestore, "{\"collection\": \"people\"}"),
     ] {
@@ -1354,5 +1353,92 @@ fn mql_extended_json_wrappers_require_their_declared_type() {
         r#"{"find":"c","filter":{"v":{"$dbPointer":{"$ref":"db.c","$id":null}}}}"#,
     ] {
         assert!(!classify_in(QueryLanguage::Mql, query).allowed_read_only(), "{query}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PartiQL (DynamoDB, DB-022). One statement per request; only SELECT reads.
+// ---------------------------------------------------------------------------
+
+fn partiql(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::PartiQl, text)
+}
+
+#[test]
+fn partiql_selects_are_reads() {
+    for text in [
+        "SELECT * FROM \"people\"",
+        "select * from people",
+        "  SELECT \"name\", age FROM \"people\" WHERE \"id\" = 'a1'  ",
+        "SELECT * FROM \"people\".\"by_city\" WHERE city = 'Paris'",
+        "SELECT * FROM people WHERE id IN ['a', 'b']",
+        "SELECT * FROM people WHERE id = ? AND age > 30",
+        "SELECT * FROM people WHERE begins_with(name, 'A') AND attribute_type(age, 'N')",
+        "SELECT * FROM people WHERE contains(tags, 'x') AND size(tags) > 1 AND address IS NOT MISSING",
+        "SELECT * FROM people WHERE age BETWEEN 1 AND 9 OR NOT age <> 3",
+        "SELECT * FROM people WHERE id = 'a' ORDER BY sk DESC",
+        "SELECT name.first, tags[0], address.\"set\" FROM people",
+        "SELECT * FROM \"we\"\"ird\" WHERE \"it's\" = 'o''k'",
+        "SELECT * FROM people WHERE note = 'DELETE FROM x; INSERT INTO y -- /*'",
+        "SELECT * FROM \"UPDATE\" WHERE \"DELETE\" = 1",
+        "SELECT * FROM people WHERE n = 1.5e3 AND m = -2 AND s = <<1, 2>> AND t = {'a': [1]}",
+        "SELECT * FROM people\nWHERE\tid = 'x'\r\n",
+        "SELECT * FROM people WHERE name = 'Zoë 名前'",
+    ] {
+        let verdict = partiql(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn partiql_refuses_writes_and_anything_but_select() {
+    for text in [
+        "INSERT INTO people VALUE {'id': 'x'}",
+        "insert into \"people\" value {'id': 'x'}",
+        "UPDATE people SET age = 1 WHERE id = 'a'",
+        "UPDATE people REMOVE age WHERE id = 'a'",
+        "DELETE FROM people WHERE id = 'a'",
+        "SELECT * FROM people WHERE id = 'a' UPDATE",
+        "SELECT * FROM people WHERE x = 1 DELETE FROM people",
+        "REPLACE INTO people VALUE {'id': 'x'}",
+        "UPSERT INTO people VALUE {'id': 'x'}",
+        "CREATE TABLE t (id string)",
+        "DROP TABLE people",
+        "EXISTS(SELECT * FROM people WHERE id = 'a')",
+        "BEGIN",
+        "COMMIT",
+        "EXEC something",
+        "VALUE {'id': 'x'}",
+        "WITH x AS (SELECT * FROM people) SELECT * FROM x",
+    ] {
+        let verdict = partiql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn partiql_refuses_text_that_could_be_read_two_ways() {
+    for text in [
+        "",
+        "   ",
+        "SELECT * FROM people;",
+        "SELECT * FROM people; DELETE FROM people WHERE id = 'a'",
+        "SELECT * FROM people -- note",
+        "SELECT * FROM people /* note */",
+        "SELECT * FROM people WHERE id = 'unterminated",
+        "SELECT * FROM \"unterminated WHERE id = 1",
+        "SELECT * FROM people WHERE a = `{a: 1}`",
+        "SELECT * FROM people\0",
+        "SELECT * FROM people WHERE a = 1\u{2028}",
+        "SELECT * FROM people WHERE a = 1\u{0085}",
+        "SELECT * FROM people WHERE a = 1\u{000b}",
+        "SELECT * FROM pëople",
+        "SELECT * FROM people WHERE a = @x",
+        "SELECT * FROM people WHERE a = $x",
+        "SELECT * FROM people WHERE a = #x",
+        "SELECT * FROM people WHERE a = 1 \\",
+    ] {
+        let verdict = partiql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
     }
 }

@@ -11,9 +11,9 @@ Supabase, Neon, AlloyDB, and Greenplum), **SQL Server** (including Azure SQL,
 Microsoft Fabric, and Synapse), **MySQL / MariaDB** (including TiDB,
 StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
 **OpenSearch** (including Amazon OpenSearch Service), **Apache Cassandra**,
-**ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey**, and
-**MongoDB**. Every connection is read-only by default, with optional guarded
-write mode per connection.
+**ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey**, **MongoDB**,
+**Amazon DynamoDB**, and **Cloudflare D1**. Every connection is read-only by
+default, with optional guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -235,6 +235,19 @@ database = shop
 replica_set = rs0              ; optional
 pin = shop.people, archive     ; optional databases or collections
 
+[orders]
+type = dynamodb                ; PartiQL over HTTPS, AWS SigV4
+region = eu-west-1             ; or AWS_REGION / ~/.aws/config
+profile = reader               ; optional; credentials from the AWS environment, ~/.aws, SSO
+pin = orders, customers        ; optional table names
+; host = http://127.0.0.1:8000 for DynamoDB Local
+
+[edge]
+type = d1                      ; Cloudflare D1; token from CLOUDFLARE_API_TOKEN
+account_id = 0123456789abcdef0123456789abcdef
+database_id = 01234567-89ab-cdef-0123-456789abcdef
+pin = users, orders            ; optional table names
+
 [pg_prod]
 type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
@@ -422,6 +435,25 @@ are passed to those programs through stdin or an existing userstore key.
   closes the connection; either way the server stops the query.
   In MCP privacy mode a pipeline that computes new top-level field names uses
   positional column labels.
+- **Amazon DynamoDB** is queried with PartiQL, and only `SELECT` runs. Every
+  request is signed with AWS Signature Version 4 using credentials from the
+  AWS environment variables, `~/.aws` or the AWS CLI (SSO and roles work);
+  `host = http://127.0.0.1:8000` reaches DynamoDB Local without them. DynamoDB
+  has no read-only session, so use an IAM policy that allows only
+  `dynamodb:PartiQLSelect`, `dynamodb:ListTables` and `dynamodb:DescribeTable`.
+  Each page asks DynamoDB to read only the rows still needed plus one, so a
+  plain `SELECT * FROM "t"` reads no more than it shows. A `SELECT` that
+  filters without the table's (or index's) partition key would make DynamoDB
+  read the whole table page by page to find matches; it is refused once with
+  a warning and runs when you repeat it. The catalog lists tables with their
+  key and index attributes first, then attributes sampled from 20 items.
+  Numbers stay exact; nested maps, lists and sets are shown as JSON.
+- **Cloudflare D1** is SQLite behind the Cloudflare API, so the SQL guard,
+  SQLite quoting and the SQLite catalog apply (tables, views, primary and
+  foreign keys). The token comes from `CLOUDFLARE_API_TOKEN`; give it only
+  the "D1 Read" permission and Cloudflare refuses writes as well. Results are
+  read as they arrive and stop one row past the cap. Cancel stops waiting; D1
+  ends a long query by its own time limit.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back

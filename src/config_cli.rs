@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | d1 | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -106,6 +106,8 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
     (22, "redis", "Redis (RESP over TCP or TLS)"),
     (23, "valkey", "Valkey (RESP over TCP or TLS)"),
     (24, "mongodb", "MongoDB (MQL over OP_MSG)"),
+    (25, "dynamodb", "Amazon DynamoDB (PartiQL over HTTPS, AWS SigV4)"),
+    (30, "d1", "Cloudflare D1 (SQLite over the Cloudflare API)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -417,6 +419,8 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "auth-source" | "auth_source" => Some("auth_source"),
         "replica-set" | "replica_set" => Some("replica_set"),
         "keyspace" => Some("keyspace"),
+        "account-id" | "account_id" => Some("account_id"),
+        "database-id" | "database_id" => Some("database_id"),
         "service" => Some("service"),
         "auth" => Some("auth"),
         "path" => Some("path"),
@@ -489,7 +493,7 @@ fn interactive_add(
     for (number, kind, desc) in BACKEND_CHOICES {
         writeln!(out, "  {number}) {kind:<11} {desc}").map_err(|e| e.to_string())?;
     }
-    let raw_type = prompt_required(input, out, "Type (1-24 or name)")?;
+    let raw_type = prompt_required(input, out, "Type (1-30 or name)")?;
     let backend = parse_backend_choice(&raw_type)?;
 
     let mut entries = vec![("type".to_string(), backend.to_string())];
@@ -985,6 +989,47 @@ fn interactive_add(
                 prompt_optional(input, out, "Key patterns (e.g. user:*,order:*) [optional]")?,
             );
         }
+        "d1" => {
+            entries.push((
+                "account_id".into(),
+                prompt_required(input, out, "Cloudflare account ID")?,
+            ));
+            entries.push((
+                "database_id".into(),
+                prompt_required(input, out, "D1 database ID (UUID)")?,
+            ));
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Table pins (e.g. users, orders) [optional]")?,
+            );
+        }
+        "dynamodb" => {
+            push_opt(
+                &mut entries,
+                "region",
+                prompt_optional(input, out, "AWS region (e.g. eu-west-1) [optional if AWS_REGION set]")?,
+            );
+            push_opt(
+                &mut entries,
+                "profile",
+                prompt_optional(input, out, "AWS profile in ~/.aws [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "host",
+                prompt_optional(
+                    input,
+                    out,
+                    "Custom endpoint (e.g. http://127.0.0.1:8000 for DynamoDB Local) [optional]",
+                )?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Table pins (e.g. orders, customers) [optional]")?,
+            );
+        }
         "mongodb" => {
             entries.push((
                 "host".into(),
@@ -1087,7 +1132,17 @@ fn interactive_add(
     // gridpnt only reads from these.
     if !matches!(
         backend,
-        "duckdb" | "elasticsearch" | "opensearch" | "cassandra" | "scylladb" | "neo4j" | "redis" | "valkey" | "mongodb"
+        "duckdb"
+            | "elasticsearch"
+            | "opensearch"
+            | "cassandra"
+            | "scylladb"
+            | "neo4j"
+            | "redis"
+            | "valkey"
+            | "mongodb"
+            | "dynamodb"
+            | "d1"
     ) {
         let write = prompt_optional(input, out, "Guarded write mode in TUI (on / off) [off]")?;
         if write
@@ -1139,7 +1194,7 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "elastic" | "es" => Ok("elasticsearch"),
         "scylla" => Ok("scylladb"),
         other => Err(format!(
-            "unknown backend `{other}` (choose 1-24 from the menu or enter a backend name)"
+            "unknown backend `{other}` (choose 1-30 from the menu or enter a backend name)"
         )),
     }
 }
@@ -1418,6 +1473,8 @@ fn kind_name(kind: &Kind) -> &'static str {
             config::RedisFlavor::Valkey => "valkey",
         },
         Kind::MongoDb(_) => "mongodb",
+        Kind::DynamoDb(_) => "dynamodb",
+        Kind::D1(_) => "d1",
         Kind::Cassandra(c) => match c.flavor {
             config::CqlFlavor::Cassandra => "cassandra",
             config::CqlFlavor::ScyllaDb => "scylladb",
@@ -1496,6 +1553,12 @@ fn summary(kind: &Kind) -> String {
             None => s.host.clone(),
         },
         Kind::Redis(r) => format!("{}:{}/{}", r.host, r.port, r.database),
+        Kind::D1(d) => format!("d1/{}", d.database_id),
+        Kind::DynamoDb(d) => match (&d.host, &d.region) {
+            (Some(host), _) => host.clone(),
+            (None, Some(region)) => format!("dynamodb.{region}"),
+            (None, None) => "dynamodb (default region)".into(),
+        },
         Kind::MongoDb(c) => {
             let hosts = c
                 .seeds
@@ -1588,6 +1651,10 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             config::RedisFlavor::Valkey => "set VALKEY_PASSWORD or REDISCLI_AUTH for a password",
         }),
         Kind::MongoDb(_) => Some("set MONGODB_PASSWORD when connecting with a user"),
+        Kind::DynamoDb(_) => Some("uses AWS credentials from the environment, ~/.aws, or the AWS CLI (SSO, roles)"),
+        Kind::D1(_) => {
+            Some("export CLOUDFLARE_API_TOKEN (a token with only the D1 Read permission keeps it read-only)")
+        }
         Kind::Cassandra(c) => Some(match c.flavor {
             config::CqlFlavor::Cassandra => "export CASSANDRA_PASSWORD (none needed without authentication)",
             config::CqlFlavor::ScyllaDb => "export SCYLLA_PASSWORD (none needed without authentication)",

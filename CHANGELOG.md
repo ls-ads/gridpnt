@@ -89,6 +89,17 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Amazon DynamoDB** (DB-022) queried with PartiQL over HTTPS with AWS
+  Signature Version 4 (AWS environment, `~/.aws`, SSO and roles; DynamoDB
+  Local on this machine without credentials). A PartiQL guard allows only
+  `SELECT`. Browse tables with key and index attributes and sampled
+  attribute types; pages read only the rows still needed, and a filter
+  without the partition key is refused once with a full-table warning.
+  Exact numbers, binary as blobs, and nested values as JSON.
+- **Cloudflare D1** (DB-026) over the Cloudflare API with
+  `CLOUDFLARE_API_TOKEN`: the SQL guard, SQLite catalog with primary and
+  foreign keys, and results read as they arrive up to the row cap. A token
+  with only the D1 Read permission keeps the server read-only too.
 - **Neo4j** (DB-009), including Aura, queried with Cypher over HTTP(S): the
   Query API with typed JSON on Neo4j 5.19 and newer, and the older
   transaction API on 4.4 to 5.18, found once per connection. Every statement
