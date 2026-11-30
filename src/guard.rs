@@ -92,6 +92,12 @@ pub enum QueryLanguage {
     Cypher,
     Mql,
     Redis,
+    /// DynamoDB's PartiQL. (DB-022)
+    PartiQl,
+    /// Kusto Query Language, for Azure Data Explorer and Fabric Eventhouse. (DB-024)
+    Kql,
+    /// gridpnt's read-only structured query for Firestore. (DB-025)
+    Firestore,
 }
 
 /// Classify `text` written in `language`. A language without a classifier
@@ -104,6 +110,9 @@ pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
         QueryLanguage::Cypher => cypher::classify(text),
         QueryLanguage::Redis => redis::classify(text),
         QueryLanguage::Mql => mql::classify(text),
+        QueryLanguage::PartiQl | QueryLanguage::Kql | QueryLanguage::Firestore => {
+            Verdict::new(Kind::Unknown, "gridpnt cannot check this query language yet")
+        }
     }
 }
 

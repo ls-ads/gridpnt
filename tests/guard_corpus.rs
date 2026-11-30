@@ -550,6 +550,22 @@ fn each_language_is_checked_by_its_own_classifier() {
     }
 }
 
+/// A language whose classifier is not written yet is refused whatever it
+/// says, so nothing ever runs unchecked. (D-032, D-035)
+#[test]
+fn languages_without_a_classifier_are_refused() {
+    for (language, text) in [
+        (QueryLanguage::PartiQl, "SELECT * FROM \"people\""),
+        (QueryLanguage::Kql, "people | take 10"),
+        (QueryLanguage::Firestore, "{\"collection\": \"people\"}"),
+    ] {
+        assert!(
+            !classify_in(language, text).allowed_read_only(),
+            "{language:?} allowed: {text}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ES|QL (Elasticsearch). One query per request and no command that changes
 // data, so what matters is which commands run. (DB-019, D-032)
