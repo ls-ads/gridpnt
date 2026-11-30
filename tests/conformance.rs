@@ -20,6 +20,8 @@ mod d1_mock;
 mod duckdb;
 #[path = "common/dynamodb_mock.rs"]
 mod dynamodb_mock;
+#[path = "common/kusto_mock.rs"]
+mod kusto_mock;
 #[path = "common/libsql_mock.rs"]
 mod libsql_mock;
 #[path = "common/mongodb_mock.rs"]
@@ -1604,4 +1606,64 @@ fn d1_passes_conformance() {
     };
     let d1 = D1::new("d1-conf".into(), creds, &[]);
     run_conformance(&mut D1Fixture { _server: server, d1 });
+}
+
+// ---------------------------------------------------------------------------
+// Kusto conformance (via loopback query and management endpoints, DB-024)
+// ---------------------------------------------------------------------------
+
+struct KustoFixture {
+    _server: kusto_mock::FakeKusto,
+    kusto: gridpnt::backend::kusto::Kusto,
+}
+
+impl ConformanceFixture for KustoFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.kusto
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec![kusto_mock::DATABASE.into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec![kusto_mock::DATABASE.into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec![kusto_mock::DATABASE.into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "people | project id, name, score, photo, nothing | where id == 1"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "range x from 1 to 20 step 1"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "range x from 1 to 5 step 1"
+    }
+    fn slow_query(&self) -> &'static str {
+        "slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // Every request asks the server to run read-only, and the backend
+        // checks the KQL guard itself.
+        true
+    }
+    fn health_query(&self) -> &'static str {
+        "print ok = 1"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "['"
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["['we\"ird']"]
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn kusto_passes_conformance() {
+    let server = kusto_mock::FakeKusto::start();
+    let kusto = server.backend();
+    run_conformance(&mut KustoFixture { _server: server, kusto });
 }

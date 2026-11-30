@@ -10,6 +10,7 @@ use gridpnt::backend::d1::D1;
 use gridpnt::backend::databricks::{Databricks, auth};
 use gridpnt::backend::duckdb::{self, DuckDb};
 use gridpnt::backend::dynamodb::DynamoDb;
+use gridpnt::backend::kusto::Kusto;
 use gridpnt::backend::libsql::{self, LibSql};
 use gridpnt::backend::mongodb::MongoDb;
 use gridpnt::backend::mssql::Mssql;
@@ -217,6 +218,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::MongoDb(settings) => Box::new(MongoDb::from_config(name.clone(), &settings)?),
         Kind::DynamoDb(settings) => Box::new(DynamoDb::from_config(name.clone(), &settings)?),
         Kind::D1(settings) => Box::new(D1::from_config(name.clone(), &settings)?),
+        Kind::Kusto(settings) => Box::new(Kusto::from_config(name.clone(), &settings)?),
         Kind::Search(settings) => {
             let credentials = search::Credentials::from_config(&settings)?;
             Box::new(Search::new(name.clone(), credentials, &settings.pins))

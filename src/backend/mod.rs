@@ -16,6 +16,7 @@ pub mod dynamodb;
 mod endpoint;
 pub mod enterprise;
 pub mod hana;
+pub mod kusto;
 pub mod libsql;
 pub mod mongodb;
 pub mod mssql;

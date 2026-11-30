@@ -667,3 +667,41 @@ fn d1_choice_asks_for_account_and_database_ids_and_never_offers_writes() {
     .unwrap_err();
     assert!(err.contains("only reads"), "{err}");
 }
+
+#[test]
+fn kusto_choice_asks_for_a_database_and_never_offers_writes() {
+    let dir = Dir::new("kusto-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "adx"],
+        "27\nhttps://help.kusto.windows.net\nSamples\n\nSamples\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("27) kusto"), "{out}");
+    assert!(
+        out.contains("type = kusto") && out.contains("database = Samples") && out.contains("help.kusto.windows.net"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("KUSTO_TOKEN"), "{out}");
+    let err = call(
+        cfg,
+        &[
+            "add",
+            "bad",
+            "--type",
+            "kusto",
+            "--host",
+            "h",
+            "--database",
+            "d",
+            "--write",
+            "on",
+        ],
+        "",
+    )
+    .unwrap_err();
+    assert!(err.contains("only reads"), "{err}");
+}

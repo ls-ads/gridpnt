@@ -12,8 +12,9 @@ Microsoft Fabric, and Synapse), **MySQL / MariaDB** (including TiDB,
 StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
 **OpenSearch** (including Amazon OpenSearch Service), **Apache Cassandra**,
 **ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey**, **MongoDB**,
-**Amazon DynamoDB**, and **Cloudflare D1**. Every connection is read-only by
-default, with optional guarded write mode per connection.
+**Amazon DynamoDB**, **Azure Data Explorer** (Kusto, including Fabric
+Eventhouse), and **Cloudflare D1**. Every connection is read-only by default,
+with optional guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -248,6 +249,12 @@ account_id = 0123456789abcdef0123456789abcdef
 database_id = 01234567-89ab-cdef-0123-456789abcdef
 pin = users, orders            ; optional table names
 
+[telemetry]
+type = kusto                   ; or adx / eventhouse; KQL over HTTPS
+host = https://mycluster.westeurope.kusto.windows.net
+database = Telemetry           ; queries run here
+; token from `az login`, or KUSTO_TOKEN; http://localhost:8080 for the emulator
+
 [pg_prod]
 type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
@@ -454,6 +461,19 @@ are passed to those programs through stdin or an existing userstore key.
   the "D1 Read" permission and Cloudflare refuses writes as well. Results are
   read as they arrive and stop one row past the cap. Cancel stops waiting; D1
   ends a long query by its own time limit.
+- **Azure Data Explorer / Fabric Eventhouse** is queried with KQL. Every
+  request asks the server to run read-only (`request_readonly`), and the KQL
+  guard allows `let` statements and one query built from reading operators;
+  control commands are refused except `.show databases`, `.show tables`,
+  `.show table T schema as json`, `.show table T cslschema`,
+  `.show materialized-views` and `.show functions`. `evaluate` runs only
+  plugins that compute over the rows they get (no `python`, `r` or
+  `*_request` plugins), and `externaldata`, `external_table` and `cluster()`
+  are refused. The server is asked for one row past the cap and stops at
+  gridpnt's timeout; cancel sends `.cancel query` for the request. Tokens
+  come from `az login` (the cluster URI is the resource) or `KUSTO_TOKEN`;
+  the local emulator needs none. In MCP privacy mode, `pivot` and
+  `bag_unpack` are refused because they name columns after cell values.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back

@@ -13,6 +13,8 @@ mod d1_mock;
 mod dir;
 #[path = "common/dynamodb_mock.rs"]
 mod dynamodb_mock;
+#[path = "common/kusto_mock.rs"]
+mod kusto_mock;
 #[path = "common/mongodb_mock.rs"]
 mod mongodb_mock;
 #[path = "common/neo4j_mock.rs"]
@@ -1109,4 +1111,83 @@ fn d1_agent_sessions_are_shape_only() {
     assert_no_canaries(&output, "D1 MCP output", &server_only);
     let audit = std::fs::read_to_string(&audit_file).unwrap();
     assert_no_canaries(&audit, "D1 audit log", &server_only);
+}
+
+#[test]
+fn kusto_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[Kusto SYN0002] Query could not be parsed at '{CANARY_ERR}'"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Kusto SEM0100] Failed to resolve column named '{CANARY_ERR}'"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Kusto BadRequest_EntityNotFound] '{CANARY_ERR}' not found"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Kusto Forbidden] principal {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Kusto http_401] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Kusto LowMemoryCondition] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Kusto E_UNKNOWN] '{CANARY_ERR}' [Cassandra 2000]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn kusto_agent_sessions_are_shape_only_and_refuse_data_named_columns() {
+    use gridpnt::backend::kusto::{Auth, Kusto};
+
+    let server = kusto_mock::FakeKusto::start();
+    let dir = Dir::new("privacy-kusto");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(Kusto::new("adx".into(), server.credentials(Auth::None), &[])),
+        "adx".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":[kusto_mock::DATABASE,"people"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"secret_cells"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"server_error"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"T | evaluate pivot(name)"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":".drop table people"}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":[kusto_mock::DATABASE,"people"]}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("\"id\""), "{}", text(0));
+    assert!(text(1).contains("privacy_mode"), "{}", text(1));
+    assert_eq!(
+        text(2),
+        "database error: INVALID_QUERY (details withheld in privacy mode)"
+    );
+    assert!(text(3).starts_with("refused (privacy mode)"), "{}", text(3));
+    assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
+    assert!(text(5).contains("profiling is not available"), "{}", text(5));
+    let server_only = [kusto_mock::SERVER_SECRET, kusto_mock::CELL_SECRET];
+    assert_no_canaries(&output, "Kusto MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "Kusto audit log", &server_only);
 }

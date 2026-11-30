@@ -100,6 +100,13 @@ This project follows [Semantic Versioning](https://semver.org/).
   `CLOUDFLARE_API_TOKEN`: the SQL guard, SQLite catalog with primary and
   foreign keys, and results read as they arrive up to the row cap. A token
   with only the D1 Read permission keeps the server read-only too.
+- **Azure Data Explorer (Kusto) and Microsoft Fabric Eventhouse** (DB-024)
+  queried with KQL over HTTPS: a fail-closed KQL guard (reading operators,
+  harmless `evaluate` plugins, six `.show` commands), every request run
+  read-only on the server, one row past the cap requested and read as it
+  streams, server timeouts matching gridpnt's, and `.cancel query` on
+  cancel. Databases, tables, materialized views and columns in the
+  catalog; tokens from `az login` or `KUSTO_TOKEN`.
 - **Neo4j** (DB-009), including Aura, queried with Cypher over HTTP(S): the
   Query API with typed JSON on Neo4j 5.19 and newer, and the older
   transaction API on 4.4 to 5.18, found once per connection. Every statement

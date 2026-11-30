@@ -22,6 +22,7 @@ mod cassandra;
 mod d1;
 mod dynamodb;
 mod enterprise;
+mod kusto;
 mod mongodb;
 mod neo4j;
 mod redis;
@@ -30,6 +31,7 @@ pub use cassandra::{Cassandra, CqlFlavor};
 pub use d1::D1;
 pub use dynamodb::DynamoDb;
 pub use enterprise::{Db2, Enterprise, Hana, Oracle};
+pub use kusto::Kusto;
 pub use mongodb::MongoDb;
 pub use neo4j::Neo4j;
 pub use redis::{Redis, RedisFlavor};
@@ -131,6 +133,7 @@ pub enum Kind {
     MongoDb(MongoDb),
     DynamoDb(DynamoDb),
     D1(D1),
+    Kusto(Kusto),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -661,6 +664,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "cassandra" => cassandra::connection(section, CqlFlavor::Cassandra)?,
         "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
         "neo4j" => neo4j::connection(section)?,
+        "kusto" | "adx" | "eventhouse" => kusto::connection(section)?,
         "redshift" => {
             if section.get("secret_access_key").is_some_and(|v| !v.is_empty())
                 || section.get("aws_secret_access_key").is_some_and(|v| !v.is_empty())
@@ -861,6 +865,9 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     if write && matches!(kind, Kind::Neo4j(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Neo4j"));
+    }
+    if write && matches!(kind, Kind::Kusto(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Kusto"));
     }
     if write && let Kind::Redis(redis) = &kind {
         return Err(format!(

@@ -104,6 +104,44 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // Kusto errors carry `[Kusto <code>]`, built from the error's code (the
+    // innermost one, such as SEM0100) or `http_<status>`, never its message.
+    if let Some(rest) = raw.strip_prefix("[Kusto ") {
+        return match rest.split_once(']').map(|(code, _)| code) {
+            Some("BadRequest_SyntaxError") => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            Some(code) if code.starts_with("SYN") => {
+                "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)"
+            }
+            Some("BadRequest_TableNotExist" | "BadRequest_EntityNotFound") => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            Some("BadRequest_DatabaseNotExist") => {
+                "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)"
+            }
+            Some("General_BadRequest" | "BadRequest_EntityNameIsNotValid") => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            Some(code) if code.starts_with("SEM") => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            Some("Forbidden" | "http_403") => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            Some("Unauthorized" | "http_401") => "authentication failed (details withheld in privacy mode)",
+            Some(
+                "TooManyRequests"
+                | "http_429"
+                | "LimitsExceeded"
+                | "LowMemoryCondition"
+                | "E_LOW_MEMORY_CONDITION"
+                | "E_RUNAWAY_QUERY"
+                | "E_QUERY_RESULT_SET_TOO_LARGE"
+                | "Payloadtoolarge"
+                | "http_413",
+            ) => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            Some("RequestExecutionTimeout" | "http_504") => "query timed out and was cancelled",
+            Some(
+                "Canceled" | "Cancelled" | "QueryCanceled" | "QueryCancelled" | "RequestCanceled" | "RequestCancelled",
+            ) => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // The vendor code precedes all server-controlled prose. A malformed or
     // unknown prefix must not fall through to a different database's heuristics.
     if ["[Oracle ", "[Db2 ", "[HANA "]
@@ -816,11 +854,23 @@ impl AgentSession {
             return Err(error);
         }
         // Redis and MongoDB name their own columns, so a word such as PIVOT
-        // there is data, not a SQL pivot.
+        // there is data, not a SQL pivot. KQL names columns after values
+        // with its pivot and bag_unpack plugins, and splits text unlike SQL,
+        // so it has a check of its own.
         let language = self.backend.query_language();
         let mql = language == guard::QueryLanguage::Mql;
-        if self.policy.privacy && !mql && language != guard::QueryLanguage::Redis && contains_pivot(sql) {
-            let error = SafeError::own("refused (privacy mode): PIVOT can derive column names from cell values");
+        let derived_names = match language {
+            guard::QueryLanguage::Mql | guard::QueryLanguage::Redis => None,
+            guard::QueryLanguage::Kql => guard::kql::names_columns_from_data(sql)
+                .then_some("refused (privacy mode): pivot and bag_unpack name columns after cell values"),
+            _ => {
+                contains_pivot(sql).then_some("refused (privacy mode): PIVOT can derive column names from cell values")
+            }
+        };
+        if self.policy.privacy
+            && let Some(reason) = derived_names
+        {
+            let error = SafeError::own(reason);
             self.record_audit("run_query", sql, verdict.kind, None, false, 0, "refused", Some(&error));
             return Err(error);
         }

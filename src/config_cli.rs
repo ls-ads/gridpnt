@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | d1 | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | kusto | d1 | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -107,6 +107,7 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
     (23, "valkey", "Valkey (RESP over TCP or TLS)"),
     (24, "mongodb", "MongoDB (MQL over OP_MSG)"),
     (25, "dynamodb", "Amazon DynamoDB (PartiQL over HTTPS, AWS SigV4)"),
+    (27, "kusto", "Azure Data Explorer / Fabric Eventhouse (KQL over HTTPS)"),
     (30, "d1", "Cloudflare D1 (SQLite over the Cloudflare API)"),
 ];
 
@@ -1121,6 +1122,27 @@ fn interactive_add(
                 )?,
             );
         }
+        "kusto" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Query URI (e.g. https://mycluster.westeurope.kusto.windows.net or http://localhost:8080)",
+                )?,
+            ));
+            entries.push(("database".into(), prompt_required(input, out, "Database")?));
+            push_opt(
+                &mut entries,
+                "oauth_resource",
+                prompt_optional(input, out, "Entra ID resource for `az` [the cluster URI]")?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Database or database.table pins [optional]")?,
+            );
+        }
         _ => unreachable!(),
     }
 
@@ -1143,6 +1165,7 @@ fn interactive_add(
             | "mongodb"
             | "dynamodb"
             | "d1"
+            | "kusto"
     ) {
         let write = prompt_optional(input, out, "Guarded write mode in TUI (on / off) [off]")?;
         if write
@@ -1193,6 +1216,7 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "saphana" => Ok("hana"),
         "elastic" | "es" => Ok("elasticsearch"),
         "scylla" => Ok("scylladb"),
+        "adx" | "eventhouse" => Ok("kusto"),
         other => Err(format!(
             "unknown backend `{other}` (choose 1-30 from the menu or enter a backend name)"
         )),
@@ -1480,6 +1504,7 @@ fn kind_name(kind: &Kind) -> &'static str {
             config::CqlFlavor::ScyllaDb => "scylladb",
         },
         Kind::Neo4j(_) => "neo4j",
+        Kind::Kusto(_) => "kusto",
         Kind::Postgres(_) => "postgres",
         Kind::Mssql(_) => "mssql",
         Kind::Mysql(_) => "mysql",
@@ -1588,6 +1613,7 @@ fn summary(kind: &Kind) -> String {
                 None => host,
             }
         }
+        Kind::Kusto(k) => format!("{}/{}", k.host.trim_end_matches('/'), k.database),
         Kind::Postgres(p) => format!("{}:{}/{}", p.host, p.port, p.database),
         Kind::Mssql(m) => {
             if m.port == 0 {
@@ -1660,6 +1686,7 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             config::CqlFlavor::ScyllaDb => "export SCYLLA_PASSWORD (none needed without authentication)",
         }),
         Kind::Neo4j(_) => Some("export NEO4J_PASSWORD or NEO4J_TOKEN (none needed without authentication)"),
+        Kind::Kusto(_) => Some("run `az login` or export KUSTO_TOKEN (none needed for the local emulator)"),
         Kind::Mssql(_) => Some("set MSSQL_PASSWORD / SQLCMDPASSWORD, use Windows SSPI, or run `az login` for Entra"),
         Kind::Mysql(_) => Some("set MYSQL_PWD or ~/.my.cnf [client] (0600), or run `az login` / `aws` for IAM auth"),
     }
