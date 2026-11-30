@@ -6,6 +6,7 @@ use gridpnt::backend::athena::{self, Athena};
 use gridpnt::backend::bigquery::{self, BigQuery};
 use gridpnt::backend::cassandra::Cassandra;
 use gridpnt::backend::clickhouse::{self, ClickHouse};
+use gridpnt::backend::cosmos::Cosmos;
 use gridpnt::backend::d1::D1;
 use gridpnt::backend::databricks::{Databricks, auth};
 use gridpnt::backend::duckdb::{self, DuckDb};
@@ -219,6 +220,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::DynamoDb(settings) => Box::new(DynamoDb::from_config(name.clone(), &settings)?),
         Kind::D1(settings) => Box::new(D1::from_config(name.clone(), &settings)?),
         Kind::Kusto(settings) => Box::new(Kusto::from_config(name.clone(), &settings)?),
+        Kind::Cosmos(settings) => Box::new(Cosmos::from_config(name.clone(), &settings)?),
         Kind::Search(settings) => {
             let credentials = search::Credentials::from_config(&settings)?;
             Box::new(Search::new(name.clone(), credentials, &settings.pins))

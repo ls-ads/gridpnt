@@ -12,6 +12,8 @@ mod athena_mock;
 mod bigquery_mock;
 #[path = "common/clickhouse_mock.rs"]
 mod clickhouse_mock;
+#[path = "common/cosmos_mock.rs"]
+mod cosmos_mock;
 #[path = "common/cql_mock.rs"]
 mod cql_mock;
 #[path = "common/d1_mock.rs"]
@@ -1666,4 +1668,64 @@ fn kusto_passes_conformance() {
     let server = kusto_mock::FakeKusto::start();
     let kusto = server.backend();
     run_conformance(&mut KustoFixture { _server: server, kusto });
+}
+
+// ---------------------------------------------------------------------------
+// Azure Cosmos DB conformance (via a loopback server that checks signatures)
+// ---------------------------------------------------------------------------
+
+struct CosmosFixture {
+    _server: cosmos_mock::FakeCosmos,
+    cosmos: gridpnt::backend::cosmos::Cosmos,
+}
+
+impl ConformanceFixture for CosmosFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.cosmos
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["shop".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["shop".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["shop".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "-- container: shop/people\nSELECT c.n, c.name, c.score, c.photo, c.nothing FROM c"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "-- container: shop/many\nSELECT * FROM c"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "-- container: shop/exact\nSELECT * FROM c"
+    }
+    fn slow_query(&self) -> &'static str {
+        "-- container: shop/slow\nSELECT * FROM c"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The query API has no statement that writes, and the backend checks
+        // the guard itself.
+        true
+    }
+    fn health_query(&self) -> &'static str {
+        "-- container: shop/people\nSELECT VALUE 1"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "-- container: "
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn cosmos_passes_conformance() {
+    let server = cosmos_mock::FakeCosmos::start();
+    let cosmos = server.backend(None, None, &[]);
+    run_conformance(&mut CosmosFixture {
+        _server: server,
+        cosmos,
+    });
 }

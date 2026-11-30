@@ -142,6 +142,30 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // gridpnt's own Cosmos DB messages about query text hold no database text.
+    if let Some(own) = crate::backend::cosmos::GUIDANCE.iter().find(|own| **own == raw) {
+        return own;
+    }
+    // Cosmos DB errors carry `[Cosmos <code>]`: a query error's `SC...` code,
+    // the reply's `code`, or a name for the HTTP status, never its message.
+    if let Some(rest) = raw.strip_prefix("[Cosmos ") {
+        return match rest.split_once(']').map(|(code, _)| code) {
+            Some(code) if code.starts_with("SC") => {
+                "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)"
+            }
+            Some("BadRequest") => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            Some("NotFound") => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            Some("Unauthorized") => "authentication failed (details withheld in privacy mode)",
+            Some("Forbidden") => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            Some("TooManyRequests") => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            Some("RequestTimeout") => "query timed out and was cancelled",
+            Some("CrossPartitionQuery") => {
+                "database error: INVALID_QUERY (Cosmos DB's gateway cannot run ORDER BY, TOP, OFFSET LIMIT, \
+                 aggregates, DISTINCT or GROUP BY across partitions: filter on the partition key or simplify the query)"
+            }
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // The vendor code precedes all server-controlled prose. A malformed or
     // unknown prefix must not fall through to a different database's heuristics.
     if ["[Oracle ", "[Db2 ", "[HANA "]
@@ -881,7 +905,9 @@ impl AgentSession {
 
         match outcome {
             Ok(mut result) => {
-                if self.policy.privacy && mql && guard::mql::has_computed_headers(sql) {
+                let computed = (mql && guard::mql::has_computed_headers(sql))
+                    || self.backend.column_names_from_values(sql, &result.columns);
+                if self.policy.privacy && computed {
                     for (index, name) in result.columns.iter_mut().enumerate() {
                         *name = format!("column_{}", index + 1);
                     }

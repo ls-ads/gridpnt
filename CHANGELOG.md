@@ -107,6 +107,13 @@ This project follows [Semantic Versioning](https://semver.org/).
   streams, server timeouts matching gridpnt's, and `.cancel query` on
   cancel. Databases, tables, materialized views and columns in the
   catalog; tokens from `az login` or `KUSTO_TOKEN`.
+- **Azure Cosmos DB for NoSQL** (DB-023) over its REST API with HMAC master
+  or read-only keys from `COSMOS_KEY`, or Entra ID tokens from `az login`.
+  Queries pass the SQL guard and run in the container named by a
+  `-- container:` line or the connection; results page through
+  continuations to the row cap. Databases, containers with partition keys,
+  and sampled fields in the catalog; privacy mode hides column names taken
+  from stored values.
 - **Neo4j** (DB-009), including Aura, queried with Cypher over HTTP(S): the
   Query API with typed JSON on Neo4j 5.19 and newer, and the older
   transaction API on 4.4 to 5.18, found once per connection. Every statement

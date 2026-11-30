@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | kusto | d1 | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | d1 | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -36,6 +36,7 @@ Common flags for `gridpnt config add NAME`:
   --userstore-key KEY  hdbuserstore key name for hdbsql
   --port PORT        TCP port
   --database NAME    database name
+  --container NAME   Cosmos DB container for queries with no `-- container:` line
   --auth-source NAME  MongoDB authentication database (default admin)
   --replica-set NAME  MongoDB replica set name
   --schema NAME      schema name
@@ -107,6 +108,7 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
     (23, "valkey", "Valkey (RESP over TCP or TLS)"),
     (24, "mongodb", "MongoDB (MQL over OP_MSG)"),
     (25, "dynamodb", "Amazon DynamoDB (PartiQL over HTTPS, AWS SigV4)"),
+    (26, "cosmos", "Azure Cosmos DB for NoSQL (SQL over HTTPS)"),
     (27, "kusto", "Azure Data Explorer / Fabric Eventhouse (KQL over HTTPS)"),
     (30, "d1", "Cloudflare D1 (SQLite over the Cloudflare API)"),
 ];
@@ -413,6 +415,7 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "is-ssl-connection" | "is_ssl_connection" => Some("is_ssl_connection"),
         "port" => Some("port"),
         "database" => Some("database"),
+        "container" => Some("container"),
         "schema" => Some("schema"),
         "user" => Some("user"),
         "warehouse" => Some("warehouse"),
@@ -1143,6 +1146,35 @@ fn interactive_add(
                 prompt_optional(input, out, "Database or database.table pins [optional]")?,
             );
         }
+        "cosmos" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Account endpoint or host (e.g. https://myaccount.documents.azure.com:443/ or localhost)",
+                )?,
+            ));
+            for (key, question) in [
+                ("port", "Port [443, or 8081 for the emulator on this machine]"),
+                ("database", "Database [optional: the one database the catalog shows]"),
+                (
+                    "container",
+                    "Container for queries with no `-- container:` line [optional, needs a database]",
+                ),
+                (
+                    "sslmode",
+                    "TLS (require / disable) [require, or disable on this machine]",
+                ),
+                (
+                    "trust_server_certificate",
+                    "Trust an unverified TLS certificate, such as the emulator's (on / off) [off]",
+                ),
+                ("pin", "Database or database.container pins [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
         _ => unreachable!(),
     }
 
@@ -1166,6 +1198,7 @@ fn interactive_add(
             | "dynamodb"
             | "d1"
             | "kusto"
+            | "cosmos"
     ) {
         let write = prompt_optional(input, out, "Guarded write mode in TUI (on / off) [off]")?;
         if write
@@ -1217,6 +1250,7 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "elastic" | "es" => Ok("elasticsearch"),
         "scylla" => Ok("scylladb"),
         "adx" | "eventhouse" => Ok("kusto"),
+        "cosmosdb" => Ok("cosmos"),
         other => Err(format!(
             "unknown backend `{other}` (choose 1-30 from the menu or enter a backend name)"
         )),
@@ -1505,6 +1539,7 @@ fn kind_name(kind: &Kind) -> &'static str {
         },
         Kind::Neo4j(_) => "neo4j",
         Kind::Kusto(_) => "kusto",
+        Kind::Cosmos(_) => "cosmos",
         Kind::Postgres(_) => "postgres",
         Kind::Mssql(_) => "mssql",
         Kind::Mysql(_) => "mysql",
@@ -1614,6 +1649,17 @@ fn summary(kind: &Kind) -> String {
             }
         }
         Kind::Kusto(k) => format!("{}/{}", k.host.trim_end_matches('/'), k.database),
+        Kind::Cosmos(c) => {
+            let mut target = match c.port {
+                Some(port) => format!("{}:{port}", c.host.trim_end_matches('/')),
+                None => c.host.trim_end_matches('/').to_string(),
+            };
+            for name in [&c.database, &c.container].into_iter().flatten() {
+                target.push('/');
+                target.push_str(name);
+            }
+            target
+        }
         Kind::Postgres(p) => format!("{}:{}/{}", p.host, p.port, p.database),
         Kind::Mssql(m) => {
             if m.port == 0 {
@@ -1687,6 +1733,9 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         }),
         Kind::Neo4j(_) => Some("export NEO4J_PASSWORD or NEO4J_TOKEN (none needed without authentication)"),
         Kind::Kusto(_) => Some("run `az login` or export KUSTO_TOKEN (none needed for the local emulator)"),
+        Kind::Cosmos(_) => {
+            Some("export COSMOS_KEY (best: one of the account's read-only keys), or run `az login` for Entra ID")
+        }
         Kind::Mssql(_) => Some("set MSSQL_PASSWORD / SQLCMDPASSWORD, use Windows SSPI, or run `az login` for Entra"),
         Kind::Mysql(_) => Some("set MYSQL_PWD or ~/.my.cnf [client] (0600), or run `az login` / `aws` for IAM auth"),
     }

@@ -19,6 +19,7 @@
 //! database vendor's own tooling.
 
 mod cassandra;
+mod cosmos;
 mod d1;
 mod dynamodb;
 mod enterprise;
@@ -28,6 +29,7 @@ mod neo4j;
 mod redis;
 mod search;
 pub use cassandra::{Cassandra, CqlFlavor};
+pub use cosmos::{Cosmos, check_name as check_cosmos_name};
 pub use d1::D1;
 pub use dynamodb::DynamoDb;
 pub use enterprise::{Db2, Enterprise, Hana, Oracle};
@@ -134,6 +136,7 @@ pub enum Kind {
     DynamoDb(DynamoDb),
     D1(D1),
     Kusto(Kusto),
+    Cosmos(Cosmos),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -665,6 +668,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
         "neo4j" => neo4j::connection(section)?,
         "kusto" | "adx" | "eventhouse" => kusto::connection(section)?,
+        "cosmos" | "cosmosdb" => cosmos::connection(section)?,
         "redshift" => {
             if section.get("secret_access_key").is_some_and(|v| !v.is_empty())
                 || section.get("aws_secret_access_key").is_some_and(|v| !v.is_empty())
@@ -868,6 +872,9 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     if write && matches!(kind, Kind::Kusto(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Kusto"));
+    }
+    if write && matches!(kind, Kind::Cosmos(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Cosmos DB"));
     }
     if write && let Kind::Redis(redis) = &kind {
         return Err(format!(

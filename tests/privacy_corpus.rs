@@ -5,6 +5,8 @@
 //! every MCP tool over JSON-RPC. Zero bytes of any canary may appear in any
 //! MCP reply or in the local audit log when privacy mode is on.
 
+#[path = "common/cosmos_mock.rs"]
+mod cosmos_mock;
 #[path = "common/cql_mock.rs"]
 mod cql_mock;
 #[path = "common/d1_mock.rs"]
@@ -1190,4 +1192,78 @@ fn kusto_agent_sessions_are_shape_only_and_refuse_data_named_columns() {
     assert_no_canaries(&output, "Kusto MCP output", &server_only);
     let audit = std::fs::read_to_string(&audit_file).unwrap();
     assert_no_canaries(&audit, "Kusto audit log", &server_only);
+}
+
+#[test]
+fn cosmos_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[Cosmos SC1001] Syntax error, incorrect syntax near '{CANARY_ERR}'."),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Cosmos NotFound] Resource {CANARY_ERR} Not Found"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Cosmos Forbidden] principal {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Cosmos Unauthorized] key {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Cosmos TooManyRequests] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Cosmos ServiceUnavailable] '{CANARY_ERR}' [Cassandra 2000]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn cosmos_agent_sessions_are_shape_only_and_hide_keys_taken_from_data() {
+    let server = cosmos_mock::FakeCosmos::start();
+    let dir = Dir::new("privacy-cosmos");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(server.backend(Some("shop"), Some("people"), &[])),
+        "docs".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["shop","people"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM c"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT VALUE c.byUser FROM c"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT c.missing.field FROM c"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM c"}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["shop","people"]}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("\"id\""), "{}", text(0));
+    assert!(text(1).contains("privacy_mode"), "{}", text(1));
+    assert!(text(2).contains("column_1"), "{}", text(2));
+    assert!(text(3).starts_with("database error"), "{}", text(3));
+    assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
+    assert!(text(5).contains("profiling is not available"), "{}", text(5));
+    let server_only = [
+        cosmos_mock::SERVER_SECRET,
+        cosmos_mock::VALUE_KEYS[0],
+        cosmos_mock::VALUE_KEYS[1],
+    ];
+    assert_no_canaries(&output, "Cosmos MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "Cosmos audit log", &server_only);
 }

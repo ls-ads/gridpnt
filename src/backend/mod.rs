@@ -7,6 +7,7 @@ pub mod bigquery;
 pub mod cassandra;
 pub mod clickhouse;
 pub mod cloud_auth;
+pub mod cosmos;
 mod csv;
 pub mod d1;
 pub mod databricks;
@@ -194,6 +195,14 @@ pub trait Backend: Send {
     /// Whether SQL completion/hover in `gridpnt lsp` is supported.
     fn supports_sql_lsp(&self) -> bool {
         self.query_language() == QueryLanguage::Sql
+    }
+
+    /// Whether the column names of a result of `text` may have been copied
+    /// from stored values rather than written in the query (such as the keys
+    /// of a nested object that Cosmos DB's `SELECT VALUE` returns). Privacy
+    /// mode then shows positional names instead. (D-024)
+    fn column_names_from_values(&self, _text: &str, _columns: &[String]) -> bool {
+        false
     }
 
     /// A handle that cancels a running `query` from another thread.

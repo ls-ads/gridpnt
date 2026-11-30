@@ -1765,3 +1765,156 @@ fn kql_kinds_name_what_a_command_would_do() {
         assert_eq!(verdict.kind, kind, "\n  kql: {text:?}\n  reason: {}", verdict.reason);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Azure Cosmos DB for NoSQL (DB-023). Cosmos queries are SQL, so the SQL
+// guard above applies unchanged; these cases pin its verdicts on the Cosmos
+// dialect. The backend also removes its own leading `-- container:` line and
+// refuses every other comment, since Cosmos SQL has none.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cosmos_reads_pass_the_sql_guard() {
+    check(
+        &[
+            "SELECT * FROM c",
+            "SELECT TOP 10 * FROM c",
+            "SELECT TOP @n * FROM c",
+            "SELECT VALUE COUNT(1) FROM c",
+            "SELECT VALUE root FROM root",
+            "SELECT c.id, t AS tag FROM c JOIN t IN c.tags",
+            "SELECT * FROM c WHERE ARRAY_CONTAINS(c.tags, 'red')",
+            "SELECT * FROM c WHERE IS_DEFINED(c.email) AND NOT IS_NULL(c.email)",
+            "SELECT c.id FROM c WHERE ST_DISTANCE(c.location, {\"type\": \"Point\", \"coordinates\": [31.9, 4.7]}) < 30000",
+            "SELECT * FROM c WHERE ST_WITHIN(c.location, @area)",
+            "SELECT udf.tax(c.price) AS tax FROM c",
+            "SELECT * FROM c WHERE c.city = @city AND c.age > @minAge",
+            "SELECT * FROM c ORDER BY c._ts DESC OFFSET 0 LIMIT 10",
+            "SELECT DISTINCT VALUE c.category FROM c",
+            "SELECT c.category, COUNT(1) AS n FROM c GROUP BY c.category",
+            "SELECT VALUE {\"name\": c.name, \"city\": c.address.city} FROM c",
+            "SELECT * FROM products p WHERE p.price BETWEEN 10 AND 20",
+            "SELECT * FROM c WHERE c.name LIKE 'Ad%'",
+            "SELECT * FROM c WHERE c.status IN ('open', 'closed')",
+            "SELECT c.id, ARRAY(SELECT VALUE t FROM t IN c.tags WHERE t != 'x') AS tags FROM c",
+            "SELECT * FROM c WHERE EXISTS(SELECT VALUE t FROM t IN c.tags WHERE t = 'red')",
+            "SELECT VALUE s FROM products.sizes s",
+            "SELECT * FROM c WHERE STARTSWITH(c.name, \"Ad\", true)",
+            "SELECT * FROM c WHERE c.tags[0] = 'red'",
+            "SELECT * FROM c WHERE c.n % 2 = 0",
+            "SELECT VALUE c.nickname ?? c.name FROM c",
+            "SELECT c.age >= 18 ? 'adult' : 'minor' AS band FROM c",
+            "SELECT VALUE REPLACE(c.name, 'a', 'b') FROM c",
+            "SELECT * FROM c WHERE RegexMatch(c.name, '^A')",
+            "SELECT VALUE StringToObject(c.json) FROM c",
+            "SELECT VALUE ObjectToArray(c.counts) FROM c",
+            "SELECT * FROM c WHERE c.date >= GetCurrentDateTime()",
+            "SELECT VALUE DateTimeAdd(\"dd\", 1, c.date) FROM c",
+            "SELECT VALUE MAX(c.price) FROM c",
+            "SELECT * FROM c WHERE FullTextContains(c.text, 'drop table')",
+            "SELECT TOP 5 c.id, VectorDistance(c.embedding, @v) AS score FROM c ORDER BY VectorDistance(c.embedding, @v)",
+            "SELECT TOP 5 * FROM c ORDER BY RANK FullTextScore(c.text, 'red')",
+            "SELECT * FROM c WHERE NOT IS_DEFINED(c.deletedAt) AND c.deleted = false",
+            "SELECT c.value, c.createdBy, c.updatedAt FROM c",
+            "SELECT * FROM c WHERE c.tenantId = 't1' AND c.userId = 'u1'",
+            "SELECT * FROM c WHERE c.x IN (1, 2, 3)",
+            "SELECT VALUE [1, 2]",
+            "SELECT c.id, c._rid, c._etag, c._ts FROM c",
+            // gridpnt's container line is a comment to the guard, in either form.
+            "-- container: shop/orders\nSELECT * FROM c",
+            "-- container: shop/orders\r\nSELECT * FROM c",
+            "/* container: shop/orders */ SELECT * FROM c",
+        ],
+        Kind::Read,
+    );
+}
+
+/// Common Cosmos reads the dialect-neutral SQL guard refuses today. They are
+/// reported rather than allowed: each is text that databases read
+/// differently (D-013), or a property named like a change keyword.
+#[test]
+fn cosmos_reads_the_sql_guard_refuses() {
+    // `[...]` holding quotes, minus signs or lists: a property name that is
+    // not an identifier, a GeoJSON point west of Greenwich, a list of strings.
+    check(
+        &[
+            "SELECT c[\"first-name\"] FROM c",
+            "SELECT * FROM c WHERE c['partitionKey'] = 'x'",
+            "SELECT c.id FROM c WHERE ST_DISTANCE(c.location, {\"type\": \"Point\", \"coordinates\": [-122.12, 47.66]}) < 30000",
+            "SELECT * FROM c WHERE ARRAY_CONTAINS(['a', 'b'], c.x)",
+            "SELECT VALUE [-1, 2]",
+        ],
+        Kind::Unknown,
+    );
+    // A backslash before a quote. Cosmos strings use JSON escapes and have no
+    // doubled-quote escape, so a quote inside a string takes the other
+    // quote character instead: "O'Brien".
+    check(
+        &[
+            r"SELECT * FROM c WHERE c.name = 'O\'Brien'",
+            r#"SELECT * FROM c WHERE c.quote = "say \"hi\"""#,
+            r"SELECT * FROM c WHERE c.path = 'C:\\'",
+        ],
+        Kind::Unknown,
+    );
+    // Properties named like change or session keywords, even after a dot.
+    check(
+        &["SELECT c.update FROM c", "SELECT * FROM c WHERE c.delete = false"],
+        Kind::Write,
+    );
+    check(
+        &[
+            "SELECT c.set FROM c",
+            "SELECT * FROM c WHERE c.use = 1",
+            "SELECT c.call FROM c",
+        ],
+        Kind::Session,
+    );
+}
+
+/// Cosmos SQL has no statement that writes, but the SQL guard still refuses
+/// every other dialect's writes, a second statement, and text hidden behind a
+/// container line that ends somewhere else than the guard thinks.
+#[test]
+fn cosmos_writes_and_smuggling_are_refused() {
+    check(
+        &[
+            "DELETE FROM c WHERE c.id = '1'",
+            "UPDATE c SET c.x = 1",
+            "INSERT INTO c VALUES ({\"id\": \"1\"})",
+            "UPSERT INTO c VALUES (1)",
+            "/* container: shop/orders */ DELETE FROM c",
+            "-- container: shop/orders\nDELETE FROM c",
+        ],
+        Kind::Write,
+    );
+    check(
+        &[
+            "SELECT * FROM c; DELETE FROM c",
+            "SELECT * FROM c; SELECT * FROM c",
+            "SELECT * FROM c WHERE c.x = 'a' DROP TABLE c",
+        ],
+        Kind::Multiple,
+    );
+    check_refused(&[
+        // The container line must end at a plain line break.
+        "-- container: shop/orders\rDELETE FROM c",
+        "-- container: shop/orders\u{2028}DELETE FROM c",
+        "-- container: shop/orders\u{2029}DELETE FROM c",
+        "-- container: shop/orders\u{0085}DELETE FROM c",
+        "-- container: shop/orders\\\nDELETE FROM c",
+        "--container: shop/orders\nSELECT * FROM c",
+        "/* container: shop/ /* orders */ */ SELECT * FROM c",
+        "/*! container: shop/orders */ SELECT * FROM c",
+        "-- container: shop/orders",
+        // Operators that are comments elsewhere.
+        "SELECT * FROM c WHERE c.n = 1--1",
+        "SELECT * FROM c # DELETE",
+        "SELECT * FROM c // DELETE",
+        "SELECT * FROM c\u{2028}; DELETE FROM c",
+        "SELECT * FROM c WHERE c.s = 'x\0'",
+        "EXEC sp_run",
+        "CALL sproc()",
+        "SELECT * FROM c FOR UPDATE",
+    ]);
+}

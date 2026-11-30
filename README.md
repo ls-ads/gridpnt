@@ -12,8 +12,9 @@ Microsoft Fabric, and Synapse), **MySQL / MariaDB** (including TiDB,
 StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
 **OpenSearch** (including Amazon OpenSearch Service), **Apache Cassandra**,
 **ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey**, **MongoDB**,
-**Amazon DynamoDB**, **Azure Data Explorer** (Kusto, including Fabric
-Eventhouse), and **Cloudflare D1**. Every connection is read-only by default,
+**Amazon DynamoDB**, **Azure Cosmos DB** for NoSQL, **Azure Data Explorer**
+(Kusto, including Fabric Eventhouse), and **Cloudflare D1**. Every connection
+is read-only by default,
 with optional guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
@@ -255,6 +256,13 @@ host = https://mycluster.westeurope.kusto.windows.net
 database = Telemetry           ; queries run here
 ; token from `az login`, or KUSTO_TOKEN; http://localhost:8080 for the emulator
 
+[docs]
+type = cosmos                  ; Azure Cosmos DB for NoSQL (SQL over HTTPS)
+host = https://myaccount.documents.azure.com:443/
+database = shop                ; optional
+container = people             ; queries without a `-- container:` line run here
+; key from COSMOS_KEY (use a read-only key), or `az login`
+
 [pg_prod]
 type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
@@ -474,6 +482,19 @@ are passed to those programs through stdin or an existing userstore key.
   come from `az login` (the cluster URI is the resource) or `KUSTO_TOKEN`;
   the local emulator needs none. In MCP privacy mode, `pivot` and
   `bag_unpack` are refused because they name columns after cell values.
+- **Azure Cosmos DB for NoSQL** is queried with Cosmos DB SQL, checked by the
+  SQL guard. A query runs in one container: start it with
+  `-- container: <database>/<container>` or set `container` on the
+  connection. Cosmos DB SQL has no comments, so any other comment is
+  refused rather than sent. The key comes from `COSMOS_KEY`; use one of the
+  account's read-only keys and the server refuses writes too (an Entra ID
+  token from `az login` with the "Cosmos DB Built-in Data Reader" role also
+  works). Results page through continuations and stop one item past the
+  cap. Cosmos DB's gateway cannot merge ORDER BY, TOP, OFFSET LIMIT,
+  aggregates, DISTINCT or GROUP BY across partitions; gridpnt says so
+  instead of fanning the query out. In MCP privacy mode, column names that
+  come from stored values (such as `SELECT VALUE` of a nested object) are
+  replaced by positional names.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back
