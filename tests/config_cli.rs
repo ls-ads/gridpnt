@@ -769,3 +769,189 @@ fn spanner_and_firestore_choices_ask_for_google_settings_and_never_offer_writes(
     .unwrap_err();
     assert!(err.contains("only reads"), "{err}");
 }
+
+#[test]
+fn druid_choice_asks_for_a_router_and_never_offers_writes() {
+    let dir = Dir::new("druid-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "events"],
+        "31\nhttp://localhost:8888\nanalyst\ndruid\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("31) druid"), "{out}");
+    assert!(
+        out.contains("type = druid") && out.contains("host = http://localhost:8888") && out.contains("user = analyst"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("DRUID_PASSWORD"), "{out}");
+    let err = call(
+        cfg,
+        &["add", "bad", "--type", "druid", "--host", "h", "--write", "on"],
+        "",
+    )
+    .unwrap_err();
+    assert!(err.contains("only reads"), "{err}");
+}
+
+#[test]
+fn pinot_choice_asks_for_a_broker_and_a_controller() {
+    let dir = Dir::new("pinot-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "metrics"],
+        "32\nhttp://localhost:8099\nhttp://localhost:9000\n\non\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("32) pinot"), "{out}");
+    assert!(
+        out.contains("type = pinot")
+            && out.contains("controller = http://localhost:9000")
+            && out.contains("multistage = on"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("PINOT_TOKEN"), "{out}");
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "metrics2",
+            "--type",
+            "pinot",
+            "--host",
+            "https://broker.example.com",
+            "--controller",
+            "https://pinot.example.com",
+            "--multistage",
+            "on",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(flags.contains("controller = https://pinot.example.com"), "{flags}");
+}
+
+#[test]
+fn dremio_choice_asks_for_a_url_and_an_optional_cloud_project() {
+    let dir = Dir::new("dremio-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "lake"],
+        "33\nhttps://dremio.example.com:9047\nanalyst\n\nlake\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("33) dremio"), "{out}");
+    assert!(
+        out.contains("type = dremio") && out.contains("user = analyst") && out.contains("pin = lake"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("DREMIO_TOKEN"), "{out}");
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "cloud",
+            "--type",
+            "dremio",
+            "--host",
+            "https://api.dremio.cloud",
+            "--project-id",
+            "0f1e-2d3c",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(flags.contains("project_id = 0f1e-2d3c"), "{flags}");
+}
+
+#[test]
+fn teradata_choice_asks_for_the_query_service_and_a_system() {
+    let dir = Dir::new("teradata-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "td"],
+        "37\nhttps://qs.example.com:1443\ntdprod\ndbc\n\nsales\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("37) teradata"), "{out}");
+    assert!(
+        out.contains("type = teradata") && out.contains("system = tdprod") && out.contains("user = dbc"),
+        "{out}"
+    );
+    assert!(out.contains("TERADATA_PASSWORD"), "{out}");
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "td2",
+            "--type",
+            "teradata",
+            "--host",
+            "https://qs.example.com:1443",
+            "--system",
+            "tdprod",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(flags.contains("system = tdprod"), "{flags}");
+}
+
+#[test]
+fn hiveserver2_choices_ask_for_a_host_and_never_offer_writes() {
+    let dir = Dir::new("hive-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    for (choice, name, ty, port) in [
+        ("34", "w1", "hive", "10000"),
+        ("35", "w2", "spark", "10000"),
+        ("36", "w3", "impala", "21050"),
+    ] {
+        let out = call(
+            cfg.clone(),
+            &["add", name],
+            &format!("{choice}\nwarehouse.example.com\n\nanalyst\nsales\n\n\n\n"),
+        )
+        .unwrap();
+        assert!(out.contains(&format!("{choice}) {ty}")), "{out}");
+        assert!(
+            out.contains(&format!("type = {ty}")) && out.contains("database = sales"),
+            "{out}"
+        );
+        assert!(out.contains(&format!("Port [{port}")), "{out}");
+        assert!(out.contains("user = analyst"), "{out}");
+        assert!(!out.contains("Guarded write mode"), "{out}");
+    }
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "lake",
+            "--type",
+            "spark",
+            "--host",
+            "spark.example.com",
+            "--transport",
+            "http",
+            "--http-path",
+            "gateway/cliservice",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("transport = http") && flags.contains("http_path = gateway/cliservice"),
+        "{flags}"
+    );
+}

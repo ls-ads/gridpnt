@@ -210,7 +210,10 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     }
     // DuckDB often quotes a value and echoes the SQL after the error class.
     // Even a string that looks like another engine's error code is just data there.
-    if let Some((class, _)) = raw.split_once(':')
+    // DuckDB's errors never start with `[`: an error with a vendor prefix is
+    // decided by that prefix below, whatever its message says.
+    if !raw.starts_with('[')
+        && let Some((class, _)) = raw.split_once(':')
         && class.ends_with(" Error")
     {
         return match class {
@@ -374,6 +377,110 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             "10000" | "http_401" => "authentication failed (details withheld in privacy mode)",
             "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
             "http_429" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Druid errors carry `[Druid <code>]`: Druid's error category (such as
+    // INVALID_INPUT), a fixed name for an older release's error, or
+    // `http_<status>`.
+    if let Some(rest) = raw.strip_prefix("[Druid ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "SQL_PARSE_FAILED" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "INVALID_INPUT" | "PLAN_VALIDATION_FAILED" | "UNSUPPORTED" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "NOT_FOUND" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "UNAUTHORIZED" | "http_401" => "authentication failed (details withheld in privacy mode)",
+            "FORBIDDEN" | "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "CAPACITY_EXCEEDED" | "RESOURCE_LIMIT_EXCEEDED" | "http_429" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            "TIMEOUT" | "http_504" => "query timed out and was cancelled",
+            "CANCELED" => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Pinot errors carry `[Pinot <code>]`: Pinot's numeric query error code,
+    // or `http_<status>`.
+    if let Some(rest) = raw.strip_prefix("[Pinot ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "150" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "190" | "230" | "410" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "700" | "710" | "720" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "180" | "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "http_401" => "authentication failed (details withheld in privacy mode)",
+            "211" | "245" | "429" | "http_429" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            "240" | "250" | "400" => "query timed out and was cancelled",
+            "205" => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Dremio errors carry `[Dremio <code>]`: a fixed name for a failed job's
+    // kind (PARSE, NOT_FOUND, FUNCTION ...), CANCELED, or `http_<status>`.
+    if let Some(rest) = raw.strip_prefix("[Dremio ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "PARSE" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "NOT_FOUND" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "VALIDATION" | "FUNCTION" | "UNSUPPORTED_OPERATION" | "PLAN" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "PERMISSION" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "RESOURCE" | "OUT_OF_MEMORY" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            "http_400" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "http_404" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "http_401" => "authentication failed (details withheld in privacy mode)",
+            "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "http_429" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "CANCELED" => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Teradata errors carry `[Teradata <code>]`: the database's numeric
+    // error code, or `http_<status>` from the Query Service.
+    if let Some(rest) = raw.strip_prefix("[Teradata ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "3706" | "3707" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "3802" => "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+            "3807" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "3810" | "5628" | "3504" | "3534" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "3523" | "3524" | "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "8017" | "http_401" => "authentication failed (details withheld in privacy mode)",
+            "2646" | "http_412" | "http_429" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Hive, Spark and Impala errors carry `[<engine> <code>]`: the SQLSTATE
+    // (or Hive's numeric code), `auth` for a failed SASL login, CANCELED,
+    // `thrift` for a protocol error, or `http_<status>`.
+    if let Some(rest) = ["[Hive ", "[Spark ", "[Impala "]
+        .iter()
+        .find_map(|p| raw.strip_prefix(p))
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "42S02" | "42P01" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "42703" | "42S22" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "42601" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "22018" => "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+            "22012" => "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",
+            "42000" | "42S12" | "42883" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "28000" | "auth" | "http_401" => "authentication failed (details withheld in privacy mode)",
+            "42501" | "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "57014" | "CANCELED" => "cancelled",
             _ => "database error (details withheld in privacy mode)",
         };
     }

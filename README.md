@@ -14,7 +14,9 @@ StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
 **ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey**, **MongoDB**,
 **Amazon DynamoDB**, **Azure Cosmos DB** for NoSQL, **Azure Data Explorer**
 (Kusto, including Fabric Eventhouse), **Google Cloud Spanner**, **Firestore**,
-and **Cloudflare D1**. Every connection is read-only by default, with optional
+**Cloudflare D1**, **Apache Druid**, **Apache Pinot**, **Dremio** (Software and
+Cloud), **Apache Hive**, **Spark Thrift Server**, **Apache Impala**, and
+**Teradata Vantage**. Every connection is read-only by default, with optional
 guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
@@ -276,6 +278,34 @@ account_id = 0123456789abcdef0123456789abcdef
 database_id = 01234567-89ab-cdef-0123-456789abcdef
 pin = users, orders            ; optional table names
 
+[events]
+type = druid                   ; the Router (or a Broker); SQL over HTTP(S)
+host = https://druid.example.com
+user = analyst                 ; optional; password from DRUID_PASSWORD (or DRUID_TOKEN)
+
+[metrics]
+type = pinot                   ; queries go to a Broker
+host = https://broker.example.com
+controller = https://pinot.example.com   ; lists tables and schemas
+; multistage = on              ; joins and subqueries on the multi-stage engine
+
+[lake]
+type = dremio                  ; Dremio Software, or Dremio Cloud with project_id
+host = https://dremio.example.com:9047
+user = analyst                 ; logs in with DREMIO_PASSWORD, or set DREMIO_TOKEN instead
+
+[warehouse]
+type = hive                    ; or spark (Thrift server), or impala
+host = hive.example.com        ; TCP 10000 (Impala 21050); an https:// URL uses HTTP
+user = analyst                 ; password from HIVE_PASSWORD (SPARK_ / IMPALA_PASSWORD)
+database = sales               ; optional
+
+[td]
+type = teradata                ; Teradata's Query Service REST API
+host = https://qs.example.com:1443
+system = tdprod                ; the system's name in the Query Service
+user = analyst                 ; password from TERADATA_PASSWORD (or TERADATA_TOKEN)
+
 [pg_prod]
 type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
@@ -526,6 +556,39 @@ are passed to those programs through stdin or an existing userstore key.
   the "D1 Read" permission and Cloudflare refuses writes as well. Results are
   read as they arrive and stop one row past the cap. Cancel stops waiting; D1
   ends a long query by its own time limit.
+- **Apache Druid** runs SQL through the Router (or a Broker). The catalog is
+  Druid's `INFORMATION_SCHEMA` (`druid`, `lookup`, `sys` and `view`
+  schemas). Druid stops one row past the cap (`sqlOuterLimit`), every query
+  carries a `timeout`, and cancel asks Druid to stop the query. Druid's own
+  SQL API cannot write. `COUNT(DISTINCT ...)` is approximate on Druid by
+  default, so whole-table profiling is not offered.
+- **Apache Pinot** sends queries to a Broker and reads tables and schemas
+  from the Controller (`controller = ...`; without it the catalog is empty).
+  Pinot returns only 10 rows for a query without `LIMIT`, so previews ask for
+  100. Each query carries `timeoutMs`; cancel asks the Broker to stop it,
+  which works when query cancellation is on in the cluster. `multistage = on`
+  uses Pinot's multi-stage engine for joins and subqueries.
+- **Dremio** runs each query as a job and reads its result 500 rows at a
+  time, only up to the cap; cancel and timeout cancel the job. The catalog
+  shows sources and spaces, their folders, and datasets (views as views);
+  files that are not datasets yet are left out, since querying one would
+  promote it. Use a personal access token (`DREMIO_TOKEN`), or `user` with
+  `DREMIO_PASSWORD`; Dremio Cloud needs `project_id` and a token. Dremio has
+  no read-only session, so use a user that may only `SELECT`.
+- **Apache Hive, Spark Thrift Server and Apache Impala** speak HiveServer2's
+  protocol, over TCP (SASL PLAIN login by default; `sasl = off` for NOSASL,
+  Impala's default without a user) or over HTTP(S) when `host` is a URL or
+  `transport = http` (path `cliservice` unless `http_path` says otherwise).
+  TLS is used unless the host is this machine or `sslmode = disable`.
+  Statements run asynchronously with a server-side timeout; cancel and
+  timeout cancel the operation on the server. Kerberos is not supported.
+  HiveServer2 has no read-only session, so grant only `SELECT`.
+- **Teradata Vantage** goes through Teradata's Query Service REST API (often
+  port 1443; include any path prefix, such as `/api/query`, in `host`).
+  `row_limit` makes it return one row past the cap and say when there were
+  more; every query carries `query_timeout`, and cancel finds the query by
+  its tag and aborts it. The catalog comes from the `DBC` views. Guarded
+  write mode works as on Oracle, Db2 and HANA.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back

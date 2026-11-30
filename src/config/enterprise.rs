@@ -53,6 +53,17 @@ pub enum Hana {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Teradata {
+    /// Teradata's Query Service: requests go to `<url>/systems/<system>/queries`.
+    QueryService {
+        url: String,
+        system: String,
+        /// The logon mechanism for the database session, such as LDAP.
+        log_mech: Option<String>,
+    },
+}
+
 impl Section {
     fn setting(&self, key: &str) -> Option<&str> {
         self.get(key).filter(|s| !s.is_empty())
@@ -233,6 +244,39 @@ pub(super) fn connection(s: &Section, kind: &str) -> Result<Kind, String> {
                 }
             };
             Ok(Kind::Db2(s.enterprise(transport)?))
+        }
+        "teradata" | "vantage" => {
+            if mode.is_some_and(|m| m != "rest") {
+                return Err("Teradata mode must be rest (the Query Service)".into());
+            }
+            let host = host.ok_or("Teradata needs host (the Query Service URL)")?;
+            // A bare host name gets the Query Service's usual port.
+            let host = if !http_url(host) && !host.contains(':') {
+                format!("{host}:1443")
+            } else {
+                host.to_owned()
+            };
+            let url = endpoint(&host, ssl)?.to_string().trim_end_matches('/').to_owned();
+            let system = s
+                .setting("system")
+                .ok_or("Teradata needs system (the Query Service's name for the database)")?;
+            // The system name becomes a URL path segment.
+            if !system.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)) {
+                return Err("invalid Teradata system name".into());
+            }
+            let log_mech = s.setting("log_mech").map(str::to_ascii_uppercase);
+            if log_mech
+                .as_deref()
+                .is_some_and(|m| !["DEFAULT", "TD1", "TD2", "KRB5", "LDAP", "JWT"].contains(&m))
+            {
+                return Err("Teradata log_mech must be DEFAULT, TD2, LDAP, KRB5 or JWT".into());
+            }
+            let transport = Teradata::QueryService {
+                url,
+                system: system.to_owned(),
+                log_mech,
+            };
+            Ok(Kind::Teradata(s.enterprise(transport)?))
         }
         _ => {
             let key = s.setting("userstore_key").map(target).transpose()?.map(String::from);

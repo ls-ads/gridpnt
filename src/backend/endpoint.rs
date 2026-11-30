@@ -66,6 +66,47 @@ pub fn base_url(
     Ok(format!("{scheme}://{authority}{path}"))
 }
 
+/// An HTTP client that checks certificates against the operating system's
+/// trust store (unless `trust_server_certificate` says not to) and never
+/// follows a redirect, which could carry credentials to another host.
+pub fn agent(trust_server_certificate: bool) -> ureq::Agent {
+    use ureq::tls::{RootCerts, TlsConfig};
+    let tls = TlsConfig::builder()
+        .root_certs(RootCerts::PlatformVerifier)
+        .disable_verification(trust_server_certificate)
+        .build();
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build(),
+    )
+}
+
+/// The `Authorization` header for an HTTP database: a bearer token from the
+/// `token_var` environment variable, else HTTP Basic for `user` with the
+/// password from `password_var`, else none (a server without
+/// authentication). (SAFE-009)
+pub fn authorization(engine: &str, user: Option<&str>, password_var: &str, token_var: &str) -> Result<Option<String>> {
+    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    if let Some(token) = env(token_var) {
+        return Ok(Some(format!("Bearer {}", token.trim())));
+    }
+    let Some(user) = user else { return Ok(None) };
+    let password =
+        env(password_var).ok_or_else(|| format!("{engine} needs {password_var} for `user`, or {token_var}"))?;
+    if user.contains(':') {
+        return Err(format!("{engine} user name cannot contain `:`"));
+    }
+    let pair = format!("{user}:{password}");
+    Ok(Some(format!(
+        "Basic {}",
+        super::cloud_auth::base64_encode(pair.as_bytes())
+    )))
+}
+
 /// The host in `host`, `host:port` or `[v6]:port`.
 fn host_part(authority: &str) -> &str {
     let authority = authority.split('/').next().unwrap_or(authority);

@@ -18,12 +18,20 @@ mod cosmos_mock;
 mod cql_mock;
 #[path = "common/d1_mock.rs"]
 mod d1_mock;
+#[path = "common/dremio_mock.rs"]
+mod dremio_mock;
+#[path = "common/druid_mock.rs"]
+mod druid_mock;
 #[path = "common/duckdb.rs"]
 mod duckdb;
 #[path = "common/dynamodb_mock.rs"]
 mod dynamodb_mock;
 #[path = "common/gcp_mock.rs"]
 mod gcp_mock;
+#[path = "common/hive_mock.rs"]
+mod hive_mock;
+#[path = "common/http_mock.rs"]
+mod http_mock;
 #[path = "common/kusto_mock.rs"]
 mod kusto_mock;
 #[path = "common/libsql_mock.rs"]
@@ -38,6 +46,8 @@ mod mysql_mock;
 mod neo4j_mock;
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
+#[path = "common/pinot_mock.rs"]
+mod pinot_mock;
 #[path = "common/redis_mock.rs"]
 mod redis_mock;
 #[path = "common/redshift_mock.rs"]
@@ -46,6 +56,8 @@ mod redshift_mock;
 mod search_mock;
 #[path = "common/snowflake_mock.rs"]
 mod snowflake_mock;
+#[path = "common/teradata_mock.rs"]
+mod teradata_mock;
 #[path = "common/trino_mock.rs"]
 mod trino_mock;
 
@@ -1874,4 +1886,271 @@ fn firestore_passes_conformance() {
         _server: server,
         firestore,
     });
+}
+
+// ---------------------------------------------------------------------------
+// Apache Druid conformance (via loopback SQL API, DB-027)
+// ---------------------------------------------------------------------------
+
+struct DruidFixture {
+    _server: druid_mock::FakeDruid,
+    druid: gridpnt::backend::druid::Druid,
+}
+
+impl ConformanceFixture for DruidFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.druid
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["druid".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["druid".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["druid".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks the SQL guard itself; Druid's SQL API only reads.
+        true
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn druid_passes_conformance() {
+    use gridpnt::backend::druid::{Credentials, Druid};
+
+    let server = druid_mock::FakeDruid::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(druid_mock::AUTH.into()),
+        trust_server_certificate: false,
+    };
+    let druid = Druid::new("druid-conf".into(), creds, &[]);
+    run_conformance(&mut DruidFixture { _server: server, druid });
+}
+
+// ---------------------------------------------------------------------------
+// Apache Pinot conformance (via loopback Broker and Controller, DB-027)
+// ---------------------------------------------------------------------------
+
+struct PinotFixture {
+    _server: pinot_mock::FakePinot,
+    pinot: gridpnt::backend::pinot::Pinot,
+}
+
+impl ConformanceFixture for PinotFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.pinot
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec![]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks the SQL guard itself; a Broker only reads.
+        true
+    }
+}
+
+#[test]
+fn pinot_passes_conformance() {
+    use gridpnt::backend::pinot::{Credentials, Pinot};
+
+    let server = pinot_mock::FakePinot::start();
+    let creds = Credentials {
+        broker_url: server.url(),
+        controller_url: Some(server.url()),
+        authorization: Some(pinot_mock::AUTH.into()),
+        multistage: false,
+        trust_server_certificate: false,
+    };
+    let pinot = Pinot::new("pinot-conf".into(), creds, &[]);
+    run_conformance(&mut PinotFixture { _server: server, pinot });
+}
+
+// ---------------------------------------------------------------------------
+// Dremio conformance (via loopback REST API, DB-028)
+// ---------------------------------------------------------------------------
+
+struct DremioFixture {
+    _server: dremio_mock::FakeDremio,
+    dremio: gridpnt::backend::dremio::Dremio,
+}
+
+impl ConformanceFixture for DremioFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.dremio
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["lake".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["lake".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["lake".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks the SQL guard itself; a SELECT-only user is the server side.
+        true
+    }
+}
+
+#[test]
+fn dremio_passes_conformance() {
+    use gridpnt::backend::dremio::{Credentials, Dremio};
+
+    let server = dremio_mock::FakeDremio::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        project_id: None,
+        token: Some(dremio_mock::PAT.into()),
+        login: None,
+        trust_server_certificate: false,
+    };
+    let dremio = Dremio::new("dremio-conf".into(), creds, &[]);
+    run_conformance(&mut DremioFixture {
+        _server: server,
+        dremio,
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Teradata conformance (via loopback Query Service, DB-030)
+// ---------------------------------------------------------------------------
+
+struct TeradataFixture {
+    _server: teradata_mock::FakeTeradata,
+    td: gridpnt::backend::enterprise::EnterpriseBackend,
+}
+
+impl ConformanceFixture for TeradataFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.td
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["sales".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["sales".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["sales".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks the SQL guard itself; a SELECT-only user is the server side.
+        true
+    }
+}
+
+#[test]
+fn teradata_passes_conformance() {
+    let server = teradata_mock::FakeTeradata::start();
+    let td = gridpnt::backend::teradata::QueryService::new(&server.url(), teradata_mock::SYSTEM, teradata_mock::AUTH)
+        .into_backend("td-conf".into(), vec![], false);
+    run_conformance(&mut TeradataFixture { _server: server, td });
+}
+
+// ---------------------------------------------------------------------------
+// Hive conformance (via loopback HiveServer2, SASL binary transport, DB-029)
+// ---------------------------------------------------------------------------
+
+struct HiveFixture {
+    _server: hive_mock::FakeHive,
+    hive: gridpnt::backend::hive::Hive,
+}
+
+impl ConformanceFixture for HiveFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.hive
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["sales".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["sales".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["sales".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks the SQL guard itself; SELECT-only grants are the server side.
+        true
+    }
+}
+
+#[test]
+fn hive_passes_conformance() {
+    let server = hive_mock::FakeHive::start(hive_mock::Mode::Sasl);
+    let hive = gridpnt::backend::hive::Hive::new("hive-conf".into(), server.endpoint(hive_mock::PASSWORD), None, &[]);
+    run_conformance(&mut HiveFixture { _server: server, hive });
 }

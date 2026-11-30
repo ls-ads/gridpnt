@@ -7,6 +7,13 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Server-side cancel after a client-side timeout:** Kusto, Spanner, Neo4j
+  and the search engines no longer drop their server-side cancel when
+  gridpnt's own request timeout fires a moment before the query's deadline.
+- **Privacy mode errors with a vendor prefix:** an error such as
+  `[Hive http_401] ... Authentication Error: ...` is now classified by its
+  prefix, never by the DuckDB error-class heuristic.
+
 - **Snowflake guard, auth, catalog, skeleton, and `gridpnt config` hardening
   (DB-005, SAFE-002, SAFE-009):**
   - Block Snowflake `SYSTEM$*()` admin/side-effect functions (such as
@@ -121,6 +128,28 @@ This project follows [Semantic Versioning](https://semver.org/).
   `CLOUDFLARE_API_TOKEN`: the SQL guard, SQLite catalog with primary and
   foreign keys, and results read as they arrive up to the row cap. A token
   with only the D1 Read permission keeps the server read-only too.
+- **Apache Druid and Apache Pinot** (DB-027): Druid's SQL API in the
+  streaming `arrayLines` format with `sqlOuterLimit`, a per-query `timeout`
+  and `sqlQueryId` cancel, and an `INFORMATION_SCHEMA` catalog with bound
+  names; Pinot queries on a Broker with `timeoutMs` and `clientQueryId`
+  cancel, the catalog from the Controller (dimensions, metrics, date-time
+  columns, primary keys), errors from `exceptions` with Pinot's code, and an
+  optional multi-stage engine.
+- **Dremio** (DB-028), Software and Cloud: SQL as jobs with polling, results
+  in 500-row pages up to the cap, job cancel on cancel and timeout, a nested
+  catalog of sources, spaces, folders and datasets, personal access tokens or
+  login with session renewal, and failures named by kind (parse, not found,
+  function ...).
+- **Apache Hive, Spark Thrift Server and Apache Impala** (DB-029) over
+  HiveServer2's TCLIService, with an in-house Thrift binary protocol: TCP
+  with SASL PLAIN or NOSASL, TLS, or HTTP(S); asynchronous statements with a
+  server-side timeout, paged fetches up to the cap, CancelOperation on cancel
+  and timeout, and a catalog from the metadata operations (with primary keys
+  where the server has them).
+- **Teradata Vantage** (DB-030) through the Teradata Query Service REST API:
+  `row_limit` and `rowLimitExceeded` for the cap, `query_timeout`, cancel by
+  client id, Teradata error codes in the error prefix, a `DBC` catalog with
+  primary and foreign keys, and guarded write mode.
 - **Neo4j** (DB-009), including Aura, queried with Cypher over HTTP(S): the
   Query API with typed JSON on Neo4j 5.19 and newer, and the older
   transaction API on 4.4 to 5.18, found once per connection. Every statement

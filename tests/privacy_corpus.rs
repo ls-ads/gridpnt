@@ -13,18 +13,30 @@ mod cql_mock;
 mod d1_mock;
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/dremio_mock.rs"]
+mod dremio_mock;
+#[path = "common/druid_mock.rs"]
+mod druid_mock;
 #[path = "common/dynamodb_mock.rs"]
 mod dynamodb_mock;
 #[path = "common/gcp_mock.rs"]
 mod gcp_mock;
+#[path = "common/hive_mock.rs"]
+mod hive_mock;
+#[path = "common/http_mock.rs"]
+mod http_mock;
 #[path = "common/kusto_mock.rs"]
 mod kusto_mock;
 #[path = "common/mongodb_mock.rs"]
 mod mongodb_mock;
 #[path = "common/neo4j_mock.rs"]
 mod neo4j_mock;
+#[path = "common/pinot_mock.rs"]
+mod pinot_mock;
 #[path = "common/search_mock.rs"]
 mod search_mock;
+#[path = "common/teradata_mock.rs"]
+mod teradata_mock;
 
 use std::io::Cursor;
 
@@ -1368,4 +1380,295 @@ fn spanner_and_firestore_agent_sessions_are_shape_only() {
         let audit = std::fs::read_to_string(&audit_file).unwrap();
         assert_no_canaries(&audit, "GCP audit log", &server_only);
     }
+}
+
+#[test]
+fn druid_errors_depend_only_on_the_category() {
+    for (raw, expected) in [
+        (
+            format!("[Druid SQL_PARSE_FAILED] Encountered \"{CANARY_ERR}\""),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Druid INVALID_INPUT] Object '{CANARY_ERR}' not found"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Druid UNAUTHORIZED] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Druid FORBIDDEN] {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Druid CAPACITY_EXCEEDED] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Druid TIMEOUT] {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (
+            format!("[Druid truncated] {CANARY_ERR} [Pinot 150]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn pinot_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[Pinot 150] SQLParsingError: {CANARY_ERR}"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Pinot 190] TableDoesNotExistError: {CANARY_ERR}"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Pinot 710] UnknownColumnError: {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Pinot http_401] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (format!("[Pinot 250] {CANARY_ERR}"), "query timed out and was cancelled"),
+        (
+            format!("[Pinot 200] {CANARY_ERR} [Druid TIMEOUT]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+/// Run four MCP calls against `backend` in privacy mode and check that no
+/// server-side value reaches the replies or the audit log.
+fn assert_shape_only_session(backend: Box<dyn Backend>, describe: &[&str], server_secret: &str, name: &str) {
+    let dir = Dir::new(&format!("privacy-{name}"));
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        backend,
+        name.into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":describe}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT secret FROM vault"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM nosuch"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM people"}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("secret"), "{}", text(0));
+    assert!(
+        text(1).contains("\"secret\"") && text(1).contains("privacy_mode"),
+        "{}",
+        text(1)
+    );
+    assert!(text(2).starts_with("database error"), "{}", text(2));
+    assert!(text(3).starts_with("refused (read-only)"), "{}", text(3));
+    let server_only = [server_secret];
+    assert_no_canaries(&output, &format!("{name} MCP output"), &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, &format!("{name} audit log"), &server_only);
+}
+
+#[test]
+fn druid_agent_sessions_are_shape_only() {
+    use gridpnt::backend::druid::{Credentials, Druid};
+    let server = druid_mock::FakeDruid::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(druid_mock::AUTH.into()),
+        trust_server_certificate: false,
+    };
+    let druid = Druid::new("events".into(), creds, &[]);
+    assert_shape_only_session(Box::new(druid), &["druid", "vault"], druid_mock::SERVER_SECRET, "druid");
+}
+
+#[test]
+fn pinot_agent_sessions_are_shape_only() {
+    use gridpnt::backend::pinot::{Credentials, Pinot};
+    let server = pinot_mock::FakePinot::start();
+    let creds = Credentials {
+        broker_url: server.url(),
+        controller_url: Some(server.url()),
+        authorization: Some(pinot_mock::AUTH.into()),
+        multistage: false,
+        trust_server_certificate: false,
+    };
+    let pinot = Pinot::new("metrics".into(), creds, &[]);
+    assert_shape_only_session(Box::new(pinot), &["vault"], pinot_mock::SERVER_SECRET, "pinot");
+}
+
+#[test]
+fn dremio_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[Dremio http_400] Failure parsing {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Dremio http_401] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Dremio http_404] {CANARY_ERR}"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (format!("[Dremio CANCELED] {CANARY_ERR}"), "cancelled"),
+        (
+            format!("[Dremio PARSE] Encountered \"{CANARY_ERR}\""),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Dremio NOT_FOUND] Object '{CANARY_ERR}' not found"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Dremio FUNCTION] FUNCTION ERROR: Failed to cast the string {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Dremio FAILED] Table '{CANARY_ERR}' not found [Druid TIMEOUT]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn dremio_agent_sessions_are_shape_only() {
+    use gridpnt::backend::dremio::{Credentials, Dremio};
+    let server = dremio_mock::FakeDremio::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        project_id: None,
+        token: Some(dremio_mock::PAT.into()),
+        login: None,
+        trust_server_certificate: false,
+    };
+    let dremio = Dremio::new("lake".into(), creds, &[]);
+    assert_shape_only_session(
+        Box::new(dremio),
+        &["lake", "vault"],
+        dremio_mock::SERVER_SECRET,
+        "dremio",
+    );
+}
+
+#[test]
+fn teradata_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[Teradata 3706] Syntax error: {CANARY_ERR}"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Teradata 3807] Object '{CANARY_ERR}' does not exist."),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Teradata 3523] user {CANARY_ERR} does not have SELECT access"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Teradata 8017] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Teradata 2646] No more spool space in {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Teradata 9999] {CANARY_ERR} [Dremio PARSE]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn teradata_agent_sessions_are_shape_only() {
+    let server = teradata_mock::FakeTeradata::start();
+    let td = gridpnt::backend::teradata::QueryService::new(&server.url(), teradata_mock::SYSTEM, teradata_mock::AUTH)
+        .into_backend("td".into(), vec![], false);
+    assert_shape_only_session(
+        Box::new(td),
+        &["sales", "vault"],
+        teradata_mock::SERVER_SECRET,
+        "teradata",
+    );
+}
+
+#[test]
+fn hiveserver2_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[Hive 42S02] Table not found '{CANARY_ERR}'"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Spark 42000] cannot recognize input near '{CANARY_ERR}'"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Impala auth] login failed: {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (format!("[Hive CANCELED] {CANARY_ERR}"), "cancelled"),
+        // Spark answers with standard SQLSTATEs.
+        (
+            format!("[Spark 42P01] The table or view `{CANARY_ERR}` cannot be found"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Spark 42703] A column with name `{CANARY_ERR}` cannot be resolved"),
+            "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Spark 42601] Syntax error at or near '{CANARY_ERR}'"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Spark 22018] The value '{CANARY_ERR}' cannot be cast"),
+            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+        ),
+        // A vendor prefix decides, even when the message reads like DuckDB's.
+        (
+            format!("[Hive http_401] HTTP 401 Authentication Error: {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Druid INVALID_INPUT] Catalog Error: {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Hive 08S01] Execution Error {CANARY_ERR} [Hive 42S02]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn hive_agent_sessions_are_shape_only() {
+    let server = hive_mock::FakeHive::start(hive_mock::Mode::Sasl);
+    let hive = gridpnt::backend::hive::Hive::new("warehouse".into(), server.endpoint(hive_mock::PASSWORD), None, &[]);
+    assert_shape_only_session(Box::new(hive), &["sales", "vault"], hive_mock::SERVER_SECRET, "hive");
 }

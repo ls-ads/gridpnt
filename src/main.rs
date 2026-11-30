@@ -9,15 +9,19 @@ use gridpnt::backend::clickhouse::{self, ClickHouse};
 use gridpnt::backend::cosmos::Cosmos;
 use gridpnt::backend::d1::D1;
 use gridpnt::backend::databricks::{Databricks, auth};
+use gridpnt::backend::dremio::Dremio;
+use gridpnt::backend::druid::Druid;
 use gridpnt::backend::duckdb::{self, DuckDb};
 use gridpnt::backend::dynamodb::DynamoDb;
 use gridpnt::backend::firestore::Firestore;
+use gridpnt::backend::hive::Hive;
 use gridpnt::backend::kusto::Kusto;
 use gridpnt::backend::libsql::{self, LibSql};
 use gridpnt::backend::mongodb::MongoDb;
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::neo4j::Neo4j;
+use gridpnt::backend::pinot::Pinot;
 use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::redis::Redis;
 use gridpnt::backend::redshift::{self, Redshift};
@@ -26,7 +30,7 @@ use gridpnt::backend::snowflake::{self, Snowflake};
 use gridpnt::backend::spanner::Spanner;
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::trino::{self, Trino};
-use gridpnt::backend::{Backend, db2, hana, oracle};
+use gridpnt::backend::{Backend, db2, hana, oracle, teradata};
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::{self, AgentPolicy, Connection, Kind};
 use gridpnt::lsp::LspServer;
@@ -215,6 +219,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Oracle(s) => Box::new(oracle::open(name.clone(), s, oracle::credentials(), write_enabled)?),
         Kind::Db2(s) => Box::new(db2::open(name.clone(), s, db2::credentials(), write_enabled)?),
         Kind::Hana(s) => Box::new(hana::open(name.clone(), s, hana::credentials(), write_enabled)?),
+        Kind::Teradata(s) => Box::new(teradata::open(name.clone(), s, teradata::credentials(), write_enabled)?),
         Kind::Redis(settings) => Box::new(Redis::from_config(name.clone(), &settings)),
         Kind::Cassandra(settings) => Box::new(Cassandra::from_config(name.clone(), &settings)?),
         Kind::Neo4j(settings) => Box::new(Neo4j::from_config(name.clone(), &settings)?),
@@ -225,6 +230,10 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Cosmos(settings) => Box::new(Cosmos::from_config(name.clone(), &settings)?),
         Kind::Spanner(settings) => Box::new(Spanner::from_config(name.clone(), &settings)?),
         Kind::Firestore(settings) => Box::new(Firestore::from_config(name.clone(), &settings)?),
+        Kind::Druid(settings) => Box::new(Druid::from_config(name.clone(), &settings)?),
+        Kind::Pinot(settings) => Box::new(Pinot::from_config(name.clone(), &settings)?),
+        Kind::Dremio(settings) => Box::new(Dremio::from_config(name.clone(), &settings)?),
+        Kind::Hive(settings) => Box::new(Hive::from_config(name.clone(), &settings)?),
         Kind::Search(settings) => {
             let credentials = search::Credentials::from_config(&settings)?;
             Box::new(Search::new(name.clone(), credentials, &settings.pins))

@@ -21,24 +21,32 @@
 mod cassandra;
 mod cosmos;
 mod d1;
+mod dremio;
+mod druid;
 mod dynamodb;
 mod enterprise;
 mod firestore;
+mod hive;
 mod kusto;
 mod mongodb;
 mod neo4j;
+mod pinot;
 mod redis;
 mod search;
 mod spanner;
 pub use cassandra::{Cassandra, CqlFlavor};
 pub use cosmos::{Cosmos, check_name as check_cosmos_name};
 pub use d1::D1;
+pub use dremio::Dremio;
+pub use druid::Druid;
 pub use dynamodb::DynamoDb;
-pub use enterprise::{Db2, Enterprise, Hana, Oracle};
+pub use enterprise::{Db2, Enterprise, Hana, Oracle, Teradata};
 pub use firestore::Firestore;
+pub use hive::{Hive, HiveFlavor, HiveTransport};
 pub use kusto::Kusto;
 pub use mongodb::MongoDb;
 pub use neo4j::Neo4j;
+pub use pinot::Pinot;
 pub use redis::{Redis, RedisFlavor};
 pub use search::{Search, SearchAuth, SearchEngine};
 pub use spanner::Spanner;
@@ -132,6 +140,7 @@ pub enum Kind {
     Oracle(Enterprise<Oracle>),
     Db2(Enterprise<Db2>),
     Hana(Enterprise<Hana>),
+    Teradata(Enterprise<Teradata>),
     Search(Search),
     Cassandra(Cassandra),
     Neo4j(Neo4j),
@@ -143,6 +152,10 @@ pub enum Kind {
     Cosmos(Cosmos),
     Spanner(Spanner),
     Firestore(Firestore),
+    Druid(Druid),
+    Pinot(Pinot),
+    Dremio(Dremio),
+    Hive(Hive),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -662,7 +675,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 pins: parse_pins(section.get("pin")),
             })
         }
-        ty @ ("oracle" | "db2" | "hana" | "saphana") => enterprise::connection(section, ty)?,
+        ty @ ("oracle" | "db2" | "hana" | "saphana" | "teradata" | "vantage") => enterprise::connection(section, ty)?,
         "elasticsearch" | "elastic" | "es" => search::connection(section, SearchEngine::Elasticsearch)?,
         "opensearch" => search::connection(section, SearchEngine::OpenSearch)?,
         "redis" => redis::connection(section, RedisFlavor::Redis)?,
@@ -672,6 +685,12 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "d1" | "cloudflare-d1" => d1::connection(section)?,
         "spanner" => spanner::connection(section)?,
         "firestore" => firestore::connection(section)?,
+        "druid" => druid::connection(section)?,
+        "pinot" => pinot::connection(section)?,
+        "dremio" => dremio::connection(section)?,
+        "hive" | "hiveserver2" => hive::connection(section, HiveFlavor::Hive)?,
+        "spark" | "sparksql" | "spark-thrift" => hive::connection(section, HiveFlavor::Spark)?,
+        "impala" => hive::connection(section, HiveFlavor::Impala)?,
         "cassandra" => cassandra::connection(section, CqlFlavor::Cassandra)?,
         "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
         "neo4j" => neo4j::connection(section)?,
@@ -874,6 +893,21 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     if write && matches!(kind, Kind::Firestore(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Firestore"));
+    }
+    if write && matches!(kind, Kind::Druid(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Druid"));
+    }
+    if write && matches!(kind, Kind::Pinot(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Pinot"));
+    }
+    if write && matches!(kind, Kind::Dremio(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Dremio"));
+    }
+    if write && let Kind::Hive(hive) = &kind {
+        return Err(format!(
+            "connection [{name}]: gridpnt only reads from {}",
+            hive.flavor.name()
+        ));
     }
     if write && let Kind::Cassandra(cql) = &kind {
         return Err(format!(

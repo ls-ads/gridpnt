@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -37,6 +37,13 @@ Common flags for `gridpnt config add NAME`:
   --port PORT        TCP port
   --database NAME    database name
   --container NAME   Cosmos DB container for queries with no `-- container:` line
+  --controller URL   Pinot Controller address (lists tables and schemas)
+  --multistage on|off  Pinot multi-stage engine (joins, subqueries)
+  --project-id ID    Dremio Cloud project (Dremio Software needs none)
+  --system NAME      Teradata Query Service system name
+  --transport MODE   binary | http (Hive, Spark, Impala)
+  --http-path PATH   HiveServer2 HTTP path (default cliservice)
+  --sasl on|off      SASL PLAIN login on the binary transport
   --auth-source NAME  MongoDB authentication database (default admin)
   --replica-set NAME  MongoDB replica set name
   --schema NAME      schema name
@@ -117,6 +124,17 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
         "Google Cloud Firestore (structured queries over HTTPS)",
     ),
     (30, "d1", "Cloudflare D1 (SQLite over the Cloudflare API)"),
+    (31, "druid", "Apache Druid (SQL over HTTP/HTTPS)"),
+    (
+        32,
+        "pinot",
+        "Apache Pinot (SQL on a Broker, tables from the Controller)",
+    ),
+    (33, "dremio", "Dremio Software or Dremio Cloud (SQL jobs over HTTPS)"),
+    (34, "hive", "Apache Hive (HiveServer2 over TCP or HTTP)"),
+    (35, "spark", "Apache Spark Thrift Server (HiveServer2 protocol)"),
+    (36, "impala", "Apache Impala (HiveServer2 protocol)"),
+    (37, "teradata", "Teradata Vantage (Query Service REST API)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -422,6 +440,14 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "port" => Some("port"),
         "database" => Some("database"),
         "container" => Some("container"),
+        "controller" => Some("controller"),
+        "multistage" | "multi-stage" => Some("multistage"),
+        "project-id" | "project_id" => Some("project_id"),
+        "system" => Some("system"),
+        "transport" => Some("transport"),
+        "http-path" | "http_path" => Some("http_path"),
+        "sasl" => Some("sasl"),
+        "log-mech" | "log_mech" => Some("log_mech"),
         "schema" => Some("schema"),
         "user" => Some("user"),
         "warehouse" => Some("warehouse"),
@@ -504,7 +530,7 @@ fn interactive_add(
     for (number, kind, desc) in BACKEND_CHOICES {
         writeln!(out, "  {number}) {kind:<11} {desc}").map_err(|e| e.to_string())?;
     }
-    let raw_type = prompt_required(input, out, "Type (1-30 or name)")?;
+    let raw_type = prompt_required(input, out, "Type (1-37 or name)")?;
     let backend = parse_backend_choice(&raw_type)?;
 
     let mut entries = vec![("type".to_string(), backend.to_string())];
@@ -1000,6 +1026,117 @@ fn interactive_add(
                 prompt_optional(input, out, "Key patterns (e.g. user:*,order:*) [optional]")?,
             );
         }
+        "druid" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Router or Broker URL (e.g. https://druid.example.com or http://localhost:8888)",
+                )?,
+            ));
+            push_opt(
+                &mut entries,
+                "user",
+                prompt_optional(
+                    input,
+                    out,
+                    "User for HTTP Basic auth [optional; password from DRUID_PASSWORD]",
+                )?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Schema or schema.table pins (e.g. druid) [optional]")?,
+            );
+        }
+        "hive" | "spark" | "impala" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Host name, or an http(s):// URL for the HTTP transport (e.g. hive.example.com)",
+                )?,
+            ));
+            let port = if backend == "impala" {
+                "Port [21050, or 28000 over HTTP]"
+            } else {
+                "Port [10000, or 10001 over HTTP]"
+            };
+            for (key, question) in [
+                ("port", port),
+                ("user", "User [optional; password from HIVE_PASSWORD]"),
+                ("database", "Database to start in [optional]"),
+                ("pin", "Database or database.table pins [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "teradata" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Query Service URL (e.g. https://qs.example.com:1443)")?,
+            ));
+            entries.push((
+                "system".into(),
+                prompt_required(input, out, "System name configured in the Query Service")?,
+            ));
+            for (key, question) in [
+                ("user", "Database user [optional; password from TERADATA_PASSWORD]"),
+                ("log_mech", "Logon mechanism (TD2 / LDAP / KRB5 / JWT) [optional]"),
+                ("pin", "Database or database.table pins [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "dremio" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Dremio URL (e.g. https://dremio.example.com:9047, or https://api.dremio.cloud)",
+                )?,
+            ));
+            for (key, question) in [
+                ("user", "User to log in as [optional; password from DREMIO_PASSWORD]"),
+                (
+                    "project_id",
+                    "Dremio Cloud project id [optional; token from DREMIO_TOKEN]",
+                ),
+                ("pin", "Source or space pins [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "pinot" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Broker URL (e.g. https://broker.example.com or http://localhost:8099)",
+                )?,
+            ));
+            for (key, question) in [
+                (
+                    "controller",
+                    "Controller URL, which lists tables (e.g. http://localhost:9000) [optional]",
+                ),
+                (
+                    "user",
+                    "User for HTTP Basic auth [optional; password from PINOT_PASSWORD]",
+                ),
+                (
+                    "multistage",
+                    "Multi-stage engine for joins and subqueries (on / off) [off]",
+                ),
+                ("pin", "Table pins [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
         "d1" => {
             entries.push((
                 "account_id".into(),
@@ -1249,6 +1386,12 @@ fn interactive_add(
             | "mongodb"
             | "dynamodb"
             | "d1"
+            | "druid"
+            | "pinot"
+            | "dremio"
+            | "hive"
+            | "spark"
+            | "impala"
             | "kusto"
             | "cosmos"
             | "spanner"
@@ -1306,7 +1449,7 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "adx" | "eventhouse" => Ok("kusto"),
         "cosmosdb" => Ok("cosmos"),
         other => Err(format!(
-            "unknown backend `{other}` (choose 1-30 from the menu or enter a backend name)"
+            "unknown backend `{other}` (choose 1-37 from the menu or enter a backend name)"
         )),
     }
 }
@@ -1576,6 +1719,7 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Oracle(_) => "oracle",
         Kind::Db2(_) => "db2",
         Kind::Hana(_) => "hana",
+        Kind::Teradata(_) => "teradata",
         Kind::Search(s) => match s.engine {
             config::SearchEngine::Elasticsearch => "elasticsearch",
             config::SearchEngine::OpenSearch => "opensearch",
@@ -1589,6 +1733,14 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Firestore(_) => "firestore",
         Kind::DynamoDb(_) => "dynamodb",
         Kind::D1(_) => "d1",
+        Kind::Druid(_) => "druid",
+        Kind::Pinot(_) => "pinot",
+        Kind::Dremio(_) => "dremio",
+        Kind::Hive(h) => match h.flavor {
+            config::HiveFlavor::Hive => "hive",
+            config::HiveFlavor::Spark => "spark",
+            config::HiveFlavor::Impala => "impala",
+        },
         Kind::Cassandra(c) => match c.flavor {
             config::CqlFlavor::Cassandra => "cassandra",
             config::CqlFlavor::ScyllaDb => "scylladb",
@@ -1660,6 +1812,9 @@ fn summary(kind: &Kind) -> String {
             config::Hana::Rest { url } => url.clone(),
             config::Hana::Hdbsql { key, node, .. } => key.as_ref().or(node.as_ref()).cloned().unwrap_or_default(),
         },
+        Kind::Teradata(c) => match &c.transport {
+            config::Teradata::QueryService { url, system, .. } => format!("{url}/systems/{system}"),
+        },
         Kind::Redshift(r) => {
             let target = r.workgroup.as_deref().or(r.cluster.as_deref()).unwrap_or("redshift");
             format!("{target}/{}", r.database)
@@ -1670,6 +1825,32 @@ fn summary(kind: &Kind) -> String {
         },
         Kind::Redis(r) => format!("{}:{}/{}", r.host, r.port, r.database),
         Kind::D1(d) => format!("d1/{}", d.database_id),
+        Kind::Druid(d) => match d.port {
+            Some(port) => format!("{}:{port}", d.host.trim_end_matches('/')),
+            None => d.host.trim_end_matches('/').to_string(),
+        },
+        Kind::Pinot(p) => match p.port {
+            Some(port) => format!("{}:{port}", p.host.trim_end_matches('/')),
+            None => p.host.trim_end_matches('/').to_string(),
+        },
+        Kind::Hive(h) => match (h.port, &h.transport) {
+            (_, config::HiveTransport::Http { .. }) if h.host.contains("://") => h.host.clone(),
+            (Some(port), _) => format!("{}:{port}", h.host),
+            (None, transport) => {
+                let http = matches!(transport, config::HiveTransport::Http { .. });
+                format!("{}:{}", h.host, h.flavor.default_port(http))
+            }
+        },
+        Kind::Dremio(d) => {
+            let host = match d.port {
+                Some(port) => format!("{}:{port}", d.host.trim_end_matches('/')),
+                None => d.host.trim_end_matches('/').to_string(),
+            };
+            match &d.project_id {
+                Some(project) => format!("{host} (project {project})"),
+                None => host,
+            }
+        }
         Kind::DynamoDb(d) => match (&d.host, &d.region) {
             (Some(host), _) => host.clone(),
             (None, Some(region)) => format!("dynamodb.{region}"),
@@ -1771,6 +1952,7 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         Kind::Oracle(_) => Some("export ORACLE_PASSWORD or ORACLE_TOKEN (ORDS)"),
         Kind::Db2(_) => Some("export DB2_PASSWORD or DB2_TOKEN (REST)"),
         Kind::Hana(_) => Some("use an hdbuserstore key, HANA_PASSWORD, or HANA_TOKEN (REST)"),
+        Kind::Teradata(_) => Some("export TERADATA_PASSWORD (with `user`) or TERADATA_TOKEN"),
         Kind::Redshift(_) => {
             Some("configure ~/.aws/credentials, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws sso login`")
         }
@@ -1797,6 +1979,22 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         Kind::D1(_) => {
             Some("export CLOUDFLARE_API_TOKEN (a token with only the D1 Read permission keeps it read-only)")
         }
+        Kind::Druid(_) => {
+            Some("export DRUID_PASSWORD (with `user`) or DRUID_TOKEN (none needed without authentication)")
+        }
+        Kind::Pinot(_) => {
+            Some("export PINOT_PASSWORD (with `user`) or PINOT_TOKEN (none needed without authentication)")
+        }
+        Kind::Dremio(_) => Some("export DREMIO_TOKEN (a personal access token), or DREMIO_PASSWORD with `user`"),
+        Kind::Hive(h) => Some(match h.flavor {
+            config::HiveFlavor::Hive => "export HIVE_PASSWORD for an LDAP `user` (none needed without authentication)",
+            config::HiveFlavor::Spark => {
+                "export SPARK_PASSWORD for an LDAP `user` (none needed without authentication)"
+            }
+            config::HiveFlavor::Impala => {
+                "export IMPALA_PASSWORD for an LDAP `user` (none needed without authentication)"
+            }
+        }),
         Kind::Cassandra(c) => Some(match c.flavor {
             config::CqlFlavor::Cassandra => "export CASSANDRA_PASSWORD (none needed without authentication)",
             config::CqlFlavor::ScyllaDb => "export SCYLLA_PASSWORD (none needed without authentication)",
