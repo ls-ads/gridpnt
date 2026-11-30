@@ -96,8 +96,8 @@ impl Neo4j {
                 *known.lock().unwrap() = Some(api);
                 reply = client.run(api, &tagged, &parameters, cap, op.remaining()?);
             }
-            // The request is over either way; there is nothing left to cancel.
-            job.complete();
+            // A query gridpnt gave up on is terminated on the server too.
+            job.finished(&op, &reply);
             // A reply, or an error with a Neo4j status code, shows the API works.
             if reply.is_ok() || matches!(&reply, Err(e) if e.starts_with("[Neo4j Neo.")) {
                 *known.lock().unwrap() = Some(api);

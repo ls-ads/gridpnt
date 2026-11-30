@@ -144,8 +144,8 @@ impl Kusto {
                 read_only: true,
             };
             let reply = client.send(&call, cap, timeout);
-            // The request is over either way; there is nothing left to cancel.
-            job.complete();
+            // A query gridpnt gave up on is cancelled on the server too.
+            job.finished(&op, &reply);
             reply
         })
     }

@@ -125,6 +125,17 @@ impl Job {
         self.0.lock().unwrap().stop = None;
     }
 
+    /// The request for `reply` has ended. If gridpnt gave up on it (its own
+    /// timeout fired, or the operation was cancelled or ran out of time), the
+    /// server may still be running it, so the stop stays armed and runs when
+    /// the worker returns its error. Otherwise the server is done with it.
+    pub fn finished<T>(&self, op: &Operation, reply: &Result<T>) {
+        let gave_up = matches!(reply, Err(e) if e == "request timed out") || op.remaining().is_err();
+        if reply.is_ok() || !gave_up {
+            self.complete();
+        }
+    }
+
     pub fn stop(&self) {
         let mut state = self.0.lock().unwrap();
         state.aborted = true;
@@ -203,4 +214,40 @@ pub(in crate::backend) fn id(value: &Json) -> Option<String> {
         .map(String::from)
         .or_else(|| value.as_u64().map(|n| n.to_string()))?;
     (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))).then_some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    use super::*;
+
+    /// Whether `job.stop()` runs the stop that `finished` left armed.
+    fn stop_runs(op: &Operation, reply: Result<()>) -> bool {
+        let job = Job::default();
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        job.track(move || flag.store(true, Ordering::SeqCst)).unwrap();
+        job.finished(op, &reply);
+        job.stop();
+        // The stop runs on its own thread.
+        (0..100).any(|_| {
+            thread::sleep(Duration::from_millis(5));
+            ran.load(Ordering::SeqCst)
+        })
+    }
+
+    #[test]
+    fn a_request_gridpnt_gave_up_on_is_still_stopped_on_the_server() {
+        let epoch = Arc::new(AtomicU64::new(0));
+        let live = Operation::new(&epoch, Duration::from_secs(60));
+        let expired = Operation::new(&epoch, Duration::ZERO);
+        // The client's own timeout can fire just before the operation's.
+        assert!(stop_runs(&live, Err("request timed out".into())));
+        assert!(stop_runs(&expired, Err("stopped reading".into())));
+        // An answer, or an error the server sent in time, ends it there.
+        assert!(!stop_runs(&live, Ok(())));
+        assert!(!stop_runs(&live, Err("[Kusto SEM0100] bad".into())));
+        assert!(!stop_runs(&expired, Ok(())));
+    }
 }

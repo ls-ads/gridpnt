@@ -293,8 +293,8 @@ impl Spanner {
                 let reply = client.post_stream(&url, &body, op.remaining()?, |reader| {
                     rows::read(reader, cap, move || reading.remaining().is_err())
                 });
-                // The request is over either way; there is nothing left to cancel.
-                job.complete();
+                // A statement gridpnt gave up on is cancelled on the server too.
+                job.finished(&op, &reply);
                 op.remaining()?;
                 match reply {
                     // Spanner deleted the session (idle for an hour): start a
