@@ -1,4 +1,4 @@
-//! DuckDB's CSV stream. Physical lines can split a quoted field, and an
+//! Streaming CSV from command-line database clients. Physical lines can split a quoted field, and an
 //! empty line is a complete row containing one empty string.
 
 use std::io::{self, BufRead};
@@ -13,19 +13,32 @@ pub(super) struct Output {
 }
 
 pub(super) fn read(reader: impl BufRead, null: &str, cap: usize) -> Result<Output> {
+    read_bounded(reader, null, cap, usize::MAX)
+}
+
+pub(super) fn read_bounded(reader: impl BufRead, null: &str, cap: usize, mut budget: usize) -> Result<Output> {
     let mut bytes = reader.bytes();
     // Before 1.5 a result with no rows prints nothing, not even the header.
     // (A failure is told apart by the exit status.)
-    let Some(header) = record(&mut bytes)? else {
+    let Some(header) = record(&mut bytes, &mut budget)? else {
         return Ok(Output::default());
     };
     let mut output = Output {
         header: header.into_iter().map(|field| field.text).collect(),
         ..Output::default()
     };
-    while let Some(row) = record(&mut bytes)? {
+    loop {
+        let row = match record(&mut bytes, &mut budget) {
+            Ok(Some(row)) => row,
+            Ok(None) => break,
+            Err(e) if e == BYTE_LIMIT => {
+                output.truncated = true;
+                break;
+            }
+            Err(e) => return Err(e),
+        };
         if row.len() != output.header.len() {
-            return Err("DuckDB CSV row has a different number of fields than its header".into());
+            return Err("CSV row has a different number of fields than its header".into());
         }
         if output.rows.len() == cap {
             output.truncated = true;
@@ -46,11 +59,13 @@ struct Field {
 }
 
 fn field(bytes: Vec<u8>, quoted: bool) -> Result<Field> {
-    let text = String::from_utf8(bytes).map_err(|_| "DuckDB CSV contains invalid UTF-8")?;
+    let text = String::from_utf8(bytes).map_err(|_| "CSV contains invalid UTF-8")?;
     Ok(Field { text, quoted })
 }
 
-fn record(bytes: &mut impl Iterator<Item = io::Result<u8>>) -> Result<Option<Vec<Field>>> {
+const BYTE_LIMIT: &str = "CSV exceeds the result byte limit";
+
+fn record(bytes: &mut impl Iterator<Item = io::Result<u8>>, budget: &mut usize) -> Result<Option<Vec<Field>>> {
     let mut fields = Vec::new();
     let mut value = Vec::new();
     let mut quoted = false;
@@ -62,6 +77,7 @@ fn record(bytes: &mut impl Iterator<Item = io::Result<u8>>) -> Result<Option<Vec
             }
             break;
         };
+        *budget = budget.checked_sub(1).ok_or(BYTE_LIMIT)?;
         match byte {
             b'"' if in_quotes => in_quotes = false,
             _ if in_quotes => value.push(byte),
@@ -81,17 +97,17 @@ fn record(bytes: &mut impl Iterator<Item = io::Result<u8>>) -> Result<Option<Vec
             b'\n' => break,
             b'\r' => {
                 if bytes.next().transpose().map_err(|e| e.to_string())? != Some(b'\n') {
-                    return Err("invalid line ending in DuckDB CSV".into());
+                    return Err("invalid line ending in CSV".into());
                 }
                 break;
             }
-            b'"' => return Err("unexpected quote in DuckDB CSV".into()),
-            _ if quoted => return Err("unexpected text after a quoted DuckDB CSV field".into()),
+            b'"' => return Err("unexpected quote in CSV".into()),
+            _ if quoted => return Err("unexpected text after a quoted CSV field".into()),
             _ => value.push(byte),
         }
     }
     if in_quotes {
-        return Err("unterminated quoted field in DuckDB CSV".into());
+        return Err("unterminated quoted field in CSV".into());
     }
     fields.push(field(value, quoted)?);
     Ok(Some(fields))

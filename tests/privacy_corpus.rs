@@ -483,3 +483,48 @@ fn wave1_cloud_warehouse_errors_depend_only_on_prefix() {
         assert!(!scrubbed.as_str().contains(CANARY_ERR));
     }
 }
+
+#[test]
+fn enterprise_errors_use_only_the_initial_vendor_code() {
+    for (tags, category) in [
+        ("Oracle ORA-00942|Db2 SQL-204|HANA 259", "TABLE_OR_VIEW_NOT_FOUND"),
+        ("Oracle ORA-00904|Db2 SQL-206|HANA 260", "UNRESOLVED_COLUMN"),
+        (
+            "Oracle ORA-00900|Oracle ORA-00923|Oracle ORA-00933|Oracle ORA-00936|Db2 SQL-104|HANA 257",
+            "PARSE_SYNTAX_ERROR",
+        ),
+        (
+            "Oracle ORA-01722|Oracle ORA-01830|Oracle ORA-01843|Oracle ORA-01858|Oracle ORA-01861|Db2 SQL-420|Db2 SQL-302|Db2 SQL-406|HANA 339|HANA 303|HANA 314",
+            "CAST_INVALID_INPUT",
+        ),
+        ("Oracle ORA-01476|Db2 SQL-801|HANA 304", "DIVIDE_BY_ZERO"),
+        ("Oracle ORA-00918|Db2 SQL-203|HANA 268", "AMBIGUOUS_REFERENCE"),
+        ("Db2 SQL-440|HANA 328", "UNRESOLVED_ROUTINE"),
+        (
+            "Oracle ORA-01031|Oracle ORA-00990|Oracle ORA-01950|Db2 SQL-551|Db2 SQL-552|HANA 258",
+            "PERMISSION_DENIED",
+        ),
+        (
+            "Oracle ORA-01017|Oracle ORA-28000|Db2 SQL-30082|Db2 SQL-1403|HANA 10",
+            "authentication failed",
+        ),
+        ("Oracle ORA-01013|Db2 SQL-952|HANA 139|HANA 613", "cancelled"),
+    ] {
+        for tag in tags.split('|') {
+            let error = format!("[{tag}] {CANARY_ERR} [MySQL 1146] syntax error");
+            let safe = SafeError::from_backend(&error, true);
+            assert!(safe.as_str().contains(category), "{tag}: {}", safe.as_str());
+            assert!(!safe.as_str().contains(CANARY_ERR));
+            assert_eq!(
+                SafeError::from_backend(&format!("cell: [{tag}]"), true).as_str(),
+                "database error (details withheld in privacy mode)"
+            );
+        }
+    }
+    for invalid in ["[Oracle ORA-42", "[Db2 SQL-2040]", "[HANA 259x]"] {
+        assert_eq!(
+            SafeError::from_backend(&format!("{invalid} syntax error [MySQL 1146]"), true).as_str(),
+            "database error (details withheld in privacy mode)"
+        );
+    }
+}

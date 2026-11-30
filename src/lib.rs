@@ -31,6 +31,7 @@ pub mod guard;
 pub mod lsp;
 pub mod mcp;
 pub mod privacy;
+mod private_file;
 pub mod profile;
 pub mod remote;
 pub mod review;

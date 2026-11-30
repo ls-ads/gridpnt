@@ -496,3 +496,34 @@ fn unguarded_update_and_delete_without_where_are_flagged() {
         assert!(!v.missing_where, "expected missing_where=false for: {scoped}");
     }
 }
+
+#[test]
+fn oracle_blocks_and_privileged_packages_cannot_run_in_either_mode() {
+    for sql in [
+        "BEGIN NULL; END;",
+        "DECLARE n INTEGER; BEGIN NULL; END;",
+        "EXECUTE IMMEDIATE 'SELECT 1 FROM dual'",
+        "SELECT SYS.DBMS_SCHEDULER.some_member() FROM dual",
+        "SELECT dbms_sql.open_cursor FROM dual",
+        "SELECT DBMS_PIPE.receive_message('x') FROM dual",
+        "SELECT DBMS_LOCK.request(1) FROM dual",
+        "SELECT DBMS_OUTPUT.get_line() FROM dual",
+        "SELECT DBMS_XMLQUERY.getxml('x') FROM dual",
+        "SELECT UTL_FILE.is_open(f) FROM dual",
+        "SELECT \"SYS\".\"UTL_HTTP\" /* comment */ .\"REQUEST\"('x') FROM dual",
+        "SELECT UTL_TCP.available(c) FROM dual",
+        "SELECT UTL_SMTP.open_connection('x') FROM dual",
+        "SELECT UTL_INADDR.get_host_name() FROM dual",
+        "SELECT HTTPURITYPE('x').getclob() FROM dual",
+        "SELECT ARRAY[UTL_HTTP.request('x')]",
+        "CREATE PROCEDURE p AS BEGIN NULL",
+        "SELECT 1 FROM dual EXECUTE IMMEDIATE 'x'",
+        "INSERT INTO log_table SELECT UTL_HTTP.request('x') FROM dual",
+        "CREATE TABLE t AS SELECT \"HTTPURITYPE\"('x').getclob() FROM dual",
+        "WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM dual",
+    ] {
+        let v = classify(sql);
+        assert!(!v.allowed_read_only() && !v.is_confirmed_write(), "{sql}: {v:?}");
+    }
+    check(&["SELECT 'UTL_HTTP.request(x)', dbms_sql FROM labels"], Kind::Read);
+}

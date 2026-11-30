@@ -24,10 +24,16 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
+  --mode MODE        ords | sqlcl (Oracle), rest | cli (Db2), rest | hdbsql (HANA)
+  --connect TARGET   Oracle service or TNS alias for SQLcl
+  --cli NAME         Db2 command-line client (db2 or clpplus)
+  --db-host HOST     database host reached by the Db2 REST service
+  --db-port PORT     database port reached by the Db2 REST service
+  --userstore-key KEY  hdbuserstore key name for hdbsql
   --port PORT        TCP port
   --database NAME    database name
   --schema NAME      schema name
@@ -82,6 +88,9 @@ const BACKEND_CHOICES: &[(&str, &str)] = &[
     ("athena", "Amazon Athena (AWS SigV4 HTTPS + Glue catalog)"),
     ("libsql", "libSQL / Turso (Hrana HTTPS /v2/pipeline)"),
     ("redshift", "Amazon Redshift Data API (Serverless & Provisioned)"),
+    ("oracle", "Oracle Database (ORDS or SQLcl)"),
+    ("db2", "IBM Db2 (REST service, db2 or CLPPlus)"),
+    ("hana", "SAP HANA (SQL REST or hdbsql)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -185,6 +194,7 @@ fn cmd_show(path: &Path, name: &str, out: &mut dyn Write) -> Result<(), String> 
     let Some(block) = extract_section(&text, name) else {
         return Err(format!("connection [{name}] not found in {}", path.display()));
     };
+    config::connections(&config::parse_ini(block))?;
     writeln!(out, "{block}").map_err(|e| e.to_string())
 }
 
@@ -223,9 +233,15 @@ fn cmd_check(path: &Path, out: &mut dyn Write) -> Result<(), String> {
 }
 
 fn cmd_edit(path: &Path, out: &mut dyn Write) -> Result<(), String> {
-    if !path.exists() {
-        write_config_file(path, STARTER_INI)?;
-    }
+    let original = read_existing(path)?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let draft = crate::private_file::TempFile::create(
+        dir,
+        "gridpnt-edit",
+        "ini",
+        if path.exists() { &original } else { STARTER_INI },
+    )?;
     let editor = std::env::var("VISUAL")
         .ok()
         .filter(|v| !v.is_empty())
@@ -236,12 +252,19 @@ fn cmd_edit(path: &Path, out: &mut dyn Write) -> Result<(), String> {
     let program = parts.next().ok_or("EDITOR is empty")?;
     let status = Command::new(program)
         .args(parts)
-        .arg(path)
+        .arg(draft.path())
         .status()
         .map_err(|e| format!("could not launch editor `{editor}`: {e}"))?;
     if !status.success() {
         return Err(format!("editor `{editor}` exited with {status}"));
     }
+    let edited = fs::read_to_string(draft.path()).map_err(|e| format!("cannot read edited config: {e}"))?;
+    validate_ini_syntax(&edited)?;
+    config::connections(&config::parse_ini(&edited))?;
+    if read_existing(path)? != original {
+        return Err("connections.ini changed while the editor was open".into());
+    }
+    write_config_file(path, &edited)?;
     cmd_check(path, out)
 }
 
@@ -322,20 +345,7 @@ fn parse_add_args(args: &[String]) -> Result<AddFlags, String> {
                 None => (raw_flag, None),
             };
             // Reject plaintext secret flags outright (SAFE-009).
-            if matches!(
-                flag_name,
-                "password"
-                    | "token"
-                    | "pat"
-                    | "secret"
-                    | "passphrase"
-                    | "private-key"
-                    | "private_key"
-                    | "private-key-passphrase"
-                    | "private_key_passphrase"
-                    | "client-secret"
-                    | "client_secret"
-            ) {
+            if config::secret_key(flag_name) {
                 return Err(format!(
                     "--{flag_name} is refused: gridpnt never stores secrets in connections.ini"
                 ));
@@ -373,6 +383,16 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "profile" => Some("profile"),
         "account" => Some("account"),
         "host" => Some("host"),
+        "mode" => Some("mode"),
+        "connect" => Some("connect"),
+        "cli" => Some("cli"),
+        "sqlcl-path" | "sqlcl_path" => Some("sqlcl_path"),
+        "cli-path" | "cli_path" => Some("cli_path"),
+        "hdbsql-path" | "hdbsql_path" => Some("hdbsql_path"),
+        "userstore-key" | "userstore_key" => Some("userstore_key"),
+        "db-host" | "db_host" => Some("db_host"),
+        "db-port" | "db_port" => Some("db_port"),
+        "is-ssl-connection" | "is_ssl_connection" => Some("is_ssl_connection"),
         "port" => Some("port"),
         "database" => Some("database"),
         "schema" => Some("schema"),
@@ -450,7 +470,7 @@ fn interactive_add(
     for (idx, (kind, desc)) in BACKEND_CHOICES.iter().enumerate() {
         writeln!(out, "  {}) {:<11} {desc}", idx + 1, kind).map_err(|e| e.to_string())?;
     }
-    let raw_type = prompt_required(input, out, "Type (1-13 or name)")?;
+    let raw_type = prompt_required(input, out, "Type (1-16 or name)")?;
     let backend = parse_backend_choice(&raw_type)?;
 
     let mut entries = vec![("type".to_string(), backend.to_string())];
@@ -838,6 +858,36 @@ fn interactive_add(
                 )?,
             );
         }
+        "oracle" | "db2" | "hana" => {
+            let fields: &[(&str, &str)] = match backend {
+                "oracle" => &[
+                    ("host", "ORDS URL (blank for SQLcl)"),
+                    ("schema", "ORDS schema alias [defaults to user]"),
+                    ("connect", "SQLcl connect target [optional]"),
+                ],
+                "db2" => &[
+                    ("host", "REST URL or CLPPlus database host [blank for catalog alias]"),
+                    ("database", "Database"),
+                    (
+                        "db_host",
+                        "Database host behind REST service [defaults to endpoint host]",
+                    ),
+                    ("port", "Database port [50000]"),
+                    ("cli", "CLI program (db2 or clpplus) [optional]"),
+                ],
+                _ => &[
+                    ("host", "Statement URL or hdbsql host:port"),
+                    ("database", "Tenant database [optional]"),
+                    ("userstore_key", "hdbuserstore key name [optional]"),
+                ],
+            };
+            for &(key, label) in fields.iter().chain(&[
+                ("user", "Database user [optional]"),
+                ("pin", "Schema or schema.table pins [optional]"),
+            ]) {
+                push_opt(&mut entries, key, prompt_optional(input, out, label)?);
+            }
+        }
         _ => unreachable!(),
     }
 
@@ -889,8 +939,11 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "11" | "athena" => Ok("athena"),
         "12" | "libsql" | "turso" => Ok("libsql"),
         "13" | "redshift" => Ok("redshift"),
+        "14" | "oracle" => Ok("oracle"),
+        "15" | "db2" => Ok("db2"),
+        "16" | "hana" | "saphana" => Ok("hana"),
         other => Err(format!(
-            "unknown backend `{other}` (choose 1-13: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite, clickhouse, bigquery, trino, athena, libsql, redshift)"
+            "unknown backend `{other}` (choose 1-16: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite, clickhouse, bigquery, trino, athena, libsql, redshift, oracle, db2, hana)"
         )),
     }
 }
@@ -1096,17 +1149,9 @@ fn write_config_file(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
-    let tmp = path.with_extension(format!("ini.tmp.{}", std::process::id()));
-    fs::write(&tmp, content).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("cannot save {}: {e}", path.display())
-    })
+    let tmp =
+        crate::private_file::TempFile::create(path.parent().unwrap_or(Path::new(".")), "gridpnt-save", "ini", content)?;
+    fs::rename(tmp.path(), path).map_err(|e| format!("cannot save {}: {e}", path.display()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1165,6 +1210,9 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Athena(_) => "athena",
         Kind::LibSql(_) => "libsql",
         Kind::Redshift(_) => "redshift",
+        Kind::Oracle(_) => "oracle",
+        Kind::Db2(_) => "db2",
+        Kind::Hana(_) => "hana",
         Kind::Postgres(_) => "postgres",
         Kind::Mssql(_) => "mssql",
         Kind::Mysql(_) => "mysql",
@@ -1214,6 +1262,21 @@ fn summary(kind: &Kind) -> String {
             }
         }
         Kind::LibSql(l) => l.host.clone(),
+        Kind::Oracle(c) => match &c.transport {
+            config::Oracle::Ords { url } => url,
+            config::Oracle::Sqlcl { connect, .. } => connect,
+        }
+        .clone(),
+        Kind::Db2(c) => match &c.transport {
+            config::Db2::Rest { url, .. } => url,
+            config::Db2::Clp { database, .. } => database,
+            config::Db2::ClpPlus { target, .. } => target,
+        }
+        .clone(),
+        Kind::Hana(c) => match &c.transport {
+            config::Hana::Rest { url } => url.clone(),
+            config::Hana::Hdbsql { key, node, .. } => key.as_ref().or(node.as_ref()).cloned().unwrap_or_default(),
+        },
         Kind::Redshift(r) => {
             let target = r.workgroup.as_deref().or(r.cluster.as_deref()).unwrap_or("redshift");
             format!("{target}/{}", r.database)
@@ -1259,6 +1322,9 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             Some("configure ~/.aws/credentials, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws sso login`")
         }
         Kind::LibSql(_) => Some("set TURSO_AUTH_TOKEN or LIBSQL_AUTH_TOKEN (or use local unauthenticated sqld)"),
+        Kind::Oracle(_) => Some("export ORACLE_PASSWORD or ORACLE_TOKEN (ORDS)"),
+        Kind::Db2(_) => Some("export DB2_PASSWORD or DB2_TOKEN (REST)"),
+        Kind::Hana(_) => Some("use an hdbuserstore key, HANA_PASSWORD, or HANA_TOKEN (REST)"),
         Kind::Redshift(_) => {
             Some("configure ~/.aws/credentials, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws sso login`")
         }

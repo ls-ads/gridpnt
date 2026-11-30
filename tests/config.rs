@@ -52,8 +52,8 @@ fn mistakes_in_a_connection_are_explained() {
     let missing = config::connections(&parse_ini("[work]\ntype = databricks")).unwrap_err();
     assert_eq!(missing, "connection [work] needs `warehouse = ...`");
 
-    let unknown = config::connections(&parse_ini("[x]\ntype = oracle")).unwrap_err();
-    assert_eq!(unknown, "connection [x] has unknown type `oracle`");
+    let unknown = config::connections(&parse_ini("[x]\ntype = missing_engine")).unwrap_err();
+    assert_eq!(unknown, "connection [x] has unknown type `missing_engine`");
 
     let pg_no_pw = config::connections(&parse_ini(
         "[pg]\ntype = postgres\nhost = localhost\ndatabase = app\npassword = secret",
@@ -743,5 +743,87 @@ path = md:sample_data
             config::connections(&parse_ini(bad)).is_err(),
             "expected refusal for: {bad}"
         );
+    }
+}
+
+#[test]
+fn enterprise_sql_transports_are_selected_and_validated() {
+    use config::{Db2, Hana, Oracle};
+    let parse = |text: &str| config::connections(&parse_ini(&format!("[test]\n{text}"))).map(|mut c| c.remove(0));
+    let c=parse("type=oracle\nhost=https://db.example/ords\nuser=REPORT\nschema=app\npin=APP, LAB.T\ntrust_server_certificate=on").unwrap();
+    assert!(
+        matches!(c.kind,Kind::Oracle(s) if s.trust_server_certificate && s.pins==["APP","LAB.T"] && matches!(&s.transport,Oracle::Ords{url} if url=="https://db.example/ords/app/_/sql"))
+    );
+    for target in [
+        "connect=//db.example:1521/service",
+        "host=alias",
+        "mode=sqlcl\nconnect=alias",
+    ] {
+        assert!(
+            matches!(parse(&format!("type=oracle\n{target}")).unwrap().kind,Kind::Oracle(s) if matches!(&s.transport,Oracle::Sqlcl{..}))
+        );
+    }
+    assert!(
+        matches!(parse("type=db2\nmode=rest\nhost=db.example:50050\ndatabase=SAMPLE").unwrap().kind,Kind::Db2(s) if matches!(&s.transport,Db2::Rest {ssl:true,port:50000,..}))
+    );
+    assert!(
+        matches!(parse("type=db2\nmode=cli\ndatabase=SAMPLE").unwrap().kind,Kind::Db2(s) if matches!(&s.transport,Db2::Clp{..}))
+    );
+    assert!(
+        matches!(parse("type=db2\nmode=cli\nhost=db.example\nport=50001\ndatabase=SAMPLE").unwrap().kind,Kind::Db2(s) if matches!(&s.transport,Db2::ClpPlus{target,..} if target=="db.example:50001/SAMPLE"))
+    );
+    assert!(
+        matches!(parse("type=saphana\nuserstore_key=REPORTING").unwrap().kind,Kind::Hana(s) if matches!(&s.transport,Hana::Hdbsql{key:Some(_),..}))
+    );
+    assert!(
+        matches!(parse("type=hana\nhost=[::1]:30015").unwrap().kind,Kind::Hana(s) if matches!(&s.transport,Hana::Hdbsql{node:Some(n),..} if n=="[::1]:30015"))
+    );
+    for kind in ["oracle", "db2", "hana"] {
+        for secret in [
+            "password",
+            "access_token",
+            "TOKEN",
+            "secret",
+            "client_secret",
+            "client-secret",
+            "pwd",
+            "HDB_PASSWORD",
+            "api_key",
+            "private_key",
+        ] {
+            let err = parse(&format!(
+                "type={kind}\nhost=https://db.example\nuser=reader\n{secret}=fixture"
+            ))
+            .unwrap_err();
+            assert!(err.contains("must not store") && !err.contains("fixture"));
+        }
+        for host in [
+            "http://db.example",
+            "http://localhost.example",
+            "http://127.0.0.1@db.example",
+            "https://reader:fixture@db.example",
+            "https://db.example/?token=fixture",
+        ] {
+            assert!(
+                parse(&format!("type={kind}\nhost={host}\nuser=reader")).is_err(),
+                "{host}"
+            );
+        }
+        for (host, ssl) in [
+            ("http://[::1]:3456", ""),
+            ("http://127.0.0.1", ""),
+            ("http://db.example", "sslmode=disable"),
+        ] {
+            parse(&format!("type={kind}\nhost={host}\nuser=reader\n{ssl}")).unwrap();
+        }
+        assert!(parse(&format!("type={kind}\nmode=typo\nhost=https://db.example")).is_err());
+    }
+    for bad in [
+        "type=oracle\nconnect=user/pw@target",
+        "type=hana\nhost=example:30015\nport=30016",
+        "type=db2\ncli=other\ndatabase=SAMPLE",
+        "type=db2\nmode=rest\nhost=db.example\ndb_port=99999",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
     }
 }

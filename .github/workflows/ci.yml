@@ -68,7 +68,7 @@ jobs:
       - name: Test
         env:
           GRIDPNT_REQUIRE_DUCKDB: '1'
-        run: cargo test --locked
+        run: cargo test -j 4 --locked -- --test-threads=1
       - name: Test legacy DuckDB CLI releases (Linux)
         if: matrix.os == 'ubuntu-latest'
         shell: python

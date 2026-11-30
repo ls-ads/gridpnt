@@ -76,6 +76,48 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     if raw.starts_with("timed out after ") {
         return "query timed out and was cancelled";
     }
+    // The vendor code precedes all server-controlled prose. A malformed or
+    // unknown prefix must not fall through to a different database's heuristics.
+    if ["[Oracle ", "[Db2 ", "[HANA "]
+        .iter()
+        .any(|prefix| raw.starts_with(prefix))
+    {
+        return match raw.split_once(']').map(|(tag, _)| tag) {
+            Some("[Oracle ORA-00942" | "[Db2 SQL-204" | "[HANA 259") => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            Some("[Oracle ORA-00904" | "[Db2 SQL-206" | "[HANA 260") => {
+                "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)"
+            }
+            Some(
+                "[Oracle ORA-00900" | "[Oracle ORA-00923" | "[Oracle ORA-00933" | "[Oracle ORA-00936" | "[Db2 SQL-104"
+                | "[HANA 257",
+            ) => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            Some(
+                "[Oracle ORA-01722" | "[Oracle ORA-01830" | "[Oracle ORA-01843" | "[Oracle ORA-01858"
+                | "[Oracle ORA-01861" | "[Db2 SQL-420" | "[Db2 SQL-302" | "[Db2 SQL-406" | "[HANA 339" | "[HANA 303"
+                | "[HANA 314",
+            ) => "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+            Some("[Oracle ORA-01476" | "[Db2 SQL-801" | "[HANA 304") => {
+                "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)"
+            }
+            Some("[Oracle ORA-00918" | "[Db2 SQL-203" | "[HANA 268") => {
+                "database error: AMBIGUOUS_REFERENCE (details withheld in privacy mode)"
+            }
+            Some("[Db2 SQL-440" | "[HANA 328") => {
+                "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)"
+            }
+            Some(
+                "[Oracle ORA-01031" | "[Oracle ORA-00990" | "[Oracle ORA-01950" | "[Db2 SQL-551" | "[Db2 SQL-552"
+                | "[HANA 258",
+            ) => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            Some("[Oracle ORA-01017" | "[Oracle ORA-28000" | "[Db2 SQL-30082" | "[Db2 SQL-1403" | "[HANA 10") => {
+                "authentication failed (details withheld in privacy mode)"
+            }
+            Some("[Oracle ORA-01013" | "[Db2 SQL-952" | "[HANA 139" | "[HANA 613") => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // DuckDB often quotes a value and echoes the SQL after the error class.
     // Even a string that looks like another engine's error code is just data there.
     if let Some((class, _)) = raw.split_once(':')

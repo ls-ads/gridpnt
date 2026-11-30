@@ -2,7 +2,6 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use gridpnt::audit::AuditLog;
-use gridpnt::backend::Backend;
 use gridpnt::backend::athena::{self, Athena};
 use gridpnt::backend::bigquery::{self, BigQuery};
 use gridpnt::backend::clickhouse::{self, ClickHouse};
@@ -16,6 +15,7 @@ use gridpnt::backend::redshift::{self, Redshift};
 use gridpnt::backend::snowflake::{self, Snowflake};
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::trino::{self, Trino};
+use gridpnt::backend::{Backend, db2, hana, oracle};
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::{self, AgentPolicy, Connection, Kind};
 use gridpnt::lsp::LspServer;
@@ -201,6 +201,9 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
             let credentials = athena::Credentials::from_config(&settings)?;
             Box::new(Athena::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
         }
+        Kind::Oracle(s) => Box::new(oracle::open(name.clone(), s, oracle::credentials(), write_enabled)?),
+        Kind::Db2(s) => Box::new(db2::open(name.clone(), s, db2::credentials(), write_enabled)?),
+        Kind::Hana(s) => Box::new(hana::open(name.clone(), s, hana::credentials(), write_enabled)?),
         Kind::LibSql(settings) => {
             let credentials = libsql::Credentials::from_config(&settings)?;
             Box::new(LibSql::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))

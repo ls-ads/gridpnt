@@ -278,16 +278,16 @@ fn tuple_counts<E>(
     // across SQLite, Databricks, Postgres, SQL Server, MariaDB, and MySQL 5.7+.
     let sql = format!(
         "SELECT \
-         COALESCE(SUM(_n), 0), \
-         COALESCE(SUM(CASE WHEN _has_null = 1 THEN _n ELSE 0 END), 0), \
+         COALESCE(SUM(group_size), 0), \
+         COALESCE(SUM(CASE WHEN group_has_null = 1 THEN group_size ELSE 0 END), 0), \
          COUNT(*), \
-         COALESCE(SUM(CASE WHEN _n > 1 THEN 1 ELSE 0 END), 0), \
-         COALESCE(SUM(CASE WHEN _n > 1 THEN _n ELSE 0 END), 0), \
-         COALESCE(MAX(_n), 0) \
+         COALESCE(SUM(CASE WHEN group_size > 1 THEN 1 ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN group_size > 1 THEN group_size ELSE 0 END), 0), \
+         COALESCE(MAX(group_size), 0) \
          FROM (\
-         SELECT COUNT(*) AS _n, CASE WHEN {any_null} THEN 1 ELSE 0 END AS _has_null \
+         SELECT COUNT(*) AS group_size, CASE WHEN {any_null} THEN 1 ELSE 0 END AS group_has_null \
          FROM {relation_sql} GROUP BY {group_by}\
-         ) AS _g"
+         ) group_counts"
     );
     let result = run(&sql)?;
     Ok(TupleCounts {
@@ -352,7 +352,7 @@ pub fn is_comparable_type(detail: &str) -> bool {
 fn cell_u64(result: &ResultSet, index: usize) -> Option<u64> {
     match result.rows.first()?.get(index)? {
         Value::Integer(n) if *n >= 0 => Some(*n as u64),
-        Value::Decimal(digits) => digits.parse::<u64>().ok(),
+        Value::Decimal(digits) | Value::Text(digits) => digits.trim().parse::<u64>().ok(),
         Value::Null => Some(0),
         _ => None,
     }

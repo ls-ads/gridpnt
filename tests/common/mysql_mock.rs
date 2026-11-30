@@ -107,10 +107,10 @@ impl FakeMysql {
             while !srv.stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
                         let st = Arc::clone(&srv);
-                        thread::spawn(move || {
-                            let _ = handle_client(stream, st);
+                        thread::spawn(move || -> std::io::Result<()> {
+                            stream.set_nonblocking(false)?;
+                            handle_client(stream, st)
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -156,10 +156,10 @@ impl FakeMysql {
             while !srv.stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
                         let st = Arc::clone(&srv);
-                        thread::spawn(move || {
-                            let _ = handle_client(stream, st);
+                        thread::spawn(move || -> std::io::Result<()> {
+                            stream.set_nonblocking(false)?;
+                            handle_client(stream, st)
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {

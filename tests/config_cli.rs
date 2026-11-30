@@ -272,3 +272,71 @@ fn rejects_ini_injection_bad_names_secret_flags_and_malformed_ini() {
         assert!(err.contains("line "), "{bad_ini:?}: {err}");
     }
 }
+
+#[test]
+fn enterprise_choices_flags_and_secret_refusal_reach_the_connections_file() {
+    let dir = Dir::new("enterprise");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    for (choice, kind, input) in [
+        ("14", "oracle", "https://db.example\napp\n\nreader\nAPP.people\n"),
+        (
+            "15",
+            "db2",
+            "https://db.example\nSAMPLE\ndb.internal\n50001\n\nreader\nAPP\n",
+        ),
+        ("16", "hana", "\n\nREPORTING\n\nAPP\n"),
+    ] {
+        let out = call(cfg.clone(), &["add", kind], &format!("{choice}\n{input}")).unwrap();
+        assert!(out.contains("14) oracle") && out.contains("15) db2") && out.contains("16) hana"));
+        assert!(out.contains(&format!("type = {kind}")));
+    }
+    call(
+        cfg.clone(),
+        &[
+            "add",
+            "alias",
+            "--type",
+            "saphana",
+            "--mode",
+            "hdbsql",
+            "--userstore-key",
+            "REPORTING",
+            "--hdbsql-path",
+            "hdbsql",
+        ],
+        "",
+    )
+    .unwrap();
+    let before = fs::read(&cfg).unwrap();
+    for flag in ["--db2-password", "--ORDS_TOKEN", "--client-secret", "--secret"] {
+        let err = call(cfg.clone(), &["add", "bad", "--type", "db2", flag, "test-only"], "").unwrap_err();
+        assert!(err.contains("refused") && !err.contains("test-only"));
+    }
+    assert_eq!(fs::read(&cfg).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn editor_refuses_secrets_before_replacing_the_saved_file() {
+    let dir = Dir::new("editor-refusal");
+    let config_dir = dir.0.join("gridpnt");
+    fs::create_dir_all(&config_dir).unwrap();
+    let path = config_dir.join("connections.ini");
+    let clean = "[ok]\ntype=oracle\nconnect=REPORTS\n";
+    fs::write(&path, clean).unwrap();
+    let editor = dir.0.join("editor");
+    fs::write(&editor, "#!/bin/sh\nprintf 'password=private_fixture\\n' >> \"$1\"\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        .args(["config", "edit"])
+        .env("VISUAL", &editor)
+        .env("XDG_CONFIG_HOME", &dir.0)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("private_fixture"));
+    assert_eq!(fs::read_to_string(path).unwrap(), clean);
+    assert_eq!(fs::read_dir(config_dir).unwrap().count(), 1);
+}

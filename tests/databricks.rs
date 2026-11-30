@@ -43,9 +43,10 @@ impl Workspace {
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
         let log = Arc::clone(&seen);
 
-        std::thread::spawn(move || {
+        std::thread::spawn(move || -> std::io::Result<()> {
             for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
+                let mut stream = stream?;
+                stream.set_nonblocking(false)?;
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
 
                 let mut request_line = String::new();
@@ -96,6 +97,7 @@ impl Workspace {
                 )
                 .unwrap();
             }
+            Ok(())
         });
         Workspace { url, seen }
     }

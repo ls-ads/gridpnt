@@ -37,7 +37,7 @@ pub enum Kind {
     Multiple,
     /// Nothing but whitespace and comments.
     Empty,
-    /// Not recognised, or ambiguous. Treated as unsafe.
+    /// Not recognised, or ambiguous. Always refused.
     Unknown,
 }
 
@@ -106,6 +106,7 @@ enum Token {
     /// column names (like `"delete"`) remain harmless.
     QuotedIdent(String),
     Semicolon,
+    Dot,
     OpenParen,
     CloseParen,
     /// Anything else: strings, numbers, operators. The classifier never needs
@@ -164,6 +165,9 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
         } else if c == '$' {
             i = skip_dollar(&chars, i)?;
             tokens.push(Token::Other);
+        } else if c == '.' {
+            tokens.push(Token::Dot);
+            i += 1;
         } else if c == ';' {
             tokens.push(Token::Semicolon);
             i += 1;
@@ -345,7 +349,8 @@ fn check_bracketed_call(inner: &[char]) -> Result<(), String> {
                 next += 1;
             }
             let followed_by_paren = inner.get(next) == Some(&'(');
-            if (followed_by_paren && is_dangerous_function(&upper))
+            if (inner.get(next) == Some(&'.') && ORACLE_PACKAGES.contains(&upper.as_str()))
+                || (followed_by_paren && (is_dangerous_function(&upper) || upper == "HTTPURITYPE"))
                 || WRITE_WORDS.contains(&upper.as_str())
                 || EMBEDDED_DDL_WORDS.contains(&upper.as_str())
                 || SESSION_WORDS.contains(&upper.as_str())
@@ -474,6 +479,22 @@ const DANGEROUS_FUNCTIONS: &[&str] = &[
     "INPUT",
 ];
 
+// Oracle package members may be invoked without parentheses.
+const ORACLE_PACKAGES: &[&str] = &[
+    "DBMS_SCHEDULER",
+    "DBMS_SQL",
+    "DBMS_PIPE",
+    "DBMS_LOCK",
+    "DBMS_OUTPUT",
+    "DBMS_XMLQUERY",
+    "UTL_FILE",
+    "UTL_HTTP",
+    "UTL_TCP",
+    "UTL_SMTP",
+    "UTL_INADDR",
+    "HTTPURITYPE",
+];
+
 /// Read-only Snowflake `SYSTEM$*` inspection helpers allowed in `SELECT`.
 /// Every other `SYSTEM$*()` call fails closed as `Kind::Session` because
 /// Snowflake exposes query-cancellation, session-abort, notification, and
@@ -509,6 +530,22 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
     let Some(Token::Word(first)) = tokens.first() else {
         return Verdict::new(Kind::Unknown, "does not start with a keyword");
     };
+
+    // A package call in a confirmed INSERT or DDL has the same effects as in SELECT.
+    for pair in tokens.windows(2) {
+        let forbidden = match (&pair[0], &pair[1]) {
+            (Token::Word(name) | Token::QuotedIdent(name), Token::Dot) => ORACLE_PACKAGES.contains(&name.as_str()),
+            (Token::Word(name) | Token::QuotedIdent(name), Token::OpenParen) => name == "HTTPURITYPE",
+            (Token::Word(a), Token::Word(b)) => a == "BEGIN" || a == "DECLARE" || (a == "EXECUTE" && b == "IMMEDIATE"),
+            _ => false,
+        };
+        if forbidden {
+            return Verdict::new(
+                Kind::Session,
+                "Oracle procedural SQL and privileged package calls are refused",
+            );
+        }
+    }
 
     match first.as_str() {
         "SELECT" | "VALUES" | "WITH" => scan_read(tokens),

@@ -3,7 +3,7 @@
 //! - Pure-Rust MS-NLMP **NTLMv2** (MD4 + HMAC-MD5, zero extra dependencies,
 //!   works on Linux, macOS, and Windows).
 //! - Native **Windows SSPI** (`secur32.dll` Negotiate/Kerberos via `cross-krb5`
-//!   on `cfg(windows)`, zero-prompt current domain user, zero `unsafe` in gridpnt).
+//!   on `cfg(windows)`, zero-prompt current domain user).
 //! - **Cloud CLI token borrowing** for Microsoft Entra ID (`az`) and AWS RDS IAM (`aws`).
 //! - **Opt-in TLS certificate bypass** (`trust_server_certificate = on` only).
 

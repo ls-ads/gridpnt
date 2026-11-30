@@ -89,6 +89,15 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Oracle Database, IBM Db2 and SAP HANA** (DB-016, DB-017, DB-018). Connect
+  over ORDS, the Db2 REST Service, or a HANA statement endpoint. Installed
+  SQLcl, db2, CLPPlus and hdbsql clients provide a command-line alternative.
+  The catalog shows schemas, tables, views, nullability and key references.
+  All three support schema/table pins, guarded writes, SQL completion and
+  aggregate profiling. MCP uses vendor error codes to withhold server detail.
+- The SQL guard rejects Oracle procedural blocks and privileged package calls,
+  including calls inside a proposed write.
+
 - **Wave 2 SQLite cloud, Redshift Data API, wire-compatible dialects, and
   DuckDB cloud/remote URLs (DB-015, D-032) — zero new crates:**
   - **libSQL / Turso (`type = libsql` / `turso`):** blocking Hrana v2/v3

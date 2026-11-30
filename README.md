@@ -6,7 +6,7 @@ Early development. Today it opens **SQLite** and **DuckDB / MotherDuck**
 databases (plus local or remote `https://`/`s3://` Parquet, CSV, TSV, and JSON
 files), **Databricks**, **Snowflake**, **ClickHouse**, **Google BigQuery**,
 **Trino / Presto**, **Amazon Athena**, **Amazon Redshift** (Data API & wire),
-**libSQL / Turso**, **PostgreSQL** (including CockroachDB, TimescaleDB,
+**libSQL / Turso**, **Oracle Database**, **IBM Db2**, **SAP HANA**, **PostgreSQL** (including CockroachDB, TimescaleDB,
 Supabase, Neon, AlloyDB, and Greenplum), **SQL Server** (including Azure SQL,
 Microsoft Fabric, and Synapse), and **MySQL / MariaDB** (including TiDB,
 StarRocks, Apache Doris, SingleStore, and PlanetScale). Every connection is
@@ -167,6 +167,27 @@ workgroup = prod-wg            ; Serverless workgroup (or `cluster = ...` + `db_
 region = us-east-1             ; auth via ~/.aws/credentials, AWS_* env, or `aws sso login`
 pin = public, sales
 
+[oracle_reports]
+type = oracle
+host = https://ords.example.com
+schema = reports
+user = report_reader
+pin = REPORTS.SALES
+
+[db2_reports]
+type = db2
+host = https://rest.example.com:50050
+db_host = db.example.com
+db_port = 50001
+database = SAMPLE
+user = report_reader
+pin = REPORTS
+
+[hana_reports]
+type = hana                    ; saphana is also accepted
+userstore_key = REPORTING      ; name of an existing hdbuserstore entry
+pin = REPORTS
+
 [pg_prod]
 type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
@@ -224,6 +245,31 @@ gridpnt stores no credentials; plaintext `password =`, `token =`, or
   suspended warehouse. Because the Snowflake SQL REST API has no session
   read-only toggle, use a least-privilege read-only Snowflake role alongside
   gridpnt's guard and engine-enforced `MULTI_STATEMENT_COUNT = 1`.
+- **Oracle Database** uses ORDS at `/ords/<schema>/_/sql`. A full endpoint
+  also works as `host`. Set `ORACLE_TOKEN` or `ORDS_TOKEN` for bearer auth, or
+  set `user` and export `ORACLE_PASSWORD` or `ORA_PASSWORD` for Basic auth.
+  For SQLcl, set `connect` to a TNS alias or EZConnect target and provide the
+  user and password. `sqlcl_path` overrides the `sql` executable.
+- **IBM Db2** accepts a REST service URL in `host`. `db_host`, `database`,
+  `db_port` and `is_ssl_connection` describe the REST service's database
+  connection. Export `DB2_TOKEN` or set `user` and export `DB2_PASSWORD`.
+  A password login can renew an expired token. For a cataloged database
+  alias use `mode = cli`, `cli = db2` and `database`. For a network target
+  use `cli = clpplus` with `host`, `port` and `database`. Both accept `cli_path`.
+- **SAP HANA** accepts a SQL REST gateway at `host`. A bare HTTPS origin uses
+  `/v1/statement`. A URL containing a path selects that statement endpoint.
+  Export `HANA_TOKEN` or `HDB_TOKEN`, or set `user` and export `HANA_PASSWORD`
+  or `HDB_PASSWORD`. For hdbsql, set `userstore_key` or use `host = host:port`
+  with a user and password. `database` selects a tenant and `hdbsql_path`
+  overrides the executable.
+
+These three REST clients verify TLS with the OS trust store. A remote HTTP
+endpoint requires explicit `sslmode = disable`. The optional
+`trust_server_certificate = on` skips certificate verification. Use a database
+identity with read-only privileges for browsing and agent access. CLI
+transports require the corresponding vendor program on the host. Credentials
+are passed to those programs through stdin or an existing userstore key.
+
 - **PostgreSQL:** negotiates `SCRAM-SHA-256-PLUS` (TLS channel binding),
   `SCRAM-SHA-256`, `md5`, cleartext, `trust`, `peer` (over Unix domain sockets),
   mTLS client certificates (`sslcert`/`sslkey` or `PGSSLCERT`/`PGSSLKEY`),

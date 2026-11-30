@@ -3,7 +3,7 @@
 //! gridpnt holds no lock on the file.
 
 mod catalog;
-mod csv;
+use super::csv;
 mod plan;
 mod process;
 mod statement;
@@ -483,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_remote_data_urls_and_refuses_unsafe_inputs() {
+    fn validates_remote_data_urls_and_refuses_invalid_inputs() {
         assert!(recognizes(Path::new("s3://bucket/path/sales.parquet")));
         assert!(recognizes(Path::new("https://cdn.example.com/data/events.jsonl")));
         assert_eq!(

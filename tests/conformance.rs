@@ -429,7 +429,6 @@ fn databricks_passes_conformance() {
         while !stop_srv.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
                     let _ = handle_dbx_http(&mut stream, &canc_srv);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -450,17 +449,38 @@ fn databricks_passes_conformance() {
 }
 
 fn handle_dbx_http(stream: &mut std::net::TcpStream, cancelled: &AtomicBool) -> std::io::Result<()> {
-    let mut buf = vec![0u8; 8192];
-    let n = stream.read(&mut buf)?;
-    if n == 0 {
-        return Ok(());
-    }
-    let req = String::from_utf8_lossy(&buf[..n]);
-    let first = req.lines().next().unwrap_or("");
+    stream.set_nonblocking(false)?;
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(());
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+    let mut lines = head.lines();
+    let first = lines.next().unwrap_or("");
     let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
-    let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+    let content_len: usize = lines
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse().ok())
+        .unwrap_or(0);
+    while raw.len() < header_end + content_len {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+    }
+    let body = String::from_utf8_lossy(&raw[header_end..raw.len().min(header_end + content_len)]);
 
     let resp_json: String = if method == "GET" && path.contains("/sql/warehouses/wh1") {
         r#"{"state":"RUNNING"}"#.into()
@@ -1027,4 +1047,66 @@ fn redshift_passes_conformance() {
         redshift,
     };
     run_conformance(&mut fixture);
+}
+
+#[path = "common/db2_mock.rs"]
+mod db2_mock;
+#[path = "common/enterprise_mock.rs"]
+mod enterprise_mock;
+#[path = "common/hana_mock.rs"]
+mod hana_mock;
+#[path = "common/oracle_mock.rs"]
+mod oracle_mock;
+
+struct EnterpriseFixture(gridpnt::backend::enterprise::EnterpriseBackend);
+
+impl ConformanceFixture for EnterpriseFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.0
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["APP".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["APP".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["APP".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    // Exercise direct-query refusal as well as the front-door guard.
+    fn enforces_engine_readonly(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn oracle_passes_conformance() {
+    let server = oracle_mock::start();
+    run_conformance(&mut EnterpriseFixture(enterprise_mock::configured(
+        "oracle", &server, "",
+    )));
+}
+
+#[test]
+fn db2_passes_conformance() {
+    let server = db2_mock::start();
+    run_conformance(&mut EnterpriseFixture(enterprise_mock::configured("db2", &server, "")));
+}
+
+#[test]
+fn hana_passes_conformance() {
+    let server = hana_mock::start();
+    run_conformance(&mut EnterpriseFixture(enterprise_mock::configured("hana", &server, "")));
 }

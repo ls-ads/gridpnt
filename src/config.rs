@@ -18,6 +18,9 @@
 //! gridpnt never stores a password or token here. Credentials come from the
 //! database vendor's own tooling.
 
+mod enterprise;
+pub use enterprise::{Db2, Enterprise, Hana, Oracle};
+
 use std::path::PathBuf;
 
 /// One `[section]` of an INI file and its `key = value` lines.
@@ -104,6 +107,9 @@ pub enum Kind {
     Athena(Athena),
     LibSql(LibSql),
     Redshift(Redshift),
+    Oracle(Enterprise<Oracle>),
+    Db2(Enterprise<Db2>),
+    Hana(Enterprise<Hana>),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -368,6 +374,28 @@ pub struct Redshift {
     pub pins: Vec<String>,
 }
 
+/// Secret-bearing options can never be saved, including vendor-prefixed spellings.
+pub(crate) fn secret_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase().replace('-', "_");
+    matches!(
+        k.as_str(),
+        "password"
+            | "passwd"
+            | "pwd"
+            | "token"
+            | "pat"
+            | "secret"
+            | "passphrase"
+            | "private_key"
+            | "private_key_passphrase"
+            | "api_key"
+            | "secret_access_key"
+            | "aws_secret_access_key"
+    ) || ["_password", "_token", "_secret"]
+        .iter()
+        .any(|suffix| k.ends_with(suffix))
+}
+
 /// Turn parsed sections into connections.
 pub fn connections(sections: &[Section]) -> Result<Vec<Connection>, String> {
     sections.iter().map(connection).collect()
@@ -600,6 +628,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 pins: parse_pins(section.get("pin")),
             })
         }
+        ty @ ("oracle" | "db2" | "hana" | "saphana") => enterprise::connection(section, ty)?,
         "redshift" => {
             if section.get("secret_access_key").is_some_and(|v| !v.is_empty())
                 || section.get("aws_secret_access_key").is_some_and(|v| !v.is_empty())
@@ -767,6 +796,12 @@ fn connection(section: &Section) -> Result<Connection, String> {
         }
         other => return Err(format!("connection [{name}] has unknown type `{other}`")),
     };
+    // Also catch unused, repeated and vendor-prefixed secret options.
+    if section.entries.iter().any(|(key, _)| secret_key(key)) {
+        return Err(format!(
+            "connection [{name}] must not store secrets in connections.ini; use environment credentials instead"
+        ));
+    }
     let write = optional_bool(section, "write")?.unwrap_or(false);
     if write && matches!(kind, Kind::DuckDb { .. }) {
         return Err(format!("connection [{name}]: writes are not supported for DuckDB yet"));
