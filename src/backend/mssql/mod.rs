@@ -131,9 +131,27 @@ impl Mssql {
                      N'db_denydatareader', N'db_denydatawriter'\
                    ) \
                    ORDER BY s.name";
-        let rs = self
+        let rs = match self
             .client
-            .query_metadata(sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
+            .query_metadata(sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)
+        {
+            Ok(rs) => rs,
+            Err(_) => {
+                // Fallback for Azure Synapse Serverless / Microsoft Fabric SQL
+                // Analytics Endpoint where `sys.extended_properties` may be unavailable.
+                let fallback = "SELECT s.name, N'' \
+                                FROM sys.schemas s \
+                                WHERE s.name NOT IN (\
+                                  N'sys', N'INFORMATION_SCHEMA', N'guest', \
+                                  N'db_owner', N'db_accessadmin', N'db_securityadmin', N'db_ddladmin', \
+                                  N'db_backupoperator', N'db_datareader', N'db_datawriter', \
+                                  N'db_denydatareader', N'db_denydatawriter'\
+                                ) \
+                                ORDER BY s.name";
+                self.client
+                    .query_metadata(fallback, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?
+            }
+        };
         Ok(rs
             .rows
             .into_iter()
@@ -161,9 +179,25 @@ impl Mssql {
              WHERE s.name = {schema_lit} AND o.type IN ('U', 'V') AND o.is_ms_shipped = 0 \
              ORDER BY o.name"
         );
-        let rs = self
+        let rs = match self
             .client
-            .query_metadata(&sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
+            .query_metadata(&sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)
+        {
+            Ok(rs) => rs,
+            Err(_) => {
+                // Fallback for Azure Synapse / Fabric SQL Analytics Endpoints
+                // without `sys.extended_properties`.
+                let fallback = format!(
+                    "SELECT o.name, o.type, N'' \
+                     FROM sys.objects o \
+                     JOIN sys.schemas s ON s.schema_id = o.schema_id \
+                     WHERE s.name = {schema_lit} AND o.type IN ('U', 'V') \
+                     ORDER BY o.name"
+                );
+                self.client
+                    .query_metadata(&fallback, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?
+            }
+        };
         let allowed_tables = self.pins.get(schema).filter(|tables| !tables.is_empty());
 
         Ok(rs
@@ -194,7 +228,7 @@ impl Mssql {
     }
 
     fn list_columns(&mut self, schema: &str, table: &str) -> Result<Vec<CatalogNode>> {
-        let fks = self.list_foreign_keys(schema, table)?;
+        let fks = self.list_foreign_keys(schema, table).unwrap_or_default();
         let schema_lit = quote_tsql_literal(schema)?;
         let table_lit = quote_tsql_literal(table)?;
         let sql = format!(
@@ -211,9 +245,27 @@ impl Mssql {
              WHERE s.name = {schema_lit} AND o.name = {table_lit} \
              ORDER BY c.column_id"
         );
-        let rs = self
+        let rs = match self
             .client
-            .query_metadata(&sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
+            .query_metadata(&sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)
+        {
+            Ok(rs) => rs,
+            Err(_) => {
+                // Fallback for Fabric / Synapse external tables where `sys.indexes`
+                // queries can be restricted.
+                let fallback = format!(
+                    "SELECT c.name, t.name, c.max_length, c.precision, c.scale, c.is_nullable, 0 AS is_pk \
+                     FROM sys.columns c \
+                     JOIN sys.objects o ON o.object_id = c.object_id \
+                     JOIN sys.schemas s ON s.schema_id = o.schema_id \
+                     JOIN sys.types t ON t.user_type_id = c.user_type_id \
+                     WHERE s.name = {schema_lit} AND o.name = {table_lit} \
+                     ORDER BY c.column_id"
+                );
+                self.client
+                    .query_metadata(&fallback, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?
+            }
+        };
 
         Ok(rs
             .rows

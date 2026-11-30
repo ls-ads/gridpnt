@@ -19,11 +19,11 @@ impl DuckDb {
             // where main is the home of ordinary tables and views. Qualify all
             // system table functions with `system.main.` so user macros cannot
             // shadow catalog browsing.
-            (Source::Database { .. }, []) => "SELECT schema_name, 'schema', comment
+            (Source::Database { .. } | Source::MotherDuck { .. }, []) => "SELECT schema_name, 'schema', comment
                 FROM system.main.duckdb_schemas() WHERE database_name = current_database()
                 AND (NOT internal OR schema_name = 'main') ORDER BY schema_name"
                 .into(),
-            (Source::Database { .. }, [schema]) => {
+            (Source::Database { .. } | Source::MotherDuck { .. }, [schema]) => {
                 let filter = format!(
                     "database_name = current_database() AND NOT internal AND schema_name = {}",
                     literal(schema)
@@ -34,7 +34,7 @@ impl DuckDb {
                          ORDER BY name"
                 )
             }
-            (Source::Database { .. }, [schema, table]) => columns(schema, table),
+            (Source::Database { .. } | Source::MotherDuck { .. }, [schema, table]) => columns(schema, table),
             _ => return Ok(Vec::new()),
         };
         let operation = Operation::start(&self.cancelled, Duration::from_secs(30));

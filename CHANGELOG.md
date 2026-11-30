@@ -89,6 +89,39 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Wave 2 SQLite cloud, Redshift Data API, wire-compatible dialects, and
+  DuckDB cloud/remote URLs (DB-015, D-032) — zero new crates:**
+  - **libSQL / Turso (`type = libsql` / `turso`):** blocking Hrana v2/v3
+    `/v2/pipeline` HTTPS client with `libsql://` endpoint normalization,
+    `TURSO_AUTH_TOKEN` / `LIBSQL_AUTH_TOKEN` authentication, atomic
+    `BEGIN READONLY` / `ROLLBACK` read-only pipelines with `rows_written` /
+    `affected_row_count` write detection, `sqlite_master` + `PRAGMA table_info`
+    / `foreign_key_list` catalog browsing with PK/FK badges and pins, 50 ms
+    interruptible cancellation, and `[libSQL <code>]` prefix error scrubbing.
+  - **Amazon Redshift Data API (`type = redshift`):** blocking AWS SigV4
+    (`redshift-data`) JSON-RPC client supporting both Serverless (`workgroup`)
+    and Provisioned (`cluster`, `db_user`, Secrets Manager `secret_arn`),
+    zero-SQL metadata browsing (`ListSchemas`, `ListTables`, `DescribeTable`),
+    paginated `GetStatementResult` typed `Field` decoding, `CancelStatement`
+    cancellation, `SUPER` / `HLLSKETCH` non-comparable profiling handling, and
+    `[Redshift <code>]` prefix error scrubbing.
+  - **PostgreSQL, MySQL, and SQL Server wire-dialect compatibility & aliases:**
+    added smart-port connection aliases (`cockroachdb` on `26257`, `tidb` on
+    `4000`, `starrocks`/`doris` on `9030`, `timescaledb`, `supabase`, `neon`,
+    `alloydb`, `greenplum`, `singlestore`, `planetscale`, `azuresql`, `fabric`,
+    `synapse`), graceful fallbacks for PgBouncer/Supavisor startup `options`,
+    Redshift PG-wire `SET LOCAL statement_timeout` and `ANY(i.indkey)`,
+    TiDB/StarRocks/Doris `ER_NOT_SUPPORTED_YET` (`1235`) on `READ ONLY`
+    session toggles and uppercase `INFORMATION_SCHEMA` filtering, and Microsoft
+    Fabric / Azure Synapse `sys.foreign_key_columns` / `sys.extended_properties`
+    / `sys.indexes` restrictions.
+  - **DuckDB MotherDuck (`md:` / `motherduck:`) & remote `https://` / `s3://` /
+    `gs://` / `r2://` / `hf://` file URLs:** explicit pre-installed `motherduck`
+    (`ATTACH ... (READ_ONLY)`) and `httpfs` loading with `allowed_paths` locked
+    to the exact URL before `.safe_mode`, refusing embedded tokens and remote
+    plain HTTP while keeping local files strictly offline.
+  - Expanded `gridpnt config` wizard/flags, privacy corpus, and shared
+    conformance suite to **13 backends**.
 - **Wave 1 cloud warehouses & analytical engines (DB-011..DB-014, D-032) — zero
   new crates:**
   - **Shared cloud authentication (`src/backend/cloud_auth.rs`):** pure-Rust

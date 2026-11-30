@@ -8,9 +8,11 @@ use gridpnt::backend::bigquery::{self, BigQuery};
 use gridpnt::backend::clickhouse::{self, ClickHouse};
 use gridpnt::backend::databricks::{Databricks, auth};
 use gridpnt::backend::duckdb::{self, DuckDb};
+use gridpnt::backend::libsql::{self, LibSql};
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::postgres::Postgres;
+use gridpnt::backend::redshift::{self, Redshift};
 use gridpnt::backend::snowflake::{self, Snowflake};
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::trino::{self, Trino};
@@ -198,6 +200,14 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Athena(settings) => {
             let credentials = athena::Credentials::from_config(&settings)?;
             Box::new(Athena::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
+        }
+        Kind::LibSql(settings) => {
+            let credentials = libsql::Credentials::from_config(&settings)?;
+            Box::new(LibSql::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
+        }
+        Kind::Redshift(settings) => {
+            let credentials = redshift::Credentials::from_config(&settings)?;
+            Box::new(Redshift::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
         }
         Kind::Postgres(settings) => {
             Box::new(Postgres::connect(name.clone(), &settings)?.with_write_enabled(write_enabled))

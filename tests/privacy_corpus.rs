@@ -453,6 +453,30 @@ fn wave1_cloud_warehouse_errors_depend_only_on_prefix() {
             format!("[Athena AccessDeniedException] Denied '{CANARY_ERR}'"),
             "database error: PERMISSION_DENIED (details withheld in privacy mode)",
         ),
+        (
+            format!("[libSQL SQLITE_ERROR_NO_TABLE] no such table: '{CANARY_ERR} [MySQL 1064]'"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[libSQL SQL_PARSE_ERROR] near '{CANARY_ERR}': syntax error"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[libSQL SQLITE_READONLY] attempt to write '{CANARY_ERR}'"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Redshift RELATION_NOT_FOUND] relation '{CANARY_ERR}' does not exist"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Redshift CAST_INVALID_INPUT] invalid input '{CANARY_ERR} [Snowflake 001003]'"),
+            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Redshift AccessDeniedException] denied '{CANARY_ERR}'"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
     ] {
         let scrubbed = SafeError::from_backend(&raw, true);
         assert_eq!(scrubbed.as_str(), expected);

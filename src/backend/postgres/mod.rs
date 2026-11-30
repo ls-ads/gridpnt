@@ -101,14 +101,36 @@ impl Postgres {
                      AND n.nspname NOT LIKE 'pg_toast%' \
                      AND n.nspname NOT LIKE 'pg_temp_%' \
                    ORDER BY n.nspname";
-        let rs = self
+        let rs = match self
             .client
-            .query(sql, &[], METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
+            .query(sql, &[], METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)
+        {
+            Ok(rs) => rs,
+            Err(_) => {
+                // Fallback for PG-wire dialects/proxies without `obj_description`.
+                let fallback = "SELECT n.nspname, '' \
+                                FROM pg_catalog.pg_namespace n \
+                                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') \
+                                  AND n.nspname NOT LIKE 'pg_toast%' \
+                                  AND n.nspname NOT LIKE 'pg_temp_%' \
+                                ORDER BY n.nspname";
+                self.client.query(
+                    fallback,
+                    &[],
+                    METADATA_ROW_CAP,
+                    METADATA_TIMEOUT,
+                    &self.cancel_requested,
+                )?
+            }
+        };
         Ok(rs
             .rows
             .into_iter()
             .filter_map(|row| {
                 let name = as_text(row.first()?)?;
+                if is_dialect_system_schema(&name) {
+                    return None;
+                }
                 let detail = row.get(1).and_then(as_text).unwrap_or_default();
                 Some(CatalogNode {
                     name,
@@ -128,13 +150,30 @@ impl Postgres {
                    WHERE n.nspname = $1 \
                      AND c.relkind IN ('r', 'p', 'v', 'm', 'f') \
                    ORDER BY c.relname";
-        let rs = self.client.query(
+        let rs = match self.client.query(
             sql,
             &[schema],
             METADATA_ROW_CAP,
             METADATA_TIMEOUT,
             &self.cancel_requested,
-        )?;
+        ) {
+            Ok(rs) => rs,
+            Err(_) => {
+                let fallback = "SELECT c.relname, c.relkind::text, '' \
+                                FROM pg_catalog.pg_class c \
+                                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                                WHERE n.nspname = $1 \
+                                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f') \
+                                ORDER BY c.relname";
+                self.client.query(
+                    fallback,
+                    &[schema],
+                    METADATA_ROW_CAP,
+                    METADATA_TIMEOUT,
+                    &self.cancel_requested,
+                )?
+            }
+        };
 
         let mut nodes: Vec<CatalogNode> = rs
             .rows
@@ -181,13 +220,38 @@ impl Postgres {
                      AND a.attnum > 0 \
                      AND NOT a.attisdropped \
                    ORDER BY a.attnum";
-        let rs = self.client.query(
+        let rs = match self.client.query(
             sql,
             &[schema, table],
             METADATA_ROW_CAP,
             METADATA_TIMEOUT,
             &self.cancel_requested,
-        )?;
+        ) {
+            Ok(rs) => rs,
+            Err(_) => {
+                // Fallback for Amazon Redshift PG 8.0 wire / legacy Postgres
+                // where `a.attnum = ANY(i.indkey)` fails on `int2vector`.
+                let fallback = "SELECT a.attname, \
+                                       pg_catalog.format_type(a.atttypid, a.atttypmod), \
+                                       a.attnotnull, \
+                                       false AS is_pk \
+                                FROM pg_catalog.pg_attribute a \
+                                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                                WHERE n.nspname = $1 \
+                                  AND c.relname = $2 \
+                                  AND a.attnum > 0 \
+                                  AND NOT a.attisdropped \
+                                ORDER BY a.attnum";
+                self.client.query(
+                    fallback,
+                    &[schema, table],
+                    METADATA_ROW_CAP,
+                    METADATA_TIMEOUT,
+                    &self.cancel_requested,
+                )?
+            }
+        };
 
         Ok(rs
             .rows
@@ -320,6 +384,21 @@ impl Backend for Postgres {
             }
         })
     }
+}
+
+fn is_dialect_system_schema(name: &str) -> bool {
+    matches!(
+        name,
+        "crdb_internal"
+            | "pg_extension"
+            | "pg_internal"
+            | "catalog_history"
+            | "pg_automv"
+            | "_timescaledb_internal"
+            | "_timescaledb_catalog"
+            | "_timescaledb_config"
+            | "_timescaledb_cache"
+    )
 }
 
 fn default_sslmode(host: &str) -> SslMode {

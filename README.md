@@ -2,11 +2,15 @@
 
 A terminal-native database tool. Keyboard only. One binary.
 
-Early development. Today it opens **SQLite** and **DuckDB** files, **Databricks**,
-**Snowflake**, **ClickHouse**, **Google BigQuery**, **Trino / Presto**, and
-**Amazon Athena** workspaces, **PostgreSQL** databases, **SQL Server**
-databases, and **MySQL / MariaDB** databases. Every connection is read-only by
-default, with optional guarded write mode per connection.
+Early development. Today it opens **SQLite** and **DuckDB / MotherDuck**
+databases (plus local or remote `https://`/`s3://` Parquet, CSV, TSV, and JSON
+files), **Databricks**, **Snowflake**, **ClickHouse**, **Google BigQuery**,
+**Trino / Presto**, **Amazon Athena**, **Amazon Redshift** (Data API & wire),
+**libSQL / Turso**, **PostgreSQL** (including CockroachDB, TimescaleDB,
+Supabase, Neon, AlloyDB, and Greenplum), **SQL Server** (including Azure SQL,
+Microsoft Fabric, and Synapse), and **MySQL / MariaDB** (including TiDB,
+StarRocks, Apache Doris, SingleStore, and PlanetScale). Every connection is
+read-only by default, with optional guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -42,17 +46,24 @@ case-insensitive.
 ```sh
 gridpnt analytics.duckdb
 gridpnt daily-sales.parquet
+gridpnt md:sample_data                     # MotherDuck (uses MOTHERDUCK_TOKEN)
+gridpnt s3://bucket/path/sales.parquet     # remote file (requires pre-installed httpfs)
 gridpnt mcp events.jsonl
 gridpnt lsp orders.csv
 ```
 
 A data file appears as a view named after its file stem. For example,
 `SELECT * FROM "daily-sales"` reads `daily-sales.parquet`. Use a literal
-path without DuckDB glob characters (`*`, `?`, `[`). Each operation starts
-a fresh CLI process in a private temporary directory (`0700` on Unix) and
-releases the file when it finishes. `Ctrl-c`, a timeout, quitting, or closing
-the terminal stops the process tree. On DuckDB 2.0+, each process also carries
-DuckDB's own execution time limit.
+path without DuckDB glob characters (`*`, `?`, `[`). For remote URLs
+(`https://`, `s3://`, `gs://`, `r2://`, `hf://`) and MotherDuck (`md:` /
+`motherduck:`), install the official `httpfs` or `motherduck` DuckDB extension
+first (`INSTALL httpfs` / `INSTALL motherduck`) — gridpnt never auto-installs
+extensions, restricts `allowed_paths` to the exact remote URL before enabling
+`.safe_mode`, and refuses embedded tokens (`MOTHERDUCK_TOKEN` comes from the
+environment). Each operation starts a fresh CLI process in a private temporary
+directory (`0700` on Unix) and releases the file when it finishes. `Ctrl-c`, a
+timeout, quitting, or closing the terminal stops the process tree. On DuckDB
+2.0+, each process also carries DuckDB's own execution time limit.
 
 DuckDB opens database files read-only, turns off external access, extension
 loading, and persistent secrets, locks configuration, and runs every user query
@@ -144,8 +155,20 @@ output_location = s3://my-bucket/athena/
 catalog = AwsDataCatalog
 database = sales
 
+[turso_prod]
+type = libsql                  ; or `turso`; auth via TURSO_AUTH_TOKEN or LIBSQL_AUTH_TOKEN
+host = libsql://mydb-org.turso.io
+pin = users, orders
+
+[redshift_prod]
+type = redshift                ; Amazon Redshift Data API (HTTPS AWS SigV4, Serverless or Provisioned)
+database = analytics
+workgroup = prod-wg            ; Serverless workgroup (or `cluster = ...` + `db_user` / `secret_arn`)
+region = us-east-1             ; auth via ~/.aws/credentials, AWS_* env, or `aws sso login`
+pin = public, sales
+
 [pg_prod]
-type = postgres
+type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
 database = analytics
 user = readonly                ; optional (falls back to PGUSER / USER)
@@ -157,7 +180,7 @@ pin = public, analytics        ; optional schemas or schema.table pins
 env = prod
 
 [mssql_prod]
-type = mssql                   ; or `sqlserver`; named instances (`srv\SQLEXPRESS`) resolve via SQL Browser UDP 1434
+type = mssql                   ; also accepts `sqlserver`, `azuresql`, `fabric`, `synapse`; named instances (`srv\SQLEXPRESS`) resolve via SQL Browser UDP 1434
 host = sql.example.com
 database = analytics
 user = readonly                ; optional (falls back to MSSQL_USER / SQLCMDUSER / USER)
@@ -168,7 +191,7 @@ pin = dbo, sales               ; optional schemas or schema.table pins
 env = prod
 
 [mysql_prod]
-type = mysql                   ; or `mariadb`
+type = mysql                   ; also accepts `mariadb`, `tidb` (port 4000), `starrocks`/`doris` (port 9030), `singlestore`, `planetscale`
 host = db.example.com          ; or a Unix socket path such as /run/mysqld/mysqld.sock
 ; port = 3306                  ; default 3306
 ; database = app               ; optional default schema

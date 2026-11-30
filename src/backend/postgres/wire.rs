@@ -128,6 +128,19 @@ pub struct Client {
 
 impl Client {
     pub fn connect(cfg: &ConnectConfig) -> Result<Self, String> {
+        match Self::connect_once(cfg, true) {
+            Ok(client) => Ok(client),
+            Err(err) if is_rejected_startup_options(&err) => {
+                // PgBouncer / Supavisor / managed poolers sometimes reject the
+                // `options` startup parameter; reconnect without it while still
+                // enforcing `BEGIN TRANSACTION READ ONLY` on every read query.
+                Self::connect_once(cfg, false)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn connect_once(cfg: &ConnectConfig, send_readonly_option: bool) -> Result<Self, String> {
         let (transport, cancel_addr) = if cfg.host.starts_with('/') {
             connect_unix(&cfg.host, cfg.port)?
         } else {
@@ -155,13 +168,13 @@ impl Client {
             tx_status: b'I',
         };
 
-        client.startup(cfg)?;
+        client.startup(cfg, send_readonly_option)?;
         let _ = client.stream.get_ref().set_read_timeout(None);
         let _ = client.stream.get_ref().set_write_timeout(Some(Duration::from_secs(30)));
         Ok(client)
     }
 
-    fn startup(&mut self, cfg: &ConnectConfig) -> Result<(), String> {
+    fn startup(&mut self, cfg: &ConnectConfig, send_readonly_option: bool) -> Result<(), String> {
         let mut body = Vec::new();
         body.extend_from_slice(&PROTOCOL_VERSION_3.to_be_bytes());
         write_cstr(&mut body, "user");
@@ -171,8 +184,10 @@ impl Client {
         write_cstr(&mut body, "application_name");
         write_cstr(&mut body, "gridpnt");
         // Engine-level read-only default for the entire session. (SAFE-004)
-        write_cstr(&mut body, "options");
-        write_cstr(&mut body, "-c default_transaction_read_only=on");
+        if send_readonly_option {
+            write_cstr(&mut body, "options");
+            write_cstr(&mut body, "-c default_transaction_read_only=on");
+        }
         body.push(0);
 
         let mut frame = Vec::with_capacity(4 + body.len());
@@ -351,7 +366,16 @@ impl Client {
         self.simple_control(begin)?;
         if let Err(err) = self.simple_control(&format!("SET LOCAL statement_timeout = {timeout_ms}")) {
             let _ = self.simple_control("ROLLBACK");
-            return Err(err);
+            // Some PG-wire dialects (e.g. Amazon Redshift PG 8.0 wire) reject
+            // `SET LOCAL statement_timeout`; fall back to session-level timeout
+            // inside a fresh read-only/read-write transaction.
+            let low = err.to_ascii_lowercase();
+            if low.contains("statement_timeout") || low.contains("local") || low.contains("syntax error") {
+                self.simple_control(begin)?;
+                let _ = self.simple_control(&format!("SET statement_timeout = {timeout_ms}"));
+            } else {
+                return Err(err);
+            }
         }
 
         // Socket read timeout gives a safety net slightly beyond server
@@ -594,6 +618,13 @@ enum PgError {
     QueryCanceled(String),
     TimedOut,
     Other(String),
+}
+
+fn is_rejected_startup_options(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("unsupported startup parameter")
+        || (low.contains("options") && (low.contains("unrecognized") || low.contains("unsupported")))
+        || low.contains("default_transaction_read_only")
 }
 
 fn map_io_err(err: io::Error) -> PgError {

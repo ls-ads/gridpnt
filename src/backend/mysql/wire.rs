@@ -58,6 +58,7 @@ const COM_QUERY: u8 = 0x03;
 
 // Error numbers handled specially
 const ER_UNKNOWN_SYSTEM_VARIABLE: u16 = 1193;
+const ER_NOT_SUPPORTED_YET: u16 = 1235;
 const ER_QUERY_INTERRUPTED: u16 = 1317;
 
 #[derive(Clone)]
@@ -147,6 +148,12 @@ pub struct Client {
     kill_cfg: ConnectConfig,
     /// Uses `tx_read_only` instead of `transaction_read_only` on MySQL 5.6 / early 5.7.
     legacy_tx_read_only: bool,
+    /// False on MySQL-wire dialects (e.g. TiDB, StarRocks, Doris, SingleStore)
+    /// that reject `transaction_read_only` / `START TRANSACTION READ ONLY` with
+    /// `ER_NOT_SUPPORTED_YET` (1235) or `ER_UNKNOWN_SYSTEM_VARIABLE` (1193).
+    supports_tx_read_only: bool,
+    /// False on MySQL-wire dialects that do not implement `sql_select_limit`.
+    supports_sql_select_limit: bool,
     poisoned: bool,
 }
 
@@ -298,6 +305,8 @@ impl Client {
             server_version: hs.server_version,
             kill_cfg,
             legacy_tx_read_only: false,
+            supports_tx_read_only: true,
+            supports_sql_select_limit: true,
             poisoned: false,
         })
     }
@@ -311,10 +320,31 @@ impl Client {
     ) -> Result<ResultSet, String> {
         self.ensure_healthy()?;
         let limit = row_cap.saturating_add(1);
-        self.exec_internal_ok("START TRANSACTION READ ONLY")?;
-        if let Err(err) = self.exec_internal_ok(&format!("SET SESSION sql_select_limit = {limit}")) {
-            let _ = self.exec_internal_ok("ROLLBACK");
-            return Err(err);
+        let in_tx = if self.supports_tx_read_only {
+            self.exec_internal_ok("START TRANSACTION READ ONLY")?;
+            true
+        } else {
+            // Dialects without `READ ONLY` transactions (e.g. TiDB) still get a
+            // rolled-back transaction when transactions are supported; stateless
+            // OLAP engines (StarRocks / Doris) execute without a transaction.
+            self.exec_internal_ok_err("START TRANSACTION").is_ok()
+        };
+        if self.supports_sql_select_limit {
+            match self.exec_internal_ok_err(&format!("SET SESSION sql_select_limit = {limit}")) {
+                Ok(()) => {}
+                Err(MysqlErr {
+                    code: ER_UNKNOWN_SYSTEM_VARIABLE | ER_NOT_SUPPORTED_YET,
+                    ..
+                }) => {
+                    self.supports_sql_select_limit = false;
+                }
+                Err(err) => {
+                    if in_tx {
+                        let _ = self.exec_internal_ok("ROLLBACK");
+                    }
+                    return Err(err.format());
+                }
+            }
         }
 
         let outcome = self.run_com_query(sql, row_cap, timeout, cancel, true);
@@ -323,8 +353,12 @@ impl Client {
         // and reset the session row cap if the wire is still intact.
         if !self.poisoned {
             let _ = self.stream.get_ref().set_read_timeout(Some(Duration::from_secs(30)));
-            let _ = self.exec_internal_ok("ROLLBACK");
-            let _ = self.exec_internal_ok("SET SESSION sql_select_limit = DEFAULT");
+            if in_tx {
+                let _ = self.exec_internal_ok("ROLLBACK");
+            }
+            if self.supports_sql_select_limit {
+                let _ = self.exec_internal_ok("SET SESSION sql_select_limit = DEFAULT");
+            }
             let _ = self.stream.get_ref().set_read_timeout(None);
         }
         outcome
@@ -338,11 +372,18 @@ impl Client {
         cancel: &AtomicBool,
     ) -> Result<ResultSet, String> {
         self.ensure_healthy()?;
-        self.exec_internal_ok("SET SESSION sql_select_limit = DEFAULT")?;
+        if self.supports_sql_select_limit {
+            self.exec_internal_ok("SET SESSION sql_select_limit = DEFAULT")?;
+        }
         self.set_session_read_only(false)?;
 
+        let start_tx = if self.supports_tx_read_only {
+            "START TRANSACTION READ WRITE"
+        } else {
+            "START TRANSACTION"
+        };
         let run_result = (|| -> Result<ResultSet, String> {
-            self.exec_internal_ok("START TRANSACTION READ WRITE")?;
+            self.exec_internal_ok(start_tx)?;
             match self.run_com_query(sql, row_cap, timeout, cancel, false) {
                 Ok(rs) => {
                     if !self.poisoned {
@@ -378,6 +419,9 @@ impl Client {
     }
 
     fn set_session_read_only(&mut self, read_only: bool) -> Result<(), String> {
+        if !self.supports_tx_read_only {
+            return Ok(());
+        }
         let val = if read_only { 1 } else { 0 };
         if self.legacy_tx_read_only {
             return self.exec_internal_ok(&format!("SET SESSION tx_read_only = {val}"));
@@ -385,12 +429,30 @@ impl Client {
         match self.exec_internal_ok_err(&format!("SET SESSION transaction_read_only = {val}")) {
             Ok(()) => Ok(()),
             Err(MysqlErr {
-                code: ER_UNKNOWN_SYSTEM_VARIABLE,
+                code: ER_NOT_SUPPORTED_YET,
                 ..
             }) => {
-                self.legacy_tx_read_only = true;
-                self.exec_internal_ok(&format!("SET SESSION tx_read_only = {val}"))
+                // TiDB rejects `transaction_read_only = 1` with 1235 (`noop implementation`).
+                self.supports_tx_read_only = false;
+                Ok(())
             }
+            Err(MysqlErr {
+                code: ER_UNKNOWN_SYSTEM_VARIABLE,
+                ..
+            }) => match self.exec_internal_ok_err(&format!("SET SESSION tx_read_only = {val}")) {
+                Ok(()) => {
+                    self.legacy_tx_read_only = true;
+                    Ok(())
+                }
+                Err(MysqlErr {
+                    code: ER_UNKNOWN_SYSTEM_VARIABLE | ER_NOT_SUPPORTED_YET,
+                    ..
+                }) => {
+                    self.supports_tx_read_only = false;
+                    Ok(())
+                }
+                Err(e) => Err(e.format()),
+            },
             Err(e) => Err(e.format()),
         }
     }

@@ -1,0 +1,192 @@
+//! End-to-end Amazon Redshift Data API tests against a loopback SigV4 server.
+
+#[path = "common/redshift_mock.rs"]
+mod redshift_mock;
+
+use std::io::Cursor;
+
+use gridpnt::audit::AuditLog;
+use gridpnt::backend::cloud_auth::AwsCredentials;
+use gridpnt::backend::redshift::{Credentials, Redshift};
+use gridpnt::backend::{Backend, NodeKind};
+use gridpnt::cache::CatalogCache;
+use gridpnt::config::AgentPolicy;
+use gridpnt::exec;
+use gridpnt::lsp::{self, LspServer};
+use gridpnt::mcp;
+use gridpnt::privacy::AgentSession;
+use redshift_mock::FakeRedshift;
+use serde_json::{Value as Json, json};
+
+fn serverless_creds(url: &str) -> Credentials {
+    Credentials {
+        base_url: url.to_string(),
+        host_header: url.trim_start_matches("http://").to_string(),
+        region: "us-east-1".into(),
+        aws: AwsCredentials {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+            session_token: Some("session-tok".into()),
+        },
+        database: "analytics_db".into(),
+        workgroup: Some("prod-wg".into()),
+        cluster: None,
+        db_user: None,
+        secret_arn: None,
+    }
+}
+
+#[test]
+fn catalog_sigv4_pins_provisioned_and_guarded_writes_work() {
+    let server = FakeRedshift::start();
+    let mut rs = Redshift::new("rs-dev".into(), serverless_creds(&server.url), &[]);
+    assert_eq!(rs.cache_name().as_deref(), Some("rs-dev"));
+
+    // ListSchemas paginates and hides pg_catalog / pg_internal / information_schema.
+    let schemas = rs.children(&[]).unwrap();
+    assert_eq!(
+        schemas.iter().map(|n| (n.name.as_str(), n.kind)).collect::<Vec<_>>(),
+        [("analytics", NodeKind::Schema), ("public", NodeKind::Schema)]
+    );
+
+    // ListTables filters exact schema client-side (excludes analytics_staging) and classifies LATE BINDING VIEW.
+    let rels = rs.children(&["analytics".into()]).unwrap();
+    assert_eq!(
+        rels.iter().map(|n| (n.name.as_str(), n.kind)).collect::<Vec<_>>(),
+        [
+            ("active_people", NodeKind::View),
+            ("people", NodeKind::Table),
+            ("we\"ird", NodeKind::Table),
+        ]
+    );
+
+    // DescribeTable formats types, precision/scale, lengths, and nullability.
+    let cols = rs.children(&["analytics".into(), "people".into()]).unwrap();
+    assert_eq!(cols[0].name, "id");
+    assert_eq!(cols[0].detail, "int8 not null");
+    assert_eq!(cols[1].name, "name");
+    assert_eq!(cols[1].detail, "varchar(128)");
+    assert_eq!(cols[2].name, "amount");
+    assert_eq!(cols[2].detail, "numeric(18,2)");
+
+    // Every request carried SigV4 Authorization for redshift-data + WorkgroupName + Database.
+    for req in server.requests.lock().unwrap().iter() {
+        let auth = req.authorization.as_deref().unwrap_or("");
+        assert!(auth.starts_with("AWS4-HMAC-SHA256 "), "{auth}");
+        assert!(auth.contains("/us-east-1/redshift-data/aws4_request"), "{auth}");
+        assert!(req.amz_date.is_some());
+        assert_eq!(req.body["WorkgroupName"], "prod-wg");
+        assert_eq!(req.body["Database"], "analytics_db");
+    }
+
+    // Pins avoid hitting ListSchemas altogether and filter ListTables.
+    let before = server.requests.lock().unwrap().len();
+    let mut pinned = Redshift::new(
+        "rs-pin".into(),
+        serverless_creds(&server.url),
+        &["analytics.people".into()],
+    );
+    assert_eq!(pinned.children(&[]).unwrap()[0].name, "analytics");
+    assert_eq!(server.requests.lock().unwrap().len(), before);
+    let pinned_rels = pinned.children(&["analytics".into()]).unwrap();
+    assert_eq!(pinned_rels.len(), 1);
+    assert_eq!(pinned_rels[0].name, "people");
+
+    // Provisioned cluster with ClusterIdentifier + DbUser + SecretArn also works.
+    let mut prov_creds = serverless_creds(&server.url);
+    prov_creds.workgroup = None;
+    prov_creds.cluster = Some("prod-cluster-1".into());
+    prov_creds.db_user = Some("analyst".into());
+    prov_creds.secret_arn = Some("arn:aws:secretsmanager:us-east-1:123456789012:secret:rs".into());
+    let mut prov = Redshift::new("rs-prov".into(), prov_creds, &[]).with_write_enabled(true);
+    assert!(exec::run(&mut prov, "SELECT 1").is_ok());
+    let last_exec = server
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|r| r.target == "RedshiftData.ExecuteStatement")
+        .cloned()
+        .unwrap();
+    assert_eq!(last_exec.body["ClusterIdentifier"], "prod-cluster-1");
+    assert_eq!(last_exec.body["DbUser"], "analyst");
+    assert_eq!(
+        last_exec.body["SecretArn"],
+        "arn:aws:secretsmanager:us-east-1:123456789012:secret:rs"
+    );
+
+    // Guarded writes refused unless write = on; succeed when enabled.
+    assert!(
+        rs.execute_write("INSERT INTO analytics.people VALUES (1, 'Ada', 10.0)", &exec::LIMITS)
+            .is_err()
+    );
+    assert!(exec::run_confirmed_write(&mut prov, "INSERT INTO analytics.people VALUES (1, 'Ada', 10.0)").is_ok());
+}
+
+#[test]
+fn mcp_privacy_scrubs_redshift_errors_profiles_safely_and_lsp_completes() {
+    let server = FakeRedshift::start();
+    let rs = Redshift::new("rs-mcp".into(), serverless_creds(&server.url), &[]);
+    let mut session = AgentSession::with_cache(
+        Box::new(rs),
+        "rs-mcp".into(),
+        Some("prod".into()),
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::disabled(),
+    );
+
+    let reqs = [
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT error_canary"}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["analytics","people"]}}}),
+    ];
+    let mut input = String::new();
+    for r in &reqs {
+        input.push_str(&r.to_string());
+        input.push('\n');
+    }
+    let mut out = Vec::new();
+    mcp::serve(&mut session, Cursor::new(input), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("CANARY_REDSHIFT_SECRET_882"), "privacy leak: {text}");
+    let replies: Vec<Json> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(
+        replies[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("CAST_INVALID_INPUT"),
+        "{replies:?}"
+    );
+    let profile: Json = serde_json::from_str(replies[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(profile["row_count"], 10);
+    let cols = profile["columns"].as_array().unwrap();
+    let payload = cols.iter().find(|c| c["name"] == "payload").unwrap();
+    assert!(payload["distinct_count"].is_null());
+
+    // LSP completion works against Redshift Data API backend.
+    let rs_lsp = Redshift::new("rs-lsp".into(), serverless_creds(&server.url), &[]);
+    let mut lsp_in = Vec::new();
+    lsp::write_message(
+        &mut lsp_in,
+        &json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///q.sql","text":"SELECT p. FROM analytics.people p"}}}),
+    )
+    .unwrap();
+    lsp::write_message(
+        &mut lsp_in,
+        &json!({"jsonrpc":"2.0","id":1,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///q.sql"},"position":{"line":0,"character":9}}}),
+    )
+    .unwrap();
+    let mut lsp_out = Vec::new();
+    LspServer::new(Some(Box::new(rs_lsp)), CatalogCache::default())
+        .serve(Cursor::new(lsp_in), &mut lsp_out)
+        .unwrap();
+    let reply = lsp::read_message(&mut Cursor::new(lsp_out)).unwrap().unwrap();
+    let labels: Vec<&str> = reply["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["label"].as_str())
+        .collect();
+    assert!(labels.contains(&"id") && labels.contains(&"amount"), "{labels:?}");
+}

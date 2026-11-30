@@ -666,3 +666,82 @@ database = sales
         assert!(err.contains("must not store"), "{bad}: {err}");
     }
 }
+
+#[test]
+fn wave2_libsql_redshift_dialect_aliases_and_motherduck_parse_and_refuse_secrets() {
+    let text = "
+[turso_prod]
+type = turso
+host = libsql://mydb-org.turso.io
+pin = users, orders
+
+[rs_serverless]
+type = redshift
+database = analytics
+workgroup = prod-wg
+region = us-east-1
+pin = public, sales.orders
+
+[rs_provisioned]
+type = redshift
+database = dev
+cluster = prod-cluster
+db_user = analyst
+secret_arn = arn:aws:secretsmanager:us-east-1:123456789012:secret:rs
+
+[crdb]
+type = cockroachdb
+host = crdb.internal
+database = app
+
+[tidb]
+type = tidb
+host = tidb.internal
+
+[sr]
+type = starrocks
+host = sr.internal
+
+[fab]
+type = fabric
+host = xyz.datawarehouse.fabric.microsoft.com
+database = lakehouse
+auth = entra
+
+[md]
+type = motherduck
+path = md:sample_data
+";
+    let conns = config::connections(&parse_ini(text)).unwrap();
+    assert_eq!(conns.len(), 8);
+    assert!(
+        matches!(&conns[0].kind, Kind::LibSql(l) if l.host == "libsql://mydb-org.turso.io" && l.pins == ["users", "orders"])
+    );
+    assert!(
+        matches!(&conns[1].kind, Kind::Redshift(r) if r.workgroup.as_deref() == Some("prod-wg") && r.database == "analytics")
+    );
+    assert!(
+        matches!(&conns[2].kind, Kind::Redshift(r) if r.cluster.as_deref() == Some("prod-cluster") && r.db_user.as_deref() == Some("analyst"))
+    );
+    assert!(matches!(&conns[3].kind, Kind::Postgres(p) if p.port == 26257));
+    assert!(matches!(&conns[4].kind, Kind::Mysql(m) if m.port == 4000));
+    assert!(matches!(&conns[5].kind, Kind::Mysql(m) if m.port == 9030));
+    assert!(matches!(&conns[6].kind, Kind::Mssql(m) if m.port == 1433 && m.auth == MssqlAuth::Entra));
+    assert!(matches!(&conns[7].kind, Kind::DuckDb { path } if path.to_str() == Some("md:sample_data")));
+
+    // Secret & structural refusals.
+    for bad in [
+        "[ls]\ntype = libsql\nhost = 127.0.0.1\ntoken = secret",
+        "[rs]\ntype = redshift\ndatabase = dev\nworkgroup = wg\npassword = secret",
+        "[rs]\ntype = redshift\ndatabase = dev\nworkgroup = wg\nsecret_arn = raw-password-not-arn",
+        "[rs]\ntype = redshift\ndatabase = dev",
+        "[rs]\ntype = redshift\ndatabase = dev\nworkgroup = wg\ncluster = cl",
+        "[md]\ntype = motherduck\npath = md:db?motherduck_token=eyJabc",
+        "[md]\ntype = motherduck\npath = md:db\nmotherduck_token = eyJabc",
+    ] {
+        assert!(
+            config::connections(&parse_ini(bad)).is_err(),
+            "expected refusal for: {bad}"
+        );
+    }
+}

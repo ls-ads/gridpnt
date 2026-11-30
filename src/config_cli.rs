@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -80,6 +80,8 @@ const BACKEND_CHOICES: &[(&str, &str)] = &[
     ("bigquery", "Google BigQuery REST API v2"),
     ("trino", "Trino / Presto SQL REST API (/v1/statement)"),
     ("athena", "Amazon Athena (AWS SigV4 HTTPS + Glue catalog)"),
+    ("libsql", "libSQL / Turso (Hrana HTTPS /v2/pipeline)"),
+    ("redshift", "Amazon Redshift Data API (Serverless & Provisioned)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -388,6 +390,9 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "catalog" => Some("catalog"),
         "region" => Some("region"),
         "workgroup" => Some("workgroup"),
+        "cluster" => Some("cluster"),
+        "db-user" | "db_user" => Some("db_user"),
+        "secret-arn" | "secret_arn" => Some("secret_arn"),
         "output-location" | "output_location" => Some("output_location"),
         "client-id" | "client_id" => Some("client_id"),
         "sslmode" => Some("sslmode"),
@@ -445,7 +450,7 @@ fn interactive_add(
     for (idx, (kind, desc)) in BACKEND_CHOICES.iter().enumerate() {
         writeln!(out, "  {}) {:<11} {desc}", idx + 1, kind).map_err(|e| e.to_string())?;
     }
-    let raw_type = prompt_required(input, out, "Type (1-7 or name)")?;
+    let raw_type = prompt_required(input, out, "Type (1-13 or name)")?;
     let backend = parse_backend_choice(&raw_type)?;
 
     let mut entries = vec![("type".to_string(), backend.to_string())];
@@ -650,7 +655,11 @@ fn interactive_add(
         "duckdb" => {
             entries.push((
                 "path".into(),
-                prompt_required(input, out, "Path to DuckDB database or .parquet/.csv/.tsv/.json file")?,
+                prompt_required(
+                    input,
+                    out,
+                    "Path or URI (DuckDB file, .parquet/.csv/.tsv/.json, md:<db>, or https:///s3:// URL)",
+                )?,
             ));
         }
         "sqlite" => {
@@ -772,6 +781,63 @@ fn interactive_add(
                 )?,
             );
         }
+        "libsql" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Host or URL (e.g. libsql://mydb-org.turso.io or 127.0.0.1)")?,
+            ));
+            push_opt(&mut entries, "port", prompt_optional(input, out, "Port [auto]")?);
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Table pins (e.g. users, orders) [optional]")?,
+            );
+        }
+        "redshift" => {
+            entries.push(("database".into(), prompt_required(input, out, "Database (e.g. dev)")?));
+            let wg = prompt_optional(
+                input,
+                out,
+                "Serverless workgroup name (leave blank for Provisioned cluster)",
+            )?;
+            if let Some(w) = wg {
+                entries.push(("workgroup".into(), w));
+            } else {
+                entries.push((
+                    "cluster".into(),
+                    prompt_required(input, out, "Provisioned cluster identifier")?,
+                ));
+                push_opt(
+                    &mut entries,
+                    "db_user",
+                    prompt_optional(input, out, "IAM db_user [optional if using secret_arn]")?,
+                );
+            }
+            push_opt(
+                &mut entries,
+                "secret_arn",
+                prompt_optional(input, out, "AWS Secrets Manager ARN [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "region",
+                prompt_optional(input, out, "AWS region (e.g. us-east-1) [optional if AWS_REGION set]")?,
+            );
+            push_opt(
+                &mut entries,
+                "profile",
+                prompt_optional(input, out, "AWS profile in ~/.aws/credentials [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(
+                    input,
+                    out,
+                    "Schema/table pins (e.g. public, analytics.orders) [optional]",
+                )?,
+            );
+        }
         _ => unreachable!(),
     }
 
@@ -821,8 +887,10 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "9" | "bigquery" | "bq" => Ok("bigquery"),
         "10" | "trino" | "presto" => Ok("trino"),
         "11" | "athena" => Ok("athena"),
+        "12" | "libsql" | "turso" => Ok("libsql"),
+        "13" | "redshift" => Ok("redshift"),
         other => Err(format!(
-            "unknown backend `{other}` (choose 1-11: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite, clickhouse, bigquery, trino, athena)"
+            "unknown backend `{other}` (choose 1-13: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite, clickhouse, bigquery, trino, athena, libsql, redshift)"
         )),
     }
 }
@@ -1095,6 +1163,8 @@ fn kind_name(kind: &Kind) -> &'static str {
             }
         }
         Kind::Athena(_) => "athena",
+        Kind::LibSql(_) => "libsql",
+        Kind::Redshift(_) => "redshift",
         Kind::Postgres(_) => "postgres",
         Kind::Mssql(_) => "mssql",
         Kind::Mysql(_) => "mysql",
@@ -1143,6 +1213,11 @@ fn summary(kind: &Kind) -> String {
                 None => reg.to_string(),
             }
         }
+        Kind::LibSql(l) => l.host.clone(),
+        Kind::Redshift(r) => {
+            let target = r.workgroup.as_deref().or(r.cluster.as_deref()).unwrap_or("redshift");
+            format!("{target}/{}", r.database)
+        }
         Kind::Postgres(p) => format!("{}:{}/{}", p.host, p.port, p.database),
         Kind::Mssql(m) => {
             if m.port == 0 {
@@ -1181,6 +1256,10 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         ),
         Kind::Trino(_) => Some("set TRINO_PASSWORD / TRINO_TOKEN (or PRESTO_PASSWORD / PRESTO_TOKEN)"),
         Kind::Athena(_) => {
+            Some("configure ~/.aws/credentials, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws sso login`")
+        }
+        Kind::LibSql(_) => Some("set TURSO_AUTH_TOKEN or LIBSQL_AUTH_TOKEN (or use local unauthenticated sqld)"),
+        Kind::Redshift(_) => {
             Some("configure ~/.aws/credentials, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws sso login`")
         }
         Kind::Mssql(_) => Some("set MSSQL_PASSWORD / SQLCMDPASSWORD, use Windows SSPI, or run `az login` for Entra"),

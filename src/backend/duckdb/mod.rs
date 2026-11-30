@@ -34,11 +34,16 @@ enum Source {
         path: PathBuf,
         db_name: String,
     },
+    MotherDuck {
+        uri: String,
+        db_name: String,
+    },
     DataFile {
         path_literal: String,
         view: String,
         reader: &'static str,
         is_tsv: bool,
+        remote: bool,
     },
 }
 
@@ -51,7 +56,87 @@ pub struct DuckDb {
 
 /// SQLite remains the fallback for files without a recognised extension or header.
 pub fn recognizes(path: &Path) -> bool {
+    if let Some(raw) = path.to_str()
+        && (is_motherduck_uri(raw) || is_remote_url(raw))
+    {
+        return true;
+    }
     reader_for(path).is_some() || has_magic(path)
+}
+
+pub fn is_motherduck_uri(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with("md:") || trimmed.starts_with("motherduck:")
+}
+
+pub fn is_remote_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("s3://")
+        || trimmed.starts_with("gs://")
+        || trimmed.starts_with("r2://")
+        || trimmed.starts_with("hf://")
+}
+
+pub fn validate_motherduck_uri(raw: &str) -> Result<(String, Option<String>)> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("md:")
+        .or_else(|| trimmed.strip_prefix("motherduck:"))
+        .ok_or("MotherDuck URI must start with `md:` or `motherduck:`")?;
+    let low = trimmed.to_ascii_lowercase();
+    if low.contains("motherduck_token=") || low.contains("token=") {
+        return Err("MotherDuck URI must not embed tokens; export MOTHERDUCK_TOKEN in the environment instead".into());
+    }
+    if trimmed.contains(['\r', '\n', '\0']) {
+        return Err("MotherDuck URI contains invalid control characters".into());
+    }
+    let (db_part, _) = rest.split_once('?').unwrap_or((rest, ""));
+    let db_name = db_part.trim().trim_start_matches('/').to_string();
+    let db_opt = (!db_name.is_empty()).then_some(db_name);
+    Ok((trimmed.to_string(), db_opt))
+}
+
+pub fn parse_remote_data_url(raw: &str) -> Result<(&'static str, bool, String)> {
+    let trimmed = raw.trim();
+    if trimmed.contains(['\r', '\n', '\0']) {
+        return Err("remote DuckDB URL contains invalid control characters".into());
+    }
+    let Some((scheme, after_scheme)) = trimmed.split_once("://") else {
+        return Err("remote DuckDB URL must include a scheme (`https://`, `s3://`, `gs://`, `r2://`, `hf://`)".into());
+    };
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    if authority.contains('@') {
+        return Err("remote DuckDB URL must not embed credentials (`user:pass@host`)".into());
+    }
+    if scheme.eq_ignore_ascii_case("http") {
+        let host = authority.split(':').next().unwrap_or("");
+        if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+            return Err(format!(
+                "refusing plain HTTP remote DuckDB URL to non-local host `{host}` (use `https://`)"
+            ));
+        }
+    }
+    let path_without_query = after_scheme.split(['?', '#']).next().unwrap_or(after_scheme);
+    if path_without_query.contains(['*', '?', '[']) {
+        return Err("DuckDB remote URLs cannot contain glob characters (*, ?, [)".into());
+    }
+    let file_name = path_without_query
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or("remote DuckDB URL must point to a .parquet, .csv, .tsv, or .json file")?;
+    let file_path = Path::new(file_name);
+    let (reader, is_tsv) = reader_for(file_path).ok_or_else(|| {
+        format!("unsupported remote file `{file_name}` (expected .parquet, .csv, .tsv, .json, .jsonl, or .ndjson)")
+    })?;
+    let stem = file_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .ok_or("missing DuckDB view name for remote URL")?;
+    Ok((reader, is_tsv, stem.to_string()))
 }
 
 fn has_magic(path: &Path) -> bool {
@@ -76,6 +161,54 @@ fn literal(text: &str) -> String {
 impl DuckDb {
     pub fn open(path: &Path) -> Result<Self> {
         let version = version::check()?;
+        if let Some(raw) = path.to_str() {
+            if is_motherduck_uri(raw) {
+                let (uri, requested_db) = validate_motherduck_uri(raw)?;
+                let label = requested_db.clone().unwrap_or_else(|| uri.clone());
+                let mut db = Self {
+                    source: Source::MotherDuck {
+                        uri,
+                        db_name: requested_db.clone().unwrap_or_default(),
+                    },
+                    version,
+                    label,
+                    cancelled: Arc::default(),
+                };
+                if requested_db.is_none() {
+                    let operation = Operation::start(&db.cancelled, Duration::from_secs(30));
+                    let out = db.raw_csv("SELECT current_database()", 1, &operation)?;
+                    let discovered = out
+                        .rows
+                        .first()
+                        .and_then(|r| r.first())
+                        .and_then(|c| c.clone())
+                        .unwrap_or_default();
+                    if let Source::MotherDuck {
+                        db_name: ref mut slot, ..
+                    } = db.source
+                    {
+                        *slot = discovered;
+                    }
+                }
+                return Ok(db);
+            }
+            if is_remote_url(raw) {
+                let (reader, is_tsv, view) = parse_remote_data_url(raw)?;
+                return Ok(Self {
+                    source: Source::DataFile {
+                        path_literal: literal(raw.trim()),
+                        view: view.clone(),
+                        reader,
+                        is_tsv,
+                        remote: true,
+                    },
+                    version,
+                    label: view,
+                    cancelled: Arc::default(),
+                });
+            }
+        }
+
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         let file = path
             .metadata()
@@ -129,6 +262,7 @@ impl DuckDb {
                     view: view.into(),
                     reader,
                     is_tsv,
+                    remote: false,
                 },
                 version,
                 label,
@@ -151,7 +285,7 @@ impl DuckDb {
         let mut cmd = Command::new("duckdb");
         match &self.source {
             Source::Database { path, .. } => cmd.arg(path).arg("-readonly"),
-            Source::DataFile { .. } => cmd.arg(":memory:"),
+            Source::MotherDuck { .. } | Source::DataFile { .. } => cmd.arg(":memory:"),
         };
         if self.version >= (1, 5, 1) {
             cmd.arg("-no-init");
@@ -184,23 +318,38 @@ impl DuckDb {
         cmd.arg("-cmd")
             .arg(format!("SET temp_directory = {}", literal(temp_str)));
 
-        if let Source::DataFile {
-            path_literal,
-            view,
-            reader,
-            is_tsv,
-        } = &self.source
-        {
-            let name = self.quote_ident(view);
-            let options = if *is_tsv {
-                "hive_partitioning = false, delim = '\\t'"
-            } else {
-                "hive_partitioning = false"
-            };
-            cmd.arg("-cmd").arg(format!(
-                "CREATE VIEW {name} AS SELECT * FROM {reader}({path_literal}, {options})"
-            ));
-            cmd.arg("-cmd").arg(format!("SET allowed_paths = [{path_literal}]"));
+        match &self.source {
+            Source::DataFile {
+                path_literal,
+                view,
+                reader,
+                is_tsv,
+                remote,
+            } => {
+                if *remote {
+                    // Explicit pre-installed `httpfs` load for remote URLs; never auto-installs.
+                    cmd.arg("-cmd").arg("LOAD httpfs");
+                }
+                let name = self.quote_ident(view);
+                let options = if *is_tsv {
+                    "hive_partitioning = false, delim = '\\t'"
+                } else {
+                    "hive_partitioning = false"
+                };
+                cmd.arg("-cmd").arg(format!(
+                    "CREATE VIEW {name} AS SELECT * FROM {reader}({path_literal}, {options})"
+                ));
+                cmd.arg("-cmd").arg(format!("SET allowed_paths = [{path_literal}]"));
+            }
+            Source::MotherDuck { uri, db_name } => {
+                // Explicit pre-installed `motherduck` extension load + read-only ATTACH.
+                cmd.arg("-cmd").arg("LOAD motherduck");
+                cmd.arg("-cmd").arg(format!("ATTACH {} (READ_ONLY)", literal(uri)));
+                if !db_name.is_empty() {
+                    cmd.arg("-cmd").arg(format!("USE {}", self.quote_ident(db_name)));
+                }
+            }
+            Source::Database { .. } => {}
         }
         // The CLI applies these options from left to right. Safe mode locks the
         // configuration on 1.5+; older releases need an explicit lock too.
@@ -251,7 +400,7 @@ impl Backend for DuckDb {
 
     fn relation_sql(&self, path: &[String]) -> Option<String> {
         match (&self.source, path) {
-            (Source::Database { db_name, .. }, [schema, name]) => {
+            (Source::Database { db_name, .. } | Source::MotherDuck { db_name, .. }, [schema, name]) => {
                 // Qualify with the database name whenever a schema matches the
                 // database name or a built-in catalog (`temp`, `system`, `memory`).
                 let collides = (!db_name.is_empty() && schema.eq_ignore_ascii_case(db_name))
@@ -312,5 +461,46 @@ impl Backend for DuckDb {
     fn canceller(&self) -> Cancel {
         let cancelled = Arc::clone(&self.cancelled);
         Box::new(move || cancelled.store(true, Ordering::SeqCst))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_motherduck_uris_and_refuses_embedded_tokens() {
+        assert!(is_motherduck_uri("md:sample_data"));
+        assert!(is_motherduck_uri("motherduck:analytics"));
+        assert!(recognizes(Path::new("md:sample_data")));
+        assert_eq!(
+            validate_motherduck_uri("md:sample_data").unwrap(),
+            ("md:sample_data".into(), Some("sample_data".into()))
+        );
+        assert_eq!(validate_motherduck_uri("md:").unwrap(), ("md:".into(), None));
+        assert!(validate_motherduck_uri("md:db?motherduck_token=eyJsecret").is_err());
+        assert!(validate_motherduck_uri("motherduck:db?token=abc").is_err());
+    }
+
+    #[test]
+    fn validates_remote_data_urls_and_refuses_unsafe_inputs() {
+        assert!(recognizes(Path::new("s3://bucket/path/sales.parquet")));
+        assert!(recognizes(Path::new("https://cdn.example.com/data/events.jsonl")));
+        assert_eq!(
+            parse_remote_data_url("s3://bucket/path/sales.parquet").unwrap(),
+            ("read_parquet", false, "sales".into())
+        );
+        assert_eq!(
+            parse_remote_data_url("https://cdn.example.com/data/events.tsv?v=2").unwrap(),
+            ("read_csv", true, "events".into())
+        );
+        assert_eq!(
+            parse_remote_data_url("http://127.0.0.1:8080/test.csv").unwrap(),
+            ("read_csv", false, "test".into())
+        );
+        assert!(parse_remote_data_url("http://example.com/sales.parquet").is_err());
+        assert!(parse_remote_data_url("https://user:pass@example.com/sales.parquet").is_err());
+        assert!(parse_remote_data_url("s3://bucket/sales_*.parquet").is_err());
+        assert!(parse_remote_data_url("https://example.com/file.exe").is_err());
     }
 }

@@ -134,6 +134,12 @@ impl Mysql {
             .into_iter()
             .filter_map(|row| {
                 let name = as_text(row.first()?)?;
+                if matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "information_schema" | "mysql" | "performance_schema" | "sys" | "metrics_schema" | "_statistics_"
+                ) {
+                    return None;
+                }
                 Some(CatalogNode {
                     name,
                     kind: NodeKind::Schema,

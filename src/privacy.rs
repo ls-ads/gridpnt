@@ -201,6 +201,47 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // libSQL / Turso Hrana errors carry a fixed `[libSQL <code>]` prefix.
+    if let Some(rest) = raw.strip_prefix("[libSQL ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "SQLITE_ERROR_NO_TABLE" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "SQLITE_ERROR_NO_COLUMN" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "SQLITE_ERROR_SYNTAX" | "SQL_PARSE_ERROR" => {
+                "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)"
+            }
+            "SQLITE_ERROR_NO_FUNCTION" => "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)",
+            "SQLITE_READONLY" | "SQLITE_AUTH" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "UNAUTHORIZED" => "authentication failed (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Amazon Redshift Data API errors carry a fixed `[Redshift <code>]` prefix.
+    if let Some(rest) = raw.strip_prefix("[Redshift ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "RELATION_NOT_FOUND" | "ResourceNotFoundException" => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            "COLUMN_NOT_FOUND" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "SYNTAX_ERROR" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "CAST_INVALID_INPUT" => "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+            "DIVISION_BY_ZERO" => "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",
+            "FUNCTION_NOT_FOUND" => "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)",
+            "PERMISSION_DENIED" | "AccessDeniedException" => {
+                "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+            }
+            "UnrecognizedClientException" | "InvalidSignatureException" | "ExpiredTokenException" => {
+                "authentication failed (details withheld in privacy mode)"
+            }
+            "ActiveStatementsExceededException" | "ThrottlingException" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     if raw.contains("is stopped. Running a query will start it")
         || raw.contains("is suspended. Running a query will start it")
     {

@@ -14,12 +14,16 @@ mod bigquery_mock;
 mod clickhouse_mock;
 #[path = "common/duckdb.rs"]
 mod duckdb;
+#[path = "common/libsql_mock.rs"]
+mod libsql_mock;
 #[path = "common/mssql_mock.rs"]
 mod mssql_mock;
 #[path = "common/mysql_mock.rs"]
 mod mysql_mock;
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
+#[path = "common/redshift_mock.rs"]
+mod redshift_mock;
 #[path = "common/snowflake_mock.rs"]
 mod snowflake_mock;
 #[path = "common/trino_mock.rs"]
@@ -43,9 +47,11 @@ use gridpnt::backend::cloud_auth::{AwsCredentials, GcpTokenSource};
 use gridpnt::backend::databricks::Databricks;
 use gridpnt::backend::databricks::auth::{Credentials, TokenSource};
 use gridpnt::backend::duckdb::DuckDb;
+use gridpnt::backend::libsql::{Credentials as LibSqlCredentials, LibSql};
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::postgres::Postgres;
+use gridpnt::backend::redshift::{Credentials as RedshiftCredentials, Redshift};
 use gridpnt::backend::snowflake::Snowflake;
 use gridpnt::backend::snowflake::auth::{Credentials as SfCredentials, TokenSource as SfTokenSource};
 use gridpnt::backend::sqlite::Sqlite;
@@ -53,9 +59,11 @@ use gridpnt::backend::trino::{Auth as TrinoAuth, Credentials as TrinoCredentials
 use gridpnt::backend::{Backend, Limits, NodeKind, Value};
 use gridpnt::config::{Mssql as MssqlConfig, Mysql as MysqlConfig, Postgres as PgConfig, SslMode};
 use gridpnt::exec;
+use libsql_mock::FakeLibSql;
 use mssql_mock::FakeMssql;
 use mysql_mock::FakeMysql;
 use pg_mock::{AuthMode, FakePg};
+use redshift_mock::FakeRedshift;
 use snowflake_mock::FakeSnowflake;
 use trino_mock::FakeTrino;
 
@@ -896,6 +904,127 @@ fn athena_passes_conformance() {
     let mut fixture = AthenaFixture {
         _server: server,
         athena,
+    };
+    run_conformance(&mut fixture);
+}
+
+// ---------------------------------------------------------------------------
+// 12. libSQL / Turso conformance (via loopback Hrana `/v2/pipeline` server)
+// ---------------------------------------------------------------------------
+
+struct LibSqlFixture {
+    _server: FakeLibSql,
+    libsql: LibSql,
+}
+
+impl ConformanceFixture for LibSqlFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.libsql
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn libsql_passes_conformance() {
+    let server = FakeLibSql::start();
+    let creds = LibSqlCredentials {
+        base_url: server.url.clone(),
+        auth_token: Some("turso-conf-token".into()),
+        trust_server_certificate: false,
+    };
+    let libsql = LibSql::new("libsql-conf".into(), creds, &[]);
+    let mut fixture = LibSqlFixture {
+        _server: server,
+        libsql,
+    };
+    run_conformance(&mut fixture);
+}
+
+// ---------------------------------------------------------------------------
+// 13. Amazon Redshift Data API conformance (via loopback SigV4 server)
+// ---------------------------------------------------------------------------
+
+struct RedshiftFixture {
+    _server: FakeRedshift,
+    redshift: Redshift,
+}
+
+impl ConformanceFixture for RedshiftFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.redshift
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["analytics".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["analytics".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["analytics".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn redshift_passes_conformance() {
+    let server = FakeRedshift::start();
+    let host_header = server.url.trim_start_matches("http://").to_string();
+    let creds = RedshiftCredentials {
+        base_url: server.url.clone(),
+        host_header,
+        region: "us-east-1".into(),
+        aws: AwsCredentials {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+            session_token: None,
+        },
+        database: "analytics_db".into(),
+        workgroup: Some("prod-wg".into()),
+        cluster: None,
+        db_user: None,
+        secret_arn: None,
+    };
+    let redshift = Redshift::new("redshift-conf".into(), creds, &[]);
+    let mut fixture = RedshiftFixture {
+        _server: server,
+        redshift,
     };
     run_conformance(&mut fixture);
 }

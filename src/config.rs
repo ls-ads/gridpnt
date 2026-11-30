@@ -102,6 +102,8 @@ pub enum Kind {
     BigQuery(BigQuery),
     Trino(Trino),
     Athena(Athena),
+    LibSql(LibSql),
+    Redshift(Redshift),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -333,6 +335,39 @@ pub struct Athena {
     pub pins: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LibSql {
+    /// Endpoint URL (`libsql://mydb-org.turso.io`, `https://...`, or `127.0.0.1`).
+    pub host: String,
+    pub port: Option<u16>,
+    pub sslmode: Option<SslMode>,
+    pub trust_server_certificate: bool,
+    /// Optional table name pins.
+    pub pins: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Redshift {
+    /// Target Redshift database name (required by the Redshift Data API).
+    pub database: String,
+    /// AWS region (optional if set via AWS_REGION or ~/.aws/config).
+    pub region: Option<String>,
+    /// AWS profile in ~/.aws/credentials / ~/.aws/config.
+    pub profile: Option<String>,
+    /// Redshift Serverless workgroup name (mutually exclusive with `cluster`).
+    pub workgroup: Option<String>,
+    /// Redshift Provisioned cluster identifier (mutually exclusive with `workgroup`).
+    pub cluster: Option<String>,
+    /// Optional IAM database user for Provisioned clusters.
+    pub db_user: Option<String>,
+    /// Optional AWS Secrets Manager ARN reference (`arn:aws:secretsmanager:...`).
+    pub secret_arn: Option<String>,
+    /// Optional VPC / proxy / mock endpoint URL override.
+    pub host: Option<String>,
+    /// Optional `schema` or `schema.table` pins.
+    pub pins: Vec<String>,
+}
+
 /// Turn parsed sections into connections.
 pub fn connections(sections: &[Section]) -> Result<Vec<Connection>, String> {
     sections.iter().map(connection).collect()
@@ -352,9 +387,26 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "sqlite" => Kind::Sqlite {
             path: PathBuf::from(required("path")?),
         },
-        "duckdb" => Kind::DuckDb {
-            path: PathBuf::from(required("path")?),
-        },
+        "duckdb" | "motherduck" => {
+            if section.get("token").is_some_and(|v| !v.is_empty())
+                || section.get("motherduck_token").is_some_and(|v| !v.is_empty())
+                || section.get("password").is_some_and(|v| !v.is_empty())
+            {
+                return Err(format!(
+                    "connection [{name}] must not store secrets in connections.ini; export MOTHERDUCK_TOKEN instead"
+                ));
+            }
+            let raw_path = required("path")?;
+            let low = raw_path.to_ascii_lowercase();
+            if low.contains("motherduck_token=") || low.contains("token=") {
+                return Err(format!(
+                    "connection [{name}] must not embed tokens in `path`; export MOTHERDUCK_TOKEN instead"
+                ));
+            }
+            Kind::DuckDb {
+                path: PathBuf::from(raw_path),
+            }
+        }
         "databricks" => {
             if section.get("client_secret").is_some_and(|v| !v.is_empty())
                 || section.get("token").is_some_and(|v| !v.is_empty())
@@ -522,13 +574,91 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 pins: parse_pins(section.get("pin")),
             })
         }
-        "postgres" | "postgresql" => {
+        "libsql" | "turso" => {
+            if section.get("token").is_some_and(|v| !v.is_empty())
+                || section.get("auth_token").is_some_and(|v| !v.is_empty())
+                || section.get("password").is_some_and(|v| !v.is_empty())
+            {
+                return Err(format!(
+                    "connection [{name}] must not store secrets in connections.ini; use TURSO_AUTH_TOKEN or LIBSQL_AUTH_TOKEN"
+                ));
+            }
+            let port = match optional("port") {
+                Some(raw) => Some(
+                    raw.parse::<u16>()
+                        .map_err(|_| format!("connection [{name}] has invalid `port` `{raw}`"))?,
+                ),
+                None => None,
+            };
+            let sslmode = parse_sslmode(name, optional("sslmode"))?;
+            let trust_server_certificate = optional_bool(section, "trust_server_certificate")?.unwrap_or(false);
+            Kind::LibSql(LibSql {
+                host: required("host")?.to_string(),
+                port,
+                sslmode,
+                trust_server_certificate,
+                pins: parse_pins(section.get("pin")),
+            })
+        }
+        "redshift" => {
+            if section.get("secret_access_key").is_some_and(|v| !v.is_empty())
+                || section.get("aws_secret_access_key").is_some_and(|v| !v.is_empty())
+                || section.get("session_token").is_some_and(|v| !v.is_empty())
+                || section.get("token").is_some_and(|v| !v.is_empty())
+                || section.get("password").is_some_and(|v| !v.is_empty())
+                || section.get("secret").is_some_and(|v| !v.is_empty())
+            {
+                return Err(format!(
+                    "connection [{name}] must not store AWS or database secrets in connections.ini; use ~/.aws/credentials, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, `aws sso login`, or `secret_arn`"
+                ));
+            }
+            let database = required("database")?.to_string();
+            let workgroup = optional("workgroup");
+            let cluster = optional("cluster");
+            if workgroup.is_none() && cluster.is_none() {
+                return Err(format!(
+                    "connection [{name}] needs either `workgroup = ...` (Serverless) or `cluster = ...` (Provisioned)"
+                ));
+            }
+            if workgroup.is_some() && cluster.is_some() {
+                return Err(format!(
+                    "connection [{name}] cannot set both `workgroup` and `cluster`; choose one"
+                ));
+            }
+            let secret_arn = optional("secret_arn");
+            if let Some(arn) = &secret_arn
+                && !arn.starts_with("arn:")
+            {
+                return Err(format!(
+                    "connection [{name}] `secret_arn` must be an AWS Secrets Manager ARN (starting with `arn:`), never a raw secret"
+                ));
+            }
+            let db_user = optional("db_user").or_else(|| optional("user"));
+            Kind::Redshift(Redshift {
+                database,
+                region: optional("region"),
+                profile: optional("profile"),
+                workgroup,
+                cluster,
+                db_user,
+                secret_arn,
+                host: optional("host"),
+                pins: parse_pins(section.get("pin")),
+            })
+        }
+        ty @ ("postgres" | "postgresql" | "cockroachdb" | "cockroach" | "timescaledb" | "supabase" | "neon"
+        | "alloydb" | "greenplum") => {
             if section.get("password").is_some_and(|v| !v.is_empty()) {
                 return Err(format!(
                     "connection [{name}] must not store `password` in connections.ini; use PGPASSWORD or ~/.pgpass"
                 ));
             }
-            let port = parse_port(name, optional("port"), 5432)?;
+            let default_port = if matches!(ty, "cockroachdb" | "cockroach") {
+                26257
+            } else {
+                5432
+            };
+            let port = parse_port(name, optional("port"), default_port)?;
             let sslmode = parse_sslmode(name, optional("sslmode"))?;
             let auth = match optional("auth") {
                 None => PostgresAuth::Standard,
@@ -558,7 +688,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 pins: parse_pins(section.get("pin")),
             })
         }
-        "mssql" | "sqlserver" => {
+        "mssql" | "sqlserver" | "azuresql" | "fabric" | "synapse" => {
             if section.get("password").is_some_and(|v| !v.is_empty()) {
                 return Err(format!(
                     "connection [{name}] must not store `password` in connections.ini; use MSSQL_PASSWORD or SQLCMDPASSWORD"
@@ -595,13 +725,18 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 pins: parse_pins(section.get("pin")),
             })
         }
-        "mysql" | "mariadb" => {
+        ty @ ("mysql" | "mariadb" | "tidb" | "singlestore" | "starrocks" | "doris" | "planetscale") => {
             if section.get("password").is_some_and(|v| !v.is_empty()) {
                 return Err(format!(
                     "connection [{name}] must not store `password` in connections.ini; use MYSQL_PWD or ~/.my.cnf"
                 ));
             }
-            let port = parse_port(name, optional("port"), 3306)?;
+            let default_port = match ty {
+                "tidb" => 4000,
+                "starrocks" | "doris" => 9030,
+                _ => 3306,
+            };
+            let port = parse_port(name, optional("port"), default_port)?;
             let sslmode = parse_sslmode(name, optional("sslmode"))?;
             let auth = match optional("auth") {
                 None => MysqlAuth::Standard,
