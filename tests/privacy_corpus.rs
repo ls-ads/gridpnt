@@ -25,6 +25,8 @@ mod gcp_mock;
 mod hive_mock;
 #[path = "common/http_mock.rs"]
 mod http_mock;
+#[path = "common/influxdb_mock.rs"]
+mod influxdb_mock;
 #[path = "common/kusto_mock.rs"]
 mod kusto_mock;
 #[path = "common/mongodb_mock.rs"]
@@ -33,6 +35,10 @@ mod mongodb_mock;
 mod neo4j_mock;
 #[path = "common/pinot_mock.rs"]
 mod pinot_mock;
+#[path = "common/prometheus_mock.rs"]
+mod prometheus_mock;
+#[path = "common/questdb_mock.rs"]
+mod questdb_mock;
 #[path = "common/search_mock.rs"]
 mod search_mock;
 #[path = "common/teradata_mock.rs"]
@@ -1671,4 +1677,177 @@ fn hive_agent_sessions_are_shape_only() {
     let server = hive_mock::FakeHive::start(hive_mock::Mode::Sasl);
     let hive = gridpnt::backend::hive::Hive::new("warehouse".into(), server.endpoint(hive_mock::PASSWORD), None, &[]);
     assert_shape_only_session(Box::new(hive), &["sales", "vault"], hive_mock::SERVER_SECRET, "hive");
+}
+
+#[test]
+fn prometheus_errors_depend_only_on_the_error_type() {
+    for (raw, expected) in [
+        (
+            format!("[Prometheus bad_data] 1:5: parse error: unexpected {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[VictoriaMetrics bad_data] cannot parse {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Prometheus timeout] {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (format!("[Prometheus canceled] {CANARY_ERR}"), "cancelled"),
+        (
+            format!("[Prometheus cost_limit] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Prometheus http_401] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Prometheus execution] {CANARY_ERR} [Hive 42S02]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn prometheus_agent_sessions_are_shape_only() {
+    use gridpnt::backend::prometheus::{Credentials, Prometheus};
+    let server = prometheus_mock::FakePrometheus::start();
+    let creds = Credentials {
+        engine: "Prometheus",
+        base_url: server.url(),
+        authorization: Some(prometheus_mock::TOKEN.into()),
+        trust_server_certificate: false,
+        series_limit: true,
+    };
+    let dir = Dir::new("privacy-prometheus");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(Prometheus::new("monitoring".into(), creds, &[])),
+        "monitoring".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["vault_secret"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"vault_secret"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"rate(nope[5m])"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM up"}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("secret"), "{}", text(0));
+    assert!(
+        text(1).contains("privacy_mode") && text(1).contains("\"secret\""),
+        "{}",
+        text(1)
+    );
+    assert_eq!(
+        text(2),
+        "database error: INVALID_QUERY (details withheld in privacy mode)"
+    );
+    assert!(text(3).starts_with("refused (read-only)"), "{}", text(3));
+    let server_only = [prometheus_mock::SERVER_SECRET];
+    assert_no_canaries(&output, "Prometheus MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "Prometheus audit log", &server_only);
+}
+
+#[test]
+fn questdb_errors_depend_only_on_the_kind() {
+    for (raw, expected) in [
+        (
+            format!("[QuestDB NOT_FOUND] table does not exist [table={CANARY_ERR}]"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[QuestDB COLUMN] Invalid column: {CANARY_ERR}"),
+            "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+        ),
+        (
+            format!("[QuestDB INVALID] unexpected token {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[QuestDB CANCELLED] cancelled by user {CANARY_ERR}"),
+            "cancelled",
+        ),
+        (
+            format!("[QuestDB TIMEOUT] {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (
+            format!("[QuestDB http_500] {CANARY_ERR} [Hive 42S02]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn questdb_agent_sessions_are_shape_only() {
+    use gridpnt::backend::questdb::{Credentials, QuestDb};
+    let server = questdb_mock::FakeQuestDb::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(questdb_mock::AUTH.into()),
+        trust_server_certificate: false,
+    };
+    let q = QuestDb::new("ticks".into(), creds, &[]);
+    assert_shape_only_session(Box::new(q), &["vault"], questdb_mock::SERVER_SECRET, "questdb");
+}
+
+#[test]
+fn influxdb_errors_depend_only_on_the_kind() {
+    for (raw, expected) in [
+        (
+            format!("[InfluxDB PARSE] error parsing query: found {CANARY_ERR}"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[InfluxDB DATABASE_NOT_FOUND] database not found: {CANARY_ERR}"),
+            "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[InfluxDB NOT_FOUND] table '{CANARY_ERR}' not found"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[InfluxDB AUTH] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[InfluxDB QUERY] {CANARY_ERR} [QuestDB NOT_FOUND]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn influxdb_agent_sessions_are_shape_only() {
+    use gridpnt::backend::influxdb::{Credentials, InfluxDb};
+    let server = influxdb_mock::FakeInflux::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(influxdb_mock::AUTH.into()),
+        trust_server_certificate: false,
+    };
+    let influx = InfluxDb::new("metrics".into(), creds, false, Some("telegraf".into()), &[]);
+    assert_shape_only_session(
+        Box::new(influx),
+        &["telegraf", "vault"],
+        influxdb_mock::SERVER_SECRET,
+        "influxdb",
+    );
 }

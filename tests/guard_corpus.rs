@@ -548,6 +548,11 @@ fn each_language_is_checked_by_its_own_classifier() {
         (QueryLanguage::Kql, "{\"collection\": \"people\"}"),
         (QueryLanguage::Firestore, "SELECT * FROM people"),
         (QueryLanguage::Firestore, "people | take 10"),
+        (QueryLanguage::InfluxQl, "people | take 10"),
+        (QueryLanguage::InfluxQl, "rate(http_requests_total[5m])"),
+        (QueryLanguage::PromQl, "SELECT * FROM people"),
+        (QueryLanguage::PromQl, "SHOW DATABASES"),
+        (QueryLanguage::PromQl, "{\"collection\": \"people\"}"),
     ] {
         assert!(
             !classify_in(language, text).allowed_read_only(),
@@ -2315,5 +2320,190 @@ fn firestore_and_other_languages_never_accept_each_other() {
             !classify_in(language, text).allowed_read_only(),
             "{language:?} allowed: {text}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// InfluxQL (InfluxDB 1.x, 2.x and 3, DB-031). One statement: a SELECT
+// without INTO, a SHOW, or an EXPLAIN of a SELECT. INTO writes, so it is
+// refused anywhere outside strings and quoted names, even inside a regex.
+// ---------------------------------------------------------------------------
+
+fn influxql(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::InfluxQl, text)
+}
+
+#[test]
+fn influxql_selects_shows_and_explains_are_reads() {
+    for text in [
+        "SELECT * FROM cpu",
+        "select usage_idle from \"telegraf\".\"autogen\".\"cpu\" limit 10",
+        "SELECT mean(\"value\") FROM \"cpu\" WHERE time > now() - 1h GROUP BY time(10m), \"host\" fill(null)",
+        "SELECT * FROM cpu WHERE host =~ /^web-\\d+$/ AND region !~ /eu|us/",
+        "SELECT /^usage/ FROM cpu",
+        "SELECT * FROM /cpu.*/ LIMIT 5",
+        "SELECT a / 2, b/c FROM cpu",
+        "SELECT \"into\" FROM cpu",
+        "SELECT * FROM cpu WHERE note = 'SELECT * INTO x FROM y; DROP DATABASE z -- /*'",
+        "SELECT * FROM cpu WHERE note = 'it\\'s fine'",
+        "SELECT * FROM cpu WHERE time > '2024-01-01T00:00:00Z' AND v > -1.5e3 AND w < 10",
+        "SELECT count(*) FROM cpu WHERE host = $host",
+        "SELECT *\nFROM cpu\n\tWHERE time > now() - 30m\r\n",
+        "SELECT * FROM cpu WHERE name = 'Zoë 名前'",
+        "SHOW DATABASES",
+        "show measurements on \"telegraf\"",
+        "SHOW TAG KEYS FROM \"cpu\"",
+        "SHOW TAG VALUES WITH KEY = \"host\"",
+        "SHOW FIELD KEYS FROM cpu",
+        "SHOW SERIES ON telegraf FROM cpu LIMIT 10",
+        "SHOW RETENTION POLICIES ON telegraf",
+        "SHOW MEASUREMENTS WITH MEASUREMENT =~ /cpu.*/",
+        "show series cardinality",
+        "EXPLAIN SELECT * FROM cpu",
+        "EXPLAIN ANALYZE SELECT mean(v) FROM cpu",
+    ] {
+        let verdict = influxql(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn influxql_refuses_into_and_every_statement_that_changes_something() {
+    for text in [
+        "SELECT * INTO cpu_copy FROM cpu",
+        "select * into x from y",
+        "SELECT mean(v) INTO \"db\".\"rp\".\"m\" FROM cpu GROUP BY time(1h)",
+        "SELECT * FROM cpu WHERE a =~ /x/ INTO y",
+        "SELECT * FROM cpu WHERE a =~ /INTO/",
+        "EXPLAIN SELECT * INTO x FROM y",
+        "EXPLAIN ANALYZE SELECT * INTO x FROM y",
+        "CREATE DATABASE x",
+        "DROP DATABASE telegraf",
+        "DROP MEASUREMENT cpu",
+        "DROP SERIES FROM cpu",
+        "DELETE FROM cpu WHERE time < now()",
+        "ALTER RETENTION POLICY autogen ON telegraf DURATION 1h",
+        "CREATE CONTINUOUS QUERY cq ON db BEGIN SELECT mean(v) INTO m FROM cpu GROUP BY time(1h) END",
+        "GRANT ALL TO bob",
+        "REVOKE READ ON db FROM bob",
+        "KILL QUERY 36",
+        "SET PASSWORD FOR bob = 'x'",
+        "CREATE USER bob WITH PASSWORD 'x' WITH ALL PRIVILEGES",
+        "DROP SHARD 1",
+        "SHOW",
+        "SHOW SOMETHING",
+        "EXPLAIN SHOW DATABASES",
+        "EXPLAIN",
+        "WITH x AS (SELECT 1) SELECT * FROM x",
+    ] {
+        let verdict = influxql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn influxql_refuses_text_that_could_be_read_two_ways() {
+    for text in [
+        "",
+        "   ",
+        "SELECT * FROM cpu;",
+        "SELECT * FROM cpu; DROP DATABASE telegraf",
+        "SELECT * FROM cpu -- note",
+        "SELECT * FROM cpu /* note */",
+        "SELECT * FROM cpu WHERE a = 'unterminated",
+        "SELECT * FROM \"unterminated WHERE a = 1",
+        "SELECT * FROM cpu WHERE a =~ /unterminated",
+        "SELECT * FROM cpu\0",
+        "SELECT * FROM cpu WHERE a = 1\u{2028}",
+        "SELECT * FROM cpu WHERE a = 1\u{0085}",
+        "SELECT * FROM cpu WHERE a = 1\u{000b}",
+        "SELECT * FROM cpü",
+        "SELECT * FROM cpu WHERE a = 1 \\",
+        "SELECT * FROM cpu WHERE a = `b`",
+    ] {
+        let verdict = influxql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PromQL (Prometheus and VictoriaMetrics, DB-033). PromQL only reads, so the
+// validator is structural and fails closed: text must lex as PromQL, keep its
+// brackets balanced, and never put two operands side by side (which also
+// keeps SQL and other languages out). A first line `# range <d> [step <d>]`
+// asks for a range query; any other `#` line is a comment.
+// ---------------------------------------------------------------------------
+
+fn promql(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::PromQl, text)
+}
+
+#[test]
+fn promql_expressions_and_range_directives_are_reads() {
+    for text in [
+        "up",
+        "up{job=\"prometheus\"}",
+        "rate(http_requests_total{job=\"api\", status=~\"5..\"}[5m])",
+        "sum by (job) (rate(http_requests_total[5m])) / on(job) group_left sum by (job) (up)",
+        "sum(rate(x[1m])) without (instance)",
+        "histogram_quantile(0.9, sum(rate(request_duration_seconds_bucket[10m])) by (le))",
+        "http_requests_total offset 1h",
+        "http_requests_total @ 1609746000",
+        "http_requests_total @ start()",
+        "{__name__=~\"job:.*\", job!=\"x\"}",
+        "max_over_time(deriv(rate(distance_covered_total[5s])[30s:5s])[10m:])",
+        "label_replace(up, \"foo\", \"$1\", \"job\", \"(.*)\")",
+        "-1 * up",
+        "up > bool 0",
+        "up and on() vector(1) or absent(up) unless up == 0",
+        "count_values(\"version\", build_version)",
+        "1e3 + 0x1f - .5 * Inf / NaN",
+        "rate(x[1h30m]) * 2 ^ 3 % 4",
+        "{job=`api`, path='/x'}",
+        "up\n  # a note between lines\n  * 2",
+        "# just a note\nup",
+        "up # trailing note",
+        "# range 1h step 1m\nrate(x[5m])",
+        "# range 30m\nup",
+        "# RANGE 2d STEP 15m\nsum(up)",
+    ] {
+        let verdict = promql(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn promql_refuses_text_that_is_not_one_expression() {
+    for text in [
+        "",
+        "   ",
+        "# only a comment",
+        "SELECT * FROM people",
+        "DELETE FROM up",
+        "up up",
+        "up 5m",
+        "up;",
+        "up; down",
+        "rate(x[5m]",
+        "sum(x))",
+        "{job=\"x\"",
+        "x[5m]]",
+        "up{job=\"unterminated}",
+        "up{job='unterminated}",
+        "up{job=`unterminated}",
+        "up\0",
+        "up\u{2028}",
+        "up\u{000b}",
+        "ūp",
+        "up \\ 2",
+        "up $x",
+        "# range banana\nup",
+        "# range 1h step\nup",
+        "# range 0s\nup",
+        "# range 1h step 0s\nup",
+        "# range 1h step 1m extra\nup",
+    ] {
+        let verdict = promql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
     }
 }

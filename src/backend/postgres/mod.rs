@@ -220,38 +220,49 @@ impl Postgres {
                      AND a.attnum > 0 \
                      AND NOT a.attisdropped \
                    ORDER BY a.attnum";
-        let rs = match self.client.query(
-            sql,
-            &[schema, table],
-            METADATA_ROW_CAP,
-            METADATA_TIMEOUT,
-            &self.cancel_requested,
-        ) {
-            Ok(rs) => rs,
-            Err(_) => {
-                // Fallback for Amazon Redshift PG 8.0 wire / legacy Postgres
-                // where `a.attnum = ANY(i.indkey)` fails on `int2vector`.
-                let fallback = "SELECT a.attname, \
-                                       pg_catalog.format_type(a.atttypid, a.atttypmod), \
-                                       a.attnotnull, \
-                                       false AS is_pk \
-                                FROM pg_catalog.pg_attribute a \
-                                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-                                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                                WHERE n.nspname = $1 \
-                                  AND c.relname = $2 \
-                                  AND a.attnum > 0 \
-                                  AND NOT a.attisdropped \
-                                ORDER BY a.attnum";
-                self.client.query(
-                    fallback,
-                    &[schema, table],
-                    METADATA_ROW_CAP,
-                    METADATA_TIMEOUT,
-                    &self.cancel_requested,
-                )?
+        // Fallback for Amazon Redshift PG 8.0 wire / legacy Postgres
+        // where `a.attnum = ANY(i.indkey)` fails on `int2vector`.
+        let without_keys = "SELECT a.attname, \
+                                   pg_catalog.format_type(a.atttypid, a.atttypmod), \
+                                   a.attnotnull, \
+                                   false AS is_pk \
+                            FROM pg_catalog.pg_attribute a \
+                            JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                            WHERE n.nspname = $1 \
+                              AND c.relname = $2 \
+                              AND a.attnum > 0 \
+                              AND NOT a.attisdropped \
+                            ORDER BY a.attnum";
+        // Fallback for servers that emulate the catalog tables without
+        // `format_type`, such as QuestDB's PostgreSQL wire. (DB-032)
+        let type_names = "SELECT a.attname, \
+                                 t.typname, \
+                                 a.attnotnull, \
+                                 false AS is_pk \
+                          FROM pg_catalog.pg_attribute a \
+                          JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                          JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \
+                          WHERE n.nspname = $1 \
+                            AND c.relname = $2 \
+                            AND a.attnum > 0 \
+                            AND NOT a.attisdropped \
+                          ORDER BY a.attnum";
+        let mut outcome = Err(String::new());
+        for attempt in [sql, without_keys, type_names] {
+            outcome = self.client.query(
+                attempt,
+                &[schema, table],
+                METADATA_ROW_CAP,
+                METADATA_TIMEOUT,
+                &self.cancel_requested,
+            );
+            if outcome.is_ok() {
+                break;
             }
-        };
+        }
+        let rs = outcome?;
 
         Ok(rs
             .rows

@@ -146,6 +146,18 @@ This project follows [Semantic Versioning](https://semver.org/).
   server-side timeout, paged fetches up to the cap, CancelOperation on cancel
   and timeout, and a catalog from the metadata operations (with primary keys
   where the server has them).
+- **InfluxDB** (DB-031): InfluxQL for versions 1 and 2 (and 3's version 1
+  API) with a fail-closed InfluxQL guard (`SELECT` without `INTO`, `SHOW`,
+  `EXPLAIN`), chunked replies read to the cap with series flattened into one
+  table, and InfluxDB 3 SQL as JSON lines; catalogs from `SHOW` or the
+  information schema.
+- **QuestDB** (DB-032): SQL over the HTTP API (`/api/v1/sql/execute`, or
+  `/exec` on older servers) with `limit`, `Statement-Timeout` and cancel
+  through `query_activity()`; the PostgreSQL backend now reads column types
+  from servers without `format_type`, such as QuestDB's wire protocol.
+- **Prometheus and VictoriaMetrics** (DB-033): PromQL with a fail-closed
+  validator, instant and range queries (`# range <d> [step <d>]`), series as
+  rows with labels as columns, and a catalog of metrics and their labels.
 - **Teradata Vantage** (DB-030) through the Teradata Query Service REST API:
   `row_limit` and `rowLimitExceeded` for the cap, `query_timeout`, cancel by
   client id, Teradata error codes in the error prefix, a `DBC` catalog with

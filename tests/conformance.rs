@@ -32,6 +32,8 @@ mod gcp_mock;
 mod hive_mock;
 #[path = "common/http_mock.rs"]
 mod http_mock;
+#[path = "common/influxdb_mock.rs"]
+mod influxdb_mock;
 #[path = "common/kusto_mock.rs"]
 mod kusto_mock;
 #[path = "common/libsql_mock.rs"]
@@ -48,6 +50,10 @@ mod neo4j_mock;
 mod pg_mock;
 #[path = "common/pinot_mock.rs"]
 mod pinot_mock;
+#[path = "common/prometheus_mock.rs"]
+mod prometheus_mock;
+#[path = "common/questdb_mock.rs"]
+mod questdb_mock;
 #[path = "common/redis_mock.rs"]
 mod redis_mock;
 #[path = "common/redshift_mock.rs"]
@@ -2153,4 +2159,197 @@ fn hive_passes_conformance() {
     let server = hive_mock::FakeHive::start(hive_mock::Mode::Sasl);
     let hive = gridpnt::backend::hive::Hive::new("hive-conf".into(), server.endpoint(hive_mock::PASSWORD), None, &[]);
     run_conformance(&mut HiveFixture { _server: server, hive });
+}
+
+// ---------------------------------------------------------------------------
+// Prometheus conformance (via loopback Prometheus HTTP API, DB-033). PromQL
+// has no SQL shapes, so previews, typed rows and the health query differ.
+// ---------------------------------------------------------------------------
+
+struct PrometheusFixture {
+    _server: prometheus_mock::FakePrometheus,
+    prom: gridpnt::backend::prometheus::Prometheus,
+}
+
+impl ConformanceFixture for PrometheusFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.prom
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec![]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks PromQL itself, and PromQL cannot write.
+        true
+    }
+    fn check_typed_rows(&self, rows: &[Vec<Value>]) {
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], Value::Text("typed_sample".into()));
+        assert_eq!(rows[0][1], Value::Text("api".into()));
+        assert_eq!(rows[0][3], Value::Real(9.5));
+        assert_eq!(rows[1][3], Value::Text("NaN".into()));
+    }
+    fn health_query(&self) -> &'static str {
+        "up"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "{__name__="
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["we\\\"ird"]
+    }
+}
+
+#[test]
+fn prometheus_passes_conformance() {
+    use gridpnt::backend::prometheus::{Credentials, Prometheus};
+
+    let server = prometheus_mock::FakePrometheus::start();
+    let creds = Credentials {
+        engine: "Prometheus",
+        base_url: server.url(),
+        authorization: Some(prometheus_mock::TOKEN.into()),
+        trust_server_certificate: false,
+        series_limit: true,
+    };
+    let prom = Prometheus::new("prom-conf".into(), creds, &[]);
+    run_conformance(&mut PrometheusFixture { _server: server, prom });
+}
+
+// ---------------------------------------------------------------------------
+// QuestDB conformance (via loopback HTTP API, DB-032)
+// ---------------------------------------------------------------------------
+
+struct QuestDbFixture {
+    _server: questdb_mock::FakeQuestDb,
+    q: gridpnt::backend::questdb::QuestDb,
+}
+
+impl ConformanceFixture for QuestDbFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.q
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec![]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks the SQL guard itself; a read-only server is the server side.
+        true
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn questdb_passes_conformance() {
+    use gridpnt::backend::questdb::{Credentials, QuestDb};
+
+    let server = questdb_mock::FakeQuestDb::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(questdb_mock::AUTH.into()),
+        trust_server_certificate: false,
+    };
+    let q = QuestDb::new("questdb-conf".into(), creds, &[]);
+    run_conformance(&mut QuestDbFixture { _server: server, q });
+}
+
+// ---------------------------------------------------------------------------
+// InfluxDB conformance (InfluxQL, via loopback /query, DB-031)
+// ---------------------------------------------------------------------------
+
+struct InfluxFixture {
+    _server: influxdb_mock::FakeInflux,
+    influx: gridpnt::backend::influxdb::InfluxDb,
+}
+
+impl ConformanceFixture for InfluxFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.influx
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["telegraf".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["telegraf".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["telegraf".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks InfluxQL itself; a read-only user is the server side.
+        true
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["we\\\"ird"]
+    }
+}
+
+#[test]
+fn influxdb_passes_conformance() {
+    use gridpnt::backend::influxdb::{Credentials, InfluxDb};
+
+    let server = influxdb_mock::FakeInflux::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(influxdb_mock::AUTH.into()),
+        trust_server_certificate: false,
+    };
+    let influx = InfluxDb::new("influx-conf".into(), creds, false, Some("telegraf".into()), &[]);
+    run_conformance(&mut InfluxFixture {
+        _server: server,
+        influx,
+    });
 }

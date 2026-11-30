@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -135,6 +135,10 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
     (35, "spark", "Apache Spark Thrift Server (HiveServer2 protocol)"),
     (36, "impala", "Apache Impala (HiveServer2 protocol)"),
     (37, "teradata", "Teradata Vantage (Query Service REST API)"),
+    (38, "influxdb", "InfluxDB 1.x / 2.x (InfluxQL) or 3 (SQL)"),
+    (39, "questdb", "QuestDB (SQL over its HTTP API)"),
+    (40, "prometheus", "Prometheus (PromQL over HTTP/HTTPS)"),
+    (41, "victoriametrics", "VictoriaMetrics (PromQL over HTTP/HTTPS)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -530,7 +534,7 @@ fn interactive_add(
     for (number, kind, desc) in BACKEND_CHOICES {
         writeln!(out, "  {number}) {kind:<11} {desc}").map_err(|e| e.to_string())?;
     }
-    let raw_type = prompt_required(input, out, "Type (1-37 or name)")?;
+    let raw_type = prompt_required(input, out, "Type (1-41 or name)")?;
     let backend = parse_backend_choice(&raw_type)?;
 
     let mut entries = vec![("type".to_string(), backend.to_string())];
@@ -1073,6 +1077,60 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
+        "influxdb" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "InfluxDB URL (e.g. https://influx.example.com or http://localhost:8086)",
+                )?,
+            ));
+            for (key, question) in [
+                ("version", "InfluxDB version (1 / 2 / 3) [1]"),
+                ("database", "Default database [optional; required for version 3]"),
+                ("user", "User (version 1) [optional; password from INFLUX_PASSWORD]"),
+                ("pin", "Database or database.measurement pins [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "questdb" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "QuestDB URL (e.g. https://questdb.example.com or http://localhost:9000)",
+                )?,
+            ));
+            for (key, question) in [
+                (
+                    "user",
+                    "User for HTTP Basic auth [optional; password from QUESTDB_PASSWORD]",
+                ),
+                ("pin", "Table pins [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "prometheus" | "victoriametrics" => {
+            let example = if backend == "prometheus" {
+                "Prometheus URL (e.g. https://prometheus.example.com or http://localhost:9090)"
+            } else {
+                "VictoriaMetrics URL (e.g. https://vm.example.com or http://localhost:8428)"
+            };
+            entries.push(("host".into(), prompt_required(input, out, example)?));
+            for (key, question) in [
+                (
+                    "user",
+                    "User for HTTP Basic auth [optional; password from the environment]",
+                ),
+                ("pin", "Metric name prefixes to list (e.g. http_, node_) [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
         "teradata" => {
             entries.push((
                 "host".into(),
@@ -1392,6 +1450,10 @@ fn interactive_add(
             | "hive"
             | "spark"
             | "impala"
+            | "influxdb"
+            | "questdb"
+            | "prometheus"
+            | "victoriametrics"
             | "kusto"
             | "cosmos"
             | "spanner"
@@ -1449,7 +1511,7 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "adx" | "eventhouse" => Ok("kusto"),
         "cosmosdb" => Ok("cosmos"),
         other => Err(format!(
-            "unknown backend `{other}` (choose 1-37 from the menu or enter a backend name)"
+            "unknown backend `{other}` (choose 1-41 from the menu or enter a backend name)"
         )),
     }
 }
@@ -1736,6 +1798,12 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Druid(_) => "druid",
         Kind::Pinot(_) => "pinot",
         Kind::Dremio(_) => "dremio",
+        Kind::QuestDb(_) => "questdb",
+        Kind::InfluxDb(_) => "influxdb",
+        Kind::Prometheus(p) => match p.flavor {
+            config::PromFlavor::Prometheus => "prometheus",
+            config::PromFlavor::VictoriaMetrics => "victoriametrics",
+        },
         Kind::Hive(h) => match h.flavor {
             config::HiveFlavor::Hive => "hive",
             config::HiveFlavor::Spark => "spark",
@@ -1840,6 +1908,24 @@ fn summary(kind: &Kind) -> String {
                 let http = matches!(transport, config::HiveTransport::Http { .. });
                 format!("{}:{}", h.host, h.flavor.default_port(http))
             }
+        },
+        Kind::InfluxDb(i) => {
+            let host = match i.port {
+                Some(port) => format!("{}:{port}", i.host.trim_end_matches('/')),
+                None => i.host.trim_end_matches('/').to_string(),
+            };
+            match &i.database {
+                Some(database) => format!("{host}/{database}"),
+                None => host,
+            }
+        }
+        Kind::QuestDb(q) => match q.port {
+            Some(port) => format!("{}:{port}", q.host.trim_end_matches('/')),
+            None => q.host.trim_end_matches('/').to_string(),
+        },
+        Kind::Prometheus(p) => match p.port {
+            Some(port) => format!("{}:{port}", p.host.trim_end_matches('/')),
+            None => p.host.trim_end_matches('/').to_string(),
         },
         Kind::Dremio(d) => {
             let host = match d.port {
@@ -1986,6 +2072,20 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             Some("export PINOT_PASSWORD (with `user`) or PINOT_TOKEN (none needed without authentication)")
         }
         Kind::Dremio(_) => Some("export DREMIO_TOKEN (a personal access token), or DREMIO_PASSWORD with `user`"),
+        Kind::QuestDb(_) => {
+            Some("export QUESTDB_PASSWORD (with `user`) or QUESTDB_TOKEN (none needed without authentication)")
+        }
+        Kind::InfluxDb(_) => {
+            Some("export INFLUX_TOKEN, or INFLUX_PASSWORD with `user` (none needed without authentication)")
+        }
+        Kind::Prometheus(p) => Some(match p.flavor {
+            config::PromFlavor::Prometheus => {
+                "export PROMETHEUS_TOKEN, or PROMETHEUS_PASSWORD with `user` (none needed without authentication)"
+            }
+            config::PromFlavor::VictoriaMetrics => {
+                "export VICTORIAMETRICS_TOKEN, or VICTORIAMETRICS_PASSWORD with `user` (none needed without authentication)"
+            }
+        }),
         Kind::Hive(h) => Some(match h.flavor {
             config::HiveFlavor::Hive => "export HIVE_PASSWORD for an LDAP `user` (none needed without authentication)",
             config::HiveFlavor::Spark => {

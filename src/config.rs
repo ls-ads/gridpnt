@@ -27,10 +27,13 @@ mod dynamodb;
 mod enterprise;
 mod firestore;
 mod hive;
+mod influxdb;
 mod kusto;
 mod mongodb;
 mod neo4j;
 mod pinot;
+mod prometheus;
+mod questdb;
 mod redis;
 mod search;
 mod spanner;
@@ -43,10 +46,13 @@ pub use dynamodb::DynamoDb;
 pub use enterprise::{Db2, Enterprise, Hana, Oracle, Teradata};
 pub use firestore::Firestore;
 pub use hive::{Hive, HiveFlavor, HiveTransport};
+pub use influxdb::{InfluxDb, InfluxVersion};
 pub use kusto::Kusto;
 pub use mongodb::MongoDb;
 pub use neo4j::Neo4j;
 pub use pinot::Pinot;
+pub use prometheus::{PromFlavor, Prometheus};
+pub use questdb::QuestDb;
 pub use redis::{Redis, RedisFlavor};
 pub use search::{Search, SearchAuth, SearchEngine};
 pub use spanner::Spanner;
@@ -156,6 +162,9 @@ pub enum Kind {
     Pinot(Pinot),
     Dremio(Dremio),
     Hive(Hive),
+    Prometheus(Prometheus),
+    QuestDb(QuestDb),
+    InfluxDb(InfluxDb),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -691,6 +700,10 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "hive" | "hiveserver2" => hive::connection(section, HiveFlavor::Hive)?,
         "spark" | "sparksql" | "spark-thrift" => hive::connection(section, HiveFlavor::Spark)?,
         "impala" => hive::connection(section, HiveFlavor::Impala)?,
+        "prometheus" => prometheus::connection(section, PromFlavor::Prometheus)?,
+        "questdb" => questdb::connection(section)?,
+        "influxdb" | "influx" => influxdb::connection(section)?,
+        "victoriametrics" | "victoria-metrics" => prometheus::connection(section, PromFlavor::VictoriaMetrics)?,
         "cassandra" => cassandra::connection(section, CqlFlavor::Cassandra)?,
         "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
         "neo4j" => neo4j::connection(section)?,
@@ -902,6 +915,18 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     if write && matches!(kind, Kind::Dremio(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Dremio"));
+    }
+    if write && matches!(kind, Kind::InfluxDb(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from InfluxDB"));
+    }
+    if write && matches!(kind, Kind::QuestDb(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from QuestDB"));
+    }
+    if write && let Kind::Prometheus(p) = &kind {
+        return Err(format!(
+            "connection [{name}]: gridpnt only reads from {}",
+            p.flavor.name()
+        ));
     }
     if write && let Kind::Hive(hive) = &kind {
         return Err(format!(

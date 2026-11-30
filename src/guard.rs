@@ -29,9 +29,11 @@ mod cql;
 mod cypher;
 mod esql;
 pub(crate) mod firestore;
+mod influxql;
 pub(crate) mod kql;
 pub(crate) mod mql;
 mod partiql;
+pub mod promql;
 pub(crate) mod redis;
 
 /// What a piece of SQL would do.
@@ -101,6 +103,10 @@ pub enum QueryLanguage {
     Kql,
     /// gridpnt's read-only structured query for Firestore. (DB-025)
     Firestore,
+    /// InfluxDB's InfluxQL. (DB-031)
+    InfluxQl,
+    /// Prometheus's PromQL, also spoken by VictoriaMetrics. (DB-033)
+    PromQl,
 }
 
 /// Classify `text` written in `language`. A language without a classifier
@@ -116,6 +122,8 @@ pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
         QueryLanguage::PartiQl => partiql::classify(text),
         QueryLanguage::Kql => kql::classify(text),
         QueryLanguage::Firestore => firestore::classify(text),
+        QueryLanguage::InfluxQl => influxql::classify(text),
+        QueryLanguage::PromQl => promql::classify(text),
     }
 }
 

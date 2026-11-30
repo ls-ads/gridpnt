@@ -484,6 +484,54 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // Prometheus and VictoriaMetrics errors carry `[<engine> <errorType>]`:
+    // the API's error type (bad_data, timeout ...) or `http_<status>`.
+    if let Some(rest) = ["[Prometheus ", "[VictoriaMetrics "]
+        .iter()
+        .find_map(|p| raw.strip_prefix(p))
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "bad_data" | "http_400" | "http_422" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "timeout" | "http_503" => "query timed out and was cancelled",
+            "canceled" => "cancelled",
+            "cost_limit" | "http_429" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "http_401" => "authentication failed (details withheld in privacy mode)",
+            "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // QuestDB errors carry `[QuestDB <kind>]`: a fixed name read from the
+    // shape of the message (QuestDB has no error codes), or `http_<status>`.
+    if let Some(rest) = raw.strip_prefix("[QuestDB ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "NOT_FOUND" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "COLUMN" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "INVALID" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "CANCELLED" => "cancelled",
+            "TIMEOUT" => "query timed out and was cancelled",
+            "http_401" => "authentication failed (details withheld in privacy mode)",
+            "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // InfluxDB errors carry `[InfluxDB <kind>]`: a fixed name read from the
+    // shape of the message (InfluxDB has no error codes), or `http_<status>`.
+    if let Some(rest) = raw.strip_prefix("[InfluxDB ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "PARSE" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "DATABASE_NOT_FOUND" => "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+            "NOT_FOUND" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "AUTH" => "authentication failed (details withheld in privacy mode)",
+            "FORBIDDEN" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "TIMEOUT" => "query timed out and was cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     if raw == crate::backend::dynamodb::SCAN_WARNING {
         return "DynamoDB full-table read warning: run the query again to go ahead";
     }

@@ -15,9 +15,10 @@ StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
 **Amazon DynamoDB**, **Azure Cosmos DB** for NoSQL, **Azure Data Explorer**
 (Kusto, including Fabric Eventhouse), **Google Cloud Spanner**, **Firestore**,
 **Cloudflare D1**, **Apache Druid**, **Apache Pinot**, **Dremio** (Software and
-Cloud), **Apache Hive**, **Spark Thrift Server**, **Apache Impala**, and
-**Teradata Vantage**. Every connection is read-only by default, with optional
-guarded write mode per connection.
+Cloud), **Apache Hive**, **Spark Thrift Server**, **Apache Impala**,
+**Teradata Vantage**, **InfluxDB** (1.x, 2.x and 3), **QuestDB**,
+**Prometheus**, and **VictoriaMetrics**. Every connection is read-only by
+default, with optional guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -306,6 +307,22 @@ host = https://qs.example.com:1443
 system = tdprod                ; the system's name in the Query Service
 user = analyst                 ; password from TERADATA_PASSWORD (or TERADATA_TOKEN)
 
+[telemetry]
+type = influxdb                ; InfluxQL on versions 1 and 2, SQL on 3
+host = https://influx.example.com
+version = 3                    ; 1 (default), 2 or 3
+database = telegraf            ; required for version 3; token from INFLUX_TOKEN
+
+[ticks]
+type = questdb                 ; QuestDB's HTTP API (type = postgres also works, port 8812)
+host = https://questdb.example.com
+user = admin                   ; optional; password from QUESTDB_PASSWORD
+
+[monitoring]
+type = prometheus              ; or victoriametrics; queried with PromQL
+host = https://prometheus.example.com
+pin = http_, node_             ; optional metric name prefixes
+
 [pg_prod]
 type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
@@ -589,6 +606,24 @@ are passed to those programs through stdin or an existing userstore key.
   more; every query carries `query_timeout`, and cancel finds the query by
   its tag and aborts it. The catalog comes from the `DBC` views. Guarded
   write mode works as on Oracle, Db2 and HANA.
+- **InfluxDB** 1.x and 2.x are queried with InfluxQL; InfluxDB 3 with SQL (or
+  InfluxQL with `language = influxql`). Only reads run: `SELECT` without
+  `INTO`, `SHOW`, and `EXPLAIN`. InfluxDB 1.x runs some writes even over a
+  read-only GET, so use a user or token that may only read. Results are read
+  as they stream and stop at the cap; series from `GROUP BY` show their tags
+  as columns, and a `name` column appears when several measurements answer.
+- **QuestDB** runs SQL through its HTTP API with `limit` and a server-side
+  `Statement-Timeout`; cancel and timeout find the query in
+  `query_activity()` and run `CANCEL QUERY`. The catalog is `tables()` and
+  `table_columns()`. QuestDB also speaks the PostgreSQL protocol (port 8812,
+  `type = postgres`); there, whole-table profiling fails on floating-point
+  columns, so prefer `type = questdb`.
+- **Prometheus and VictoriaMetrics** are queried with PromQL. A query runs at
+  the current time; to ask for a range, start it with a line such as
+  `# range 1h step 1m` (the step is optional). Each series becomes a row (one
+  per sample in a range query) with its labels as columns, then `timestamp`
+  and `value`. The catalog lists metric names (with their type) and each
+  metric's labels.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back

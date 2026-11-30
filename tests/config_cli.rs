@@ -955,3 +955,61 @@ fn hiveserver2_choices_ask_for_a_host_and_never_offer_writes() {
         "{flags}"
     );
 }
+
+#[test]
+fn prometheus_and_victoriametrics_choices_never_offer_writes() {
+    let dir = Dir::new("prometheus-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    for (choice, name, ty) in [("40", "m1", "prometheus"), ("41", "m2", "victoriametrics")] {
+        let out = call(
+            cfg.clone(),
+            &["add", name],
+            &format!("{choice}\nhttp://localhost:9090\n\nhttp_\n\n\n\n"),
+        )
+        .unwrap();
+        assert!(out.contains(&format!("{choice}) {ty}")), "{out}");
+        assert!(
+            out.contains(&format!("type = {ty}")) && out.contains("pin = http_"),
+            "{out}"
+        );
+        assert!(!out.contains("Guarded write mode"), "{out}");
+    }
+}
+
+#[test]
+fn questdb_choice_asks_for_a_url_and_never_offers_writes() {
+    let dir = Dir::new("questdb-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg,
+        &["add", "ticks"],
+        "39\nhttp://localhost:9000\nadmin\ntrades\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("39) questdb"), "{out}");
+    assert!(out.contains("type = questdb") && out.contains("user = admin"), "{out}");
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("QUESTDB_PASSWORD"), "{out}");
+}
+
+#[test]
+fn influxdb_choice_asks_for_a_version_and_never_offers_writes() {
+    let dir = Dir::new("influxdb-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg,
+        &["add", "metrics"],
+        "38\nhttp://localhost:8181\n3\ntelegraf\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("38) influxdb"), "{out}");
+    assert!(
+        out.contains("type = influxdb") && out.contains("version = 3") && out.contains("database = telegraf"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("INFLUX_TOKEN"), "{out}");
+}
