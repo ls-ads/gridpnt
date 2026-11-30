@@ -90,7 +90,9 @@ fn serve(mut stream: TcpStream, handle: impl FnOnce(&Request) -> (u16, Json)) ->
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(&stream);
     let mut line = String::new();
-    reader.read_line(&mut line)?;
+    if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
+        return Ok(());
+    }
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or("").into();
     let path = parts.next().unwrap_or("").into();
