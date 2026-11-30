@@ -89,6 +89,30 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Elasticsearch and OpenSearch** (DB-019). Elasticsearch 8.11+ is queried
+  with ES|QL and OpenSearch with OpenSearch SQL, over HTTPS with OS trust-store
+  TLS. Browse indices, aliases and data streams with columns from the index
+  mapping; authenticate with an API key, bearer token or password from the
+  environment, or AWS SigV4 for Amazon OpenSearch Service and Serverless.
+  Results stop one row past the cap and report Elasticsearch's silent
+  10,000-row limit as cut off; OpenSearch SQL is never sent `fetch_size`,
+  which would cut aggregations to 200 rows without saying so. Cancel stops
+  the query's root task on the cluster.
+- **Apache Cassandra and ScyllaDB** (DB-020) through an in-house blocking CQL
+  native protocol v4 client over TCP or TLS. Browse keyspaces, tables,
+  materialized views and columns with partition and clustering key badges,
+  page through results to the row cap, decode every CQL type (including
+  `varint`, `decimal`, `duration`, collections, tuples, user types and
+  vectors), and confirm `ALLOW FILTERING` queries by running them twice.
+  Passwords come from `CASSANDRA_PASSWORD` or `SCYLLA_PASSWORD`.
+- **A guard for each query language** (D-032). The guard now checks every
+  query in the language its backend speaks: ES|QL commands are checked
+  against a list of reading commands (inference commands are refused), CQL
+  allows only `SELECT` and `DESCRIBE`, and a language without a classifier is
+  refused outright. The TUI, `gridpnt run`, MCP and the backends themselves
+  all use the same check. LSP falls back to name completion for languages it
+  cannot parse as SQL, and MCP profiling explains when a database cannot
+  profile.
 - **Oracle Database, IBM Db2 and SAP HANA** (DB-016, DB-017, DB-018). Connect
   over ORDS, the Db2 REST Service, or a HANA statement endpoint. Installed
   SQLcl, db2, CLPPlus and hdbsql clients provide a command-line alternative.

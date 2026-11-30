@@ -397,3 +397,38 @@ fn hovering_a_table_works_even_when_its_parent_schema_is_not_cached() {
     assert!(hover.contains("`samples.tpch.nation`"), "{hover}");
     assert!(hover.contains("`n_nationkey`: `bigint`"), "{hover}");
 }
+
+#[path = "common/search_mock.rs"]
+mod search_mock;
+
+/// ES|QL is not SQL, so completion offers the names gridpnt knows instead of
+/// guessing at SQL structure, and hover stays quiet. (D-032)
+#[test]
+fn non_sql_backends_complete_names_without_parsing_sql() {
+    use gridpnt::backend::search::{Auth, Credentials, Search};
+    use gridpnt::config::SearchEngine;
+
+    let server = search_mock::FakeSearch::start();
+    let creds = Credentials {
+        engine: SearchEngine::Elasticsearch,
+        base_url: server.url.clone(),
+        auth: Auth::None,
+        trust_server_certificate: false,
+    };
+    let backend = Search::new("logs".into(), creds, &[]);
+    let mut server = LspServer::new(Some(Box::new(backend)), CatalogCache::default());
+    let uri = "file:///q.esql";
+    let text = "FROM people | KEEP us";
+    let (replies, _) = exchange(
+        &mut server,
+        &[
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":text}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"textDocument/completion","params":{"textDocument":{"uri":uri},"position":{"line":0,"character":21}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"textDocument/completion","params":{"textDocument":{"uri":uri},"position":{"line":0,"character":8}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":0,"character":7}}}),
+        ],
+    );
+    assert_eq!(labels(&replies[0]["result"]), ["user.first"]);
+    assert!(labels(&replies[1]["result"]).contains(&"people"), "{}", replies[1]);
+    assert!(replies[2]["result"].is_null(), "{}", replies[2]);
+}

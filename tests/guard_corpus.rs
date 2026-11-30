@@ -4,7 +4,7 @@
 //! here. When a new trick is found, add it to the right list first, watch
 //! the test fail, then fix the guard.
 
-use gridpnt::guard::{Kind, classify};
+use gridpnt::guard::{Kind, QueryLanguage, classify, classify_in};
 
 fn check(cases: &[&str], expected: Kind) {
     for sql in cases {
@@ -526,4 +526,210 @@ fn oracle_blocks_and_privileged_packages_cannot_run_in_either_mode() {
         assert!(!v.allowed_read_only() && !v.is_confirmed_write(), "{sql}: {v:?}");
     }
     check(&["SELECT 'UTL_HTTP.request(x)', dbms_sql FROM labels"], Kind::Read);
+}
+
+/// Each query language has its own classifier. One without a classifier is
+/// refused whatever it says, and SQL keeps its own rules. (D-032)
+#[test]
+fn languages_without_a_classifier_are_refused() {
+    for (language, text) in [
+        (QueryLanguage::Cypher, "MATCH (n) RETURN n"),
+        (QueryLanguage::Mql, "db.people.find({})"),
+        (QueryLanguage::Redis, "GET key"),
+    ] {
+        let verdict = classify_in(language, text);
+        assert!(!verdict.allowed_read_only(), "{language:?} allowed: {text}");
+    }
+    assert_eq!(classify_in(QueryLanguage::Sql, "SELECT 1"), classify("SELECT 1"));
+    assert!(!classify_in(QueryLanguage::Sql, "FROM people | LIMIT 1").allowed_read_only());
+}
+
+// ---------------------------------------------------------------------------
+// ES|QL (Elasticsearch). One query per request and no command that changes
+// data, so what matters is which commands run. (DB-019, D-032)
+// ---------------------------------------------------------------------------
+
+fn esql(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::EsQl, text)
+}
+
+#[test]
+fn esql_reads_are_allowed() {
+    for text in [
+        "FROM logs",
+        "from logs-* | where status >= 500 | stats count(*) by host | sort host | limit 10",
+        "FROM logs, metrics METADATA _index | KEEP _index, message",
+        r#"FROM "logs-2024.01" | LIMIT 5"#,
+        r#"ROW a = 1, b = "two" | EVAL c = a + 1"#,
+        "SHOW INFO",
+        "TS metrics | STATS max(cpu) BY host",
+        r#"FROM logs | DISSECT message "%{a} %{b}" | GROK message "%{WORD:w}""#,
+        "FROM logs | MV_EXPAND tags | RENAME tags AS tag | DROP x",
+        "FROM logs | ENRICH hosts ON host WITH owner",
+        "FROM logs | LOOKUP JOIN hosts ON host",
+        "FROM logs | INLINESTATS c = count(*) BY host",
+        "FROM logs | INLINE STATS c = count(*) BY host",
+        "FROM logs | SAMPLE 0.1",
+        "FROM logs | CHANGE_POINT value ON @timestamp",
+        "FROM logs | WHERE message LIKE \"*|*\" // a | COMPLETION in a comment\n| LIMIT 1",
+        "FROM logs /* | RERANK */ | KEEP `weird|name`, `back``tick`",
+        r#"FROM logs | WHERE msg == """a " | quote""""#,
+        r#"FROM logs | EVAL s = "tab\t \"quote\" \\ | not a pipe""#,
+        "  // leading comment\nFROM logs",
+        "FROM logs | WHERE completion > 1",
+    ] {
+        let verdict = esql(text);
+        assert_eq!(
+            verdict.kind,
+            Kind::Read,
+            "\n  esql: {text}\n  reason: {}",
+            verdict.reason
+        );
+    }
+}
+
+#[test]
+fn esql_commands_that_are_not_plain_reads_are_refused() {
+    for text in [
+        "",
+        "// only a comment",
+        r#"FROM logs | COMPLETION summary = message WITH { "inference_id": "llm" }"#,
+        r#"FROM logs | RERANK "query" ON message WITH { "inference_id": "r" }"#,
+        r#"FROM logs | EVAL e = TEXT_EMBEDDING("x", "model")"#,
+        "FROM logs | FORK (WHERE a > 1) (WHERE b > 1)",
+        "FROM logs | FORK (WHERE a > 1 | LIMIT 1) (WHERE b > 1)",
+        "FROM logs | ",
+        "FROM logs || LIMIT 1",
+        "FROM logs | NOT_A_COMMAND x",
+        "WHERE x > 1",
+        "LIMIT 10",
+        "SELECT * FROM logs",
+        "DELETE FROM logs",
+        "FROM logs | ROW a = 1",
+        "| FROM logs",
+        "FROM logs; DELETE FROM logs",
+    ] {
+        assert!(!esql(text).allowed_read_only(), "allowed: {text:?}");
+    }
+}
+
+/// Text ES|QL could read differently from the guard.
+#[test]
+fn esql_text_read_differently_is_refused() {
+    for text in [
+        "FROM logs /* /* nested */ | COMPLETION x */",
+        "FROM logs // comment\u{2028}| COMPLETION x",
+        "FROM logs // comment\u{85}| LIMIT 1",
+        "FROM logs | WHERE a == \"unterminated",
+        "FROM logs | WHERE a == \"line\nbreak\" | LIMIT 1",
+        "FROM logs | WHERE a == \"\"\"unterminated",
+        "FROM logs | WHERE a == \"\"\"line\nbreak\"\"\"",
+        "FROM logs | KEEP `unterminated",
+        "FROM logs /* unterminated",
+        r#"FROM logs | WHERE a == "bad \x escape""#,
+        "FROM logs\0| COMPLETION x",
+        "FROM logs | EVAL a = 1 \u{1b}[2J",
+        "FROM logs |\u{a0}LIMIT 1",
+    ] {
+        assert!(!esql(text).allowed_read_only(), "allowed: {text:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CQL (Cassandra, ScyllaDB). The server runs one statement per request, and
+// only SELECT and DESCRIBE read. (DB-020, D-032)
+// ---------------------------------------------------------------------------
+
+fn cql(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Cql, text)
+}
+
+#[test]
+fn cql_reads_are_allowed() {
+    for text in [
+        "SELECT * FROM ks.t",
+        "select a, b from t where id = 1;",
+        "SELECT JSON * FROM t",
+        "SELECT DISTINCT k FROM t",
+        "SELECT * FROM t WHERE c > 1 ALLOW FILTERING",
+        "SELECT count(*) FROM t",
+        "SELECT * FROM \"MyTable\"",
+        "SELECT * FROM t WHERE s = 'it''s; DROP TABLE t'",
+        "SELECT * FROM t WHERE s = 'a\\' -- a backslash ends nothing in CQL",
+        "SELECT * FROM t -- trailing\n",
+        "SELECT * FROM t // also a comment",
+        "SELECT * FROM t /* block; INSERT */",
+        "SELECT $$ ; DROP TABLE t $$ FROM t",
+        "SELECT * FROM t WHERE token(k) > -100 LIMIT 10",
+        "SELECT writetime(v), ttl(v) FROM t",
+        "SELECT * FROM t WHERE k IN (1, 2) PER PARTITION LIMIT 1",
+        "SELECT * FROM t USING TIMEOUT 5s",
+        "DESCRIBE KEYSPACES",
+        "DESC TABLE ks.t",
+        "describe schema",
+    ] {
+        let verdict = cql(text);
+        assert_eq!(
+            verdict.kind,
+            Kind::Read,
+            "\n  cql: {text}\n  reason: {}",
+            verdict.reason
+        );
+    }
+}
+
+#[test]
+fn cql_changes_and_session_commands_are_refused() {
+    for (text, kind) in [
+        ("INSERT INTO t (k) VALUES (1)", Kind::Write),
+        ("UPDATE t SET v = 1 WHERE k = 1", Kind::Write),
+        ("DELETE FROM t WHERE k = 1", Kind::Write),
+        ("BEGIN BATCH INSERT INTO t (k) VALUES (1); APPLY BATCH", Kind::Multiple),
+        (
+            "BEGIN UNLOGGED BATCH INSERT INTO t (k) VALUES (1) APPLY BATCH",
+            Kind::Write,
+        ),
+        ("CREATE TABLE t (k int PRIMARY KEY)", Kind::Ddl),
+        ("ALTER TABLE t ADD v int", Kind::Ddl),
+        ("DROP KEYSPACE ks", Kind::Ddl),
+        ("TRUNCATE t", Kind::Ddl),
+        ("GRANT SELECT ON ks.t TO r", Kind::Ddl),
+        ("REVOKE SELECT ON ks.t FROM r", Kind::Ddl),
+        ("USE ks", Kind::Session),
+        ("SELECT * FROM t; DELETE FROM t WHERE k = 1", Kind::Multiple),
+        ("", Kind::Empty),
+        ("-- only a comment", Kind::Empty),
+    ] {
+        let verdict = cql(text);
+        assert_eq!(verdict.kind, kind, "\n  cql: {text}\n  reason: {}", verdict.reason);
+    }
+    for text in [
+        "LIST ROLES",
+        "LIST ALL PERMISSIONS",
+        "CONSISTENCY ALL",
+        "COPY t TO 'out.csv'",
+        "SOURCE 'commands.cql'",
+        "TRACING ON",
+        "SELECT * FROM t\0",
+        "SELECT * FROM t \u{1b}[2J",
+    ] {
+        assert!(!cql(text).allowed_read_only(), "allowed: {text:?}");
+    }
+}
+
+/// Text that the server could split differently from the guard.
+#[test]
+fn cql_text_read_differently_is_refused() {
+    for text in [
+        "SELECT * FROM t -- x\u{2028}; DROP TABLE t",
+        "SELECT * FROM t // x\u{85}; DROP TABLE t",
+        "SELECT * FROM t -- x\r'; DROP TABLE t; --'",
+        "SELECT * FROM t /* /* */ ; DROP TABLE t */",
+        "SELECT * FROM t /* unterminated",
+        "SELECT $$ unterminated FROM t",
+        "SELECT * FROM t WHERE a = 'unterminated",
+        "SELECT * FROM \"unterminated",
+    ] {
+        assert!(!cql(text).allowed_read_only(), "allowed: {text:?}");
+    }
 }

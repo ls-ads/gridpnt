@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::backend::{Backend, Cancel, CatalogNode, NodeKind, Result, ResultSet};
+use crate::backend::{Backend, Cancel, CatalogNode, NodeKind, QueryLanguage, Result, ResultSet};
 use crate::cache::CatalogCache;
 use crate::export::{self, Format};
 use crate::{exec, guard};
@@ -137,13 +137,7 @@ pub fn select_skeleton(backend: &mut dyn Backend, cache: Option<&mut CatalogCach
         .filter(|n| n.kind == NodeKind::Column)
         .map(|n| format_column_ident(backend, &n.name))
         .collect();
-    if cols.is_empty() {
-        return Ok(format!("SELECT *\nFROM {relation}\nLIMIT 100"));
-    }
-    Ok(format!(
-        "SELECT\n    {}\nFROM {relation}\nLIMIT 100",
-        cols.join(",\n    ")
-    ))
+    Ok(backend.select_skeleton(&relation, &cols))
 }
 
 /// Leave plain SQL identifiers unquoted for readability, but quote anything
@@ -153,10 +147,10 @@ fn format_column_ident(backend: &dyn Backend, name: &str) -> String {
     let mut chars = name.chars();
     let plain = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if plain
-        && !backend.ident_needs_quoting(name)
-        && guard::classify(&format!("SELECT {name}")).kind == guard::Kind::Read
-    {
+    // Only SQL has words that the guard would read as a change keyword.
+    let keyword = backend.query_language() == QueryLanguage::Sql
+        && guard::classify(&format!("SELECT {name}")).kind != guard::Kind::Read;
+    if plain && !backend.ident_needs_quoting(name) && !keyword {
         name.to_string()
     } else {
         backend.quote_ident(name)

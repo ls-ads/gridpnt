@@ -9,7 +9,7 @@ use serde_json::Value as Json;
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
-use super::{Operation, Result, ResultSet};
+use super::{Operation, Result};
 
 pub(in crate::backend) const POLL: Duration = Duration::from_millis(50);
 const MAX_BODY: u64 = 64 * 1024 * 1024;
@@ -136,10 +136,12 @@ impl Job {
     }
 }
 
-pub(in crate::backend) fn run(
+/// Do `work` on its own thread and wait for it in short steps, so cancel and
+/// timeout answer within one step even while the server says nothing.
+pub(in crate::backend) fn run<T: Send + 'static>(
     op: &Operation,
-    work: impl FnOnce(Operation, Job) -> Result<ResultSet> + Send + 'static,
-) -> Result<ResultSet> {
+    work: impl FnOnce(Operation, Job) -> Result<T> + Send + 'static,
+) -> Result<T> {
     op.remaining()?;
     let job = Job::default();
     let worker_job = job.clone();

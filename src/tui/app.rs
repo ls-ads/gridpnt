@@ -18,7 +18,7 @@ use super::grid::Grid;
 use super::text;
 use super::theme::Theme;
 use crate::export::{self, Format};
-use crate::guard;
+use crate::guard::{self, QueryLanguage};
 use crate::review::{ProposalStatus, ReviewItem, ReviewSource, ReviewStore};
 use crate::worker::{Request, Response};
 
@@ -128,6 +128,8 @@ pub struct App {
     env: Option<String>,
     /// True only when `write = on` was explicitly enabled in `connections.ini`.
     write_enabled: bool,
+    /// Which classifier checks queries typed at `:`. (D-032)
+    language: QueryLanguage,
     review_store: ReviewStore,
     theme: Theme,
     focus: Focus,
@@ -166,6 +168,7 @@ impl App {
             label,
             env,
             write_enabled: false,
+            language: QueryLanguage::Sql,
             review_store: ReviewStore::disabled(),
             theme,
             focus: Focus::Catalog,
@@ -194,6 +197,12 @@ impl App {
 
     pub fn with_write_enabled(mut self, enabled: bool) -> Self {
         self.write_enabled = enabled;
+        self
+    }
+
+    /// The query language of the connection, so `:` checks the right rules.
+    pub fn with_language(mut self, language: QueryLanguage) -> Self {
+        self.language = language;
         self
     }
 
@@ -715,7 +724,7 @@ impl App {
     /// writes/DDL open the `SAFE-006` typed confirmation dialog.
     fn submit_sql(&mut self, sql: String, proposal_id: Option<String>) {
         if !self.write_enabled {
-            let verdict = guard::classify(&sql);
+            let verdict = guard::classify_in(self.language, &sql);
             if verdict.allowed_read_only()
                 && let Some(id) = proposal_id
             {
@@ -725,7 +734,7 @@ impl App {
             return;
         }
 
-        let verdict = guard::classify(&sql);
+        let verdict = guard::classify_in(self.language, &sql);
         if verdict.allowed_read_only() {
             if let Some(id) = proposal_id {
                 let _ = self.review_store.set_status(&id, ProposalStatus::Executed);

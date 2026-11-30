@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -40,6 +40,7 @@ Common flags for `gridpnt config add NAME`:
   --user USER        database username
   --warehouse ID     warehouse id (Databricks) or name (Snowflake)
   --role ROLE        Snowflake role
+  --service NAME     es | aoss: AWS signing service for OpenSearch with --auth aws
   --auth MODE        backend auth mode (e.g. pat, keypair, oauth, azure, aws, windows, ntlm)
   --path FILE        file path (SQLite, DuckDB, Parquet, CSV, TSV, JSON)
   --private-key-file PKCS#8 PEM private key path (Snowflake key-pair JWT)
@@ -91,6 +92,13 @@ const BACKEND_CHOICES: &[(&str, &str)] = &[
     ("oracle", "Oracle Database (ORDS or SQLcl)"),
     ("db2", "IBM Db2 (REST service, db2 or CLPPlus)"),
     ("hana", "SAP HANA (SQL REST or hdbsql)"),
+    ("elasticsearch", "Elasticsearch 8.11+ (ES|QL over HTTPS)"),
+    (
+        "opensearch",
+        "OpenSearch (SQL plugin over HTTPS, incl. Amazon OpenSearch)",
+    ),
+    ("cassandra", "Apache Cassandra (CQL native protocol)"),
+    ("scylladb", "ScyllaDB (CQL native protocol)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -399,6 +407,8 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "user" => Some("user"),
         "warehouse" => Some("warehouse"),
         "role" => Some("role"),
+        "keyspace" => Some("keyspace"),
+        "service" => Some("service"),
         "auth" => Some("auth"),
         "path" => Some("path"),
         "private-key-file" | "private_key_file" | "private-key-path" | "private_key_path" => Some("private_key_file"),
@@ -888,6 +898,79 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, label)?);
             }
         }
+        "elasticsearch" | "opensearch" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Host or URL (e.g. https://search.example.com or 127.0.0.1)")?,
+            ));
+            push_opt(
+                &mut entries,
+                "port",
+                prompt_optional(input, out, "Port [9200 for a bare host]")?,
+            );
+            push_opt(
+                &mut entries,
+                "user",
+                prompt_optional(input, out, "User for a password [optional]")?,
+            );
+            let auth = prompt_optional(input, out, "Auth (auto / basic / apikey / bearer / aws / none) [auto]")?;
+            let aws = auth.as_deref().is_some_and(|a| a.eq_ignore_ascii_case("aws"));
+            push_opt(&mut entries, "auth", auth.filter(|a| !a.eq_ignore_ascii_case("auto")));
+            if aws {
+                push_opt(
+                    &mut entries,
+                    "region",
+                    prompt_optional(input, out, "AWS region [from ~/.aws/config]")?,
+                );
+                push_opt(
+                    &mut entries,
+                    "profile",
+                    prompt_optional(input, out, "AWS profile [optional]")?,
+                );
+                push_opt(
+                    &mut entries,
+                    "service",
+                    prompt_optional(input, out, "AWS service (es for a domain, aoss for Serverless) [es]")?,
+                );
+            }
+            push_opt(
+                &mut entries,
+                "sslmode",
+                prompt_optional(input, out, "SSL mode (require / prefer / disable) [auto]")?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Index, alias or data stream pins (e.g. logs-*) [optional]")?,
+            );
+        }
+        "cassandra" | "scylladb" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Host (e.g. 10.0.0.5 or 127.0.0.1)")?,
+            ));
+            push_opt(&mut entries, "port", prompt_optional(input, out, "Port [9042]")?);
+            push_opt(&mut entries, "user", prompt_optional(input, out, "User [optional]")?);
+            push_opt(
+                &mut entries,
+                "keyspace",
+                prompt_optional(input, out, "Default keyspace [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "sslmode",
+                prompt_optional(
+                    input,
+                    out,
+                    "TLS (require / disable) [require, or disable on this machine]",
+                )?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Keyspace or keyspace.table pins [optional]")?,
+            );
+        }
         _ => unreachable!(),
     }
 
@@ -896,7 +979,11 @@ fn interactive_add(
         "env",
         prompt_optional(input, out, "Environment label (e.g. prod, dev) [optional]")?,
     );
-    if backend != "duckdb" {
+    // gridpnt only reads from these.
+    if !matches!(
+        backend,
+        "duckdb" | "elasticsearch" | "opensearch" | "cassandra" | "scylladb"
+    ) {
         let write = prompt_optional(input, out, "Guarded write mode in TUI (on / off) [off]")?;
         if write
             .as_deref()
@@ -942,8 +1029,12 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "14" | "oracle" => Ok("oracle"),
         "15" | "db2" => Ok("db2"),
         "16" | "hana" | "saphana" => Ok("hana"),
+        "17" | "elasticsearch" | "elastic" | "es" => Ok("elasticsearch"),
+        "18" | "opensearch" => Ok("opensearch"),
+        "19" | "cassandra" => Ok("cassandra"),
+        "20" | "scylladb" | "scylla" => Ok("scylladb"),
         other => Err(format!(
-            "unknown backend `{other}` (choose 1-16: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite, clickhouse, bigquery, trino, athena, libsql, redshift, oracle, db2, hana)"
+            "unknown backend `{other}` (choose 1-20: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite, clickhouse, bigquery, trino, athena, libsql, redshift, oracle, db2, hana, elasticsearch, opensearch, cassandra, scylladb)"
         )),
     }
 }
@@ -1213,6 +1304,14 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Oracle(_) => "oracle",
         Kind::Db2(_) => "db2",
         Kind::Hana(_) => "hana",
+        Kind::Search(s) => match s.engine {
+            config::SearchEngine::Elasticsearch => "elasticsearch",
+            config::SearchEngine::OpenSearch => "opensearch",
+        },
+        Kind::Cassandra(c) => match c.flavor {
+            config::CqlFlavor::Cassandra => "cassandra",
+            config::CqlFlavor::ScyllaDb => "scylladb",
+        },
         Kind::Postgres(_) => "postgres",
         Kind::Mssql(_) => "mssql",
         Kind::Mysql(_) => "mysql",
@@ -1281,6 +1380,14 @@ fn summary(kind: &Kind) -> String {
             let target = r.workgroup.as_deref().or(r.cluster.as_deref()).unwrap_or("redshift");
             format!("{target}/{}", r.database)
         }
+        Kind::Search(s) => match s.port {
+            Some(port) => format!("{}:{port}", s.host),
+            None => s.host.clone(),
+        },
+        Kind::Cassandra(c) => match &c.keyspace {
+            Some(ks) => format!("{}:{}/{ks}", c.host, c.port),
+            None => format!("{}:{}", c.host, c.port),
+        },
         Kind::Postgres(p) => format!("{}:{}/{}", p.host, p.port, p.database),
         Kind::Mssql(m) => {
             if m.port == 0 {
@@ -1328,6 +1435,21 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         Kind::Redshift(_) => {
             Some("configure ~/.aws/credentials, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws sso login`")
         }
+        Kind::Search(s) if s.auth == config::SearchAuth::Aws => {
+            Some("configure ~/.aws/credentials, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws sso login`")
+        }
+        Kind::Search(s) => Some(match s.engine {
+            config::SearchEngine::Elasticsearch => {
+                "export ELASTIC_API_KEY, ELASTIC_TOKEN, or ELASTIC_PASSWORD (none needed when security is off)"
+            }
+            config::SearchEngine::OpenSearch => {
+                "export OPENSEARCH_PASSWORD or OPENSEARCH_TOKEN (none needed when security is off)"
+            }
+        }),
+        Kind::Cassandra(c) => Some(match c.flavor {
+            config::CqlFlavor::Cassandra => "export CASSANDRA_PASSWORD (none needed without authentication)",
+            config::CqlFlavor::ScyllaDb => "export SCYLLA_PASSWORD (none needed without authentication)",
+        }),
         Kind::Mssql(_) => Some("set MSSQL_PASSWORD / SQLCMDPASSWORD, use Windows SSPI, or run `az login` for Entra"),
         Kind::Mysql(_) => Some("set MYSQL_PWD or ~/.my.cnf [client] (0600), or run `az login` / `aws` for IAM auth"),
     }

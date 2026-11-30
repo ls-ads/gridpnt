@@ -21,6 +21,12 @@
 //!
 //! The guard is one layer. Backends add their own (a read-only connection),
 //! and least-privilege credentials are the real guarantee.
+//!
+//! Other query languages have classifiers of their own, in submodules, that
+//! follow the same two rules (D-032).
+
+mod cql;
+mod esql;
 
 /// What a piece of SQL would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +79,32 @@ impl Verdict {
     }
 }
 
-/// Classify one input. This is the only entry point.
+/// The query language a backend speaks. Each language has its own
+/// classifier, so a non-SQL engine never loosens the SQL rules. (D-032)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryLanguage {
+    Sql,
+    Cql,
+    EsQl,
+    Cypher,
+    Mql,
+    Redis,
+}
+
+/// Classify `text` written in `language`. A language without a classifier
+/// of its own is refused outright, so nothing ever runs unchecked. (D-032)
+pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
+    match language {
+        QueryLanguage::Sql => classify(text),
+        QueryLanguage::EsQl => esql::classify(text),
+        QueryLanguage::Cql => cql::classify(text),
+        QueryLanguage::Cypher | QueryLanguage::Mql | QueryLanguage::Redis => {
+            Verdict::new(Kind::Unknown, "gridpnt cannot check this query language yet")
+        }
+    }
+}
+
+/// Classify one SQL input.
 pub fn classify(sql: &str) -> Verdict {
     let tokens = match lex(sql) {
         Ok(tokens) => tokens,

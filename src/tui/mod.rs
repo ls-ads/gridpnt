@@ -38,8 +38,10 @@ enum Message {
 /// `env` is the connection's environment label, if it has one.
 pub fn run(backend: Box<dyn Backend>, env: Option<String>, write_enabled: bool, theme: Theme) -> io::Result<()> {
     let label = backend.label();
+    let language = backend.query_language();
     let mut app = App::with_theme(label.clone(), env, theme)
         .with_write_enabled(write_enabled)
+        .with_language(language)
         .with_review_store(ReviewStore::default_location());
     let (sender, inbox) = mpsc::channel::<Message>();
 
@@ -47,7 +49,7 @@ pub fn run(backend: Box<dyn Backend>, env: Option<String>, write_enabled: bool, 
     // gridpnt still works; only the editor hand-off is unavailable.
     let listener = {
         let sender = sender.clone();
-        remote::listen_with_write(&label, write_enabled, move |sql| {
+        remote::listen_with_write(&label, write_enabled, language, move |sql| {
             let _ = sender.send(Message::Remote(sql));
         })
         .ok()

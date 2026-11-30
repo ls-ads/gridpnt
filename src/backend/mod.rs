@@ -4,12 +4,14 @@
 pub mod athena;
 pub mod auth_ext;
 pub mod bigquery;
+pub mod cassandra;
 pub mod clickhouse;
 pub mod cloud_auth;
 mod csv;
 pub mod databricks;
 pub mod db2;
 pub mod duckdb;
+mod endpoint;
 pub mod enterprise;
 pub mod hana;
 pub mod libsql;
@@ -19,6 +21,7 @@ pub mod oracle;
 pub mod postgres;
 mod process;
 pub mod redshift;
+pub mod search;
 pub mod snowflake;
 pub mod sqlite;
 pub mod trino;
@@ -81,17 +84,8 @@ pub struct Limits {
     pub timeout: Duration,
 }
 
-/// Query language spoken by a backend. Drives fail-closed guard dispatch so
-/// non-SQL engines never loosen SQL safety rules. (D-032)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueryLanguage {
-    Sql,
-    Cql,
-    EsQl,
-    Cypher,
-    Mql,
-    Redis,
-}
+/// The query language a backend speaks; it picks the guard's classifier. (D-032)
+pub use crate::guard::QueryLanguage;
 
 /// Stops whatever the backend is currently running. Safe to call from any
 /// thread, and harmless when nothing is running.
@@ -141,6 +135,16 @@ pub trait Backend: Send {
     /// something with rows.
     fn preview_sql(&self, path: &[String]) -> Option<String> {
         self.relation_sql(path).map(|rel| format!("SELECT * FROM {rel}"))
+    }
+
+    /// A runnable starting query that names `columns` of `relation` (every
+    /// column when the list is empty), in this database's language. (EDIT-004)
+    fn select_skeleton(&self, relation: &str, columns: &[String]) -> String {
+        if columns.is_empty() {
+            format!("SELECT *\nFROM {relation}\nLIMIT 100")
+        } else {
+            format!("SELECT\n    {}\nFROM {relation}\nLIMIT 100", columns.join(",\n    "))
+        }
     }
 
     /// Run one read-only statement within `limits`.

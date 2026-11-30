@@ -18,8 +18,12 @@
 //! gridpnt never stores a password or token here. Credentials come from the
 //! database vendor's own tooling.
 
+mod cassandra;
 mod enterprise;
+mod search;
+pub use cassandra::{Cassandra, CqlFlavor};
 pub use enterprise::{Db2, Enterprise, Hana, Oracle};
+pub use search::{Search, SearchAuth, SearchEngine};
 
 use std::path::PathBuf;
 
@@ -110,6 +114,8 @@ pub enum Kind {
     Oracle(Enterprise<Oracle>),
     Db2(Enterprise<Db2>),
     Hana(Enterprise<Hana>),
+    Search(Search),
+    Cassandra(Cassandra),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -389,6 +395,7 @@ pub(crate) fn secret_key(key: &str) -> bool {
             | "private_key"
             | "private_key_passphrase"
             | "api_key"
+            | "apikey"
             | "secret_access_key"
             | "aws_secret_access_key"
     ) || ["_password", "_token", "_secret"]
@@ -629,6 +636,10 @@ fn connection(section: &Section) -> Result<Connection, String> {
             })
         }
         ty @ ("oracle" | "db2" | "hana" | "saphana") => enterprise::connection(section, ty)?,
+        "elasticsearch" | "elastic" | "es" => search::connection(section, SearchEngine::Elasticsearch)?,
+        "opensearch" => search::connection(section, SearchEngine::OpenSearch)?,
+        "cassandra" => cassandra::connection(section, CqlFlavor::Cassandra)?,
+        "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
         "redshift" => {
             if section.get("secret_access_key").is_some_and(|v| !v.is_empty())
                 || section.get("aws_secret_access_key").is_some_and(|v| !v.is_empty())
@@ -805,6 +816,18 @@ fn connection(section: &Section) -> Result<Connection, String> {
     let write = optional_bool(section, "write")?.unwrap_or(false);
     if write && matches!(kind, Kind::DuckDb { .. }) {
         return Err(format!("connection [{name}]: writes are not supported for DuckDB yet"));
+    }
+    if write && let Kind::Search(search) = &kind {
+        return Err(format!(
+            "connection [{name}]: gridpnt only reads from {}",
+            search.engine.name()
+        ));
+    }
+    if write && let Kind::Cassandra(cql) = &kind {
+        return Err(format!(
+            "connection [{name}]: gridpnt only reads from {}",
+            cql.flavor.name()
+        ));
     }
     let privacy = optional_bool(section, "agent_privacy")?.unwrap_or(true);
     let comments = optional_bool(section, "agent_comments")?.unwrap_or(!privacy);

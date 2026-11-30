@@ -197,6 +197,53 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     if raw.contains("will scan ") && raw.contains("on BigQuery") {
         return "query scan cost warning (confirm to proceed)";
     }
+    // Cassandra and ScyllaDB errors carry the protocol's `[Cassandra <code>]`.
+    if let Some(rest) = raw.strip_prefix("[Cassandra ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "2000" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "2200" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "2100" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "0100" => "authentication failed (details withheld in privacy mode)",
+            "1000" | "1001" | "1200" | "1300" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    if raw.starts_with("ALLOW FILTERING makes every ") && raw.ends_with("Run the query again to go ahead.") {
+        return "ALLOW FILTERING reads every partition on every node; run the query again to go ahead";
+    }
+    // Elasticsearch and OpenSearch errors carry a fixed `[Engine <type>]`
+    // prefix built from the error's type, never from its message.
+    if let Some(rest) = raw
+        .strip_prefix("[Elasticsearch ")
+        .or_else(|| raw.strip_prefix("[OpenSearch "))
+        && let Some((kind, _)) = rest.split_once(']')
+    {
+        return match kind {
+            "index_not_found_exception" | "IndexNotFoundException" => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            "parsing_exception" | "ParserException" | "SyntaxCheckException" | "SqlParseException" => {
+                "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)"
+            }
+            "verification_exception" | "SemanticCheckException" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "NumberFormatException" | "ExpressionEvaluationException" => {
+                "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+            }
+            "security_exception" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "authentication_failed" => "authentication failed (details withheld in privacy mode)",
+            "circuit_breaking_exception" | "es_rejected_execution_exception" | "http_429" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            "task_cancelled_exception" => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // Trino / Presto errors carry a fixed `[Trino <errorName>]` prefix.
     if let Some(rest) = raw.strip_prefix("[Trino ")
         && let Some((name, _)) = rest.split_once(']')
@@ -650,7 +697,7 @@ impl AgentSession {
     }
 
     pub fn run_query(&mut self, sql: &str) -> Result<QueryView, SafeError> {
-        let verdict = guard::classify(sql);
+        let verdict = guard::classify_in(self.backend.query_language(), sql);
         if !self.policy.queries {
             let error =
                 SafeError::own("refused: free-form queries are disabled on this connection (agent_queries = off)");
@@ -710,7 +757,7 @@ impl AgentSession {
     /// TUI. Never executes SQL against the database. (AGENT-002, AGENT-007)
     pub fn propose_statement(&mut self, sql: &str, reason: Option<&str>) -> Result<ProposalReceipt, SafeError> {
         let trimmed = sql.trim();
-        let verdict = guard::classify(trimmed);
+        let verdict = guard::classify_in(self.backend.query_language(), trimmed);
         if !verdict.allowed_read_only() && !verdict.is_confirmed_write() {
             let error = SafeError::own(format!("refused proposal: {}", verdict.reason));
             self.record_audit(
@@ -755,7 +802,20 @@ impl AgentSession {
         })
     }
 
+    /// Profiling is written as SQL aggregates. Refuse before writing any for a
+    /// database that cannot run them exactly. (D-032)
+    fn require_sql_profiling(&self) -> Result<(), SafeError> {
+        if self.backend.supports_sql_profiling() {
+            Ok(())
+        } else {
+            Err(SafeError::own(
+                "profiling is not available for this database (it cannot run exact SQL aggregates)",
+            ))
+        }
+    }
+
     pub fn profile_table(&mut self, path: &[String], columns: Option<&[String]>) -> Result<TableProfile, SafeError> {
+        self.require_sql_profiling()?;
         let relation = self
             .backend
             .relation_sql(path)
@@ -793,6 +853,7 @@ impl AgentSession {
     }
 
     pub fn check_candidate_key(&mut self, path: &[String], columns: &[String]) -> Result<KeyCheck, SafeError> {
+        self.require_sql_profiling()?;
         let relation = self
             .backend
             .relation_sql(path)
@@ -830,6 +891,7 @@ impl AgentSession {
     }
 
     pub fn check_duplicates(&mut self, path: &[String], columns: &[String]) -> Result<DuplicateCheck, SafeError> {
+        self.require_sql_profiling()?;
         let relation = self
             .backend
             .relation_sql(path)
@@ -869,7 +931,7 @@ impl AgentSession {
     /// Run a profiling SQL statement generated by `profile.rs`, applying the
     /// guard, privacy error scrubbing, and audit logging.
     fn execute_internal(&mut self, tool: &'static str, sql: &str) -> Result<ResultSet, SafeError> {
-        let verdict = guard::classify(sql);
+        let verdict = guard::classify_in(self.backend.query_language(), sql);
         if !verdict.allowed_read_only() {
             let error = SafeError::own(format!("refused (read-only): {}", verdict.reason));
             self.record_audit(tool, sql, verdict.kind, None, false, 0, "refused", Some(&error));

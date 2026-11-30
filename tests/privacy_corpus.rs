@@ -5,8 +5,12 @@
 //! every MCP tool over JSON-RPC. Zero bytes of any canary may appear in any
 //! MCP reply or in the local audit log when privacy mode is on.
 
+#[path = "common/cql_mock.rs"]
+mod cql_mock;
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/search_mock.rs"]
+mod search_mock;
 
 use std::io::Cursor;
 
@@ -527,4 +531,179 @@ fn enterprise_errors_use_only_the_initial_vendor_code() {
             "database error (details withheld in privacy mode)"
         );
     }
+}
+
+#[test]
+fn search_engine_errors_depend_only_on_the_type_prefix() {
+    for (raw, expected) in [
+        (
+            format!("[Elasticsearch verification_exception] Unknown column [{CANARY_ERR}] [MySQL 1146]"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Elasticsearch index_not_found_exception] no such index [{CANARY_ERR}]"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Elasticsearch parsing_exception] line 1:1: '{CANARY_ERR}' [ClickHouse 60]"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Elasticsearch authentication_failed] unable to authenticate user [{CANARY_ERR}]"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Elasticsearch task_cancelled_exception] by user request {CANARY_ERR}"),
+            "cancelled",
+        ),
+        (
+            format!("[OpenSearch SemanticCheckException] Invalid SQL query: can't resolve '{CANARY_ERR}'"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[OpenSearch NumberFormatException] Invalid SQL query: For input string: \"{CANARY_ERR}\""),
+            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+        ),
+        (
+            format!("[OpenSearch http_502] <html>{CANARY_ERR} [Snowflake 002003]</html>"),
+            "database error (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Elasticsearch weird]security_exception] {CANARY_ERR}"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn elasticsearch_agent_sessions_are_shape_only_and_never_profile() {
+    use gridpnt::backend::search::{Auth, Credentials, Search};
+    use gridpnt::config::SearchEngine;
+
+    let server = search_mock::FakeSearch::start();
+    let dir = Dir::new("privacy-search");
+    let audit_file = dir.0.join("audit.jsonl");
+    let creds = Credentials {
+        engine: SearchEngine::Elasticsearch,
+        base_url: server.url.clone(),
+        auth: Auth::None,
+        trust_server_certificate: false,
+    };
+    let mut session = AgentSession::with_cache(
+        Box::new(Search::new("logs".into(), creds, &[])),
+        "logs".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["people"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"ROW typed_sample"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"FROM people | WHERE missing == 1"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM people"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["people"]}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"check_duplicates","arguments":{"path":["people"],"columns":["id"]}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("user.first"), "{}", text(0));
+    // Shape only: the cell `Ada` never crosses, the column name does.
+    assert!(text(1).contains("\"s\"") && !text(1).contains("Ada"), "{}", text(1));
+    assert_eq!(
+        text(2),
+        "database error: INVALID_QUERY (details withheld in privacy mode)"
+    );
+    // SQL is refused by the ES|QL guard before it reaches the cluster.
+    assert!(text(3).starts_with("refused (read-only)"), "{}", text(3));
+    assert!(text(4).contains("profiling is not available"), "{}", text(4));
+    assert!(text(5).contains("profiling is not available"), "{}", text(5));
+    let server_only = [search_mock::SERVER_SECRET, "Ada"];
+    assert_no_canaries(&output, "Elasticsearch MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "Elasticsearch audit log", &server_only);
+}
+
+#[test]
+fn cassandra_errors_depend_only_on_the_code_prefix() {
+    for (raw, expected) in [
+        (
+            format!("[Cassandra 2200] Undefined column name '{CANARY_ERR}' [MySQL 1146]"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Cassandra 2000] line 1:7 no viable alternative at '{CANARY_ERR}'"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Cassandra 2100] User {CANARY_ERR} has no SELECT permission"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Cassandra 0100] Provided username {CANARY_ERR} is incorrect"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Cassandra 1200] Operation timed out reading {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Cassandra 1400] function failed on '{CANARY_ERR}' [Snowflake 002003]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+    // The warning says what to do and holds no data, so it crosses as a fixed text.
+    let warning = "ALLOW FILTERING makes every Cassandra node read every partition, which can be slow and load the cluster. Run the query again to go ahead.";
+    assert_eq!(
+        SafeError::from_backend(warning, true).as_str(),
+        "ALLOW FILTERING reads every partition on every node; run the query again to go ahead"
+    );
+}
+
+#[test]
+fn cassandra_agent_sessions_are_shape_only_and_never_profile() {
+    use gridpnt::backend::cassandra::Cassandra;
+
+    let server = cql_mock::FakeCql::start();
+    let dir = Dir::new("privacy-cql");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(Cassandra::plain("shop".into(), "127.0.0.1", server.port, None, None)),
+        "shop".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["shop","people"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT typed_sample"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT nope"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["shop","people"]}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM shop.people WHERE id = 1"}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("partition key"), "{}", text(0));
+    assert!(text(1).contains("\"s\"") && !text(1).contains("Ada"), "{}", text(1));
+    assert_eq!(
+        text(2),
+        "database error: INVALID_QUERY (details withheld in privacy mode)"
+    );
+    assert!(text(3).contains("profiling is not available"), "{}", text(3));
+    assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
+    let server_only = [cql_mock::SERVER_SECRET, "Ada"];
+    assert_no_canaries(&output, "Cassandra MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "Cassandra audit log", &server_only);
 }

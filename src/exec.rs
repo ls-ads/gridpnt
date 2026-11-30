@@ -1,6 +1,7 @@
-//! The single path by which SQL reaches a backend. Every face of gridpnt
-//! (the interface today; agents and the command line later) calls `run`,
-//! so the safety rules cannot differ between them.
+//! The single path by which a query reaches a backend. Every face of gridpnt
+//! (the interface, agents, the command line) calls `run`, so the safety rules
+//! cannot differ between them. The guard checks each query in the language
+//! the backend speaks. (D-032)
 
 use std::time::Duration;
 
@@ -45,7 +46,7 @@ pub fn preview(backend: &mut dyn Backend, path: &[String]) -> Result<ResultSet> 
 /// `run` with explicit limits, for tests that need small ones.
 pub fn run_within(backend: &mut dyn Backend, sql: &str, limits: &Limits) -> Result<ResultSet> {
     let sql = sql.strip_prefix('\u{feff}').unwrap_or(sql);
-    let verdict = guard::classify(sql);
+    let verdict = guard::classify_in(backend.query_language(), sql);
     if !verdict.allowed_read_only() {
         return Err(format!("refused (read-only): {}", verdict.reason));
     }
@@ -61,7 +62,7 @@ pub fn run_confirmed_write(backend: &mut dyn Backend, sql: &str) -> Result<Resul
 
 pub fn run_confirmed_write_within(backend: &mut dyn Backend, sql: &str, limits: &Limits) -> Result<ResultSet> {
     let sql = sql.strip_prefix('\u{feff}').unwrap_or(sql);
-    let verdict = guard::classify(sql);
+    let verdict = guard::classify_in(backend.query_language(), sql);
     if verdict.allowed_read_only() {
         return backend.query(sql, limits);
     }

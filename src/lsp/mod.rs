@@ -164,11 +164,20 @@ impl LspServer {
             return json!({ "isIncomplete": false, "items": [] });
         };
 
+        let mut raw_items: Vec<Candidate> = Vec::new();
+        if !self.speaks_sql() {
+            // Reading this text as SQL would guess wrong, so offer the names
+            // gridpnt knows instead. (D-032)
+            let prefix = word_before(doc, cursor);
+            let doc = doc.to_string();
+            self.complete_names(&doc, &prefix, &mut raw_items);
+            return completion_list(raw_items);
+        }
+
         let (stmt, rel_cursor) = sql::current_statement(doc, cursor);
         let scope = sql::analyse_statement(stmt);
         let context = sql::completion_context(stmt, rel_cursor);
 
-        let mut raw_items: Vec<Candidate> = Vec::new();
         match context {
             CompletionContext::Qualified { chain, prefix } => {
                 self.complete_qualified(&scope, &chain, &prefix, &mut raw_items);
@@ -180,27 +189,7 @@ impl LspServer {
                 self.complete_columns(&scope, &prefix, &mut raw_items);
             }
         }
-
-        // Deduplicate by (label, kind), rank prefix hits ahead of substring hits, and cap.
-        raw_items.sort_by_key(|a| a.sort_key());
-        let mut seen: HashSet<(String, u64)> = HashSet::new();
-        let mut deduped = Vec::new();
-        for item in raw_items {
-            if seen.insert((item.label.clone(), item.kind)) {
-                deduped.push(item);
-            }
-        }
-        let is_incomplete = deduped.len() > MAX_COMPLETIONS;
-        let items: Vec<Json> = deduped
-            .into_iter()
-            .take(MAX_COMPLETIONS)
-            .map(Candidate::into_json)
-            .collect();
-
-        json!({
-            "isIncomplete": is_incomplete,
-            "items": items
-        })
+        completion_list(raw_items)
     }
 
     fn on_hover(&mut self, params: &Json) -> Json {
@@ -208,6 +197,9 @@ impl LspServer {
         let Some((doc, cursor)) = self.document_at(params) else {
             return Json::Null;
         };
+        if !self.speaks_sql() {
+            return Json::Null;
+        }
 
         let (stmt, rel_cursor) = sql::current_statement(doc, cursor);
         let scope = sql::analyse_statement(stmt);
@@ -562,6 +554,43 @@ impl LspServer {
     // Cache + lazy backend lookup helpers
     // -----------------------------------------------------------------------
 
+    /// Without a backend the cache is all there is; assume SQL as before.
+    fn speaks_sql(&self) -> bool {
+        self.backend.as_ref().is_none_or(|b| b.supports_sql_lsp())
+    }
+
+    /// Relations and columns whose names match `prefix`: everything cached,
+    /// plus the columns of any relation the document names.
+    fn complete_names(&mut self, doc: &str, prefix: &str, out: &mut Vec<Candidate>) {
+        for node in self.children_of(&[], true) {
+            push_if_match(
+                out,
+                &node.name,
+                completion_kind(node.kind),
+                kind_label(node.kind).into(),
+                None,
+                prefix,
+            );
+            // Fetch the columns of a relation the document names, so its
+            // fields are offered from the first keystroke.
+            let named = doc
+                .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '@')))
+                .any(|word| word == node.name);
+            if named && node.has_children {
+                self.children_of(std::slice::from_ref(&node.name), true);
+            }
+        }
+        for (_, nodes) in self.cache.entries() {
+            for node in nodes {
+                let detail = match node.kind {
+                    NodeKind::Column => node.detail.clone(),
+                    kind => kind_label(kind).to_string(),
+                };
+                push_if_match(out, &node.name, completion_kind(node.kind), detail, None, prefix);
+            }
+        }
+    }
+
     fn is_local_backend(&self) -> bool {
         self.backend.as_ref().is_some_and(|b| b.cache_name().is_none())
     }
@@ -646,6 +675,40 @@ impl Candidate {
         }
         obj
     }
+}
+
+/// Deduplicate by (label, kind), rank prefix hits ahead of substring hits, and cap.
+fn completion_list(mut raw_items: Vec<Candidate>) -> Json {
+    raw_items.sort_by_key(|a| a.sort_key());
+    let mut seen: HashSet<(String, u64)> = HashSet::new();
+    let mut deduped = Vec::new();
+    for item in raw_items {
+        if seen.insert((item.label.clone(), item.kind)) {
+            deduped.push(item);
+        }
+    }
+    let is_incomplete = deduped.len() > MAX_COMPLETIONS;
+    let items: Vec<Json> = deduped
+        .into_iter()
+        .take(MAX_COMPLETIONS)
+        .map(Candidate::into_json)
+        .collect();
+    json!({
+        "isIncomplete": is_incomplete,
+        "items": items
+    })
+}
+
+/// The partial name just before `cursor`, such as `cust` in `FROM cust`.
+fn word_before(doc: &str, cursor: usize) -> String {
+    let before = doc.get(..cursor).unwrap_or(doc);
+    let start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || matches!(c, '_' | '.' | '@' | '-'))
+        .last()
+        .map_or(before.len(), |(i, _)| i);
+    before[start..].to_string()
 }
 
 fn push_if_match(

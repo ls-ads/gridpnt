@@ -1,0 +1,209 @@
+//! Cassandra and ScyllaDB against a loopback CQL server. (DB-020)
+
+#[path = "common/cql_mock.rs"]
+mod cql_mock;
+
+use std::thread;
+use std::time::Duration;
+
+use cql_mock::{FakeCql, SERVER_SECRET};
+use gridpnt::backend::cassandra::Cassandra;
+use gridpnt::backend::{Backend, Limits, NodeKind};
+use gridpnt::config::{self, CqlFlavor};
+use gridpnt::exec;
+
+fn open(server: &FakeCql) -> Cassandra {
+    Cassandra::plain("cql".into(), "127.0.0.1", server.port, None, None)
+}
+
+fn cap(row_cap: usize) -> Limits {
+    Limits {
+        row_cap,
+        timeout: Duration::from_secs(10),
+    }
+}
+
+fn settings(server: &FakeCql, pins: &[&str]) -> config::Cassandra {
+    config::Cassandra {
+        flavor: CqlFlavor::Cassandra,
+        host: "127.0.0.1".into(),
+        port: server.port,
+        user: None,
+        keyspace: None,
+        sslmode: None,
+        trust_server_certificate: false,
+        pins: pins.iter().map(|p| p.to_string()).collect(),
+    }
+}
+
+#[test]
+fn catalog_hides_system_keyspaces_and_orders_key_columns() {
+    let server = FakeCql::start();
+    let mut cql = open(&server);
+    let keyspaces: Vec<String> = cql.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
+    assert_eq!(keyspaces, ["sales", "shop"]);
+    let tables = cql.children(&["shop".into()]).unwrap();
+    let tables: Vec<(&str, NodeKind, &str)> = tables
+        .iter()
+        .map(|n| (n.name.as_str(), n.kind, n.detail.as_str()))
+        .collect();
+    assert_eq!(
+        tables,
+        [
+            ("people", NodeKind::Table, "who"),
+            ("people_by_name", NodeKind::View, ""),
+            ("we\"ird", NodeKind::Table, ""),
+        ]
+    );
+    let columns = cql.children(&["shop".into(), "people".into()]).unwrap();
+    let columns: Vec<(&str, &str)> = columns.iter().map(|c| (c.name.as_str(), c.detail.as_str())).collect();
+    assert_eq!(
+        columns,
+        [
+            ("id", "int partition key"),
+            ("region", "text partition key"),
+            ("joined", "timestamp clustering desc"),
+            ("name", "text"),
+            ("tags", "set<text> static"),
+        ]
+    );
+    assert_eq!(
+        cql.relation_sql(&["shop".into(), "people".into()]).unwrap(),
+        "shop.people"
+    );
+    assert_eq!(
+        cql.relation_sql(&["shop".into(), "Select".into()]).unwrap(),
+        "shop.\"Select\""
+    );
+}
+
+#[test]
+fn pins_limit_keyspaces_and_tables() {
+    let server = FakeCql::start();
+    let mut cql = Cassandra::from_config("cql".into(), &settings(&server, &["shop.people", "sales"])).unwrap();
+    let keyspaces: Vec<String> = cql.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
+    assert_eq!(keyspaces, ["sales", "shop"]);
+    let shop: Vec<String> = cql
+        .children(&["shop".into()])
+        .unwrap()
+        .into_iter()
+        .map(|n| n.name)
+        .collect();
+    assert_eq!(shop, ["people"]);
+    let sales: Vec<String> = cql
+        .children(&["sales".into()])
+        .unwrap()
+        .into_iter()
+        .map(|n| n.name)
+        .collect();
+    assert_eq!(sales, ["orders"]);
+}
+
+#[test]
+fn results_page_until_one_past_the_cap() {
+    let server = FakeCql::start();
+    let mut cql = open(&server);
+    let result = exec::run_within(&mut cql, "SELECT twelve_thousand", &cap(10_000)).unwrap();
+    assert_eq!((result.rows.len(), result.truncated), (10_000, true));
+    let pages: Vec<(i32, bool)> = server
+        .queries()
+        .iter()
+        .map(|q| (q.page_size, q.paging_state.is_some()))
+        .collect();
+    assert_eq!(pages, [(5000, false), (5000, true)]);
+    let capped = exec::run_within(&mut cql, "SELECT many_rows", &cap(5)).unwrap();
+    assert_eq!((capped.rows.len(), capped.truncated), (5, true));
+    let exact = exec::run_within(&mut cql, "SELECT exact_five", &cap(5)).unwrap();
+    assert_eq!((exact.rows.len(), exact.truncated), (5, false));
+    assert_eq!(exact.column_types, ["int"]);
+}
+
+#[test]
+fn allow_filtering_asks_before_each_new_run() {
+    let server = FakeCql::start();
+    let mut cql = open(&server);
+    let sql = "SELECT * FROM t WHERE v > 1 ALLOW FILTERING";
+    let warning = exec::run(&mut cql, sql).unwrap_err();
+    assert!(
+        warning.contains("ALLOW FILTERING") && warning.ends_with("Run the query again to go ahead."),
+        "{warning}"
+    );
+    assert!(server.queries().is_empty(), "the first run must not reach the server");
+    assert_eq!(exec::run(&mut cql, sql).unwrap().rows.len(), 1);
+    assert!(exec::run(&mut cql, sql).is_err(), "each new run asks again");
+}
+
+#[test]
+fn passwords_go_as_sasl_plain_and_a_missing_one_is_explained() {
+    let server = FakeCql::start();
+    server.require_password("pw");
+    let mut cql = Cassandra::plain("cql".into(), "127.0.0.1", server.port, Some("reader"), Some("pw"));
+    exec::run(&mut cql, "SELECT 1").unwrap();
+    assert_eq!(server.logins(), [b"\0reader\0pw".to_vec()]);
+    let mut wrong = Cassandra::plain("cql".into(), "127.0.0.1", server.port, Some("reader"), Some("nope"));
+    let error = exec::run(&mut wrong, "SELECT 1").unwrap_err();
+    assert!(error.starts_with("[Cassandra 0100]"), "{error}");
+    let mut missing = Cassandra::plain("cql".into(), "127.0.0.1", server.port, Some("reader"), None);
+    let error = exec::run(&mut missing, "SELECT 1").unwrap_err();
+    assert_eq!(error, "Cassandra asks for a password: set CASSANDRA_PASSWORD");
+}
+
+#[test]
+fn server_errors_keep_the_connection_and_cancel_reconnects() {
+    let server = FakeCql::start();
+    let mut cql = open(&server);
+    let error = exec::run(&mut cql, "SELECT nope").unwrap_err();
+    assert_eq!(
+        error,
+        format!("[Cassandra 2200] Undefined column in [SELECT nope] near {SERVER_SECRET}")
+    );
+    exec::run(&mut cql, "SELECT 1").unwrap();
+    assert_eq!(server.connections(), 1);
+    let cancel = cql.canceller();
+    let killer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        cancel();
+    });
+    assert_eq!(exec::run(&mut cql, "SELECT slow_query").unwrap_err(), "cancelled");
+    killer.join().unwrap();
+    exec::run(&mut cql, "SELECT 1").unwrap();
+    assert_eq!(server.connections(), 2, "a cancelled connection is replaced");
+}
+
+#[test]
+fn the_backend_checks_cql_itself_and_never_sends_refused_statements() {
+    let server = FakeCql::start();
+    let mut cql = open(&server);
+    for refused in [
+        "INSERT INTO t (k) VALUES (1)",
+        "USE shop",
+        "SELECT 1; DELETE FROM t WHERE k = 1",
+    ] {
+        let error = cql.query(refused, &cap(10)).unwrap_err();
+        assert!(error.starts_with("refused (read-only)"), "{refused}: {error}");
+    }
+    assert!(server.queries().is_empty());
+}
+
+#[test]
+fn connections_parse_and_refuse_secrets_and_writes() {
+    let parse = |body: &str| config::connections(&config::parse_ini(&format!("[c]\n{body}")));
+    let parsed = parse("type = scylladb\nhost = 10.0.0.5\nkeyspace = shop\nuser = reader").unwrap();
+    let config::Kind::Cassandra(cql) = &parsed[0].kind else {
+        panic!("not a CQL connection: {:?}", parsed[0].kind);
+    };
+    assert_eq!(
+        (cql.flavor, cql.port, cql.keyspace.as_deref(), cql.user.as_deref()),
+        (CqlFlavor::ScyllaDb, 9042, Some("shop"), Some("reader"))
+    );
+    for (body, needle) in [
+        ("type = cassandra\nhost = h\npassword = x", "CASSANDRA_PASSWORD"),
+        ("type = scylla\nhost = h\npassword = x", "SCYLLA_PASSWORD"),
+        ("type = cassandra\nhost = h\nwrite = on", "only reads"),
+        ("type = cassandra\nhost = h\nport = big", "invalid `port`"),
+        ("type = cassandra", "needs `host"),
+    ] {
+        let error = parse(body).unwrap_err();
+        assert!(error.contains(needle), "{body}: {error}");
+    }
+}

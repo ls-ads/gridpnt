@@ -8,9 +8,11 @@ files), **Databricks**, **Snowflake**, **ClickHouse**, **Google BigQuery**,
 **Trino / Presto**, **Amazon Athena**, **Amazon Redshift** (Data API & wire),
 **libSQL / Turso**, **Oracle Database**, **IBM Db2**, **SAP HANA**, **PostgreSQL** (including CockroachDB, TimescaleDB,
 Supabase, Neon, AlloyDB, and Greenplum), **SQL Server** (including Azure SQL,
-Microsoft Fabric, and Synapse), and **MySQL / MariaDB** (including TiDB,
-StarRocks, Apache Doris, SingleStore, and PlanetScale). Every connection is
-read-only by default, with optional guarded write mode per connection.
+Microsoft Fabric, and Synapse), **MySQL / MariaDB** (including TiDB,
+StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
+**OpenSearch** (including Amazon OpenSearch Service), **Apache Cassandra**,
+and **ScyllaDB**. Every connection is read-only by default, with optional
+guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -188,6 +190,26 @@ type = hana                    ; saphana is also accepted
 userstore_key = REPORTING      ; name of an existing hdbuserstore entry
 pin = REPORTS
 
+[logs]
+type = elasticsearch           ; ES|QL, Elasticsearch 8.11 or newer
+host = https://search.example.com ; port 9200 for a bare host name
+user = reader                  ; for ELASTIC_PASSWORD; or export ELASTIC_API_KEY / ELASTIC_TOKEN
+pin = logs-*, orders           ; optional index, alias or data stream names (patterns allowed)
+
+[aws_search]
+type = opensearch              ; OpenSearch SQL
+host = https://search-mydomain.eu-west-1.es.amazonaws.com
+auth = aws                     ; SigV4 from ~/.aws or the environment; or OPENSEARCH_PASSWORD / OPENSEARCH_TOKEN
+; service = aoss               ; for OpenSearch Serverless (default `es`)
+; region = eu-west-1
+
+[shop]
+type = cassandra               ; or `scylladb`; CQL native protocol, port 9042
+host = 10.0.0.5
+user = reader                  ; password from CASSANDRA_PASSWORD (SCYLLA_PASSWORD for scylladb)
+keyspace = shop                ; optional: unqualified table names resolve here
+pin = shop, sales.orders       ; optional keyspace or keyspace.table pins
+
 [pg_prod]
 type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
@@ -293,6 +315,31 @@ are passed to those programs through stdin or an existing userstore key.
   an owner-only (`0600`) `~/.my.cnf` `[client]` section. Legacy MySQL 5.7
   builds compiled without modern ECDHE TLS ciphers can connect via Unix socket
   or `sslmode = disable` on trusted local networks.
+
+- **Elasticsearch** is queried with ES|QL (`FROM logs | WHERE status >= 500
+  | STATS count(*) BY host`), so it needs Elasticsearch 8.11 or newer. Only
+  reading commands run; `COMPLETION`, `RERANK` and `TEXT_EMBEDDING()` are
+  refused because they send rows to an inference model. Credentials come from
+  `ELASTIC_API_KEY`, `ELASTIC_TOKEN`, or `ELASTIC_PASSWORD` (with `user`,
+  default `elastic`).
+- **OpenSearch** is queried with OpenSearch SQL. Credentials come from
+  `OPENSEARCH_PASSWORD` (with `user`, default `admin`), `OPENSEARCH_TOKEN`, or
+  AWS SigV4 (`auth = aws`, `service = es` or `aoss`).
+- Both list indices, aliases and data streams (cluster-internal `.` names are
+  hidden unless pinned) and read columns from the index mapping. Both stop at
+  10,000 rows on their own, so a full 10,000 is shown as cut off; OpenSearch
+  also limits joins to 200 rows by its own settings. Profiling tools are not
+  offered, since their distinct counts are approximate. Cancel stops the
+  query in the cluster when your user may manage tasks; otherwise gridpnt
+  stops waiting and the cluster finishes the query, and a timeout closes the
+  connection, which stops it either way.
+- **Cassandra / ScyllaDB** speak CQL protocol version 4 (Cassandra 2.2 or
+  newer, any ScyllaDB). Only `SELECT` and `DESCRIBE` run, one statement at a
+  time, read page by page up to the row cap. A query with `ALLOW FILTERING`
+  is refused once with a warning, because it reads every partition on every
+  node; run it again to go ahead. Plain TCP is used only for this machine;
+  anything else uses TLS unless `sslmode = disable`. The catalog marks
+  partition keys and clustering columns.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back

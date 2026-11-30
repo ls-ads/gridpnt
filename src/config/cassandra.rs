@@ -1,0 +1,82 @@
+//! Connection settings for Cassandra and ScyllaDB. (DB-020)
+//!
+//! ```ini
+//! [shop]
+//! type = cassandra          ; or scylladb
+//! host = 10.0.0.5           ; port 9042 unless `port =` says otherwise
+//! user = reader             ; the password comes from CASSANDRA_PASSWORD
+//! keyspace = shop           ; optional: unqualified table names resolve here
+//! pin = shop, sales.orders
+//! ```
+//!
+//! The password never lives here. Plain TCP goes only to this machine unless
+//! `sslmode = disable`; anything else uses TLS, as the HTTP backends do.
+
+use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
+
+/// The two speak the same protocol; the flavour only names the environment
+/// variables and the messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CqlFlavor {
+    Cassandra,
+    ScyllaDb,
+}
+
+impl CqlFlavor {
+    pub fn name(self) -> &'static str {
+        match self {
+            CqlFlavor::Cassandra => "Cassandra",
+            CqlFlavor::ScyllaDb => "ScyllaDB",
+        }
+    }
+
+    /// The start of this database's environment variable names.
+    pub fn env_prefix(self) -> &'static str {
+        match self {
+            CqlFlavor::Cassandra => "CASSANDRA",
+            CqlFlavor::ScyllaDb => "SCYLLA",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cassandra {
+    pub flavor: CqlFlavor,
+    pub host: String,
+    pub port: u16,
+    pub user: Option<String>,
+    /// Used for unqualified table names (gridpnt sends `USE` for it).
+    pub keyspace: Option<String>,
+    pub sslmode: Option<SslMode>,
+    pub trust_server_certificate: bool,
+    /// `keyspace` or `keyspace.table` names to list instead of everything.
+    pub pins: Vec<String>,
+}
+
+pub(super) fn connection(section: &Section, flavor: CqlFlavor) -> Result<Kind, String> {
+    let name = &section.name;
+    let setting = |key: &str| section.get(key).filter(|v| !v.is_empty()).map(str::to_string);
+    if setting("password").is_some() || setting("token").is_some() {
+        return Err(format!(
+            "connection [{name}] must not store secrets in connections.ini; use {}_PASSWORD",
+            flavor.env_prefix()
+        ));
+    }
+    let host = setting("host").ok_or_else(|| format!("connection [{name}] needs `host = ...`"))?;
+    let port = match setting("port") {
+        Some(raw) => raw
+            .parse::<u16>()
+            .map_err(|_| format!("connection [{name}] has invalid `port` value `{raw}`"))?,
+        None => 9042,
+    };
+    Ok(Kind::Cassandra(Cassandra {
+        flavor,
+        host,
+        port,
+        user: setting("user"),
+        keyspace: setting("keyspace"),
+        sslmode: parse_sslmode(name, setting("sslmode"))?,
+        trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+        pins: parse_pins(section.get("pin")),
+    }))
+}

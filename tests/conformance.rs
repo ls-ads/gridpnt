@@ -12,6 +12,8 @@ mod athena_mock;
 mod bigquery_mock;
 #[path = "common/clickhouse_mock.rs"]
 mod clickhouse_mock;
+#[path = "common/cql_mock.rs"]
+mod cql_mock;
 #[path = "common/duckdb.rs"]
 mod duckdb;
 #[path = "common/libsql_mock.rs"]
@@ -24,6 +26,8 @@ mod mysql_mock;
 mod pg_mock;
 #[path = "common/redshift_mock.rs"]
 mod redshift_mock;
+#[path = "common/search_mock.rs"]
+mod search_mock;
 #[path = "common/snowflake_mock.rs"]
 mod snowflake_mock;
 #[path = "common/trino_mock.rs"]
@@ -42,6 +46,7 @@ use clickhouse_mock::FakeClickHouse;
 use common::TempDb;
 use gridpnt::backend::athena::{Athena, Credentials as AthenaCredentials};
 use gridpnt::backend::bigquery::{BigQuery, Credentials as BqCredentials, DEFAULT_WARN_BYTES};
+use gridpnt::backend::cassandra::Cassandra;
 use gridpnt::backend::clickhouse::{ClickHouse, Credentials as ChCredentials};
 use gridpnt::backend::cloud_auth::{AwsCredentials, GcpTokenSource};
 use gridpnt::backend::databricks::Databricks;
@@ -52,18 +57,20 @@ use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::redshift::{Credentials as RedshiftCredentials, Redshift};
+use gridpnt::backend::search::{Auth as SearchAuth, Credentials as SearchCredentials, Search};
 use gridpnt::backend::snowflake::Snowflake;
 use gridpnt::backend::snowflake::auth::{Credentials as SfCredentials, TokenSource as SfTokenSource};
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::trino::{Auth as TrinoAuth, Credentials as TrinoCredentials, HeaderDialect, Trino};
 use gridpnt::backend::{Backend, Limits, NodeKind, Value};
-use gridpnt::config::{Mssql as MssqlConfig, Mysql as MysqlConfig, Postgres as PgConfig, SslMode};
+use gridpnt::config::{Mssql as MssqlConfig, Mysql as MysqlConfig, Postgres as PgConfig, SearchEngine, SslMode};
 use gridpnt::exec;
 use libsql_mock::FakeLibSql;
 use mssql_mock::FakeMssql;
 use mysql_mock::FakeMysql;
 use pg_mock::{AuthMode, FakePg};
 use redshift_mock::FakeRedshift;
+use search_mock::FakeSearch;
 use snowflake_mock::FakeSnowflake;
 use trino_mock::FakeTrino;
 
@@ -87,9 +94,27 @@ trait ConformanceFixture {
     /// True when the database engine itself enforces read-only even if the
     /// guard is bypassed (SAFE-004).
     fn enforces_engine_readonly(&self) -> bool;
+    /// A trivial read in this database's query language.
+    fn health_query(&self) -> &'static str {
+        "SELECT 1"
+    }
+    /// How a preview query starts in this database's query language.
+    fn preview_prefix(&self) -> &'static str {
+        "SELECT * FROM "
+    }
+    /// Ways the awkward name may appear once quoted.
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["we\"\"ird", "we``ird", "we\\`ird", "we\"ird"]
+    }
+    /// False when the database has no binary type, so the typed query's
+    /// fourth value is NULL instead.
+    fn has_binary_type(&self) -> bool {
+        true
+    }
 }
 
 fn run_conformance(f: &mut dyn ConformanceFixture) {
+    let health = f.health_query();
     // 1. Label & catalog browsing (relations and columns).
     assert!(!f.backend().label().is_empty());
     let parent = f.relation_parent();
@@ -111,12 +136,9 @@ fn run_conformance(f: &mut dyn ConformanceFixture) {
     // 2. Preview & relation quoting on awkward identifiers.
     let awkward = f.awkward_path();
     let preview = f.backend().preview_sql(&awkward).expect("preview_sql for relation");
-    assert!(preview.starts_with("SELECT * FROM "), "{preview}");
+    assert!(preview.starts_with(f.preview_prefix()), "{preview}");
     assert!(
-        preview.contains("we\"\"ird")
-            || preview.contains("we``ird")
-            || preview.contains("we\\`ird")
-            || preview.contains("we\"ird"),
+        f.quoted_awkward().iter().any(|quoted| preview.contains(quoted)),
         "expected quoted awkward identifier: {preview}"
     );
 
@@ -131,6 +153,7 @@ fn run_conformance(f: &mut dyn ConformanceFixture) {
     match &res.rows[0][3] {
         Value::Blob(2) => {}
         Value::Text(s) if s == "X'DEAD'" || s == r"\xDE\xAD" => {}
+        Value::Null if !f.has_binary_type() => {}
         other => panic!("expected 2-byte binary value, got {other:?}"),
     }
     assert_eq!(res.rows[0][4], Value::Null);
@@ -169,7 +192,7 @@ fn run_conformance(f: &mut dyn ConformanceFixture) {
             "backend must refuse direct writes at the engine level"
         );
         // Session stays healthy afterwards.
-        assert!(exec::run(f.backend(), "SELECT 1").is_ok());
+        assert!(exec::run(f.backend(), health).is_ok());
     }
 
     // 7. Server-side / engine cancellation leaves connection healthy. (SAFE-005)
@@ -182,7 +205,7 @@ fn run_conformance(f: &mut dyn ConformanceFixture) {
     let err = exec::run(f.backend(), slow_sql).unwrap_err();
     killer.join().unwrap();
     assert_eq!(err, "cancelled");
-    assert!(exec::run(f.backend(), "SELECT 1").is_ok());
+    assert!(exec::run(f.backend(), health).is_ok());
 
     // 8. Timeout stops slow query and leaves connection healthy. (SAFE-005)
     let short = Limits {
@@ -191,7 +214,7 @@ fn run_conformance(f: &mut dyn ConformanceFixture) {
     };
     let err = exec::run_within(f.backend(), slow_sql, &short).unwrap_err();
     assert!(err.starts_with("timed out"), "{err}");
-    assert!(exec::run(f.backend(), "SELECT 1").is_ok());
+    assert!(exec::run(f.backend(), health).is_ok());
 }
 
 // ---------------------------------------------------------------------------
@@ -1109,4 +1132,153 @@ fn db2_passes_conformance() {
 fn hana_passes_conformance() {
     let server = hana_mock::start();
     run_conformance(&mut EnterpriseFixture(enterprise_mock::configured("hana", &server, "")));
+}
+
+// ---------------------------------------------------------------------------
+// Elasticsearch (ES|QL) and OpenSearch (SQL) conformance (via loopback REST server)
+// ---------------------------------------------------------------------------
+
+struct SearchFixture {
+    _server: FakeSearch,
+    search: Search,
+    engine: SearchEngine,
+}
+
+impl SearchFixture {
+    fn start(engine: SearchEngine) -> Self {
+        let server = FakeSearch::start();
+        let creds = SearchCredentials {
+            engine,
+            base_url: server.url.clone(),
+            auth: SearchAuth::None,
+            trust_server_certificate: false,
+        };
+        let search = Search::new("search-conf".into(), creds, &[]);
+        SearchFixture {
+            _server: server,
+            search,
+            engine,
+        }
+    }
+
+    fn es(&self) -> bool {
+        self.engine == SearchEngine::Elasticsearch
+    }
+}
+
+impl ConformanceFixture for SearchFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.search
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec![]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        if self.es() {
+            "ROW typed_sample"
+        } else {
+            "SELECT typed_sample"
+        }
+    }
+    fn many_rows_query(&self) -> &'static str {
+        if self.es() {
+            "FROM many_rows"
+        } else {
+            "SELECT many_rows"
+        }
+    }
+    fn exact_five_query(&self) -> &'static str {
+        if self.es() {
+            "FROM exact_five"
+        } else {
+            "SELECT exact_five"
+        }
+    }
+    fn slow_query(&self) -> &'static str {
+        if self.es() {
+            "FROM slow_query"
+        } else {
+            "SELECT slow_query"
+        }
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // Neither endpoint has a statement that changes data.
+        true
+    }
+    fn health_query(&self) -> &'static str {
+        if self.es() { "ROW ok = 1" } else { "SELECT 1" }
+    }
+    fn preview_prefix(&self) -> &'static str {
+        if self.es() { "FROM " } else { "SELECT * FROM " }
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        if self.es() { &["\"we\\\"ird\""] } else { &["`we\"ird`"] }
+    }
+    fn has_binary_type(&self) -> bool {
+        // ES|QL reports binary fields as `unsupported`, with no value.
+        !self.es()
+    }
+}
+
+#[test]
+fn elasticsearch_passes_conformance() {
+    run_conformance(&mut SearchFixture::start(SearchEngine::Elasticsearch));
+}
+
+#[test]
+fn opensearch_passes_conformance() {
+    run_conformance(&mut SearchFixture::start(SearchEngine::OpenSearch));
+}
+
+// ---------------------------------------------------------------------------
+// Cassandra / ScyllaDB conformance (via loopback CQL native protocol server)
+// ---------------------------------------------------------------------------
+
+struct CassandraFixture {
+    _server: cql_mock::FakeCql,
+    cql: Cassandra,
+}
+
+impl ConformanceFixture for CassandraFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.cql
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["shop".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["shop".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["shop".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks every statement with the CQL guard itself.
+        true
+    }
+}
+
+#[test]
+fn cassandra_passes_conformance() {
+    let server = cql_mock::FakeCql::start();
+    let cql = Cassandra::plain("cql-conf".into(), "127.0.0.1", server.port, None, None);
+    run_conformance(&mut CassandraFixture { _server: server, cql });
 }

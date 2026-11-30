@@ -55,7 +55,7 @@ pub(super) struct Operation {
 }
 
 impl Operation {
-    fn new(epoch: &Arc<AtomicU64>, timeout: Duration) -> Self {
+    pub(super) fn new(epoch: &Arc<AtomicU64>, timeout: Duration) -> Self {
         Self {
             initial: epoch.load(Ordering::SeqCst),
             epoch: epoch.clone(),

@@ -189,7 +189,10 @@ fn write_enabled_listener_forwards_single_writes_but_refuses_multi_statement() {
     let dir = Dir::new("remote-write");
     let (delivered, inbox) = mpsc::channel();
     let _listener =
-        gridpnt::remote::listen_in_with_write(&dir.0, "dev", true, move |sql| delivered.send(sql).unwrap()).unwrap();
+        gridpnt::remote::listen_in_with_write(&dir.0, "dev", true, gridpnt::guard::QueryLanguage::Sql, move |sql| {
+            delivered.send(sql).unwrap()
+        })
+        .unwrap();
 
     // Single write/DDL is delivered to the TUI (which requires typed confirmation).
     send_in(&dir.0, "DELETE FROM people WHERE id = 1", Some("dev")).unwrap();

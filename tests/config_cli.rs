@@ -340,3 +340,98 @@ fn editor_refuses_secrets_before_replacing_the_saved_file() {
     assert_eq!(fs::read_to_string(path).unwrap(), clean);
     assert_eq!(fs::read_dir(config_dir).unwrap().count(), 1);
 }
+
+#[test]
+fn search_choices_never_offer_writes_and_keep_aws_settings() {
+    let dir = Dir::new("search-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "logs"],
+        "17\nhttps://search.example.com\n\nreader\n\n\nlogs-*\nprod\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("17) elasticsearch") && out.contains("18) opensearch"),
+        "{out}"
+    );
+    assert!(
+        out.contains("type = elasticsearch") && out.contains("pin = logs-*"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("ELASTIC_API_KEY"), "{out}");
+    let out = call(
+        cfg.clone(),
+        &["add", "aws"],
+        "18\nhttps://x.eu-west-1.es.amazonaws.com\n\n\naws\neu-west-1\n\naoss\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("type = opensearch") && out.contains("auth = aws") && out.contains("service = aoss"),
+        "{out}"
+    );
+    let err = call(
+        cfg.clone(),
+        &["add", "bad", "--type", "elasticsearch", "--host", "h", "--write", "on"],
+        "",
+    )
+    .unwrap_err();
+    assert!(err.contains("only reads"), "{err}");
+    let err = call(
+        cfg,
+        &[
+            "add",
+            "bad",
+            "--type",
+            "elasticsearch",
+            "--host",
+            "h",
+            "--api-key",
+            "test-only",
+        ],
+        "",
+    )
+    .unwrap_err();
+    assert!(err.contains("refused") && !err.contains("test-only"), "{err}");
+}
+
+#[test]
+fn cql_choices_keep_the_keyspace_and_never_offer_writes() {
+    let dir = Dir::new("cql-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "shop"],
+        "19\n10.0.0.5\n\nreader\nshop\n\nshop\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("19) cassandra") && out.contains("20) scylladb"), "{out}");
+    assert!(
+        out.contains("type = cassandra") && out.contains("keyspace = shop"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("CASSANDRA_PASSWORD"), "{out}");
+    let out = call(
+        cfg,
+        &[
+            "add",
+            "scy",
+            "--type",
+            "scylladb",
+            "--host",
+            "127.0.0.1",
+            "--keyspace",
+            "shop",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        out.contains("type = scylladb") && out.contains("SCYLLA_PASSWORD"),
+        "{out}"
+    );
+}

@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use gridpnt::audit::AuditLog;
 use gridpnt::backend::athena::{self, Athena};
 use gridpnt::backend::bigquery::{self, BigQuery};
+use gridpnt::backend::cassandra::Cassandra;
 use gridpnt::backend::clickhouse::{self, ClickHouse};
 use gridpnt::backend::databricks::{Databricks, auth};
 use gridpnt::backend::duckdb::{self, DuckDb};
@@ -12,6 +13,7 @@ use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::redshift::{self, Redshift};
+use gridpnt::backend::search::{self, Search};
 use gridpnt::backend::snowflake::{self, Snowflake};
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::trino::{self, Trino};
@@ -204,6 +206,11 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Oracle(s) => Box::new(oracle::open(name.clone(), s, oracle::credentials(), write_enabled)?),
         Kind::Db2(s) => Box::new(db2::open(name.clone(), s, db2::credentials(), write_enabled)?),
         Kind::Hana(s) => Box::new(hana::open(name.clone(), s, hana::credentials(), write_enabled)?),
+        Kind::Cassandra(settings) => Box::new(Cassandra::from_config(name.clone(), &settings)?),
+        Kind::Search(settings) => {
+            let credentials = search::Credentials::from_config(&settings)?;
+            Box::new(Search::new(name.clone(), credentials, &settings.pins))
+        }
         Kind::LibSql(settings) => {
             let credentials = libsql::Credentials::from_config(&settings)?;
             Box::new(LibSql::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
