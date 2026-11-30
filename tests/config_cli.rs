@@ -435,3 +435,30 @@ fn cql_choices_keep_the_keyspace_and_never_offer_writes() {
         "{out}"
     );
 }
+
+#[test]
+fn neo4j_choice_asks_for_a_database_and_never_offers_writes() {
+    let dir = Dir::new("neo4j-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "graph"],
+        "21\nlocalhost\n\nreader\nmovies\n\nPerson\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("21) neo4j"), "{out}");
+    assert!(
+        out.contains("type = neo4j") && out.contains("database = movies") && out.contains("pin = Person"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("NEO4J_PASSWORD"), "{out}");
+    let err = call(
+        cfg,
+        &["add", "bad", "--type", "neo4j", "--host", "h", "--write", "on"],
+        "",
+    )
+    .unwrap_err();
+    assert!(err.contains("only reads"), "{err}");
+}

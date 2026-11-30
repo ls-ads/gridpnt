@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -99,6 +99,7 @@ const BACKEND_CHOICES: &[(&str, &str)] = &[
     ),
     ("cassandra", "Apache Cassandra (CQL native protocol)"),
     ("scylladb", "ScyllaDB (CQL native protocol)"),
+    ("neo4j", "Neo4j 4.4+ and Aura (Cypher over HTTPS)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -971,6 +972,49 @@ fn interactive_add(
                 prompt_optional(input, out, "Keyspace or keyspace.table pins [optional]")?,
             );
         }
+        "neo4j" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Host or URL (e.g. localhost or https://xxxxxxxx.databases.neo4j.io)",
+                )?,
+            ));
+            push_opt(
+                &mut entries,
+                "port",
+                prompt_optional(input, out, "HTTP port [7474, or 7473 with TLS]")?,
+            );
+            push_opt(
+                &mut entries,
+                "user",
+                prompt_optional(input, out, "User for NEO4J_PASSWORD [neo4j]")?,
+            );
+            push_opt(
+                &mut entries,
+                "database",
+                prompt_optional(input, out, "Database [neo4j]")?,
+            );
+            push_opt(
+                &mut entries,
+                "sslmode",
+                prompt_optional(
+                    input,
+                    out,
+                    "TLS (require / disable) [require, or disable on this machine]",
+                )?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(
+                    input,
+                    out,
+                    "Label or relationship type pins (e.g. Person, KNOWS) [optional]",
+                )?,
+            );
+        }
         _ => unreachable!(),
     }
 
@@ -982,7 +1026,7 @@ fn interactive_add(
     // gridpnt only reads from these.
     if !matches!(
         backend,
-        "duckdb" | "elasticsearch" | "opensearch" | "cassandra" | "scylladb"
+        "duckdb" | "elasticsearch" | "opensearch" | "cassandra" | "scylladb" | "neo4j"
     ) {
         let write = prompt_optional(input, out, "Guarded write mode in TUI (on / off) [off]")?;
         if write
@@ -1033,8 +1077,9 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "18" | "opensearch" => Ok("opensearch"),
         "19" | "cassandra" => Ok("cassandra"),
         "20" | "scylladb" | "scylla" => Ok("scylladb"),
+        "21" | "neo4j" => Ok("neo4j"),
         other => Err(format!(
-            "unknown backend `{other}` (choose 1-20: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite, clickhouse, bigquery, trino, athena, libsql, redshift, oracle, db2, hana, elasticsearch, opensearch, cassandra, scylladb)"
+            "unknown backend `{other}` (choose 1-21: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite, clickhouse, bigquery, trino, athena, libsql, redshift, oracle, db2, hana, elasticsearch, opensearch, cassandra, scylladb, neo4j)"
         )),
     }
 }
@@ -1312,6 +1357,7 @@ fn kind_name(kind: &Kind) -> &'static str {
             config::CqlFlavor::Cassandra => "cassandra",
             config::CqlFlavor::ScyllaDb => "scylladb",
         },
+        Kind::Neo4j(_) => "neo4j",
         Kind::Postgres(_) => "postgres",
         Kind::Mssql(_) => "mssql",
         Kind::Mysql(_) => "mysql",
@@ -1388,6 +1434,16 @@ fn summary(kind: &Kind) -> String {
             Some(ks) => format!("{}:{}/{ks}", c.host, c.port),
             None => format!("{}:{}", c.host, c.port),
         },
+        Kind::Neo4j(n) => {
+            let host = match n.port {
+                Some(port) => format!("{}:{port}", n.host),
+                None => n.host.clone(),
+            };
+            match &n.database {
+                Some(db) => format!("{host}/{db}"),
+                None => host,
+            }
+        }
         Kind::Postgres(p) => format!("{}:{}/{}", p.host, p.port, p.database),
         Kind::Mssql(m) => {
             if m.port == 0 {
@@ -1450,6 +1506,7 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             config::CqlFlavor::Cassandra => "export CASSANDRA_PASSWORD (none needed without authentication)",
             config::CqlFlavor::ScyllaDb => "export SCYLLA_PASSWORD (none needed without authentication)",
         }),
+        Kind::Neo4j(_) => Some("export NEO4J_PASSWORD or NEO4J_TOKEN (none needed without authentication)"),
         Kind::Mssql(_) => Some("set MSSQL_PASSWORD / SQLCMDPASSWORD, use Windows SSPI, or run `az login` for Entra"),
         Kind::Mysql(_) => Some("set MYSQL_PWD or ~/.my.cnf [client] (0600), or run `az login` / `aws` for IAM auth"),
     }

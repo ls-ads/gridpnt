@@ -22,6 +22,8 @@ mod libsql_mock;
 mod mssql_mock;
 #[path = "common/mysql_mock.rs"]
 mod mysql_mock;
+#[path = "common/neo4j_mock.rs"]
+mod neo4j_mock;
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
 #[path = "common/redshift_mock.rs"]
@@ -55,6 +57,7 @@ use gridpnt::backend::duckdb::DuckDb;
 use gridpnt::backend::libsql::{Credentials as LibSqlCredentials, LibSql};
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
+use gridpnt::backend::neo4j::{Credentials as Neo4jCredentials, Neo4j};
 use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::redshift::{Credentials as RedshiftCredentials, Redshift};
 use gridpnt::backend::search::{Auth as SearchAuth, Credentials as SearchCredentials, Search};
@@ -1281,4 +1284,67 @@ fn cassandra_passes_conformance() {
     let server = cql_mock::FakeCql::start();
     let cql = Cassandra::plain("cql-conf".into(), "127.0.0.1", server.port, None, None);
     run_conformance(&mut CassandraFixture { _server: server, cql });
+}
+
+// ---------------------------------------------------------------------------
+// Neo4j conformance (via loopback Query API server)
+// ---------------------------------------------------------------------------
+
+struct Neo4jFixture {
+    _server: neo4j_mock::FakeNeo4j,
+    neo: Neo4j,
+}
+
+impl ConformanceFixture for Neo4jFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.neo
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["Node labels".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["Node labels".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["Node labels".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "RETURN typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "RETURN many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "RETURN exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "RETURN slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // Every statement runs in a read transaction, and the backend checks
+        // the Cypher guard itself.
+        true
+    }
+    fn health_query(&self) -> &'static str {
+        "RETURN 1 AS ok"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "MATCH "
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["`we\"ird`"]
+    }
+}
+
+#[test]
+fn neo4j_passes_conformance() {
+    let server = neo4j_mock::FakeNeo4j::start();
+    let creds = Neo4jCredentials {
+        base_url: server.url.clone(),
+        database: "neo4j".into(),
+        authorization: None,
+        trust_server_certificate: false,
+    };
+    let neo = Neo4j::new("neo4j-conf".into(), creds, &[]);
+    run_conformance(&mut Neo4jFixture { _server: server, neo });
 }

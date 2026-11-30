@@ -9,6 +9,8 @@
 mod cql_mock;
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/neo4j_mock.rs"]
+mod neo4j_mock;
 #[path = "common/search_mock.rs"]
 mod search_mock;
 
@@ -706,4 +708,94 @@ fn cassandra_agent_sessions_are_shape_only_and_never_profile() {
     assert_no_canaries(&output, "Cassandra MCP output", &server_only);
     let audit = std::fs::read_to_string(&audit_file).unwrap();
     assert_no_canaries(&audit, "Cassandra audit log", &server_only);
+}
+
+#[test]
+fn neo4j_errors_depend_only_on_the_status_code() {
+    for (raw, expected) in [
+        (
+            format!("[Neo4j Neo.ClientError.Statement.SyntaxError] Invalid input '{CANARY_ERR}'"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neo4j Neo.ClientError.Statement.SemanticError] Variable `{CANARY_ERR}` not defined"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neo4j Neo.ClientError.Security.Forbidden] Read on '{CANARY_ERR}' is not allowed"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neo4j Neo.ClientError.Statement.AccessMode] Writing to {CANARY_ERR} not allowed"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neo4j Neo.ClientError.Security.Unauthorized] user {CANARY_ERR} failed"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neo4j Neo.ClientError.Database.DatabaseNotFound] Graph not found: {CANARY_ERR}"),
+            "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neo4j Neo.ClientError.Transaction.Terminated] {CANARY_ERR}"),
+            "cancelled",
+        ),
+        (
+            format!("[Neo4j Neo.DatabaseError.General.UnknownError] '{CANARY_ERR}' [Cassandra 2000]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn neo4j_agent_sessions_are_shape_only_and_never_profile() {
+    use gridpnt::backend::neo4j::{Credentials, Neo4j};
+
+    let server = neo4j_mock::FakeNeo4j::start();
+    let dir = Dir::new("privacy-neo4j");
+    let audit_file = dir.0.join("audit.jsonl");
+    let creds = Credentials {
+        base_url: server.url.clone(),
+        database: "neo4j".into(),
+        authorization: None,
+        trust_server_certificate: false,
+    };
+    let mut session = AgentSession::with_cache(
+        Box::new(Neo4j::new("graph".into(), creds, &[])),
+        "graph".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let people = json!(["Node labels", "people"]);
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":people}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"RETURN typed_sample"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"RETURN server_error"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":people}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"MATCH (n) DETACH DELETE n"}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"MATCH (n:`people`) RETURN n"}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("INTEGER"), "{}", text(0));
+    assert!(text(1).contains("\"name\"") && !text(1).contains("Ada"), "{}", text(1));
+    assert_eq!(
+        text(2),
+        "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)"
+    );
+    assert!(text(3).contains("profiling is not available"), "{}", text(3));
+    assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
+    assert!(!text(5).contains("Ada"), "{}", text(5));
+    let server_only = [neo4j_mock::SERVER_SECRET, "Ada"];
+    assert_no_canaries(&output, "Neo4j MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "Neo4j audit log", &server_only);
 }

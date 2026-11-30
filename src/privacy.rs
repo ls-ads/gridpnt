@@ -212,6 +212,49 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // Neo4j errors carry the server's status code, `[Neo4j Neo.<Class>.<Category>.<Title>]`.
+    if let Some(rest) = raw.strip_prefix("[Neo4j ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "Neo.ClientError.Statement.SyntaxError" => {
+                "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)"
+            }
+            "Neo.ClientError.Database.DatabaseNotFound" => {
+                "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)"
+            }
+            "Neo.ClientError.Procedure.ProcedureNotFound" | "Neo.ClientError.Statement.UnknownFunction" => {
+                "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)"
+            }
+            "Neo.ClientError.Statement.ArithmeticError" => {
+                "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)"
+            }
+            "Neo.ClientError.Statement.TypeError" => {
+                "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+            }
+            "Neo.ClientError.Security.Unauthorized"
+            | "Neo.ClientError.Security.AuthenticationRateLimit"
+            | "Neo.ClientError.Security.CredentialsExpired" => {
+                "authentication failed (details withheld in privacy mode)"
+            }
+            "Neo.ClientError.Security.Forbidden"
+            | "Neo.ClientError.Security.AuthorizationExpired"
+            | "Neo.ClientError.Statement.AccessMode" => {
+                "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+            }
+            "Neo.ClientError.Transaction.TransactionTimedOut"
+            | "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
+            | "Neo.TransientError.General.MemoryPoolOutOfMemoryError"
+            | "Neo.TransientError.General.OutOfMemoryError" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            "Neo.ClientError.Transaction.Terminated" | "Neo.TransientError.Transaction.Terminated" => "cancelled",
+            code if code.starts_with("Neo.ClientError.Statement.") => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     if raw.starts_with("ALLOW FILTERING makes every ") && raw.ends_with("Run the query again to go ahead.") {
         return "ALLOW FILTERING reads every partition on every node; run the query again to go ahead";
     }

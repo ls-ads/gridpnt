@@ -11,8 +11,8 @@ Supabase, Neon, AlloyDB, and Greenplum), **SQL Server** (including Azure SQL,
 Microsoft Fabric, and Synapse), **MySQL / MariaDB** (including TiDB,
 StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
 **OpenSearch** (including Amazon OpenSearch Service), **Apache Cassandra**,
-and **ScyllaDB**. Every connection is read-only by default, with optional
-guarded write mode per connection.
+**ScyllaDB**, and **Neo4j** (including Aura). Every connection is read-only
+by default, with optional guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -210,6 +210,13 @@ user = reader                  ; password from CASSANDRA_PASSWORD (SCYLLA_PASSWO
 keyspace = shop                ; optional: unqualified table names resolve here
 pin = shop, sales.orders       ; optional keyspace or keyspace.table pins
 
+[graph]
+type = neo4j                   ; Cypher over HTTP(S): Neo4j 4.4+ and Aura
+host = localhost               ; or https://<id>.databases.neo4j.io for Aura
+user = reader                  ; password from NEO4J_PASSWORD, or a bearer token in NEO4J_TOKEN
+database = neo4j               ; optional (default neo4j)
+pin = Person, KNOWS            ; optional label or relationship type pins
+
 [pg_prod]
 type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
@@ -340,6 +347,17 @@ are passed to those programs through stdin or an existing userstore key.
   node; run it again to go ahead. Plain TCP is used only for this machine;
   anything else uses TLS unless `sslmode = disable`. The catalog marks
   partition keys and clustering columns.
+- **Neo4j** is queried with Cypher over its HTTP API: the Query API on Neo4j
+  5.19 and newer (and Aura), and the older transaction API on 4.4 to 5.18,
+  found once per connection. Every statement runs in a read transaction,
+  so the server refuses writes as well as the guard, which allows only
+  reading clauses, `SHOW` of databases, indexes, constraints, procedures and
+  functions, built-in functions, and a few schema procedures such as
+  `db.labels()` (no APOC or GDS, no `LOAD CSV`). The catalog lists labels and
+  relationship types with property types sampled from 100 nodes (names only
+  before Neo4j 5.13). Nodes, relationships, paths, lists and maps are shown
+  as JSON. Cancel and timeout terminate the transaction on the server;
+  Neo4j 4.4 may finish a query that reads no data before it stops.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back

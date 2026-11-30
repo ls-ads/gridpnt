@@ -105,11 +105,22 @@ This project follows [Semantic Versioning](https://semver.org/).
   `varint`, `decimal`, `duration`, collections, tuples, user types and
   vectors), and confirm `ALLOW FILTERING` queries by running them twice.
   Passwords come from `CASSANDRA_PASSWORD` or `SCYLLA_PASSWORD`.
+- **Neo4j** (DB-009), including Aura, queried with Cypher over HTTP(S): the
+  Query API with typed JSON on Neo4j 5.19 and newer, and the older
+  transaction API on 4.4 to 5.18, found once per connection. Every statement
+  runs in a server-side read transaction as well as through a Cypher guard
+  that allows reading clauses, read-only `SHOW` commands, built-in functions
+  and a short list of schema procedures. Browse labels and relationship
+  types with sampled property types; nodes, relationships and paths are
+  shown as JSON. Results are read as they arrive and stop one row past the
+  cap. Cancel and timeout terminate the transaction on the server. Passwords
+  come from `NEO4J_PASSWORD`, tokens from `NEO4J_TOKEN`.
 - **A guard for each query language** (D-032). The guard now checks every
   query in the language its backend speaks: ES|QL commands are checked
   against a list of reading commands (inference commands are refused), CQL
-  allows only `SELECT` and `DESCRIBE`, and a language without a classifier is
-  refused outright. The TUI, `gridpnt run`, MCP and the backends themselves
+  allows only `SELECT` and `DESCRIBE`, Cypher allows only reading clauses and
+  allow-listed functions and procedures, and a language without a classifier
+  is refused outright. The TUI, `gridpnt run`, MCP and the backends themselves
   all use the same check. LSP falls back to name completion for languages it
   cannot parse as SQL, and MCP profiling explains when a database cannot
   profile.

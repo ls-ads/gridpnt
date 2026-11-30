@@ -533,7 +533,6 @@ fn oracle_blocks_and_privileged_packages_cannot_run_in_either_mode() {
 #[test]
 fn languages_without_a_classifier_are_refused() {
     for (language, text) in [
-        (QueryLanguage::Cypher, "MATCH (n) RETURN n"),
         (QueryLanguage::Mql, "db.people.find({})"),
         (QueryLanguage::Redis, "GET key"),
     ] {
@@ -731,5 +730,201 @@ fn cql_text_read_differently_is_refused() {
         "SELECT * FROM \"unterminated",
     ] {
         assert!(!cql(text).allowed_read_only(), "allowed: {text:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cypher (Neo4j, DB-009). Both HTTP APIs execute the same guarded language.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cypher_reads_include_patterns_projections_and_scoped_reads() {
+    for query in [
+        "RETURN 1 AS ok;",
+        "/* before */ MaTcH (n:`People``s` {id: $id}) // note\r\nRETURN n",
+        "MATCH p=(a)-[r:KNOWS*1..3]->(b) WHERE a.age >= 18 AND b.name IS NOT NULL RETURN p",
+        "OPTIONAL MATCH (n) WITH n WHERE n.id IN [1, 2] RETURN DISTINCT n.id ORDER BY n.id DESC SKIP 1 LIMIT 2",
+        "UNWIND range(1, 5) AS x RETURN x UNION ALL RETURN 0 AS x",
+        "WITH 1 AS x CALL { WITH x RETURN x + 1 AS y } RETURN y",
+        "CALL { CALL { RETURN 1 AS x } RETURN x } RETURN x",
+        "MATCH (n) WHERE EXISTS { MATCH (n)-->(m) WHERE m.id = 1 } RETURN n",
+        "MATCH (n) RETURN COUNT { (n)-->() }, COLLECT { MATCH (n)-->(m) RETURN m.name }",
+        "RETURN {name: 'CREATE; SET', items: [1, null, false]}, `DELETE`, $limit",
+        r#"RETURN 'Jo\'s', "a\"b", 'a\\b', '\t\n\r'"#,
+        "RETURN point.distance(point({x: 0, y: 0}), point({x: 1, y: 2}))",
+        "RETURN [x IN [1, 2, 3] WHERE x > 1 | x * 2]",
+        "EXPLAIN MATCH (a)<-[:LIKES]-(b) RETURN count(*)",
+        "SHOW DATABASES YIELD name WHERE name = 'neo4j' RETURN name",
+        "SHOW INDEXES",
+        "SHOW CONSTRAINTS",
+        "SHOW PROCEDURES",
+        "SHOW FUNCTIONS",
+        "RETURN 1 AS n ORDER BY n OFFSET 0 LIMIT 1",
+        "CALL db.labels() YIELD label RETURN label",
+        "CALL db.relationshipTypes()",
+        "CALL db.propertyKeys()",
+        "CALL db.schema.visualization()",
+        "CALL db.schema.nodeTypeProperties()",
+        "CALL db.schema.relTypeProperties()",
+        "CALL dbms.components()",
+    ] {
+        let verdict = classify_in(QueryLanguage::Cypher, query);
+        assert!(verdict.allowed_read_only(), "{query}: {verdict:?}");
+    }
+}
+
+#[test]
+fn cypher_refuses_writes_admin_unknown_clauses_and_external_calls() {
+    for query in [
+        "CREATE (n)",
+        "MATCH (n) mErGe (n)-[:R]->()",
+        "MATCH (n) DELETE n",
+        "MATCH (n) DETACH DELETE n",
+        "MATCH (n) SET n.flag = true",
+        "MATCH (n) REMOVE n:A",
+        "FOREACH (i IN [1] | CREATE ())",
+        "INSERT (:Person)",
+        "MATCH (n) FINISH",
+        "LOAD CSV FROM 'file:///a' AS r RETURN r",
+        "USE system SHOW DATABASES",
+        "MATCH (n) WITH n LOAD /* x */ CSV FROM 'https://example.invalid' AS r RETURN r",
+        "CALL { RETURN 1 AS x } IN TRANSACTIONS RETURN x",
+        "CALL { RETURN 1 AS x } IN 2 CONCURRENT TRANSACTIONS RETURN x",
+        "PROFILE MATCH (n) SET n.x=1 RETURN n",
+        "EXPLAIN CREATE (n)",
+        "CALL { MATCH (a) CALL { MATCH (b) DELETE b } RETURN a } RETURN 1",
+        "RETURN EXISTS { CREATE (n) }",
+        "RETURN COUNT { MATCH (n) DELETE n }",
+        "RETURN COLLECT { USE other MATCH (n) RETURN n }",
+        "RETURN 1 AS n UNION CREATE (n)",
+        "CREATE DATABASE a",
+        "DROP DATABASE b",
+        "ALTER DATABASE a SET ACCESS READ WRITE",
+        "CREATE USER u SET PASSWORD 'p'",
+        "ALTER CURRENT USER SET PASSWORD FROM 'p' TO 'q'",
+        "CREATE ROLE r",
+        "RENAME ROLE r TO s",
+        "DROP USER u",
+        "DROP ROLE r",
+        "CREATE CONSTRAINT c FOR (n:L) REQUIRE n.x IS UNIQUE",
+        "DROP CONSTRAINT c",
+        "CREATE INDEX i FOR (n:L) ON (n.x)",
+        "DROP INDEX i",
+        "CREATE ALIAS a FOR DATABASE b",
+        "GRANT ROLE r TO u",
+        "DENY TRAVERSE ON GRAPH * TO r",
+        "REVOKE ROLE r FROM u",
+        "START DATABASE d",
+        "STOP DATABASE d",
+        "TERMINATE TRANSACTIONS 't'",
+        "ENABLE SERVER 's'",
+        "DEALLOCATE DATABASES FROM SERVER 's'",
+        "REALLOCATE DATABASES",
+        "SHOW TRANSACTIONS YIELD transactionId TERMINATE TRANSACTIONS transactionId",
+        "SHOW SOMETHING",
+        "SHOW SETTINGS YIELD * SET n.x = 1",
+        "MATCH (n) FUTURECOMMAND n RETURN n",
+        "RETURN 1 SOMETHING ELSE",
+        "CALL apoc.load.json('https://example.invalid')",
+        "CALL gds.graph.drop('g')",
+        "CALL strange.proc",
+        "OPTIONAL CALL evil.proc()",
+        "CALL db.labels.more()",
+        "CALL db.Labels()",
+        "CALL db.labels() YIELD label CALL db.createLabel(label)",
+        "RETURN apoc.text.join(['x'], '')",
+        "RETURN gds.version()",
+        "RETURN private.send(1)",
+        "RETURN `apoc` /*x*/ . `load`.json('x')",
+        "RETURN unknownFunction()",
+        "RETURN [x IN [1] | x.evil()]",
+        "RETURN {k: genai.vector.encode('x','p',{})}",
+    ] {
+        let verdict = classify_in(QueryLanguage::Cypher, query);
+        assert!(!verdict.allowed_read_only(), "{query}: {verdict:?}");
+    }
+}
+
+#[test]
+fn cypher_refuses_ambiguous_text_separators_and_unbalanced_groups() {
+    for query in [
+        "",
+        "// only",
+        "RETURN 1; RETURN 2",
+        "RETURN ';'; // skip\n CREATE ()",
+        "RETURN 1 // ignored\n WITH 2 AS x CREATE ()",
+        "RETURN 1 // a\r CREATE ()",
+        "RETURN 1 // a\u{0085} CREATE ()",
+        "RETURN 1 // a\u{2028} CREATE ()",
+        "RETURN 1 // a\u{2029} CREATE ()",
+        "RETURN 1 /* a\u{2028} b */",
+        "RETURN 1 /* a /* b */ CREATE () */",
+        "RETURN 1 /* unterminated",
+        "RETURN 'oops",
+        "RETURN `unclosed",
+        r"RETURN 'bad\q'",
+        r#"RETURN "bad\x41""#,
+        r"RETURN 1 // \u000a CREATE ()",
+        r"RETURN `label\u0060`",
+        r"RETURN 'x\u0027 WITH 1 AS n CREATE () //'",
+        "RETURN 1\0",
+        "RETURN 1\u{00a0}CREATE ()",
+        "RETURN (1]",
+        "CALL { }",
+        "RETURN [COUNT { RETURN 1 }",
+        "CALL { RETURN 1; MATCH (n) RETURN n }",
+        "RETURN $",
+        "RETURN 1 AS n; /*x*/ DELETE n",
+        "CYPHER runtime=slotted MATCH (n) RETURN n",
+    ] {
+        assert!(
+            !classify_in(QueryLanguage::Cypher, query).allowed_read_only(),
+            "{query:?}"
+        );
+    }
+    let deep = format!("RETURN {}1{}", "(".repeat(4096), ")".repeat(4096));
+    assert!(!classify_in(QueryLanguage::Cypher, &deep).allowed_read_only());
+}
+
+#[test]
+fn cypher_scoped_calls_common_names_and_hidden_calls() {
+    for query in [
+        "WITH 1 AS x CALL (x) { RETURN x + 1 AS y } RETURN y",
+        "CALL (*) { RETURN 1 AS one } RETURN one",
+        "MATCH (start)-[r]->(end) RETURN start, end",
+        "OPTIONAL CALL db.labels() YIELD label RETURN label",
+        "SHOW ALL INDEXES",
+        "SHOW RANGE INDEXES YIELD name",
+        "SHOW NODE KEY CONSTRAINTS",
+        "SHOW DATABASE neo4j YIELD name, currentStatus",
+        "MATCH (n) WHERE exists(n.name) RETURN n",
+        "MATCH (n) RETURN n {.name, friends: size([(n)--() | 1])}",
+        "MATCH (n:Person WHERE n.age > 1) RETURN n.name AS `call`",
+    ] {
+        let verdict = classify_in(QueryLanguage::Cypher, query);
+        assert!(verdict.allowed_read_only(), "{query}: {verdict:?}");
+    }
+    for query in [
+        "RETURN {k: apoc.text.join(['a'], '')}",
+        "RETURN {k: [1, gds.version()]}",
+        "RETURN $p.json('x')",
+        "RETURN `myFunc`(1)",
+        "RETURN n.`load`.json('x')",
+        "CALL (x) { CREATE () }",
+        "WITH 1 AS x CALL (x) { LOAD CSV FROM 'file:///etc/passwd' AS r RETURN r } RETURN 1",
+        "CALL (x) RETURN 1",
+        "RETURN 1 AS x UNION FOO RETURN 2 AS x",
+        "MATCH (n) SHOW USERS",
+        "SHOW USERS",
+        "SHOW CURRENT USER",
+        "SHOW PRIVILEGES",
+        "SHOW TRANSACTIONS",
+        "SHOW SETTINGS",
+        "SHOW SERVERS",
+        "CALL dbms.setConfigValue('a', 'b')",
+        "CALL `db.labels`()",
+    ] {
+        let verdict = classify_in(QueryLanguage::Cypher, query);
+        assert!(!verdict.allowed_read_only(), "{query}: {verdict:?}");
     }
 }

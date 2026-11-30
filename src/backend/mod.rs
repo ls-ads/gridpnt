@@ -17,6 +17,7 @@ pub mod hana;
 pub mod libsql;
 pub mod mssql;
 pub mod mysql;
+pub mod neo4j;
 pub mod oracle;
 pub mod postgres;
 mod process;

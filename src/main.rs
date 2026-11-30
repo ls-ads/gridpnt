@@ -11,6 +11,7 @@ use gridpnt::backend::duckdb::{self, DuckDb};
 use gridpnt::backend::libsql::{self, LibSql};
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
+use gridpnt::backend::neo4j::Neo4j;
 use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::redshift::{self, Redshift};
 use gridpnt::backend::search::{self, Search};
@@ -207,6 +208,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Db2(s) => Box::new(db2::open(name.clone(), s, db2::credentials(), write_enabled)?),
         Kind::Hana(s) => Box::new(hana::open(name.clone(), s, hana::credentials(), write_enabled)?),
         Kind::Cassandra(settings) => Box::new(Cassandra::from_config(name.clone(), &settings)?),
+        Kind::Neo4j(settings) => Box::new(Neo4j::from_config(name.clone(), &settings)?),
         Kind::Search(settings) => {
             let credentials = search::Credentials::from_config(&settings)?;
             Box::new(Search::new(name.clone(), credentials, &settings.pins))

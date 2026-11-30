@@ -20,9 +20,11 @@
 
 mod cassandra;
 mod enterprise;
+mod neo4j;
 mod search;
 pub use cassandra::{Cassandra, CqlFlavor};
 pub use enterprise::{Db2, Enterprise, Hana, Oracle};
+pub use neo4j::Neo4j;
 pub use search::{Search, SearchAuth, SearchEngine};
 
 use std::path::PathBuf;
@@ -116,6 +118,7 @@ pub enum Kind {
     Hana(Enterprise<Hana>),
     Search(Search),
     Cassandra(Cassandra),
+    Neo4j(Neo4j),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -640,6 +643,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "opensearch" => search::connection(section, SearchEngine::OpenSearch)?,
         "cassandra" => cassandra::connection(section, CqlFlavor::Cassandra)?,
         "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
+        "neo4j" => neo4j::connection(section)?,
         "redshift" => {
             if section.get("secret_access_key").is_some_and(|v| !v.is_empty())
                 || section.get("aws_secret_access_key").is_some_and(|v| !v.is_empty())
@@ -828,6 +832,9 @@ fn connection(section: &Section) -> Result<Connection, String> {
             "connection [{name}]: gridpnt only reads from {}",
             cql.flavor.name()
         ));
+    }
+    if write && matches!(kind, Kind::Neo4j(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Neo4j"));
     }
     let privacy = optional_bool(section, "agent_privacy")?.unwrap_or(true);
     let comments = optional_bool(section, "agent_comments")?.unwrap_or(!privacy);
