@@ -34,12 +34,10 @@
 //! `["field", "!=", null]` its IS_NOT_NULL, as the client libraries do.
 //! Several conditions must all hold.
 
-mod json;
-
 use serde_json::{Map, Value, json};
 
+use super::json::{self as strict, Json};
 use super::{Kind, Verdict};
-use json::Json;
 
 /// Longest query text accepted. A real query is a few hundred bytes.
 const MAX_QUERY_BYTES: usize = 1024 * 1024;
@@ -113,7 +111,7 @@ pub(crate) fn parse(text: &str) -> Result<Query, String> {
     if text.len() > MAX_QUERY_BYTES {
         return Err("a Firestore query may be at most 1 MiB".into());
     }
-    let Json::Object(pairs) = json::parse(text)? else {
+    let Json::Object(pairs) = strict::parse(text)? else {
         return Err(r#"a Firestore query is one JSON object, such as {"collection": "people"}"#.into());
     };
     let mut collection = None;

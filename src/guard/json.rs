@@ -1,4 +1,5 @@
-//! A strict reader for the JSON a Firestore query is written in.
+//! A strict reader for the JSON that structured queries (Firestore, CouchDB's
+//! Mango) are written in.
 //!
 //! serde_json would read the same text, but it keeps the last of two equal
 //! keys and quietly turns a whole number too large for 64 bits into a double.
@@ -8,7 +9,7 @@
 
 /// One JSON value. Objects keep their keys in the order written.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     /// A number written without a fraction or an exponent.
@@ -24,7 +25,7 @@ pub(super) enum Json {
 const MAX_DEPTH: usize = 16;
 
 /// Read exactly one JSON value; only whitespace may follow it.
-pub(super) fn parse(text: &str) -> Result<Json, &'static str> {
+pub(crate) fn parse(text: &str) -> Result<Json, &'static str> {
     let mut reader = Reader { text, pos: 0 };
     let value = reader.value(0)?;
     reader.skip_space();

@@ -7,8 +7,10 @@ use gridpnt::backend::bigquery::{self, BigQuery};
 use gridpnt::backend::cassandra::Cassandra;
 use gridpnt::backend::clickhouse::{self, ClickHouse};
 use gridpnt::backend::cosmos::Cosmos;
+use gridpnt::backend::couchbase::Couchbase;
 use gridpnt::backend::d1::D1;
 use gridpnt::backend::databricks::{Databricks, auth};
+use gridpnt::backend::docstore::DocStore;
 use gridpnt::backend::dremio::Dremio;
 use gridpnt::backend::druid::Druid;
 use gridpnt::backend::duckdb::{self, DuckDb};
@@ -22,6 +24,7 @@ use gridpnt::backend::mongodb::MongoDb;
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::neo4j::Neo4j;
+use gridpnt::backend::neptune::Neptune;
 use gridpnt::backend::pinot::Pinot;
 use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::prometheus::Prometheus;
@@ -240,6 +243,9 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Prometheus(settings) => Box::new(Prometheus::from_config(name.clone(), &settings)?),
         Kind::QuestDb(settings) => Box::new(QuestDb::from_config(name.clone(), &settings)?),
         Kind::InfluxDb(settings) => Box::new(InfluxDb::from_config(name.clone(), &settings)?),
+        Kind::Documents(settings) => Box::new(DocStore::from_config(name.clone(), &settings)?),
+        Kind::Couchbase(settings) => Box::new(Couchbase::from_config(name.clone(), &settings)?),
+        Kind::Neptune(settings) => Box::new(Neptune::from_config(name.clone(), &settings)?),
         Kind::Search(settings) => {
             let credentials = search::Credentials::from_config(&settings)?;
             Box::new(Search::new(name.clone(), credentials, &settings.pins))

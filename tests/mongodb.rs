@@ -234,11 +234,17 @@ fn config_accepts_seed_ports_and_refuses_unsafe_settings() {
 /// The subprocess gives every login its own password environment and uses the
 /// binary's normal connection-opening path on Windows and Unix alike.
 fn authenticated_query(server: &FakeMongo, password: &str, tls: bool, trust: bool) -> String {
+    let mode = if tls { "require" } else { "prefer" };
+    login_query(server, password, &format!("type=mongodb\nsslmode={mode}"), trust)
+}
+
+/// `authenticated_query` for a connection whose type (and any TLS setting)
+/// is `kind`.
+fn login_query(server: &FakeMongo, password: &str, kind: &str, trust: bool) -> String {
     let dir = dir::Dir::new(&format!("mongo-login-{}", server.port));
     fs::create_dir_all(dir.0.join("gridpnt")).unwrap();
-    let mode = if tls { "require" } else { "prefer" };
     let trust = if trust { "on" } else { "off" };
-    fs::write(dir.0.join("gridpnt/connections.ini"),format!("[docs]\ntype=mongodb\nhost=127.0.0.1:{}\nuser=reader\nauth_source=accounts\ndatabase=shop\nsslmode={mode}\ntrust_server_certificate={trust}\nagent_privacy=off\n",server.port)).unwrap();
+    fs::write(dir.0.join("gridpnt/connections.ini"),format!("[docs]\n{kind}\nhost=127.0.0.1:{}\nuser=reader\nauth_source=accounts\ndatabase=shop\ntrust_server_certificate={trust}\nagent_privacy=off\n",server.port)).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
     for key in [
         "APPDATA",
@@ -297,6 +303,33 @@ fn sha256_and_legacy_sha1_verify_both_proofs() {
     });
     assert!(authenticated_query(&server, "pencil", false, false).contains("signature mismatch"));
     assert!(!server.requests().iter().any(|(k, _)| k == "find"));
+}
+
+/// Amazon DocumentDB 4.0 answers `isMaster` but not `hello`, logs in with
+/// SCRAM-SHA-1 only, and requires TLS. (DB-036)
+#[test]
+fn documentdb_uses_tls_by_default_and_its_older_handshake() {
+    let docdb = Options {
+        legacy: true,
+        mechanism: "SCRAM-SHA-1",
+        extra_exchange: true,
+        tls: true,
+        ..Options::default()
+    };
+    let server = FakeMongo::with(docdb);
+    let out = login_query(&server, "pencil", "type=documentdb", true);
+    assert!(out.contains("Ada"), "{out}");
+    let log = server.requests();
+    assert!(log.iter().any(|(k, _)| k == "isMaster"));
+    assert_eq!(
+        log.iter().find(|(k, _)| k == "saslStart").unwrap().1["mechanism"],
+        "SCRAM-SHA-1"
+    );
+    // Without TLS on the server, a DocumentDB connection does not fall back.
+    let plain = FakeMongo::with(Options { tls: false, ..docdb });
+    let refused = login_query(&plain, "pencil", "type=documentdb", true);
+    assert!(refused.contains("TLS"), "{refused}");
+    assert!(plain.requests().is_empty());
 }
 
 #[test]

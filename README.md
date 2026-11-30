@@ -17,7 +17,9 @@ StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
 **Cloudflare D1**, **Apache Druid**, **Apache Pinot**, **Dremio** (Software and
 Cloud), **Apache Hive**, **Spark Thrift Server**, **Apache Impala**,
 **Teradata Vantage**, **InfluxDB** (1.x, 2.x and 3), **QuestDB**,
-**Prometheus**, and **VictoriaMetrics**. Every connection is read-only by
+**Prometheus**, **VictoriaMetrics**, **Couchbase**, **SurrealDB**,
+**ArangoDB**, **Apache CouchDB**, **Amazon Neptune**, **YugabyteDB** (YSQL
+and YCQL), and **Amazon DocumentDB**. Every connection is read-only by
 default, with optional guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
@@ -210,9 +212,9 @@ auth = aws                     ; SigV4 from ~/.aws or the environment; or OPENSE
 ; region = eu-west-1
 
 [shop]
-type = cassandra               ; or `scylladb`; CQL native protocol, port 9042
+type = cassandra               ; or `scylladb`, or `ycql` (YugabyteDB); CQL native protocol, port 9042
 host = 10.0.0.5
-user = reader                  ; password from CASSANDRA_PASSWORD (SCYLLA_PASSWORD for scylladb)
+user = reader                  ; password from CASSANDRA_PASSWORD (SCYLLA_PASSWORD, YCQL_PASSWORD)
 keyspace = shop                ; optional: unqualified table names resolve here
 pin = shop, sales.orders       ; optional keyspace or keyspace.table pins
 
@@ -232,7 +234,7 @@ database = 0
 pin = user:*, order:*          ; optional SCAN MATCH patterns
 
 [documents]
-type = mongodb
+type = mongodb                 ; or `documentdb` (Amazon DocumentDB: TLS unless sslmode = disable)
 host = mongo-a.example.com:27017, mongo-b.example.com:27017
 user = reader                  ; export MONGODB_PASSWORD
 auth_source = admin
@@ -323,8 +325,41 @@ type = prometheus              ; or victoriametrics; queried with PromQL
 host = https://prometheus.example.com
 pin = http_, node_             ; optional metric name prefixes
 
+[travel]
+type = couchbase               ; SQL++ on the query service: port 8093, or 18093 over TLS
+host = cb.example.com
+bucket = travel-sample         ; optional, with `scope`: where names in queries resolve
+scope = inventory
+user = reader                  ; password from COUCHBASE_PASSWORD
+
+[surreal]
+type = surrealdb               ; SurrealQL over HTTP(S), port 8000
+host = https://surreal.example.com
+namespace = app
+database = main
+user = reader                  ; password from SURREALDB_PASSWORD (or SURREALDB_TOKEN)
+auth_level = database          ; where the user is defined: root (default), namespace or database
+
+[arango]
+type = arangodb                ; AQL over HTTP(S), port 8529
+host = https://arango.example.com
+database = shop                ; default _system
+user = reader                  ; password from ARANGO_PASSWORD (or ARANGO_TOKEN)
+
+[couch]
+type = couchdb                 ; Mango queries (`_find`) over HTTP(S), port 5984
+host = https://couch.example.com
+database = people              ; optional: for finds that name no database
+user = reader                  ; password from COUCHDB_PASSWORD
+
+[neptune]
+type = neptune                 ; openCypher over HTTPS, port 8182, signed with AWS SigV4
+host = db.cluster-ro-abc.us-east-1.neptune.amazonaws.com
+region = us-east-1             ; or AWS_REGION / ~/.aws/config
+; auth = none                  ; for a cluster without IAM authentication
+
 [pg_prod]
-type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
+type = postgres                ; also accepts `cockroachdb` (port 26257), `yugabytedb` (YSQL, port 5433), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
 database = analytics
 user = readonly                ; optional (falls back to PGUSER / USER)
@@ -624,6 +659,40 @@ are passed to those programs through stdin or an existing userstore key.
   per sample in a range query) with its labels as columns, then `timestamp`
   and `value`. The catalog lists metric names (with their type) and each
   metric's labels.
+- **Couchbase** runs SQL++ (N1QL) on the query service, and every request
+  carries `readonly: true`, so Couchbase itself refuses writes, sequences
+  and `EXECUTE FUNCTION`. Results are read as they arrive and stop at the
+  cap; each request carries `timeout`, and cancel also stops the request on
+  the server when your user is an administrator. `SELECT *` shows the
+  documents' fields as columns. The catalog lists buckets, scopes and
+  collections, with fields from `INFER`. `USE KEYS "key"` works; a list of
+  keys in `[...]` is refused, since `[...]` names a column in SQL Server.
+- **SurrealDB** is queried with SurrealQL. Only `SELECT`, `INFO FOR` and
+  `SHOW CHANGES` run, one statement at a time; anything that writes, defines,
+  changes the session, calls custom (`fn::`) or network (`http::`) functions,
+  embeds JavaScript, or touches files or sequences is refused. A `SELECT`
+  carries a `TIMEOUT` for the time gridpnt will wait. A user defined on the
+  database with the `VIEWER` role (`auth_level = database`) is the safest.
+- **ArangoDB** is queried with AQL; `INSERT`, `UPDATE`, `REPLACE`, `REMOVE`
+  and `UPSERT` are refused, as are user-defined functions, `CALL` and
+  `APPLY`. Results come in batches only as far as the cap; every query has a
+  `maxRuntime`, and cancel kills it on the server. Use a user with read-only
+  (`ro`) access.
+- **CouchDB** runs Mango queries: a JSON find such as
+  `{"database": "people", "selector": {"age": {"$gt": 40}}, "fields": ["name"]}`
+  sent to `_find`, which cannot write. A user who is not a server admin may
+  not list databases, so set `database` or `pin` to the ones it may read.
+- **Amazon Neptune** is queried with openCypher. Requests are signed with
+  your AWS credentials (environment, `~/.aws`, or `aws sso login`); use an
+  IAM policy that allows only `neptune-db:ReadDataViaQuery`, or a reader
+  endpoint. Each query carries Neptune's `USING QUERY:TIMEOUTMILLISECONDS`
+  hint. Labels come from the graph summary when Neptune keeps statistics.
+- **YugabyteDB** is reached through its PostgreSQL-compatible YSQL
+  (`type = yugabytedb`, port 5433, read-only sessions as on PostgreSQL) or
+  its Cassandra-compatible YCQL (`type = ycql`).
+- **Amazon DocumentDB** (`type = documentdb`) is MongoDB over TLS. Its
+  certificates come from the Amazon RDS certificate authority, so your
+  operating system must trust Amazon's `global-bundle.pem`.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back

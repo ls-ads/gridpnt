@@ -7,6 +7,11 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Sequences in the SQL guard:** `nextval()`, `setval()`, `NEXT VALUE FOR`,
+  `NEXTVAL FOR` and `s.NEXTVAL` advance a sequence and are now writes in
+  every SQL dialect. `USE KEYS` and `USE INDEX` hints inside a read are no
+  longer taken for a change of database.
+
 - **Server-side cancel after a client-side timeout:** Kusto, Spanner, Neo4j
   and the search engines no longer drop their server-side cancel when
   gridpnt's own request timeout fires a moment before the query's deadline.
@@ -158,6 +163,25 @@ This project follows [Semantic Versioning](https://semver.org/).
 - **Prometheus and VictoriaMetrics** (DB-033): PromQL with a fail-closed
   validator, instant and range queries (`# range <d> [step <d>]`), series as
   rows with labels as columns, and a catalog of metrics and their labels.
+- **Couchbase** (DB-034): SQL++ on the query service with `readonly: true`
+  on every request, results read as they arrive up to the cap, a server
+  `timeout` per request, cancel through `/admin/active_requests` for
+  administrators, `SELECT *` shown as the documents' fields, and a catalog
+  of buckets, scopes, collections and `INFER`red fields.
+- **SurrealDB, ArangoDB and CouchDB** (DB-035) over HTTP(S), each with its
+  own fail-closed guard: SurrealQL reads (`SELECT`, `INFO FOR`, `SHOW
+  CHANGES`) with a `TIMEOUT` added and `auth_level` for users defined on a
+  namespace or database; AQL without data modification, user functions,
+  `CALL` or `APPLY`, read in cursor batches to the cap with `maxRuntime` and
+  server-side kill; and CouchDB Mango finds as strict JSON. Documents become
+  rows with the server's column order, and privacy mode names columns by
+  position when a query builds field names from values.
+- **Amazon Neptune** (DB-035): openCypher over HTTPS signed with AWS SigV4,
+  the Cypher guard, Neptune's per-query timeout hint, cancel through
+  `/openCypher/status`, and labels from the graph summary or a sample.
+- **YugabyteDB and Amazon DocumentDB** (DB-036): `yugabytedb` (YSQL on port
+  5433), `ycql`, and `documentdb` (MongoDB over TLS, with DocumentDB 4.0's
+  `isMaster` and SCRAM-SHA-1 login) connection types.
 - **Teradata Vantage** (DB-030) through the Teradata Query Service REST API:
   `row_limit` and `rowLimitExceeded` for the cap, `query_timeout`, cancel by
   client id, Teradata error codes in the error prefix, a `DBC` catalog with

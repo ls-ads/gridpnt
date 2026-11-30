@@ -20,7 +20,9 @@
 
 mod cassandra;
 mod cosmos;
+mod couchbase;
 mod d1;
+mod documents;
 mod dremio;
 mod druid;
 mod dynamodb;
@@ -31,6 +33,7 @@ mod influxdb;
 mod kusto;
 mod mongodb;
 mod neo4j;
+mod neptune;
 mod pinot;
 mod prometheus;
 mod questdb;
@@ -39,7 +42,9 @@ mod search;
 mod spanner;
 pub use cassandra::{Cassandra, CqlFlavor};
 pub use cosmos::{Cosmos, check_name as check_cosmos_name};
+pub use couchbase::Couchbase;
 pub use d1::D1;
+pub use documents::{DocumentStore, Documents, SurrealAuthLevel};
 pub use dremio::Dremio;
 pub use druid::Druid;
 pub use dynamodb::DynamoDb;
@@ -50,6 +55,7 @@ pub use influxdb::{InfluxDb, InfluxVersion};
 pub use kusto::Kusto;
 pub use mongodb::MongoDb;
 pub use neo4j::Neo4j;
+pub use neptune::Neptune;
 pub use pinot::Pinot;
 pub use prometheus::{PromFlavor, Prometheus};
 pub use questdb::QuestDb;
@@ -165,6 +171,9 @@ pub enum Kind {
     Prometheus(Prometheus),
     QuestDb(QuestDb),
     InfluxDb(InfluxDb),
+    Documents(Documents),
+    Couchbase(Couchbase),
+    Neptune(Neptune),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -703,9 +712,18 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "prometheus" => prometheus::connection(section, PromFlavor::Prometheus)?,
         "questdb" => questdb::connection(section)?,
         "influxdb" | "influx" => influxdb::connection(section)?,
+        "surrealdb" | "surreal" => documents::connection(section, DocumentStore::SurrealDb)?,
+        "arangodb" | "arango" => documents::connection(section, DocumentStore::ArangoDb)?,
+        "couchdb" | "couch" => documents::connection(section, DocumentStore::CouchDb)?,
+        "couchbase" | "cb" => couchbase::connection(section)?,
+        "neptune" => neptune::connection(section)?,
         "victoriametrics" | "victoria-metrics" => prometheus::connection(section, PromFlavor::VictoriaMetrics)?,
         "cassandra" => cassandra::connection(section, CqlFlavor::Cassandra)?,
         "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
+        // YugabyteDB answers CQL on 9042, as Cassandra does. (DB-036)
+        "ycql" => cassandra::connection(section, CqlFlavor::Ycql)?,
+        // Amazon DocumentDB speaks the MongoDB wire protocol, always over TLS.
+        "documentdb" | "docdb" => mongodb::documentdb(section)?,
         "neo4j" => neo4j::connection(section)?,
         "kusto" | "adx" | "eventhouse" => kusto::connection(section)?,
         "cosmos" | "cosmosdb" => cosmos::connection(section)?,
@@ -756,16 +774,17 @@ fn connection(section: &Section) -> Result<Connection, String> {
             })
         }
         ty @ ("postgres" | "postgresql" | "cockroachdb" | "cockroach" | "timescaledb" | "supabase" | "neon"
-        | "alloydb" | "greenplum") => {
+        | "alloydb" | "greenplum" | "yugabytedb" | "yugabyte" | "ysql") => {
             if section.get("password").is_some_and(|v| !v.is_empty()) {
                 return Err(format!(
                     "connection [{name}] must not store `password` in connections.ini; use PGPASSWORD or ~/.pgpass"
                 ));
             }
-            let default_port = if matches!(ty, "cockroachdb" | "cockroach") {
-                26257
-            } else {
-                5432
+            let default_port = match ty {
+                "cockroachdb" | "cockroach" => 26257,
+                // YugabyteDB's YSQL listens on 5433. (DB-036)
+                "yugabytedb" | "yugabyte" | "ysql" => 5433,
+                _ => 5432,
             };
             let port = parse_port(name, optional("port"), default_port)?;
             let sslmode = parse_sslmode(name, optional("sslmode"))?;
@@ -915,6 +934,18 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     if write && matches!(kind, Kind::Dremio(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Dremio"));
+    }
+    if write && let Kind::Documents(d) = &kind {
+        return Err(format!(
+            "connection [{name}]: gridpnt only reads from {}",
+            d.store.name()
+        ));
+    }
+    if write && matches!(kind, Kind::Couchbase(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Couchbase"));
+    }
+    if write && matches!(kind, Kind::Neptune(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Neptune"));
     }
     if write && matches!(kind, Kind::InfluxDb(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from InfluxDB"));

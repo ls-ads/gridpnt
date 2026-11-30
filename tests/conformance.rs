@@ -6,6 +6,8 @@
 
 mod common;
 
+#[path = "common/arangodb_mock.rs"]
+mod arangodb_mock;
 #[path = "common/athena_mock.rs"]
 mod athena_mock;
 #[path = "common/bigquery_mock.rs"]
@@ -14,6 +16,10 @@ mod bigquery_mock;
 mod clickhouse_mock;
 #[path = "common/cosmos_mock.rs"]
 mod cosmos_mock;
+#[path = "common/couchbase_mock.rs"]
+mod couchbase_mock;
+#[path = "common/couchdb_mock.rs"]
+mod couchdb_mock;
 #[path = "common/cql_mock.rs"]
 mod cql_mock;
 #[path = "common/d1_mock.rs"]
@@ -46,6 +52,8 @@ mod mssql_mock;
 mod mysql_mock;
 #[path = "common/neo4j_mock.rs"]
 mod neo4j_mock;
+#[path = "common/neptune_mock.rs"]
+mod neptune_mock;
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
 #[path = "common/pinot_mock.rs"]
@@ -62,6 +70,8 @@ mod redshift_mock;
 mod search_mock;
 #[path = "common/snowflake_mock.rs"]
 mod snowflake_mock;
+#[path = "common/surrealdb_mock.rs"]
+mod surrealdb_mock;
 #[path = "common/teradata_mock.rs"]
 mod teradata_mock;
 #[path = "common/trino_mock.rs"]
@@ -2351,5 +2361,260 @@ fn influxdb_passes_conformance() {
     run_conformance(&mut InfluxFixture {
         _server: server,
         influx,
+    });
+}
+
+// ---------------------------------------------------------------------------
+// SurrealDB, ArangoDB and CouchDB conformance (via loopback HTTP APIs, DB-035)
+// ---------------------------------------------------------------------------
+
+/// The queries one document store answers, in its own language.
+struct DocQueries {
+    /// Where `people` is: the path above it.
+    parent: &'static [&'static str],
+    typed: &'static str,
+    many: &'static str,
+    exact_five: &'static str,
+    slow: &'static str,
+    health: &'static str,
+    preview_prefix: &'static str,
+    awkward: &'static [&'static str],
+    quoted_awkward: &'static [&'static str],
+    people_columns: &'static [&'static str],
+}
+
+/// A backend whose rows are JSON documents: the document stores and Couchbase.
+struct DocStoreFixture {
+    _server: Box<dyn std::any::Any>,
+    docs: Box<dyn Backend>,
+    queries: DocQueries,
+    /// CouchDB's `_find` cannot write, and Couchbase requests are read-only;
+    /// the others rely on the user's rights.
+    read_only_api: bool,
+}
+
+impl ConformanceFixture for DocStoreFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        self.docs.as_mut()
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        self.queries.parent.iter().map(|p| p.to_string()).collect()
+    }
+    fn people_path(&self) -> Vec<String> {
+        let mut path = self.relation_parent();
+        path.push("people".into());
+        path
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        self.queries.awkward.iter().map(|p| p.to_string()).collect()
+    }
+    fn typed_query(&self) -> &'static str {
+        self.queries.typed
+    }
+    fn many_rows_query(&self) -> &'static str {
+        self.queries.many
+    }
+    fn exact_five_query(&self) -> &'static str {
+        self.queries.exact_five
+    }
+    fn slow_query(&self) -> &'static str {
+        self.queries.slow
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        self.read_only_api
+    }
+    fn people_columns(&self) -> &[&str] {
+        self.queries.people_columns
+    }
+    fn check_typed_rows(&self, rows: &[Vec<Value>]) {
+        // {"flag": true, "name": "Ada", "nested": {"a": [1, 2]}, "nothing": null, "score": 9.5}
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        for expected in [
+            Value::Text("true".into()),
+            Value::Text("Ada".into()),
+            Value::Text("{\"a\":[1,2]}".into()),
+            Value::Null,
+        ] {
+            assert!(row.contains(&expected), "{expected:?} in {row:?}");
+        }
+        // Columns are in name order after the identity keys, so `score` is last.
+        assert_eq!(row.last(), Some(&Value::Real(9.5)));
+    }
+    fn health_query(&self) -> &'static str {
+        self.queries.health
+    }
+    fn preview_prefix(&self) -> &'static str {
+        self.queries.preview_prefix
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        self.queries.quoted_awkward
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+}
+
+fn document_store(
+    store: gridpnt::config::DocumentStore,
+    url: String,
+    auth: &str,
+) -> gridpnt::backend::docstore::DocStore {
+    use gridpnt::backend::docstore::{Credentials, DocStore};
+    use gridpnt::config::{DocumentStore, SurrealAuthLevel};
+    let creds = Credentials {
+        store,
+        base_url: url,
+        namespace: (store == DocumentStore::SurrealDb).then(|| "test".into()),
+        database: match store {
+            DocumentStore::SurrealDb => Some("test".into()),
+            DocumentStore::ArangoDb => Some("_system".into()),
+            DocumentStore::CouchDb => None,
+        },
+        auth_level: SurrealAuthLevel::Root,
+        authorization: Some(auth.into()),
+        trust_server_certificate: false,
+    };
+    DocStore::new("docs-conf".into(), creds, &[])
+}
+
+#[test]
+fn surrealdb_passes_conformance() {
+    let server = surrealdb_mock::FakeSurreal::start();
+    let docs = document_store(
+        gridpnt::config::DocumentStore::SurrealDb,
+        server.url(),
+        surrealdb_mock::AUTH,
+    );
+    run_conformance(&mut DocStoreFixture {
+        _server: Box::new(server),
+        docs: Box::new(docs),
+        queries: DocQueries {
+            parent: &[],
+            typed: "SELECT * FROM typed_sample",
+            many: "SELECT * FROM numbers",
+            exact_five: "SELECT * FROM numbers LIMIT 5",
+            slow: "SELECT * FROM slow",
+            health: "INFO FOR DB",
+            preview_prefix: "SELECT * FROM ",
+            awkward: &["we\"ird"],
+            quoted_awkward: &["`we\"ird`"],
+            people_columns: &["id", "name"],
+        },
+        read_only_api: false,
+    });
+}
+
+#[test]
+fn arangodb_passes_conformance() {
+    let server = arangodb_mock::FakeArango::start();
+    let docs = document_store(
+        gridpnt::config::DocumentStore::ArangoDb,
+        server.url(),
+        arangodb_mock::AUTH,
+    );
+    run_conformance(&mut DocStoreFixture {
+        _server: Box::new(server),
+        docs: Box::new(docs),
+        queries: DocQueries {
+            parent: &[],
+            typed: "FOR t IN typed RETURN t",
+            many: "FOR n IN numbers RETURN n",
+            exact_five: "FOR n IN numbers LIMIT 5 RETURN n",
+            slow: "FOR s IN slow RETURN s",
+            health: "RETURN 1",
+            preview_prefix: "FOR d IN ",
+            awkward: &["we\"ird"],
+            quoted_awkward: &["`we\"ird`"],
+            people_columns: &["_key", "name"],
+        },
+        read_only_api: false,
+    });
+}
+
+#[test]
+fn couchdb_passes_conformance() {
+    let server = couchdb_mock::FakeCouch::start();
+    let docs = document_store(
+        gridpnt::config::DocumentStore::CouchDb,
+        server.url(),
+        couchdb_mock::AUTH,
+    );
+    run_conformance(&mut DocStoreFixture {
+        _server: Box::new(server),
+        docs: Box::new(docs),
+        queries: DocQueries {
+            parent: &[],
+            typed: r#"{"database": "typed", "selector": {}}"#,
+            many: r#"{"database": "numbers", "selector": {}}"#,
+            exact_five: r#"{"database": "numbers", "selector": {}, "limit": 5}"#,
+            slow: r#"{"database": "slow", "selector": {}}"#,
+            health: r#"{"database": "people", "selector": {}, "limit": 1}"#,
+            preview_prefix: "{\"database\": ",
+            awkward: &["we(ird)"],
+            quoted_awkward: &["\"we(ird)\""],
+            people_columns: &["_id", "name"],
+        },
+        read_only_api: true,
+    });
+}
+
+#[test]
+fn couchbase_passes_conformance() {
+    use gridpnt::backend::couchbase::{Couchbase, Credentials};
+    let server = couchbase_mock::FakeCouchbase::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(couchbase_mock::AUTH.into()),
+        query_context: None,
+        trust_server_certificate: false,
+    };
+    let docs = Couchbase::new("cb-conf".into(), creds, &[]);
+    run_conformance(&mut DocStoreFixture {
+        _server: Box::new(server),
+        docs: Box::new(docs),
+        queries: DocQueries {
+            parent: &["people", "shop"],
+            typed: "SELECT t.* FROM typed AS t",
+            many: "SELECT * FROM numbers",
+            exact_five: "SELECT * FROM numbers LIMIT 5",
+            slow: "SELECT * FROM slow",
+            health: "SELECT RAW 1",
+            preview_prefix: "SELECT * FROM ",
+            awkward: &["travel-sample", "inventory", "air-line"],
+            quoted_awkward: &["`travel-sample`.`inventory`.`air-line`"],
+            people_columns: &["age", "name"],
+        },
+        read_only_api: true,
+    });
+}
+
+#[test]
+fn neptune_passes_conformance() {
+    use gridpnt::backend::neptune::{Credentials, Neptune};
+    let server = neptune_mock::FakeNeptune::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        aws: None,
+        trust_server_certificate: false,
+    };
+    let docs = Neptune::new("neptune-conf".into(), creds, &[]);
+    run_conformance(&mut DocStoreFixture {
+        _server: Box::new(server),
+        docs: Box::new(docs),
+        queries: DocQueries {
+            parent: &["Node labels"],
+            typed: "MATCH (t:typed) RETURN t.flag AS flag, t.name AS name, t.nested AS nested, t.nothing AS nothing, t.score AS score",
+            many: "MATCH (n:numbers) RETURN n.n AS n",
+            exact_five: "MATCH (n:numbers) RETURN n.n AS n LIMIT 5",
+            slow: "MATCH (s:slow) RETURN s",
+            health: "RETURN 1 AS one",
+            preview_prefix: "MATCH (n:",
+            awkward: &["Node labels", "we`ird"],
+            quoted_awkward: &["we``ird"],
+            people_columns: &["name"],
+        },
+        // An IAM policy or a reader endpoint is Neptune's read-only layer.
+        read_only_api: false,
     });
 }

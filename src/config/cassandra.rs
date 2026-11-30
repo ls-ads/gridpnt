@@ -20,6 +20,8 @@ use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
 pub enum CqlFlavor {
     Cassandra,
     ScyllaDb,
+    /// YugabyteDB's Cassandra-compatible API. (DB-036)
+    Ycql,
 }
 
 impl CqlFlavor {
@@ -27,6 +29,7 @@ impl CqlFlavor {
         match self {
             CqlFlavor::Cassandra => "Cassandra",
             CqlFlavor::ScyllaDb => "ScyllaDB",
+            CqlFlavor::Ycql => "YugabyteDB YCQL",
         }
     }
 
@@ -35,6 +38,7 @@ impl CqlFlavor {
         match self {
             CqlFlavor::Cassandra => "CASSANDRA",
             CqlFlavor::ScyllaDb => "SCYLLA",
+            CqlFlavor::Ycql => "YCQL",
         }
     }
 }

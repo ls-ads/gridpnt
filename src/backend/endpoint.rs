@@ -20,6 +20,18 @@ pub fn base_url(
     sslmode: Option<SslMode>,
     default_port: u16,
 ) -> Result<String> {
+    base_url_by_scheme(engine, host, port, sslmode, |_| default_port)
+}
+
+/// As `base_url`, for a service whose TLS port differs from its plain one
+/// (such as Couchbase's query service: 8093, or 18093 over TLS).
+pub fn base_url_by_scheme(
+    engine: &str,
+    host: &str,
+    port: Option<u16>,
+    sslmode: Option<SslMode>,
+    default_port: impl Fn(bool) -> u16,
+) -> Result<String> {
     let trimmed = host.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Err(format!("{engine} host cannot be empty"));
@@ -53,7 +65,7 @@ pub fn base_url(
             host_part(authority)
         ));
     }
-    let port = port.or((!explicit).then_some(default_port));
+    let port = port.or((!explicit).then(|| default_port(scheme == "https")));
     let authority = match port {
         Some(port) if !has_port(authority) => format!("{authority}:{port}"),
         _ => authority.to_string(),
@@ -127,6 +139,21 @@ fn has_port(authority: &str) -> bool {
 /// Whether `host` names this machine.
 pub fn is_loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// A random tag that names one request, so cancel can find it among the
+/// server's running queries.
+pub fn tag() -> String {
+    let mut bytes = [0u8; 12];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        bytes[..8].copy_from_slice(&now.to_le_bytes()[..8]);
+        bytes[8..].copy_from_slice(&std::process::id().to_le_bytes());
+    }
+    super::cloud_auth::hex_lower(&bytes)
 }
 
 #[cfg(test)]

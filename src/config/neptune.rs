@@ -1,0 +1,69 @@
+//! Connection settings for Amazon Neptune, queried with openCypher. (DB-035)
+//!
+//! ```ini
+//! [graph]
+//! type = neptune
+//! host = db.cluster-ro-abc.us-east-1.neptune.amazonaws.com   ; port 8182
+//! region = us-east-1            ; or AWS_REGION / ~/.aws/config
+//! profile = reader              ; optional AWS profile (SSO and roles work)
+//! auth = iam                    ; or `none` for a cluster without IAM authentication
+//! ```
+//!
+//! Credentials never live here: requests are signed (SigV4, `neptune-db`)
+//! with credentials from the AWS environment variables, `~/.aws`, or the AWS
+//! CLI. Plain HTTP goes only to this machine unless `sslmode = disable`.
+
+use super::druid::port;
+use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Neptune {
+    pub host: String,
+    pub port: Option<u16>,
+    pub region: Option<String>,
+    pub profile: Option<String>,
+    /// Sign requests with IAM credentials; off for a cluster without IAM
+    /// authentication.
+    pub iam: bool,
+    pub sslmode: Option<SslMode>,
+    pub trust_server_certificate: bool,
+    /// Node labels and relationship types to list instead of all of them.
+    pub pins: Vec<String>,
+}
+
+pub(super) fn connection(section: &Section) -> Result<Kind, String> {
+    let name = &section.name;
+    let setting = |key: &str| section.get(key).filter(|v| !v.is_empty()).map(str::to_string);
+    let secrets = [
+        "aws_secret_access_key",
+        "secret_access_key",
+        "aws_access_key_id",
+        "access_key_id",
+        "aws_session_token",
+        "session_token",
+        "password",
+        "token",
+    ];
+    if secrets.iter().any(|key| setting(key).is_some()) {
+        return Err(format!(
+            "connection [{name}] must not store AWS credentials in connections.ini; use the AWS environment variables, ~/.aws, or `profile = ...`"
+        ));
+    }
+    let host =
+        setting("host").ok_or_else(|| format!("connection [{name}] needs `host = ...` (the cluster endpoint)"))?;
+    let iam = match setting("auth").map(|a| a.to_ascii_lowercase()).as_deref() {
+        None | Some("iam") => true,
+        Some("none") => false,
+        Some(other) => return Err(format!("connection [{name}] has auth = {other}; use iam or none")),
+    };
+    Ok(Kind::Neptune(Neptune {
+        host,
+        port: port(name, setting("port"))?,
+        region: setting("region"),
+        profile: setting("profile"),
+        iam,
+        sslmode: parse_sslmode(name, setting("sslmode"))?,
+        trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+        pins: parse_pins(section.get("pin")),
+    }))
+}

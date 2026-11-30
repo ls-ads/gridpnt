@@ -56,6 +56,18 @@ fn seed(s: &str, default: u16) -> Result<(String, u16), String> {
     Ok((host.into(), p))
 }
 
+/// Amazon DocumentDB: a MongoDB connection that uses TLS unless told
+/// otherwise, since DocumentDB clusters require it by default. Its
+/// certificates come from the Amazon RDS certificate authority, which the
+/// operating system must trust. (DB-036)
+pub(super) fn documentdb(section: &Section) -> Result<Kind, String> {
+    let Kind::MongoDb(mut settings) = connection(section)? else {
+        unreachable!("connection makes a MongoDB connection")
+    };
+    settings.sslmode.get_or_insert(SslMode::Require);
+    Ok(Kind::MongoDb(settings))
+}
+
 pub(super) fn connection(section: &Section) -> Result<Kind, String> {
     if section.entries.iter().any(|(k, _)| secret_key(k)) {
         return Err("MongoDB secrets belong in MONGODB_PASSWORD".into());

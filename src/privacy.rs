@@ -532,6 +532,102 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // SurrealDB errors carry `[SurrealDB <kind>]`: the error's own kind
+    // (NotFound, Validation, NotAllowed, TimedOut ...), or PARSE and AUTH.
+    if let Some(rest) = raw.strip_prefix("[SurrealDB ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "NotFound" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "PARSE" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "Validation" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "NotAllowed" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "AUTH" => "authentication failed (details withheld in privacy mode)",
+            "TimedOut" => "query timed out and was cancelled",
+            "Cancelled" => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // ArangoDB errors carry `[ArangoDB <errorNum>]`, or `http_401`.
+    if let Some(rest) = raw.strip_prefix("[ArangoDB ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "1203" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "1228" => "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+            "1501" | "1502" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            // Unknown variables, functions or bind parameters, and wrong arguments.
+            "1510" | "1511" | "1512" | "1540" | "1541" | "1542" | "1550" | "1551" | "1552" | "1553" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "1500" => "cancelled",
+            "32" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "11" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "http_401" => "authentication failed (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Couchbase errors carry `[Couchbase <code>]`: the query service's
+    // numeric code (3xxx parse and semantics, 4xxx plans), or `http_<status>`.
+    if let Some(rest) = raw.strip_prefix("[Couchbase ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        let number = code.parse::<u32>().ok();
+        return match (code, number) {
+            ("12003", _) => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            ("3000", _) => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            (_, Some(3001..=4999)) => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            ("1000" | "13014", _) => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            ("2120" | "10000" | "http_401", _) => "authentication failed (details withheld in privacy mode)",
+            ("1080", _) => "query timed out and was cancelled",
+            ("1010", _) => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Neptune errors carry `[Neptune <code>]`: the exception name Neptune
+    // sends (MalformedQueryException ...), or `http_<status>`.
+    if let Some(rest) = raw.strip_prefix("[Neptune ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "MalformedQueryException" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "TimeLimitExceededException" => "query timed out and was cancelled",
+            "CancelledByUserException" => "cancelled",
+            "AccessDeniedException" | "ReadOnlyViolationException" => {
+                "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+            }
+            "MemoryLimitExceededException"
+            | "QueryLimitExceededException"
+            | "ThrottlingException"
+            | "TooManyRequestsException" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            "BadRequestException" | "InvalidParameterException" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "http_401" | "http_403" => "authentication failed (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // CouchDB errors carry `[CouchDB <error>]`: CouchDB's own error name.
+    if let Some(rest) = raw.strip_prefix("[CouchDB ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "not_found" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            // CouchDB's `invalid_*` errors (operator, selector, sort ...) all
+            // mean the request was malformed.
+            "bad_request" | "no_usable_index" | "query_parse_error" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            code if code.starts_with("invalid_") => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "unauthorized" => "authentication failed (details withheld in privacy mode)",
+            "forbidden" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "timeout" => "query timed out and was cancelled",
+            "too_many_requests" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     if raw == crate::backend::dynamodb::SCAN_WARNING {
         return "DynamoDB full-table read warning: run the query again to go ahead";
     }
@@ -1051,14 +1147,20 @@ impl AgentSession {
             self.record_audit("run_query", sql, verdict.kind, None, false, 0, "refused", Some(&error));
             return Err(error);
         }
-        // Redis and MongoDB name their own columns, so a word such as PIVOT
-        // there is data, not a SQL pivot. KQL names columns after values
-        // with its pivot and bag_unpack plugins, and splits text unlike SQL,
-        // so it has a check of its own.
+        // Redis, MongoDB and the document stores name their own columns, so
+        // a word such as PIVOT there is data, not a SQL pivot; the document
+        // stores' own ways of naming columns after values are found by
+        // `column_names_from_values`. KQL names columns after values with
+        // its pivot and bag_unpack plugins, and splits text unlike SQL, so it
+        // has a check of its own.
         let language = self.backend.query_language();
         let mql = language == guard::QueryLanguage::Mql;
         let derived_names = match language {
-            guard::QueryLanguage::Mql | guard::QueryLanguage::Redis => None,
+            guard::QueryLanguage::Mql
+            | guard::QueryLanguage::Redis
+            | guard::QueryLanguage::SurrealQl
+            | guard::QueryLanguage::Aql
+            | guard::QueryLanguage::Mango => None,
             guard::QueryLanguage::Kql => guard::kql::names_columns_from_data(sql)
                 .then_some("refused (privacy mode): pivot and bag_unpack name columns after cell values"),
             _ => {

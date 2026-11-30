@@ -1013,3 +1013,197 @@ fn influxdb_choice_asks_for_a_version_and_never_offers_writes() {
     assert!(!out.contains("Guarded write mode"), "{out}");
     assert!(out.contains("INFLUX_TOKEN"), "{out}");
 }
+
+#[test]
+fn document_store_choices_ask_for_their_databases_and_never_offer_writes() {
+    let dir = Dir::new("docstore-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "graph"],
+        "42\nhttp://localhost:8000\napp\nmain\nreader\ndatabase\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("42) surrealdb"), "{out}");
+    for line in [
+        "type = surrealdb",
+        "namespace = app",
+        "database = main",
+        "user = reader",
+        "auth_level = database",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("SURREALDB_PASSWORD"), "{out}");
+
+    let out = call(
+        cfg.clone(),
+        &["add", "shop"],
+        "arango\nhttp://localhost:8529\n\nroot\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("type = arangodb") && out.contains("user = root"), "{out}");
+    assert!(!out.contains("database ="), "the default _system is not written: {out}");
+    assert!(out.contains("ARANGO_PASSWORD"), "{out}");
+
+    let out = call(
+        cfg.clone(),
+        &["add", "couch"],
+        "44\nhttp://localhost:5984\npeople\n\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("type = couchdb") && out.contains("database = people"),
+        "{out}"
+    );
+    assert!(!out.contains("auth_level"), "{out}");
+    assert!(!out.contains("Guarded write mode"), "{out}");
+
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "graph2",
+            "--type",
+            "surrealdb",
+            "--host",
+            "https://surreal.example.com",
+            "--namespace",
+            "app",
+            "--database",
+            "main",
+            "--auth-level",
+            "database",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("namespace = app") && flags.contains("auth_level = database"),
+        "{flags}"
+    );
+}
+
+#[test]
+fn couchbase_choice_asks_for_a_bucket_and_scope_and_never_offers_writes() {
+    let dir = Dir::new("couchbase-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "travel"],
+        "45\ncb.example.com\ntravel-sample\ninventory\nreader\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("45) couchbase"), "{out}");
+    for line in [
+        "type = couchbase",
+        "bucket = travel-sample",
+        "scope = inventory",
+        "user = reader",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("COUCHBASE_PASSWORD"), "{out}");
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "travel2",
+            "--type",
+            "couchbase",
+            "--host",
+            "cb.example.com",
+            "--bucket",
+            "travel-sample",
+            "--bucket-scope",
+            "inventory",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("bucket = travel-sample") && flags.contains("scope = inventory"),
+        "{flags}"
+    );
+}
+
+#[test]
+fn neptune_choice_asks_for_an_endpoint_and_never_offers_writes() {
+    let dir = Dir::new("neptune-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg,
+        &["add", "graph"],
+        "46\ndb.cluster-ro-x.us-east-1.neptune.amazonaws.com\nus-east-1\n\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("46) neptune"), "{out}");
+    assert!(
+        out.contains("type = neptune") && out.contains("region = us-east-1"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("ReadDataViaQuery"), "{out}");
+}
+
+#[test]
+fn yugabytedb_and_documentdb_choices_reuse_their_wire_protocols() {
+    let dir = Dir::new("alias-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "yb"],
+        "47\nyb.example.com\n\nyugabyte\nreader\n\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("47) yugabytedb") && out.contains("Port [5433]"), "{out}");
+    assert!(
+        out.contains("type = yugabytedb") && out.contains("database = yugabyte"),
+        "{out}"
+    );
+    let out = call(cfg.clone(), &["add", "ycql"], "48\nyb.example.com\n\n\n\n\n\n\n\n").unwrap();
+    assert!(
+        out.contains("type = ycql") && !out.contains("Guarded write mode"),
+        "{out}"
+    );
+    assert!(out.contains("YCQL_PASSWORD"), "{out}");
+    let out = call(
+        cfg,
+        &["add", "docs"],
+        "49\ndocdb.example.com\n\nreader\n\n\n\n\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("type = documentdb") && out.contains("Amazon RDS CA"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+}
+
+#[test]
+fn yugabytedb_and_documentdb_settings_default_to_their_ports_and_tls() {
+    use gridpnt::config::{self, CqlFlavor, Kind, SslMode};
+    let parse = |text: &str| config::connections(&config::parse_ini(text)).unwrap().remove(0).kind;
+    let Kind::Postgres(pg) = parse("[yb]\ntype = yugabytedb\nhost = yb.example.com\ndatabase = yugabyte\n") else {
+        panic!("not a PostgreSQL connection")
+    };
+    assert_eq!(pg.port, 5433);
+    let Kind::Cassandra(cql) = parse("[ycql]\ntype = ycql\nhost = yb.example.com\n") else {
+        panic!("not a CQL connection")
+    };
+    assert_eq!((cql.flavor, cql.port), (CqlFlavor::Ycql, 9042));
+    let Kind::MongoDb(docs) = parse("[d]\ntype = documentdb\nhost = docdb.example.com\n") else {
+        panic!("not a MongoDB connection")
+    };
+    assert_eq!(docs.sslmode, Some(SslMode::Require));
+    let Kind::MongoDb(local) = parse("[d]\ntype = documentdb\nhost = 127.0.0.1\nsslmode = disable\n") else {
+        panic!("not a MongoDB connection")
+    };
+    assert_eq!(local.sslmode, Some(SslMode::Disable));
+}

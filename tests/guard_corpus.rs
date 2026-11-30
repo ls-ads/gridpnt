@@ -23,6 +23,89 @@ fn check_refused(cases: &[&str]) {
 }
 
 #[test]
+fn advancing_a_sequence_is_a_write_in_every_dialect() {
+    check(
+        &[
+            // PostgreSQL, DuckDB, MariaDB
+            "SELECT nextval('orders_id_seq')",
+            "SELECT setval('orders_id_seq', 1)",
+            "SELECT * FROM t WHERE id = NEXTVAL ('s')",
+            // Standard SQL, SQL Server, Db2, H2, Couchbase SQL++
+            "SELECT NEXT VALUE FOR s",
+            "select next value for dbo.s as id",
+            // Db2 and Couchbase SQL++
+            "SELECT NEXTVAL FOR s",
+            // Oracle, Snowflake, SAP HANA
+            "SELECT s.NEXTVAL FROM dual",
+            "SELECT app.s.nextval",
+        ],
+        Kind::Write,
+    );
+    // Reading where a sequence stands, and words that only look alike.
+    check(
+        &[
+            "SELECT currval('s')",
+            "SELECT PREV VALUE FOR s",
+            "SELECT next_value, nextvalue FROM t",
+            "SELECT * FROM t FETCH NEXT 5 ROWS ONLY",
+            "SELECT * FROM t WHERE status = 'NEXT VALUE FOR s'",
+        ],
+        Kind::Read,
+    );
+}
+
+#[test]
+fn couchbase_sqlpp_reads_are_reads() {
+    check(
+        &[
+            "SELECT RAW name FROM people",
+            "SELECT META(p).id, p.* FROM people AS p",
+            "SELECT * FROM `travel-sample`.inventory.airline LIMIT 5",
+            "SELECT t FROM people UNNEST tags AS t",
+            "SELECT x FROM people LET x = 1",
+            "SELECT * FROM people p NEST orders o ON KEYS p.order_ids",
+            "SELECT name FROM people WHERE ANY t IN tags SATISFIES t = \"math\" END",
+            "SELECT * FROM people USE KEYS \"ada\"",
+            "SELECT * FROM people USE INDEX (by_name USING GSI) WHERE name = \"Ada\"",
+            // MySQL's index hint reads the same way.
+            "SELECT * FROM t USE INDEX (i) WHERE a = 1",
+            "SELECT * FROM people WHERE name = \"DELETE FROM x\"",
+            "EXPLAIN SELECT * FROM people",
+        ],
+        Kind::Read,
+    );
+}
+
+#[test]
+fn couchbase_sqlpp_writes_and_admin_statements_are_refused() {
+    check_refused(&[
+        "UPSERT INTO people (KEY, VALUE) VALUES (\"x\", {})",
+        "INSERT INTO people (KEY k, VALUE v) SELECT \"x\" AS k, {} AS v",
+        "MERGE INTO people p USING orders o ON KEY o.pid WHEN MATCHED THEN DELETE",
+        "UPDATE people SET age = 1",
+        "DELETE FROM people",
+        "EXECUTE FUNCTION wipe()",
+        "PREPARE p1 FROM SELECT 1",
+        "EXECUTE p1",
+        "INFER people",
+        "ADVISE SELECT * FROM people",
+        "UPDATE STATISTICS FOR people(name)",
+        "CREATE INDEX i ON people(name)",
+        "BUILD INDEX ON people(i)",
+        "CREATE SEQUENCE s",
+        "START TRANSACTION",
+        "SELECT NEXT VALUE FOR s",
+        // Only USE KEYS and USE INDEX are hints inside a read.
+        "USE people",
+        "SELECT * FROM people USE people",
+        "SELECT 1 FROM t USE",
+        // An array of keys reads differently across databases (`[x]` quotes a
+        // name in SQL Server), so the shared guard refuses it.
+        "SELECT * FROM people USE KEYS [\"ada\", \"grace\"]",
+    ]);
+}
+
+#[test]
 fn plain_reads_are_allowed() {
     check(
         &[
@@ -553,6 +636,12 @@ fn each_language_is_checked_by_its_own_classifier() {
         (QueryLanguage::PromQl, "SELECT * FROM people"),
         (QueryLanguage::PromQl, "SHOW DATABASES"),
         (QueryLanguage::PromQl, "{\"collection\": \"people\"}"),
+        (QueryLanguage::SurrealQl, "FOR doc IN people RETURN doc"),
+        (QueryLanguage::SurrealQl, "{\"selector\": {}}"),
+        (QueryLanguage::Aql, "SELECT * FROM people"),
+        (QueryLanguage::Aql, "{\"selector\": {}}"),
+        (QueryLanguage::Mango, "SELECT * FROM people"),
+        (QueryLanguage::Mango, "FOR doc IN people RETURN doc"),
     ] {
         assert!(
             !classify_in(language, text).allowed_read_only(),
@@ -2504,6 +2593,250 @@ fn promql_refuses_text_that_is_not_one_expression() {
         "# range 1h step 1m extra\nup",
     ] {
         let verdict = promql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SurrealQL (SurrealDB, DB-035). One statement: SELECT (not LIVE), INFO FOR,
+// or SHOW CHANGES. Words that write, define, or change the session are
+// refused anywhere outside strings and quoted names, and so are custom
+// functions (`fn::`, which may write) and network functions (`http::`).
+// ---------------------------------------------------------------------------
+
+fn surrealql(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::SurrealQl, text)
+}
+
+#[test]
+fn surrealql_selects_and_info_are_reads() {
+    for text in [
+        "SELECT * FROM person",
+        "select name, age FROM person WHERE age > 18 ORDER BY age DESC LIMIT 10 START 5",
+        "SELECT * FROM person:tobie",
+        "SELECT * FROM person:⟨tobie smith⟩",
+        "SELECT * FROM `odd table`",
+        "SELECT ->knows->person.name AS friends FROM person:tobie",
+        "SELECT *, <-wrote<-author AS authors FROM article",
+        "SELECT count() AS n, math::mean(age) FROM person GROUP ALL",
+        "SELECT * FROM person WHERE name = 'CREATE person; DELETE person' AND note = \"UPDATE x\"",
+        "SELECT * FROM person WHERE created > d\"2024-01-01T00:00:00Z\" AND id = r\"person:x\"",
+        "SELECT * FROM person WHERE tags CONTAINSANY ['a', 'b'] AND string::len(name) > 3",
+        "SELECT * FROM person WHERE age > $min FETCH friends TIMEOUT 5s",
+        "SELECT `update`, `delete` FROM person",
+        // Fields named like statements, and methods that only read.
+        "SELECT meta.update, meta.delete, file.put FROM person",
+        "SELECT name.len(), tags.join(', '), name.uppercase() FROM person",
+        "SELECT VALUE object::keys(meta) FROM person",
+        "INFO FOR DB",
+        "INFO FOR TABLE person",
+        "SHOW CHANGES FOR TABLE person SINCE 1",
+        "SELECT *\nFROM person\n\tWHERE age > 1\r\n",
+    ] {
+        let verdict = surrealql(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn surrealql_refuses_writes_definitions_and_side_effects() {
+    for text in [
+        "CREATE person SET name = 'x'",
+        "UPDATE person SET age = 1",
+        "UPSERT person:x SET age = 1",
+        "DELETE person",
+        "INSERT INTO person { name: 'x' }",
+        "RELATE person:a->knows->person:b",
+        "DEFINE TABLE person SCHEMAFULL",
+        "REMOVE TABLE person",
+        "ALTER TABLE person COMMENT 'x'",
+        "USE NS test DB test",
+        "LET $x = 1",
+        "BEGIN TRANSACTION",
+        "COMMIT",
+        "KILL u'0189d6e3-8eac-703a-9a48-d9faa78b44b9'",
+        "LIVE SELECT * FROM person",
+        "SLEEP 1s",
+        "SELECT * FROM (CREATE person)",
+        "SELECT * FROM person WHERE (DELETE person)",
+        "SELECT fn::wipe() FROM person",
+        "SELECT http::post('https://example.com', {}) FROM person",
+        "SELECT * FROM person; DELETE person",
+        "RETURN 1",
+        "FOR $p IN (SELECT * FROM person) { DELETE $p }",
+        // Embedded JavaScript can run any statement from a string.
+        "SELECT VALUE function() { return surrealdb.query('DELETE person') } FROM person",
+        "SELECT VALUE FUNCTION($x) { return 1 } FROM person",
+        // Files in buckets, and sequences, are written by functions and methods.
+        "SELECT file::put(avatar, 'x') FROM person",
+        "SELECT FILE::delete(avatar) FROM person",
+        "SELECT f\"bucket:/a.txt\".put('x') FROM person",
+        "SELECT * FROM f'bucket:/a.txt'",
+        "SELECT avatar.put('x') FROM person",
+        "SELECT avatar.rename('b') FROM person",
+        "SELECT avatar.copy_if_not_exists('b') FROM person",
+        "SELECT avatar.delete() FROM person",
+        "SELECT sequence::nextval('s') FROM person",
+    ] {
+        let verdict = surrealql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn surrealql_refuses_text_that_could_be_read_two_ways() {
+    for text in [
+        "",
+        "   ",
+        "SELECT * FROM person;",
+        "SELECT * FROM person -- note",
+        "SELECT * FROM person // note",
+        "SELECT * FROM person # note",
+        "SELECT * FROM person /* note */",
+        "SELECT * FROM person WHERE a = 'unterminated",
+        "SELECT * FROM `unterminated",
+        "SELECT * FROM person:⟨unterminated",
+        "SELECT * FROM person\0",
+        "SELECT * FROM person WHERE a = 1\u{2028}",
+        "SELECT * FROM persön",
+    ] {
+        let verdict = surrealql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AQL (ArangoDB, DB-035). A query starts with FOR, RETURN, LET or WITH, and
+// AQL's data-modification operations (INSERT, UPDATE, REPLACE, REMOVE,
+// UPSERT) are refused anywhere outside strings and quoted names.
+// ---------------------------------------------------------------------------
+
+fn aql(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Aql, text)
+}
+
+#[test]
+fn aql_reads_are_reads() {
+    for text in [
+        "FOR u IN users RETURN u",
+        "for u in users filter u.age > 30 sort u.name limit 10 return u.name",
+        "FOR u IN users FILTER u.name == 'UPDATE users' RETURN u",
+        "FOR u IN users FILTER u.note == \"REMOVE x\" RETURN u",
+        "LET top = (FOR u IN users SORT u.score DESC LIMIT 3 RETURN u) RETURN top",
+        "FOR u IN users COLLECT city = u.city WITH COUNT INTO n RETURN { city, n }",
+        "FOR v, e, p IN 1..3 OUTBOUND 'users/1' GRAPH 'social' RETURN p",
+        "WITH users FOR v IN 1..2 ANY 'users/1' knows RETURN v",
+        "with users, `odd`, @@edges for v in 1..2 any 'users/1' graph 'g' return v",
+        "WITH users LET n = 1 RETURN n",
+        "FOR u IN @@coll FILTER u.age > @min RETURN u",
+        "FOR u IN `odd collection` RETURN u.`update`",
+        "FOR u IN users RETURN { call: u.call, apply: u.apply, zip: ZIP(['a'], [1]) }",
+        "RETURN LENGTH(users)",
+        "RETURN DISTINCT 1",
+        "FOR d IN view SEARCH ANALYZER(d.text IN TOKENS('x', 'text_en'), 'text_en') RETURN d",
+        "FOR u IN users\n  FILTER u.active\r\n  RETURN u",
+    ] {
+        let verdict = aql(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn aql_refuses_data_modification_anywhere() {
+    for text in [
+        "INSERT { a: 1 } INTO users",
+        "FOR u IN users UPDATE u WITH { a: 1 } IN users",
+        "FOR u IN users REPLACE u WITH { a: 1 } IN users",
+        "FOR u IN users REMOVE u IN users",
+        "UPSERT { a: 1 } INSERT { a: 1 } UPDATE {} IN users",
+        "for u in users remove u in users",
+        "LET x = (FOR u IN users REMOVE u IN users) RETURN x",
+        "FOR u IN users RETURN u; FOR v IN users REMOVE v IN users",
+        "SELECT * FROM users",
+        "COLLECT x = 1 RETURN x",
+        // User functions are JavaScript; CALL and APPLY call functions named in strings.
+        "RETURN myfns::wipe()",
+        "FOR u IN users RETURN MYFNS::WIPE(u)",
+        "RETURN CALL('myfns::wipe')",
+        "RETURN apply ('myfns::wipe', [])",
+        // WITH only declares collections, then the query proper follows.
+        "WITH x AS (SELECT 1) DELETE FROM people",
+        "WITH users",
+        "WITH",
+        "WITH users, FOR u IN users RETURN u",
+        "WITH users knows FOR u IN users RETURN u",
+        "WITH (FOR u IN users RETURN u) RETURN 1",
+    ] {
+        let verdict = aql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn aql_refuses_text_that_could_be_read_two_ways() {
+    for text in [
+        "",
+        "  ",
+        "FOR u IN users RETURN u // note",
+        "FOR u IN users RETURN u /* note */",
+        "FOR u IN users RETURN 'unterminated",
+        "FOR u IN `unterminated RETURN u",
+        "FOR u IN users RETURN u\0",
+        "FOR u IN users RETURN u\u{2028}",
+        "FOR u IN üsers RETURN u",
+        "FOR u IN users RETURN u;",
+    ] {
+        let verdict = aql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mango (CouchDB `_find`, DB-035): one strict JSON object with a selector and
+// CouchDB's read options, plus an optional `database`.
+// ---------------------------------------------------------------------------
+
+fn mango(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Mango, text)
+}
+
+#[test]
+fn mango_finds_are_reads() {
+    for text in [
+        "{\"selector\": {}}",
+        "{\"database\": \"people\", \"selector\": {\"age\": {\"$gt\": 30}}}",
+        "{\"selector\": {\"name\": \"Ada\"}, \"fields\": [\"name\", \"age\"], \"limit\": 10, \"skip\": 5}",
+        "{\"selector\": {\"$or\": [{\"a\": 1}, {\"b\": {\"$regex\": \"^x\"}}]}, \"sort\": [{\"name\": \"asc\"}, \"age\"]}",
+        "{\"selector\": {}, \"use_index\": [\"ddoc\", \"idx\"], \"bookmark\": \"g1AAAA\", \"execution_stats\": true}",
+        "{\"selector\": {}, \"conflicts\": false, \"stable\": true, \"update\": false, \"r\": 1, \"stale\": \"ok\"}",
+        "  {\"selector\": {\"note\": \"DELETE everything\"}}  ",
+    ] {
+        let verdict = mango(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn mango_refuses_anything_but_one_find() {
+    for text in [
+        "",
+        "{}",
+        "[]",
+        "{\"selector\": {}} trailing",
+        "{\"selector\": {}, \"selector\": {\"a\": 1}}",
+        "{\"selector\": 1}",
+        "{\"selector\": {}, \"limit\": -1}",
+        "{\"selector\": {}, \"limit\": 1.5}",
+        "{\"selector\": {}, \"fields\": [1]}",
+        "{\"selector\": {}, \"docs\": [{\"_id\": \"x\"}]}",
+        "{\"selector\": {}, \"_deleted\": true}",
+        "{\"selector\": {}, \"database\": \"../_users\"}",
+        "{\"selector\": {}, \"database\": \"\"}",
+        "{\"selector\": {}, \"sort\": [{\"a\": \"sideways\"}]}",
+        "{\"selector\": {}, \"stale\": \"maybe\"}",
+        "{\"selector\": {}} // note",
+    ] {
+        let verdict = mango(text);
         assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
     }
 }

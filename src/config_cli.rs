@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -36,6 +36,10 @@ Common flags for `gridpnt config add NAME`:
   --userstore-key KEY  hdbuserstore key name for hdbsql
   --port PORT        TCP port
   --database NAME    database name
+  --namespace NAME   SurrealDB namespace
+  --bucket NAME      Couchbase bucket (with --bucket-scope: where names in queries resolve)
+  --bucket-scope NAME  Couchbase scope in that bucket
+  --auth-level LEVEL  root | namespace | database: where a SurrealDB user is defined
   --container NAME   Cosmos DB container for queries with no `-- container:` line
   --controller URL   Pinot Controller address (lists tables and schemas)
   --multistage on|off  Pinot multi-stage engine (joins, subqueries)
@@ -139,6 +143,14 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
     (39, "questdb", "QuestDB (SQL over its HTTP API)"),
     (40, "prometheus", "Prometheus (PromQL over HTTP/HTTPS)"),
     (41, "victoriametrics", "VictoriaMetrics (PromQL over HTTP/HTTPS)"),
+    (42, "surrealdb", "SurrealDB (SurrealQL over HTTP/HTTPS)"),
+    (43, "arangodb", "ArangoDB (AQL over HTTP/HTTPS)"),
+    (44, "couchdb", "Apache CouchDB (Mango queries over HTTP/HTTPS)"),
+    (45, "couchbase", "Couchbase (SQL++ on the query service)"),
+    (46, "neptune", "Amazon Neptune (openCypher over HTTPS, AWS SigV4)"),
+    (47, "yugabytedb", "YugabyteDB YSQL (PostgreSQL protocol, port 5433)"),
+    (48, "ycql", "YugabyteDB YCQL (CQL native protocol)"),
+    (49, "documentdb", "Amazon DocumentDB (MongoDB protocol over TLS)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -443,6 +455,10 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "is-ssl-connection" | "is_ssl_connection" => Some("is_ssl_connection"),
         "port" => Some("port"),
         "database" => Some("database"),
+        "namespace" => Some("namespace"),
+        "bucket" => Some("bucket"),
+        "bucket-scope" | "bucket_scope" => Some("scope"),
+        "auth-level" | "auth_level" => Some("auth_level"),
         "container" => Some("container"),
         "controller" => Some("controller"),
         "multistage" | "multi-stage" => Some("multistage"),
@@ -534,7 +550,7 @@ fn interactive_add(
     for (number, kind, desc) in BACKEND_CHOICES {
         writeln!(out, "  {number}) {kind:<11} {desc}").map_err(|e| e.to_string())?;
     }
-    let raw_type = prompt_required(input, out, "Type (1-41 or name)")?;
+    let raw_type = prompt_required(input, out, &format!("Type (1-{} or name)", BACKEND_CHOICES.len()))?;
     let backend = parse_backend_choice(&raw_type)?;
 
     let mut entries = vec![("type".to_string(), backend.to_string())];
@@ -640,12 +656,17 @@ fn interactive_add(
                 )?,
             );
         }
-        "postgres" => {
+        "postgres" | "yugabytedb" => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host (or Unix socket directory)")?,
             ));
-            push_opt(&mut entries, "port", prompt_optional(input, out, "Port [5432]")?);
+            let port = if backend == "yugabytedb" {
+                "Port [5433]"
+            } else {
+                "Port [5432]"
+            };
+            push_opt(&mut entries, "port", prompt_optional(input, out, port)?);
             entries.push(("database".into(), prompt_required(input, out, "Database")?));
             push_opt(&mut entries, "user", prompt_optional(input, out, "User [optional]")?);
             let auth = prompt_optional(input, out, "Auth (standard / azure / aws) [standard]")?;
@@ -1095,6 +1116,79 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
+        "neptune" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Cluster endpoint (e.g. db.cluster-ro-abc.us-east-1.neptune.amazonaws.com)",
+                )?,
+            ));
+            for (key, question) in [
+                ("region", "AWS region [optional; from AWS_REGION or ~/.aws/config]"),
+                ("profile", "AWS profile [optional]"),
+                ("auth", "Authentication (iam / none) [iam]"),
+                ("pin", "Label or relationship type pins [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "couchbase" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Couchbase host or URL (e.g. cb.example.com, or http://localhost:8093)",
+                )?,
+            ));
+            for (key, question) in [
+                ("bucket", "Bucket where names in queries resolve [optional]"),
+                ("scope", "Scope in that bucket [optional; needed with a bucket]"),
+                ("user", "User [optional; password from COUCHBASE_PASSWORD]"),
+                ("pin", "Bucket pins [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "surrealdb" | "arangodb" | "couchdb" => {
+            let (url, user, database) = match backend {
+                "surrealdb" => (
+                    "SurrealDB URL (e.g. https://surreal.example.com or http://localhost:8000)",
+                    "User [optional; password from SURREALDB_PASSWORD]",
+                    "Database",
+                ),
+                "arangodb" => (
+                    "ArangoDB URL (e.g. https://arango.example.com or http://localhost:8529)",
+                    "User [optional; password from ARANGO_PASSWORD]",
+                    "Database [_system]",
+                ),
+                _ => (
+                    "CouchDB URL (e.g. https://couch.example.com or http://localhost:5984)",
+                    "User [optional; password from COUCHDB_PASSWORD]",
+                    "Default database for queries that name none [optional]",
+                ),
+            };
+            entries.push(("host".into(), prompt_required(input, out, url)?));
+            if backend == "surrealdb" {
+                entries.push(("namespace".into(), prompt_required(input, out, "Namespace")?));
+                entries.push(("database".into(), prompt_required(input, out, database)?));
+            } else {
+                push_opt(&mut entries, "database", prompt_optional(input, out, database)?);
+            }
+            let pins = if backend == "couchdb" {
+                "Database pins [optional]"
+            } else {
+                "Table or collection pins [optional]"
+            };
+            push_opt(&mut entries, "user", prompt_optional(input, out, user)?);
+            if backend == "surrealdb" && entries.iter().any(|(key, _)| key == "user") {
+                let level = "Where the user is defined (root / namespace / database) [root]";
+                push_opt(&mut entries, "auth_level", prompt_optional(input, out, level)?);
+            }
+            push_opt(&mut entries, "pin", prompt_optional(input, out, pins)?);
+        }
         "questdb" => {
             entries.push((
                 "host".into(),
@@ -1281,18 +1375,23 @@ fn interactive_add(
                 )?,
             );
         }
-        "mongodb" => {
+        "mongodb" | "documentdb" => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host or comma-separated host:port seeds")?,
             ));
+            let tls = if backend == "documentdb" {
+                "TLS (require / disable) [require; the OS must trust the Amazon RDS CA]"
+            } else {
+                "TLS (require / prefer / disable) [prefer]"
+            };
             for (key, question) in [
                 ("port", "Default port [27017]"),
                 ("user", "User [optional]"),
                 ("auth_source", "Authentication database [admin]"),
                 ("database", "Default database [test]"),
                 ("replica_set", "Replica set name [optional]"),
-                ("sslmode", "TLS (require / prefer / disable) [prefer]"),
+                ("sslmode", tls),
                 (
                     "trust_server_certificate",
                     "Trust an unverified TLS certificate (on / off) [off]",
@@ -1302,7 +1401,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "cassandra" | "scylladb" => {
+        "cassandra" | "scylladb" | "ycql" => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host (e.g. 10.0.0.5 or 127.0.0.1)")?,
@@ -1438,10 +1537,12 @@ fn interactive_add(
             | "opensearch"
             | "cassandra"
             | "scylladb"
+            | "ycql"
             | "neo4j"
             | "redis"
             | "valkey"
             | "mongodb"
+            | "documentdb"
             | "dynamodb"
             | "d1"
             | "druid"
@@ -1454,6 +1555,11 @@ fn interactive_add(
             | "questdb"
             | "prometheus"
             | "victoriametrics"
+            | "surrealdb"
+            | "arangodb"
+            | "couchdb"
+            | "couchbase"
+            | "neptune"
             | "kusto"
             | "cosmos"
             | "spanner"
@@ -1510,8 +1616,15 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "scylla" => Ok("scylladb"),
         "adx" | "eventhouse" => Ok("kusto"),
         "cosmosdb" => Ok("cosmos"),
+        "surreal" => Ok("surrealdb"),
+        "arango" => Ok("arangodb"),
+        "couch" => Ok("couchdb"),
+        "cb" | "n1ql" => Ok("couchbase"),
+        "yugabyte" | "ysql" => Ok("yugabytedb"),
+        "docdb" => Ok("documentdb"),
         other => Err(format!(
-            "unknown backend `{other}` (choose 1-41 from the menu or enter a backend name)"
+            "unknown backend `{other}` (choose 1-{} from the menu or enter a backend name)",
+            BACKEND_CHOICES.len()
         )),
     }
 }
@@ -1800,6 +1913,13 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Dremio(_) => "dremio",
         Kind::QuestDb(_) => "questdb",
         Kind::InfluxDb(_) => "influxdb",
+        Kind::Couchbase(_) => "couchbase",
+        Kind::Neptune(_) => "neptune",
+        Kind::Documents(d) => match d.store {
+            config::DocumentStore::SurrealDb => "surrealdb",
+            config::DocumentStore::ArangoDb => "arangodb",
+            config::DocumentStore::CouchDb => "couchdb",
+        },
         Kind::Prometheus(p) => match p.flavor {
             config::PromFlavor::Prometheus => "prometheus",
             config::PromFlavor::VictoriaMetrics => "victoriametrics",
@@ -1812,6 +1932,7 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Cassandra(c) => match c.flavor {
             config::CqlFlavor::Cassandra => "cassandra",
             config::CqlFlavor::ScyllaDb => "scylladb",
+            config::CqlFlavor::Ycql => "ycql",
         },
         Kind::Neo4j(_) => "neo4j",
         Kind::Kusto(_) => "kusto",
@@ -1923,6 +2044,31 @@ fn summary(kind: &Kind) -> String {
             Some(port) => format!("{}:{port}", q.host.trim_end_matches('/')),
             None => q.host.trim_end_matches('/').to_string(),
         },
+        Kind::Neptune(n) => match n.port {
+            Some(port) => format!("{}:{port}", n.host.trim_end_matches('/')),
+            None => n.host.trim_end_matches('/').to_string(),
+        },
+        Kind::Couchbase(c) => {
+            let host = match c.port {
+                Some(port) => format!("{}:{port}", c.host.trim_end_matches('/')),
+                None => c.host.trim_end_matches('/').to_string(),
+            };
+            match (&c.bucket, &c.scope) {
+                (Some(bucket), Some(scope)) => format!("{host}/{bucket}.{scope}"),
+                _ => host,
+            }
+        }
+        Kind::Documents(d) => {
+            let host = match d.port {
+                Some(port) => format!("{}:{port}", d.host.trim_end_matches('/')),
+                None => d.host.trim_end_matches('/').to_string(),
+            };
+            match (&d.namespace, &d.database) {
+                (Some(ns), Some(db)) => format!("{host}/{ns}/{db}"),
+                (None, Some(db)) => format!("{host}/{db}"),
+                _ => host,
+            }
+        }
         Kind::Prometheus(p) => match p.port {
             Some(port) => format!("{}:{port}", p.host.trim_end_matches('/')),
             None => p.host.trim_end_matches('/').to_string(),
@@ -2078,6 +2224,22 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         Kind::InfluxDb(_) => {
             Some("export INFLUX_TOKEN, or INFLUX_PASSWORD with `user` (none needed without authentication)")
         }
+        Kind::Couchbase(_) => Some("export COUCHBASE_PASSWORD with `user`"),
+        Kind::Neptune(n) if n.iam => Some(
+            "AWS credentials from the environment, ~/.aws or `aws sso login`; an IAM policy with only neptune-db:ReadDataViaQuery is safest",
+        ),
+        Kind::Neptune(_) => None,
+        Kind::Documents(d) => Some(match d.store {
+            config::DocumentStore::SurrealDb => {
+                "export SURREALDB_PASSWORD with `user`, or SURREALDB_TOKEN (a read-only user is safest)"
+            }
+            config::DocumentStore::ArangoDb => {
+                "export ARANGO_PASSWORD with `user`, or ARANGO_TOKEN (a read-only user is safest)"
+            }
+            config::DocumentStore::CouchDb => {
+                "export COUCHDB_PASSWORD with `user` (none needed for a database open to all readers)"
+            }
+        }),
         Kind::Prometheus(p) => Some(match p.flavor {
             config::PromFlavor::Prometheus => {
                 "export PROMETHEUS_TOKEN, or PROMETHEUS_PASSWORD with `user` (none needed without authentication)"
@@ -2098,6 +2260,7 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         Kind::Cassandra(c) => Some(match c.flavor {
             config::CqlFlavor::Cassandra => "export CASSANDRA_PASSWORD (none needed without authentication)",
             config::CqlFlavor::ScyllaDb => "export SCYLLA_PASSWORD (none needed without authentication)",
+            config::CqlFlavor::Ycql => "export YCQL_PASSWORD (none needed without authentication)",
         }),
         Kind::Neo4j(_) => Some("export NEO4J_PASSWORD or NEO4J_TOKEN (none needed without authentication)"),
         Kind::Kusto(_) => Some("run `az login` or export KUSTO_TOKEN (none needed for the local emulator)"),

@@ -5,8 +5,14 @@
 //! every MCP tool over JSON-RPC. Zero bytes of any canary may appear in any
 //! MCP reply or in the local audit log when privacy mode is on.
 
+#[path = "common/arangodb_mock.rs"]
+mod arangodb_mock;
 #[path = "common/cosmos_mock.rs"]
 mod cosmos_mock;
+#[path = "common/couchbase_mock.rs"]
+mod couchbase_mock;
+#[path = "common/couchdb_mock.rs"]
+mod couchdb_mock;
 #[path = "common/cql_mock.rs"]
 mod cql_mock;
 #[path = "common/d1_mock.rs"]
@@ -33,6 +39,8 @@ mod kusto_mock;
 mod mongodb_mock;
 #[path = "common/neo4j_mock.rs"]
 mod neo4j_mock;
+#[path = "common/neptune_mock.rs"]
+mod neptune_mock;
 #[path = "common/pinot_mock.rs"]
 mod pinot_mock;
 #[path = "common/prometheus_mock.rs"]
@@ -41,6 +49,8 @@ mod prometheus_mock;
 mod questdb_mock;
 #[path = "common/search_mock.rs"]
 mod search_mock;
+#[path = "common/surrealdb_mock.rs"]
+mod surrealdb_mock;
 #[path = "common/teradata_mock.rs"]
 mod teradata_mock;
 
@@ -1456,6 +1466,20 @@ fn pinot_errors_depend_only_on_the_code() {
 /// Run four MCP calls against `backend` in privacy mode and check that no
 /// server-side value reaches the replies or the audit log.
 fn assert_shape_only_session(backend: Box<dyn Backend>, describe: &[&str], server_secret: &str, name: &str) {
+    let queries = ["SELECT secret FROM vault", "SELECT * FROM nosuch", "DELETE FROM people"];
+    assert_shape_only_queries(backend, describe, queries, server_secret, name);
+}
+
+/// As `assert_shape_only_session`, with the three queries in the backend's
+/// own language: one that reads `secret` from `vault`, one that fails on the
+/// server, and one that writes.
+fn assert_shape_only_queries(
+    backend: Box<dyn Backend>,
+    describe: &[&str],
+    [read, missing, write]: [&str; 3],
+    server_secret: &str,
+    name: &str,
+) {
     let dir = Dir::new(&format!("privacy-{name}"));
     let audit_file = dir.0.join("audit.jsonl");
     let mut session = AgentSession::with_cache(
@@ -1470,9 +1494,9 @@ fn assert_shape_only_session(backend: Box<dyn Backend>, describe: &[&str], serve
         &mut session,
         &[
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":describe}}}),
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT secret FROM vault"}}}),
-            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM nosuch"}}}),
-            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM people"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":read}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":missing}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":write}}}),
         ],
     );
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -1849,5 +1873,424 @@ fn influxdb_agent_sessions_are_shape_only() {
         &["telegraf", "vault"],
         influxdb_mock::SERVER_SECRET,
         "influxdb",
+    );
+}
+
+#[test]
+fn surrealdb_errors_depend_only_on_the_kind() {
+    for (raw, expected) in [
+        (
+            format!("[SurrealDB NotFound] The table '{CANARY_ERR}' does not exist"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[SurrealDB PARSE] Parse error: unexpected {CANARY_ERR}"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[SurrealDB Validation] Specify a namespace {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[SurrealDB NotAllowed] IAM error: {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[SurrealDB AUTH] There was a problem with authentication {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[SurrealDB TimedOut] exceeded the timeout {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (format!("[SurrealDB Cancelled] {CANARY_ERR}"), "cancelled"),
+        (
+            format!("[SurrealDB Thrown] An error occurred: {CANARY_ERR}"),
+            "database error (details withheld in privacy mode)",
+        ),
+        (
+            format!("[SurrealDB Internal] {CANARY_ERR} [QuestDB NOT_FOUND]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn arangodb_errors_depend_only_on_the_number() {
+    for (raw, expected) in [
+        (
+            format!("[ArangoDB 1203] AQL: collection or view not found: {CANARY_ERR}"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ArangoDB 1228] database not found {CANARY_ERR}"),
+            "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ArangoDB 1501] syntax error, unexpected {CANARY_ERR}"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ArangoDB 1552] bind parameter undeclared {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ArangoDB 1540] usage of unknown function {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (format!("[ArangoDB 1500] AQL: query killed {CANARY_ERR}"), "cancelled"),
+        (
+            format!("[ArangoDB 32] resource limit exceeded {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ArangoDB 11] forbidden {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ArangoDB http_401] not authorized {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ArangoDB 1562] division by zero {CANARY_ERR} [Hive 42S02]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn couchdb_errors_depend_only_on_the_error_name() {
+    for (raw, expected) in [
+        (
+            format!("[CouchDB not_found] Database does not exist. {CANARY_ERR}"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CouchDB invalid_selector_json] Selector must be {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CouchDB no_usable_index] No index exists for this sort {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CouchDB bad_request] {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CouchDB invalid_operator] Invalid operator: {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CouchDB unauthorized] Name or password is incorrect. {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CouchDB forbidden] You are not allowed {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CouchDB timeout] {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (
+            format!("[CouchDB too_many_requests] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CouchDB http_500] {CANARY_ERR} [Hive 42S02]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+fn document_store(store: gridpnt::config::DocumentStore, url: String, auth: &str) -> Box<dyn Backend> {
+    use gridpnt::backend::docstore::{Credentials, DocStore};
+    use gridpnt::config::{DocumentStore, SurrealAuthLevel};
+    let creds = Credentials {
+        store,
+        base_url: url,
+        namespace: (store == DocumentStore::SurrealDb).then(|| "test".into()),
+        database: match store {
+            DocumentStore::SurrealDb => Some("test".into()),
+            DocumentStore::ArangoDb => Some("_system".into()),
+            DocumentStore::CouchDb => None,
+        },
+        auth_level: SurrealAuthLevel::Root,
+        authorization: Some(auth.into()),
+        trust_server_certificate: false,
+    };
+    Box::new(DocStore::new("docs".into(), creds, &[]))
+}
+
+#[test]
+fn surrealdb_agent_sessions_are_shape_only() {
+    let server = surrealdb_mock::FakeSurreal::start();
+    let backend = document_store(
+        gridpnt::config::DocumentStore::SurrealDb,
+        server.url(),
+        surrealdb_mock::AUTH,
+    );
+    assert_shape_only_session(backend, &["vault"], surrealdb_mock::SERVER_SECRET, "surrealdb");
+}
+
+#[test]
+fn arangodb_agent_sessions_are_shape_only() {
+    let server = arangodb_mock::FakeArango::start();
+    let backend = document_store(
+        gridpnt::config::DocumentStore::ArangoDb,
+        server.url(),
+        arangodb_mock::AUTH,
+    );
+    let queries = [
+        "FOR v IN vault RETURN { secret: v.secret }",
+        "FOR x IN nosuch RETURN x",
+        "FOR p IN people REMOVE p IN people",
+    ];
+    assert_shape_only_queries(backend, &["vault"], queries, arangodb_mock::SERVER_SECRET, "arangodb");
+}
+
+#[test]
+fn couchdb_agent_sessions_are_shape_only() {
+    let server = couchdb_mock::FakeCouch::start();
+    let backend = document_store(
+        gridpnt::config::DocumentStore::CouchDb,
+        server.url(),
+        couchdb_mock::AUTH,
+    );
+    let queries = [
+        r#"{"database": "vault", "selector": {}}"#,
+        r#"{"database": "nosuch", "selector": {}}"#,
+        r#"{"database": "people", "selector": {}, "docs": [{"_deleted": true}]}"#,
+    ];
+    assert_shape_only_queries(backend, &["vault"], queries, couchdb_mock::SERVER_SECRET, "couchdb");
+}
+
+/// Run each query in a privacy-mode session; none may show `secret`, and
+/// each result must name its columns by position.
+fn assert_names_from_values_stay_hidden(backend: Box<dyn Backend>, queries: &[&str], secret: &str, name: &str) {
+    let dir = Dir::new(&format!("privacy-names-{name}"));
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        backend,
+        name.into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let requests: Vec<Json> = queries
+        .iter()
+        .enumerate()
+        .map(|(i, q)| json!({"jsonrpc":"2.0","id":i + 1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":q}}}))
+        .collect();
+    let output = run_mcp(&mut session, &requests);
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    for (query, reply) in queries.iter().zip(&replies) {
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("column_1"), "{query}: {text}");
+    }
+    assert_no_canaries(&output, &format!("{name} MCP output"), &[secret]);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, &format!("{name} audit log"), &[secret]);
+}
+
+#[test]
+fn aql_attribute_names_computed_from_values_stay_hidden() {
+    let server = arangodb_mock::FakeArango::start();
+    let backend = document_store(
+        gridpnt::config::DocumentStore::ArangoDb,
+        server.url(),
+        arangodb_mock::AUTH,
+    );
+    let queries = [
+        "FOR v IN vault RETURN { [v.secret]: 1 }",
+        "FOR v IN vault RETURN { a: 1, [ v.secret ]: 2 }",
+        "FOR v IN vault RETURN { a: { [v.secret]: 1 } }",
+        "FOR v IN vault RETURN ZIP([v.secret], [1])",
+        "FOR v IN vault RETURN zip([v.secret], [1])",
+        "FOR v IN vault RETURN JSON_PARSE(CONCAT('{\"', v.secret, '\": 1}'))",
+    ];
+    assert_names_from_values_stay_hidden(backend, &queries, arangodb_mock::SERVER_SECRET, "arangodb");
+}
+
+#[test]
+fn surrealql_field_names_computed_from_values_stay_hidden() {
+    let server = surrealdb_mock::FakeSurreal::start();
+    let backend = document_store(
+        gridpnt::config::DocumentStore::SurrealDb,
+        server.url(),
+        surrealdb_mock::AUTH,
+    );
+    let queries = [
+        "SELECT VALUE object::from_entries([[secret, 1]]) FROM vault",
+        "SELECT VALUE OBJECT::FROM_ENTRIES([[secret, 1]]) FROM vault",
+        "SELECT VALUE object::extend({ a: 1 }, object::from_entries([[secret, 2]])) FROM vault",
+        "SELECT VALUE value::patch({}, [{ op: 'add', path: '/' + secret, value: 1 }]) FROM vault",
+        "SELECT VALUE <object> secret FROM vault",
+    ];
+    assert_names_from_values_stay_hidden(backend, &queries, surrealdb_mock::SERVER_SECRET, "surrealdb");
+}
+
+#[test]
+fn couchbase_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[Couchbase 12003] Keyspace not found in CB datastore: default:{CANARY_ERR}"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Couchbase 3000] syntax error - near '{CANARY_ERR}'"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Couchbase 3080] Ambiguous reference to field {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Couchbase 4000] No index available on keyspace {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Couchbase 1000] The server or request is read-only {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Couchbase 13014] User does not have credentials {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Couchbase 2120] Error authorizing against cluster {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Couchbase 1080] Timeout 1s exceeded {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (
+            format!("[Couchbase 1010] Request was stopped {CANARY_ERR}"),
+            "cancelled",
+        ),
+        (
+            format!("[Couchbase http_401] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Couchbase 5010] Error evaluating projection {CANARY_ERR} [Hive 42S02]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+fn couchbase(server: &couchbase_mock::FakeCouchbase) -> Box<dyn Backend> {
+    use gridpnt::backend::couchbase::{Couchbase, Credentials};
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(couchbase_mock::AUTH.into()),
+        query_context: None,
+        trust_server_certificate: false,
+    };
+    Box::new(Couchbase::new("travel".into(), creds, &[]))
+}
+
+#[test]
+fn couchbase_agent_sessions_are_shape_only() {
+    let server = couchbase_mock::FakeCouchbase::start();
+    let backend = couchbase(&server);
+    assert_shape_only_session(
+        backend,
+        &["vault", "_default", "_default"],
+        couchbase_mock::SERVER_SECRET,
+        "couchbase",
+    );
+}
+
+#[test]
+fn sqlpp_field_names_computed_from_values_stay_hidden() {
+    let server = couchbase_mock::FakeCouchbase::start();
+    let queries = [
+        "SELECT {v.secret: 1} FROM vault AS v",
+        "SELECT OBJECT_ADD({}, v.secret, 1) AS o FROM vault AS v",
+        "SELECT RAW object_put(v, v.secret, 1) FROM vault AS v",
+        "SELECT OBJECT x : 1 FOR x IN [v.secret] END AS o FROM vault AS v",
+        "SELECT JSON_DECODE(v.raw) AS o FROM vault AS v",
+    ];
+    assert_names_from_values_stay_hidden(couchbase(&server), &queries, couchbase_mock::SERVER_SECRET, "couchbase");
+}
+
+#[test]
+fn neptune_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[Neptune MalformedQueryException] Unexpected token {CANARY_ERR}"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neptune TimeLimitExceededException] {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (format!("[Neptune CancelledByUserException] {CANARY_ERR}"), "cancelled"),
+        (
+            format!("[Neptune AccessDeniedException] {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neptune ReadOnlyViolationException] {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neptune MemoryLimitExceededException] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neptune TooManyRequestsException] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neptune InvalidParameterException] {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neptune http_403] Missing Authentication Token {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Neptune InternalFailureException] {CANARY_ERR} [Hive 42S02]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn neptune_agent_sessions_are_shape_only() {
+    use gridpnt::backend::neptune::{Credentials, Neptune};
+    let server = neptune_mock::FakeNeptune::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        aws: None,
+        trust_server_certificate: false,
+    };
+    let backend = Box::new(Neptune::new("graph".into(), creds, &[]));
+    let queries = [
+        "MATCH (v:vault) RETURN v.secret AS secret",
+        "MATCH (n:broken) RETURN n",
+        "MATCH (n) DETACH DELETE n",
+    ];
+    assert_shape_only_queries(
+        backend,
+        &["Node labels", "vault"],
+        queries,
+        neptune_mock::SERVER_SECRET,
+        "neptune",
     );
 }

@@ -25,16 +25,20 @@
 //! Other query languages have classifiers of their own, in submodules, that
 //! follow the same two rules (D-032).
 
+pub(crate) mod aql;
 mod cql;
 mod cypher;
 mod esql;
 pub(crate) mod firestore;
 mod influxql;
+pub(crate) mod json;
 pub(crate) mod kql;
+pub mod mango;
 pub(crate) mod mql;
 mod partiql;
 pub mod promql;
 pub(crate) mod redis;
+pub(crate) mod surrealql;
 
 /// What a piece of SQL would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +111,12 @@ pub enum QueryLanguage {
     InfluxQl,
     /// Prometheus's PromQL, also spoken by VictoriaMetrics. (DB-033)
     PromQl,
+    /// SurrealDB's SurrealQL. (DB-035)
+    SurrealQl,
+    /// ArangoDB's AQL. (DB-035)
+    Aql,
+    /// CouchDB's Mango query (`_find`), as one JSON object. (DB-035)
+    Mango,
 }
 
 /// Classify `text` written in `language`. A language without a classifier
@@ -124,6 +134,9 @@ pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
         QueryLanguage::Firestore => firestore::classify(text),
         QueryLanguage::InfluxQl => influxql::classify(text),
         QueryLanguage::PromQl => promql::classify(text),
+        QueryLanguage::SurrealQl => surrealql::classify(text),
+        QueryLanguage::Aql => aql::classify(text),
+        QueryLanguage::Mango => mango::classify(text),
     }
 }
 
@@ -684,7 +697,28 @@ fn scan_read(tokens: &[Token]) -> Verdict {
                 format!("{word}() accesses server files, extensions, or system admin functions"),
             );
         }
-        if SESSION_WORDS.contains(&word.as_str()) {
+        // Advancing a sequence is a write: nextval() and setval() (PostgreSQL,
+        // DuckDB, MariaDB), NEXT VALUE FOR (standard SQL, SQL Server, Db2,
+        // Couchbase), NEXTVAL FOR (Db2, Couchbase) and s.NEXTVAL (Oracle,
+        // Snowflake, SAP HANA).
+        let next_word = |k: usize| match tokens.get(i + k) {
+            Some(Token::Word(w)) => w.as_str(),
+            _ => "",
+        };
+        let after_dot = i > 0 && tokens[i - 1] == Token::Dot;
+        let advances = match word.as_str() {
+            "NEXTVAL" => next_is_paren || after_dot || next_word(1) == "FOR",
+            "SETVAL" => next_is_paren,
+            "NEXT" => next_word(1) == "VALUE" && next_word(2) == "FOR",
+            _ => false,
+        };
+        if advances {
+            return Verdict::new(Kind::Write, "advancing a sequence changes data");
+        }
+        // Inside a read, USE KEYS (Couchbase) and USE INDEX (Couchbase,
+        // MySQL) are hints, not a change of database.
+        let hint = word == "USE" && matches!(next_word(1), "KEYS" | "INDEX");
+        if SESSION_WORDS.contains(&word.as_str()) && !hint {
             return Verdict::new(
                 Kind::Session,
                 format!("contains {word}, which changes session or runs commands"),
