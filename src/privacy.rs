@@ -380,6 +380,25 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     if raw == crate::backend::dynamodb::SCAN_WARNING {
         return "DynamoDB full-table read warning: run the query again to go ahead";
     }
+    // Spanner and Firestore errors carry Google's canonical status name.
+    if let Some(rest) = raw
+        .strip_prefix("[Spanner ")
+        .or_else(|| raw.strip_prefix("[Firestore "))
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "INVALID_ARGUMENT" | "FAILED_PRECONDITION" | "OUT_OF_RANGE" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "NOT_FOUND" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "PERMISSION_DENIED" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "UNAUTHENTICATED" => "authentication failed (details withheld in privacy mode)",
+            "RESOURCE_EXHAUSTED" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "DEADLINE_EXCEEDED" => "query timed out and was cancelled",
+            "CANCELLED" | "ABORTED" => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     if raw.starts_with("ALLOW FILTERING makes every ") && raw.ends_with("Run the query again to go ahead.") {
         return "ALLOW FILTERING reads every partition on every node; run the query again to go ahead";
     }

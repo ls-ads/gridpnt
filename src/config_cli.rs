@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | d1 | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -110,6 +110,12 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
     (25, "dynamodb", "Amazon DynamoDB (PartiQL over HTTPS, AWS SigV4)"),
     (26, "cosmos", "Azure Cosmos DB for NoSQL (SQL over HTTPS)"),
     (27, "kusto", "Azure Data Explorer / Fabric Eventhouse (KQL over HTTPS)"),
+    (28, "spanner", "Google Cloud Spanner (SQL over HTTPS)"),
+    (
+        29,
+        "firestore",
+        "Google Cloud Firestore (structured queries over HTTPS)",
+    ),
     (30, "d1", "Cloudflare D1 (SQLite over the Cloudflare API)"),
 ];
 
@@ -423,6 +429,7 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "auth-source" | "auth_source" => Some("auth_source"),
         "replica-set" | "replica_set" => Some("replica_set"),
         "keyspace" => Some("keyspace"),
+        "instance" => Some("instance"),
         "account-id" | "account_id" => Some("account_id"),
         "database-id" | "database_id" => Some("database_id"),
         "service" => Some("service"),
@@ -1034,6 +1041,51 @@ fn interactive_add(
                 prompt_optional(input, out, "Table pins (e.g. orders, customers) [optional]")?,
             );
         }
+        "spanner" | "firestore" => {
+            let spanner = backend == "spanner";
+            push_opt(
+                &mut entries,
+                "project",
+                prompt_optional(
+                    input,
+                    out,
+                    "Google Cloud project [from the credentials or GOOGLE_CLOUD_PROJECT]",
+                )?,
+            );
+            if spanner {
+                entries.push(("instance".into(), prompt_required(input, out, "Spanner instance")?));
+                entries.push(("database".into(), prompt_required(input, out, "Spanner database")?));
+            } else {
+                push_opt(
+                    &mut entries,
+                    "database",
+                    prompt_optional(input, out, "Firestore database [(default)]")?,
+                );
+            }
+            push_opt(
+                &mut entries,
+                "credentials_file",
+                prompt_optional(input, out, "Service account or ADC JSON file [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "host",
+                prompt_optional(input, out, "Emulator address (e.g. localhost:9020) [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(
+                    input,
+                    out,
+                    if spanner {
+                        "Table pins [optional]"
+                    } else {
+                        "Collection pins [optional]"
+                    },
+                )?,
+            );
+        }
         "mongodb" => {
             entries.push((
                 "host".into(),
@@ -1199,6 +1251,8 @@ fn interactive_add(
             | "d1"
             | "kusto"
             | "cosmos"
+            | "spanner"
+            | "firestore"
     ) {
         let write = prompt_optional(input, out, "Guarded write mode in TUI (on / off) [off]")?;
         if write
@@ -1531,6 +1585,8 @@ fn kind_name(kind: &Kind) -> &'static str {
             config::RedisFlavor::Valkey => "valkey",
         },
         Kind::MongoDb(_) => "mongodb",
+        Kind::Spanner(_) => "spanner",
+        Kind::Firestore(_) => "firestore",
         Kind::DynamoDb(_) => "dynamodb",
         Kind::D1(_) => "d1",
         Kind::Cassandra(c) => match c.flavor {
@@ -1619,6 +1675,17 @@ fn summary(kind: &Kind) -> String {
             (None, Some(region)) => format!("dynamodb.{region}"),
             (None, None) => "dynamodb (default region)".into(),
         },
+        Kind::Spanner(s) => format!(
+            "{}/{}/{}",
+            s.project.as_deref().unwrap_or("(project from credentials)"),
+            s.instance,
+            s.database
+        ),
+        Kind::Firestore(f) => format!(
+            "{}/{}",
+            f.project.as_deref().unwrap_or("(project from credentials)"),
+            f.database
+        ),
         Kind::MongoDb(c) => {
             let hosts = c
                 .seeds
@@ -1723,6 +1790,9 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             config::RedisFlavor::Valkey => "set VALKEY_PASSWORD or REDISCLI_AUTH for a password",
         }),
         Kind::MongoDb(_) => Some("set MONGODB_PASSWORD when connecting with a user"),
+        Kind::Spanner(_) | Kind::Firestore(_) => Some(
+            "uses GOOGLE_APPLICATION_CREDENTIALS, credentials_file, GOOGLE_OAUTH_ACCESS_TOKEN or `gcloud auth application-default login` (none for an emulator)",
+        ),
         Kind::DynamoDb(_) => Some("uses AWS credentials from the environment, ~/.aws, or the AWS CLI (SSO, roles)"),
         Kind::D1(_) => {
             Some("export CLOUDFLARE_API_TOKEN (a token with only the D1 Read permission keeps it read-only)")

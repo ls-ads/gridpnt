@@ -28,6 +28,7 @@
 mod cql;
 mod cypher;
 mod esql;
+pub(crate) mod firestore;
 pub(crate) mod kql;
 pub(crate) mod mql;
 mod partiql;
@@ -114,7 +115,7 @@ pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
         QueryLanguage::Mql => mql::classify(text),
         QueryLanguage::PartiQl => partiql::classify(text),
         QueryLanguage::Kql => kql::classify(text),
-        QueryLanguage::Firestore => Verdict::new(Kind::Unknown, "gridpnt cannot check this query language yet"),
+        QueryLanguage::Firestore => firestore::classify(text),
     }
 }
 

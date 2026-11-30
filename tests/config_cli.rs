@@ -732,3 +732,40 @@ fn cosmos_choice_asks_for_the_container_and_never_offers_writes() {
     .unwrap_err();
     assert!(err.contains("only reads"), "{err}");
 }
+
+#[test]
+fn spanner_and_firestore_choices_ask_for_google_settings_and_never_offer_writes() {
+    let dir = Dir::new("gcp-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "ledger"],
+        "28\nmy-project\nmain\nledger\n\n\naccounts\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("28) spanner") && out.contains("29) firestore"), "{out}");
+    assert!(
+        out.contains("type = spanner") && out.contains("instance = main") && out.contains("database = ledger"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("GOOGLE_APPLICATION_CREDENTIALS"), "{out}");
+    let out = call(
+        cfg.clone(),
+        &["add", "app"],
+        "29\nmy-project\n\n\nlocalhost:8080\nusers\n\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("type = firestore") && out.contains("host = localhost:8080"),
+        "{out}"
+    );
+    let err = call(
+        cfg,
+        &["add", "bad", "--type", "firestore", "--project", "p", "--write", "on"],
+        "",
+    )
+    .unwrap_err();
+    assert!(err.contains("only reads"), "{err}");
+}

@@ -13,9 +13,9 @@ StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
 **OpenSearch** (including Amazon OpenSearch Service), **Apache Cassandra**,
 **ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey**, **MongoDB**,
 **Amazon DynamoDB**, **Azure Cosmos DB** for NoSQL, **Azure Data Explorer**
-(Kusto, including Fabric Eventhouse), and **Cloudflare D1**. Every connection
-is read-only by default,
-with optional guarded write mode per connection.
+(Kusto, including Fabric Eventhouse), **Google Cloud Spanner**, **Firestore**,
+and **Cloudflare D1**. Every connection is read-only by default, with optional
+guarded write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -244,11 +244,12 @@ profile = reader               ; optional; credentials from the AWS environment,
 pin = orders, customers        ; optional table names
 ; host = http://127.0.0.1:8000 for DynamoDB Local
 
-[edge]
-type = d1                      ; Cloudflare D1; token from CLOUDFLARE_API_TOKEN
-account_id = 0123456789abcdef0123456789abcdef
-database_id = 01234567-89ab-cdef-0123-456789abcdef
-pin = users, orders            ; optional table names
+[docs]
+type = cosmos                  ; Azure Cosmos DB for NoSQL (SQL over HTTPS)
+host = https://myaccount.documents.azure.com:443/
+database = shop                ; optional
+container = people             ; queries without a `-- container:` line run here
+; key from COSMOS_KEY (use a read-only key), or `az login`
 
 [telemetry]
 type = kusto                   ; or adx / eventhouse; KQL over HTTPS
@@ -256,12 +257,24 @@ host = https://mycluster.westeurope.kusto.windows.net
 database = Telemetry           ; queries run here
 ; token from `az login`, or KUSTO_TOKEN; http://localhost:8080 for the emulator
 
-[docs]
-type = cosmos                  ; Azure Cosmos DB for NoSQL (SQL over HTTPS)
-host = https://myaccount.documents.azure.com:443/
-database = shop                ; optional
-container = people             ; queries without a `-- container:` line run here
-; key from COSMOS_KEY (use a read-only key), or `az login`
+[ledger]
+type = spanner                 ; Google Cloud Spanner (GoogleSQL or PostgreSQL dialect)
+project = my-project           ; optional when the credentials name it
+instance = main
+database = ledger
+; credentials: GOOGLE_APPLICATION_CREDENTIALS, credentials_file, or gcloud
+; host = localhost:9020 (or SPANNER_EMULATOR_HOST) for the emulator
+
+[app]
+type = firestore               ; Google Cloud Firestore
+project = my-project
+pin = users, orders            ; optional collection ids
+
+[edge]
+type = d1                      ; Cloudflare D1; token from CLOUDFLARE_API_TOKEN
+account_id = 0123456789abcdef0123456789abcdef
+database_id = 01234567-89ab-cdef-0123-456789abcdef
+pin = users, orders            ; optional table names
 
 [pg_prod]
 type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
@@ -463,25 +476,6 @@ are passed to those programs through stdin or an existing userstore key.
   a warning and runs when you repeat it. The catalog lists tables with their
   key and index attributes first, then attributes sampled from 20 items.
   Numbers stay exact; nested maps, lists and sets are shown as JSON.
-- **Cloudflare D1** is SQLite behind the Cloudflare API, so the SQL guard,
-  SQLite quoting and the SQLite catalog apply (tables, views, primary and
-  foreign keys). The token comes from `CLOUDFLARE_API_TOKEN`; give it only
-  the "D1 Read" permission and Cloudflare refuses writes as well. Results are
-  read as they arrive and stop one row past the cap. Cancel stops waiting; D1
-  ends a long query by its own time limit.
-- **Azure Data Explorer / Fabric Eventhouse** is queried with KQL. Every
-  request asks the server to run read-only (`request_readonly`), and the KQL
-  guard allows `let` statements and one query built from reading operators;
-  control commands are refused except `.show databases`, `.show tables`,
-  `.show table T schema as json`, `.show table T cslschema`,
-  `.show materialized-views` and `.show functions`. `evaluate` runs only
-  plugins that compute over the rows they get (no `python`, `r` or
-  `*_request` plugins), and `externaldata`, `external_table` and `cluster()`
-  are refused. The server is asked for one row past the cap and stops at
-  gridpnt's timeout; cancel sends `.cancel query` for the request. Tokens
-  come from `az login` (the cluster URI is the resource) or `KUSTO_TOKEN`;
-  the local emulator needs none. In MCP privacy mode, `pivot` and
-  `bag_unpack` are refused because they name columns after cell values.
 - **Azure Cosmos DB for NoSQL** is queried with Cosmos DB SQL, checked by the
   SQL guard. A query runs in one container: start it with
   `-- container: <database>/<container>` or set `container` on the
@@ -495,6 +489,43 @@ are passed to those programs through stdin or an existing userstore key.
   instead of fanning the query out. In MCP privacy mode, column names that
   come from stored values (such as `SELECT VALUE` of a nested object) are
   replaced by positional names.
+- **Azure Data Explorer / Fabric Eventhouse** is queried with KQL. Every
+  request asks the server to run read-only (`request_readonly`), and the KQL
+  guard allows `let` statements and one query built from reading operators;
+  control commands are refused except `.show databases`, `.show tables`,
+  `.show table T schema as json`, `.show table T cslschema`,
+  `.show materialized-views` and `.show functions`. `evaluate` runs only
+  plugins that compute over the rows they get (no `python`, `r` or
+  `*_request` plugins), and `externaldata`, `external_table` and `cluster()`
+  are refused. The server is asked for one row past the cap and stops at
+  gridpnt's timeout; cancel sends `.cancel query` for the request. Tokens
+  come from `az login` (the cluster URI is the resource) or `KUSTO_TOKEN`;
+  the local emulator needs none. In MCP privacy mode, `pivot` and
+  `bag_unpack` are refused because they name columns after cell values.
+- **Google Cloud Spanner** runs every statement in a single-use read-only
+  transaction, so Spanner itself refuses writes as well as the SQL guard;
+  both GoogleSQL and PostgreSQL-dialect databases work, found once per
+  connection, with their own quoting. The catalog lists tables, views and
+  primary keys from `INFORMATION_SCHEMA`; results stream and stop one row
+  past the cap. Cancel and timeout delete the session, which stops the
+  statement on the server.
+- **Google Cloud Firestore** is queried with a strict JSON query:
+  `{"collection": "users", "select": ["name"], "where": [["age", ">=", 18]],
+  "orderBy": [["age", "desc"]], "limit": 10}` (or `"collectionGroup"`, and
+  `"parent": "users/alice"` for a sub-collection). Unknown keys, path
+  tricks and operators outside the list are refused. Rows are documents:
+  `__name__` first, then the fields seen; the query asks for one document
+  past the cap. Credentials for both come from
+  `GOOGLE_APPLICATION_CREDENTIALS`, `credentials_file`,
+  `GOOGLE_OAUTH_ACCESS_TOKEN` or `gcloud`; an emulator (a loopback `host`,
+  or `SPANNER_EMULATOR_HOST` / `FIRESTORE_EMULATOR_HOST`) never receives a
+  Google token.
+- **Cloudflare D1** is SQLite behind the Cloudflare API, so the SQL guard,
+  SQLite quoting and the SQLite catalog apply (tables, views, primary and
+  foreign keys). The token comes from `CLOUDFLARE_API_TOKEN`; give it only
+  the "D1 Read" permission and Cloudflare refuses writes as well. Results are
+  read as they arrive and stop one row past the cap. Cancel stops waiting; D1
+  ends a long query by its own time limit.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back

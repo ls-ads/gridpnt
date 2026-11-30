@@ -15,6 +15,8 @@ mod d1_mock;
 mod dir;
 #[path = "common/dynamodb_mock.rs"]
 mod dynamodb_mock;
+#[path = "common/gcp_mock.rs"]
+mod gcp_mock;
 #[path = "common/kusto_mock.rs"]
 mod kusto_mock;
 #[path = "common/mongodb_mock.rs"]
@@ -1266,4 +1268,104 @@ fn cosmos_agent_sessions_are_shape_only_and_hide_keys_taken_from_data() {
     assert_no_canaries(&output, "Cosmos MCP output", &server_only);
     let audit = std::fs::read_to_string(&audit_file).unwrap();
     assert_no_canaries(&audit, "Cosmos audit log", &server_only);
+}
+
+#[test]
+fn google_errors_depend_only_on_the_status_name() {
+    for engine in ["Spanner", "Firestore"] {
+        for (status, expected) in [
+            (
+                "INVALID_ARGUMENT",
+                "database error: INVALID_QUERY (details withheld in privacy mode)",
+            ),
+            (
+                "NOT_FOUND",
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            ),
+            (
+                "PERMISSION_DENIED",
+                "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            ),
+            (
+                "UNAUTHENTICATED",
+                "authentication failed (details withheld in privacy mode)",
+            ),
+            (
+                "RESOURCE_EXHAUSTED",
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            ),
+            ("DEADLINE_EXCEEDED", "query timed out and was cancelled"),
+            ("CANCELLED", "cancelled"),
+            ("INTERNAL", "database error (details withheld in privacy mode)"),
+        ] {
+            let raw = format!("[{engine} {status}] value '{CANARY_ERR}' [Cassandra 2000]");
+            assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+        }
+    }
+}
+
+#[test]
+fn spanner_and_firestore_agent_sessions_are_shape_only() {
+    use gridpnt::backend::firestore::Firestore;
+    use gridpnt::backend::spanner::{Access, Auth, Database, Spanner};
+
+    let server = gcp_mock::FakeGcp::start();
+    let access = |auth| Access {
+        base_url: server.url.clone(),
+        auth,
+        trust_server_certificate: false,
+    };
+    let database = Database {
+        project: "p".into(),
+        instance: "i".into(),
+        database: "d".into(),
+    };
+    let backends: Vec<(Box<dyn gridpnt::backend::Backend>, &str, &str)> = vec![
+        (
+            Box::new(Spanner::new("ledger".into(), access(Auth::Emulator(None)), database, &[]).unwrap()),
+            "SELECT secret",
+            "SELECT server_error",
+        ),
+        (
+            Box::new(
+                Firestore::new(
+                    "app".into(),
+                    access(Auth::Emulator(Some("Bearer owner"))),
+                    "p",
+                    "(default)",
+                    &[],
+                )
+                .unwrap(),
+            ),
+            r#"{"collection": "secrets"}"#,
+            r#"{"collection": "server_error"}"#,
+        ),
+    ];
+    for (backend, secret_query, error_query) in backends {
+        let dir = Dir::new("privacy-gcp");
+        let audit_file = dir.0.join("audit.jsonl");
+        let mut session = AgentSession::with_cache(
+            backend,
+            "gcp".into(),
+            None,
+            AgentPolicy::default(),
+            CatalogCache::default(),
+            AuditLog::at(audit_file.clone()),
+        );
+        let output = run_mcp(
+            &mut session,
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":secret_query}}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":error_query}}}),
+            ],
+        );
+        let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(text(0).contains("privacy_mode"), "{}", text(0));
+        assert!(text(1).starts_with("database error"), "{}", text(1));
+        let server_only = [gcp_mock::SERVER_SECRET];
+        assert_no_canaries(&output, "GCP MCP output", &server_only);
+        let audit = std::fs::read_to_string(&audit_file).unwrap();
+        assert_no_canaries(&audit, "GCP audit log", &server_only);
+    }
 }

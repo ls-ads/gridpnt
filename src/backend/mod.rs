@@ -16,6 +16,8 @@ pub mod duckdb;
 pub mod dynamodb;
 mod endpoint;
 pub mod enterprise;
+pub mod firestore;
+mod gcp;
 pub mod hana;
 pub mod kusto;
 pub mod libsql;
@@ -30,6 +32,7 @@ pub mod redis;
 pub mod redshift;
 pub mod search;
 pub mod snowflake;
+pub mod spanner;
 pub mod sqlite;
 pub mod trino;
 

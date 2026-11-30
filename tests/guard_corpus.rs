@@ -542,20 +542,18 @@ fn each_language_is_checked_by_its_own_classifier() {
         (QueryLanguage::Mql, "GET key"),
         (QueryLanguage::Mql, "MATCH (n) RETURN n"),
         (QueryLanguage::Sql, "db.people.find({})"),
+        (QueryLanguage::PartiQl, "people | take 10"),
+        (QueryLanguage::PartiQl, "{\"collection\": \"people\"}"),
+        (QueryLanguage::Kql, "SELECT * FROM \"people\""),
+        (QueryLanguage::Kql, "{\"collection\": \"people\"}"),
+        (QueryLanguage::Firestore, "SELECT * FROM people"),
+        (QueryLanguage::Firestore, "people | take 10"),
     ] {
         assert!(
             !classify_in(language, text).allowed_read_only(),
             "{language:?} allowed: {text}"
         );
     }
-}
-
-/// A language whose classifier is not written yet is refused whatever it
-/// says, so nothing ever runs unchecked. (D-032, D-035)
-#[test]
-fn languages_without_a_classifier_are_refused() {
-    let verdict = classify_in(QueryLanguage::Firestore, "{\"collection\": \"people\"}");
-    assert!(!verdict.allowed_read_only(), "Firestore allowed: {verdict:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1917,4 +1915,405 @@ fn cosmos_writes_and_smuggling_are_refused() {
         "CALL sproc()",
         "SELECT * FROM c FOR UPDATE",
     ]);
+}
+
+// ---------------------------------------------------------------------------
+// Google Cloud Spanner (DB-025). GoogleSQL and PostgreSQL-dialect databases
+// both go through the SQL guard unchanged; these cases pin down how it reads
+// Spanner's own syntax. Every query also runs in a single-use read-only
+// transaction, so the server refuses DML even if the guard missed it.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn spanner_reads_are_allowed() {
+    check(
+        &[
+            // Table, join and statement hints.
+            "SELECT * FROM Singers@{FORCE_INDEX=SingersByLastName} WHERE LastName = 'Smith'",
+            "SELECT s.SingerId FROM Singers AS s JOIN@{JOIN_METHOD=HASH_JOIN} Albums AS a ON s.SingerId = a.SingerId",
+            "SELECT * FROM Singers@{FORCE_INDEX=_BASE_TABLE, GROUPBY_SCAN_OPTIMIZATION=TRUE}",
+            // Arrays, structs and UNNEST.
+            "SELECT x FROM UNNEST([1, 2, 3]) AS x",
+            "SELECT * FROM Singers WHERE SingerId IN UNNEST(@ids)",
+            "SELECT ARRAY(SELECT AS STRUCT SingerId, FirstName FROM Singers) AS rows",
+            "SELECT AS VALUE STRUCT(1 AS a, 'x' AS b)",
+            "SELECT STRUCT(1 AS a, 'x' AS b).a",
+            "SELECT tags[OFFSET(0)], tags[SAFE_ORDINAL(1)] FROM Albums",
+            "SELECT ARRAY_LENGTH(tags) FROM Albums",
+            // Sampling, parameters, functions and paging.
+            "SELECT * FROM Singers TABLESAMPLE BERNOULLI (10 PERCENT)",
+            "SELECT * FROM Singers WHERE SingerId = @id",
+            "SELECT TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR)",
+            "SELECT * FROM Singers WHERE STARTS_WITH(FirstName, 'A') LIMIT 10 OFFSET 5",
+            "SELECT JSON_VALUE(info, '$.name') FROM Singers",
+            "WITH top AS (SELECT SingerId FROM Singers LIMIT 3) SELECT * FROM top",
+            // PostgreSQL-dialect hints are comments, and `$1` is a parameter.
+            "SELECT * FROM singers /*@ FORCE_INDEX=singers_by_last_name */ WHERE last_name = 'Smith'",
+            "/*@ OPTIMIZER_VERSION=7 */ SELECT 1",
+            "SELECT * FROM singers WHERE singer_id = $1",
+            "SELECT \"FirstName\" FROM \"Singers\"",
+            // gridpnt's own catalog and dialect queries.
+            "SELECT 'POSTGRESQL' AS DIALECT FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME='information_schema' \
+             UNION ALL SELECT 'GOOGLE_STANDARD_SQL' AS DIALECT FROM INFORMATION_SCHEMA.SCHEMATA \
+             WHERE SCHEMA_NAME='INFORMATION_SCHEMA' AND CATALOG_NAME=''",
+            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES \
+             WHERE TABLE_SCHEMA NOT IN ('INFORMATION_SCHEMA', 'SPANNER_SYS')",
+            "SELECT COLUMN_NAME, SPANNER_TYPE, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS \
+             WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = @table ORDER BY ORDINAL_POSITION",
+        ],
+        Kind::Read,
+    );
+}
+
+#[test]
+fn spanner_writes_ddl_and_admin_statements_are_refused() {
+    check(
+        &[
+            "INSERT INTO Singers (SingerId, FirstName) VALUES (1, 'Marc')",
+            "INSERT OR UPDATE INTO Singers (SingerId, FirstName) VALUES (1, 'Marc')",
+            "INSERT OR IGNORE INTO Singers (SingerId) VALUES (1)",
+            "INSERT INTO Singers (SingerId) SELECT SingerId + 100 FROM Singers",
+            "INSERT INTO Singers (SingerId) VALUES (1) THEN RETURN SingerId",
+            "UPDATE Singers SET FirstName = 'x' WHERE true",
+            "UPDATE Singers SET FirstName = 'x' WHERE true THEN RETURN *",
+            "DELETE FROM Singers WHERE true",
+            // GoogleSQL lets DELETE leave out FROM.
+            "DELETE Singers WHERE true",
+            "DELETE FROM singers WHERE true RETURNING *",
+            "WITH x AS (SELECT 1) DELETE FROM Singers WHERE true",
+            "SELECT * FROM Singers FOR UPDATE",
+        ],
+        Kind::Write,
+    );
+    check(
+        &[
+            "ALTER DATABASE music SET OPTIONS (version_retention_period = '7d')",
+            "CREATE CHANGE STREAM everything FOR ALL",
+            "ALTER CHANGE STREAM everything SET FOR Singers",
+            "DROP CHANGE STREAM everything",
+            "CREATE TABLE Singers (SingerId INT64 NOT NULL) PRIMARY KEY (SingerId)",
+            "CREATE INDEX SingersByLastName ON Singers (LastName)",
+            "CREATE SEARCH INDEX SingersSearch ON Singers (Tokens)",
+            "CREATE SEQUENCE ids OPTIONS (sequence_kind = 'bit_reversed_positive')",
+            "CREATE MODEL m INPUT (x INT64) OUTPUT (y FLOAT64) REMOTE OPTIONS (endpoint = '//x')",
+            "CREATE PROPERTY GRAPH music NODE TABLES (Singers)",
+            "CREATE VIEW v SQL SECURITY INVOKER AS SELECT SingerId FROM Singers",
+            "CREATE ROLE analyst",
+            "GRANT SELECT ON TABLE Singers TO ROLE analyst",
+            "REVOKE SELECT ON TABLE Singers FROM ROLE analyst",
+            "ALTER TABLE Singers ADD ROW DELETION POLICY (OLDER_THAN(CreatedAt, INTERVAL 1 DAY))",
+            "RENAME TABLE Singers TO Artists",
+            "DROP TABLE Singers",
+        ],
+        Kind::Ddl,
+    );
+    check_refused(&[
+        // Statement hints in front of a write, and partitioned DML.
+        "@{PDML_MAX_PARALLELISM=10} DELETE FROM Singers WHERE true",
+        "@{LOCK_SCANNED_RANGES=exclusive} UPDATE Singers SET x = 1 WHERE true",
+        // Stored procedures, transactions and session settings.
+        "CALL cancel_query('12345')",
+        "CALL spanner.cancel_query('12345')",
+        "BEGIN",
+        "COMMIT",
+        "START BATCH DDL",
+        "RUN BATCH",
+        "SET TRANSACTION READ WRITE",
+        "SET spanner.read_only_staleness = 'exact_stale 10s'",
+        "SET SPANNER.AUTOCOMMIT_DML_MODE = 'PARTITIONED_NON_ATOMIC'",
+        "ANALYZE",
+        // More than one statement, and changes hidden from a quick reading.
+        "SELECT 1; DELETE FROM Singers WHERE true",
+        "SELECT 1 # comment\n; DELETE FROM Singers WHERE true",
+        "SELECT '''a'' ; DELETE FROM Singers WHERE true ; ''' ; DELETE FROM Singers WHERE true",
+        r"SELECT 'it\'s' ; DELETE FROM Singers WHERE true",
+        r"SELECT r'a\' ; DELETE FROM Singers WHERE true ; '",
+        "SELECT 1 -- x\u{2028}DELETE FROM Singers WHERE true",
+        "SELECT 1 /* /* */ ; DELETE FROM Singers WHERE true -- */",
+    ]);
+}
+
+/// Spanner read forms the SQL guard refuses today. They are reported rather
+/// than allowed by loosening the guard. (D-013)
+#[test]
+fn spanner_read_forms_the_sql_guard_refuses() {
+    check_refused(&[
+        // A statement hint before SELECT does not start with a keyword.
+        "@{USE_ADDITIONAL_PARALLELISM=TRUE} SELECT * FROM Singers",
+        // Spanner Graph queries start with GRAPH.
+        "GRAPH music MATCH (s:Singers) RETURN s.FirstName",
+        // An array literal holding strings is `[...]` with quotes inside.
+        "SELECT x FROM UNNEST(['a', 'b']) AS x",
+    ]);
+}
+
+// ---------------------------------------------------------------------------
+// Firestore (DB-025). gridpnt's own read-only query: exactly one JSON object,
+// parsed into one StructuredQuery for `documents:runQuery`. Anything the
+// parser does not recognise is refused.
+// ---------------------------------------------------------------------------
+
+fn firestore(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Firestore, text)
+}
+
+fn firestore_refuses(cases: &[&str]) {
+    for text in cases {
+        let verdict = firestore(text);
+        assert!(!verdict.allowed_read_only(), "\n  allowed but must be refused: {text}");
+    }
+}
+
+#[test]
+fn firestore_reads_are_allowed() {
+    for text in [
+        r#"{"collection": "people"}"#,
+        r#"{"collection": "people", "select": ["name", "age"], "where": [["age", ">=", 18]], "orderBy": [["age", "desc"]], "limit": 100, "offset": 0}"#,
+        r#"{"collectionGroup": "orders", "where": [["status", "in", ["open", "held"]]]}"#,
+        r#"{"collection": "orders", "parent": "users/alice"}"#,
+        r#"{"collection": "orders", "parent": "users/alice smith/years/2024"}"#,
+        r#"{"collection": "orders", "parent": "users/a?b#c%d\\e"}"#,
+        r#"{"collection": "people", "where": [["nickname", "==", null], ["score", "is-nan"], ["email", "is-not-null"], ["x", "is-not-nan"], ["y", "is-null"], ["z", "!=", null]]}"#,
+        r#"{"collection": "people", "where": [["tags", "array-contains", "admin"], ["roles", "array-contains-any", ["a", "b"]]]}"#,
+        r#"{"collection": "people", "where": [["age", "not-in", [1, 2.5]], ["name", "!=", "Bob"], ["a", "<", 1], ["b", "<=", 2], ["c", ">", 3]]}"#,
+        r#"{"collection": "events", "where": [["at", ">", {"timestamp": "2024-01-01T00:00:00Z"}], ["owner", "==", {"reference": "users/alice"}], ["blob", "==", {"bytes": "3q0="}]]}"#,
+        r#"{"collection": "events", "where": [["at", "<", {"timestamp": "2024-02-29T23:59:59.123456789+05:30"}]]}"#,
+        r#"{"collection": "people", "select": ["address.city", "`first name`", "`a.b`.c", "`back\\`tick`", "`slash\\\\`"]}"#,
+        r#"{"collection": "people", "where": [["__name__", "==", {"reference": "people/alice"}]], "orderBy": [["__name__", "asc"]]}"#,
+        r#"{"collection": "people", "where": [["tags", "==", ["a", 1, true, null]]]}"#,
+        r#"{"collection": "people", "where": []}"#,
+        r#"{"collection": "people", "limit": 0}"#,
+        r#"{"collection": "people", "limit": 2147483647, "offset": 2147483647}"#,
+        r#"{"collection": "people", "where": [["n", "==", -9223372036854775808]]}"#,
+        r#"{"collection": "people", "where": [["n", "<", 1e300], ["m", ">", -0.5]]}"#,
+        // A value is data: a line separator or a quote inside it hides nothing.
+        r#"{"collection": "people", "where": [["name", "==", "a b\"; DROP"]]}"#,
+        "  \n\t{\"collection\":\"people\"}\r\n  ",
+        "\u{feff}{\"collection\": \"people\"}",
+        r#"{"collection": "ünïcödé ☃", "where": [["`ключ`", "==", "значение"]]}"#,
+    ] {
+        let verdict = firestore(text);
+        assert_eq!(
+            verdict.kind,
+            Kind::Read,
+            "\n  query: {text}\n  reason: {}",
+            verdict.reason
+        );
+    }
+    for empty in ["", "   ", "\n\t\r\n"] {
+        assert_eq!(firestore(empty).kind, Kind::Empty, "{empty:?}");
+    }
+}
+
+#[test]
+fn firestore_refuses_anything_but_one_known_object() {
+    firestore_refuses(&[
+        // Not exactly one JSON object.
+        "[]",
+        r#"[{"collection": "people"}]"#,
+        r#""people""#,
+        "42",
+        "null",
+        "true",
+        r#"{"collection": "people"} {"collection": "people"}"#,
+        r#"{"collection": "people"}, {}"#,
+        r#"{"collection": "people"};"#,
+        r#"{"collection": "people"} // comment"#,
+        r#"/* x */ {"collection": "people"}"#,
+        r#"{"collection": "people" /* x */}"#,
+        r#"{"collection": "people""#,
+        r#"{"collection": "people",}"#,
+        "{'collection': 'people'}",
+        r#"{collection: "people"}"#,
+        "db.people.find({})",
+        "SELECT * FROM people",
+        "people | take 10",
+        // Neither or both sources.
+        "{}",
+        r#"{"collection": "a", "collectionGroup": "b"}"#,
+        r#"{"parent": "users/alice"}"#,
+        // Duplicate keys, also when spelled with an escape.
+        r#"{"collection": "people", "collection": "secrets"}"#,
+        r#"{"collection": "people", "collection": "secrets"}"#,
+        r#"{"collection": "people", "limit": 1, "limit": 2}"#,
+        r#"{"collection": "e", "where": [["a", "==", {"timestamp": "2024-01-01T00:00:00Z", "timestamp": "2025-01-01T00:00:00Z"}]]}"#,
+        // Unknown keys, including every other runQuery and Firestore field.
+        r#"{"collection": "people", "Collection": "x"}"#,
+        r#"{"collection": "people", "transaction": "abc"}"#,
+        r#"{"collection": "people", "newTransaction": {"readWrite": {}}}"#,
+        r#"{"collection": "people", "structuredQuery": {}}"#,
+        r#"{"collection": "people", "writes": [{"delete": "projects/p/databases/(default)/documents/people/a"}]}"#,
+        r#"{"collection": "people", "readTime": "2024-01-01T00:00:00Z"}"#,
+        r#"{"collection": "people", "startAt": {"values": []}}"#,
+        r#"{"collection": "people", "findNearest": {}}"#,
+        r#"{"collection": "people", "explainOptions": {"analyze": true}}"#,
+        r#"{"collection": "people", "allDescendants": true}"#,
+        // Wrong value types.
+        r#"{"collection": 42}"#,
+        r#"{"collection": ["people"]}"#,
+        r#"{"collection": null}"#,
+        r#"{"collection": "people", "parent": 5}"#,
+        r#"{"collection": "people", "select": "name"}"#,
+        r#"{"collection": "people", "select": []}"#,
+        r#"{"collection": "people", "select": [1]}"#,
+        r#"{"collection": "people", "where": {"age": 18}}"#,
+        r#"{"collection": "people", "orderBy": "age"}"#,
+        r#"{"collection": "people", "limit": -1}"#,
+        r#"{"collection": "people", "limit": 1.5}"#,
+        r#"{"collection": "people", "limit": 1e2}"#,
+        r#"{"collection": "people", "limit": "10"}"#,
+        r#"{"collection": "people", "limit": 2147483648}"#,
+        r#"{"collection": "people", "limit": null}"#,
+        r#"{"collection": "people", "offset": -5}"#,
+        r#"{"collection": "people", "offset": true}"#,
+    ]);
+}
+
+#[test]
+fn firestore_refuses_paths_that_leave_their_collection() {
+    firestore_refuses(&[
+        // Collection ids are one segment.
+        r#"{"collection": ""}"#,
+        r#"{"collection": "."}"#,
+        r#"{"collection": ".."}"#,
+        r#"{"collection": "users/alice/orders"}"#,
+        r#"{"collection": "/people"}"#,
+        r#"{"collection": "people/"}"#,
+        r#"{"collection": "__reserved__"}"#,
+        r#"{"collectionGroup": "a/b"}"#,
+        r#"{"collectionGroup": ".."}"#,
+        // A parent is a relative document path: collection/document pairs.
+        r#"{"collection": "orders", "parent": ""}"#,
+        r#"{"collection": "orders", "parent": "users"}"#,
+        r#"{"collection": "orders", "parent": "users/alice/orders"}"#,
+        r#"{"collection": "orders", "parent": "/users/alice"}"#,
+        r#"{"collection": "orders", "parent": "users/alice/"}"#,
+        r#"{"collection": "orders", "parent": "users//alice"}"#,
+        r#"{"collection": "orders", "parent": "users/../../admin"}"#,
+        r#"{"collection": "orders", "parent": "users/./x/y"}"#,
+        r#"{"collection": "orders", "parent": "users/.."}"#,
+        r#"{"collection": "orders", "parent": "https://evil.example/x"}"#,
+        r#"{"collection": "orders", "parent": "projects/p/databases/(default)/documents/users/alice"}"#,
+        r#"{"collection": "orders", "parent": "users/__alice__"}"#,
+        // References use the same rules.
+        r#"{"collection": "people", "where": [["owner", "==", {"reference": "users"}]]}"#,
+        r#"{"collection": "people", "where": [["owner", "==", {"reference": "../secrets/x"}]]}"#,
+        r#"{"collection": "people", "where": [["owner", "==", {"reference": "/users/alice"}]]}"#,
+        r#"{"collection": "people", "where": [["owner", "==", {"reference": "projects/other/databases/(default)/documents/users/alice"}]]}"#,
+        r#"{"collection": "people", "where": [["owner", "==", {"reference": "users//alice"}]]}"#,
+    ]);
+}
+
+#[test]
+fn firestore_refuses_operators_fields_and_values_outside_the_allow_list() {
+    firestore_refuses(&[
+        // Conditions are [field, operator, value] or [field, unary operator].
+        r#"{"collection": "people", "where": ["age", ">=", 18]}"#,
+        r#"{"collection": "people", "where": [["age", ">=", 18, 19]]}"#,
+        r#"{"collection": "people", "where": [["age"]]}"#,
+        r#"{"collection": "people", "where": [[]]}"#,
+        r#"{"collection": "people", "where": [["age", "=", 18]]}"#,
+        r#"{"collection": "people", "where": [["age", "===", 18]]}"#,
+        r#"{"collection": "people", "where": [["age", "<>", 18]]}"#,
+        r#"{"collection": "people", "where": [["name", "LIKE", "a%"]]}"#,
+        r#"{"collection": "people", "where": [["age", "IN", [1]]]}"#,
+        r#"{"collection": "people", "where": [["age", "GREATER_THAN", 1]]}"#,
+        r#"{"collection": "people", "where": [["age", "is-null", 1]]}"#,
+        r#"{"collection": "people", "where": [["age", ">="]]}"#,
+        r#"{"collection": "people", "where": [[18, ">=", "age"]]}"#,
+        // List operators need a non-empty flat list.
+        r#"{"collection": "people", "where": [["age", "in", 1]]}"#,
+        r#"{"collection": "people", "where": [["age", "in", []]]}"#,
+        r#"{"collection": "people", "where": [["age", "not-in", [[1]]]]}"#,
+        r#"{"collection": "people", "where": [["age", "array-contains-any", "a"]]}"#,
+        r#"{"collection": "people", "where": [["age", "array-contains", [1]]]}"#,
+        r#"{"collection": "people", "where": [["tags", "==", [[1]]]]}"#,
+        // Values: only the documented typed wrappers.
+        r#"{"collection": "people", "where": [["age", "==", {}]]}"#,
+        r#"{"collection": "people", "where": [["age", "==", {"$where": "1"}]]}"#,
+        r#"{"collection": "people", "where": [["age", "==", {"mapValue": {"fields": {}}}]]}"#,
+        r#"{"collection": "people", "where": [["age", "==", {"integerValue": "1"}]]}"#,
+        r#"{"collection": "people", "where": [["at", ">", {"timestamp": "yesterday"}]]}"#,
+        r#"{"collection": "people", "where": [["at", ">", {"timestamp": 1700000000}]]}"#,
+        r#"{"collection": "people", "where": [["at", ">", {"timestamp": "2024-13-01T00:00:00Z"}]]}"#,
+        r#"{"collection": "people", "where": [["at", ">", {"timestamp": "2024-01-01T00:00:00"}]]}"#,
+        r#"{"collection": "people", "where": [["at", ">", {"timestamp": "2024-01-01T00:00:00Z", "reference": "a/b"}]]}"#,
+        r#"{"collection": "people", "where": [["b", "==", {"bytes": "not base64!"}]]}"#,
+        r#"{"collection": "people", "where": [["n", "==", 9223372036854775808]]}"#,
+        r#"{"collection": "people", "where": [["n", "==", 1e400]]}"#,
+        // Field paths follow Firestore's rules: simple names, or backticks.
+        r#"{"collection": "people", "where": [["", "==", 1]]}"#,
+        r#"{"collection": "people", "where": [["a..b", "==", 1]]}"#,
+        r#"{"collection": "people", "where": [[".a", "==", 1]]}"#,
+        r#"{"collection": "people", "where": [["a.", "==", 1]]}"#,
+        r#"{"collection": "people", "where": [["first name", "==", 1]]}"#,
+        r#"{"collection": "people", "where": [["1abc", "==", 1]]}"#,
+        r#"{"collection": "people", "where": [["`unterminated", "==", 1]]}"#,
+        r#"{"collection": "people", "where": [["`a`b", "==", 1]]}"#,
+        r#"{"collection": "people", "where": [["``", "==", 1]]}"#,
+        r#"{"collection": "people", "where": [["`a\\x`", "==", 1]]}"#,
+        r#"{"collection": "people", "where": [["`a\u0000`", "==", 1]]}"#,
+        r#"{"collection": "people", "select": ["a b"]}"#,
+        r#"{"collection": "people", "select": ["a-b"]}"#,
+        // Order is [field, "asc" or "desc"].
+        r#"{"collection": "people", "orderBy": [["age", "descending"]]}"#,
+        r#"{"collection": "people", "orderBy": [["age", "DESC"]]}"#,
+        r#"{"collection": "people", "orderBy": [["age"]]}"#,
+        r#"{"collection": "people", "orderBy": ["age"]}"#,
+        r#"{"collection": "people", "orderBy": [["age", "desc", "x"]]}"#,
+    ]);
+}
+
+#[test]
+fn firestore_refuses_hidden_text_control_characters_and_line_breaks() {
+    firestore_refuses(&[
+        "{\"collection\": \"people\"}\u{2028}",
+        "{\"collection\": \"people\"}\u{2029}",
+        "{\"collection\": \"people\"}\u{0085}",
+        "\u{2028}{\"collection\": \"people\"}",
+        "{\"collection\":\u{a0}\"people\"}",
+        "{\"collection\": \"people\"}\0",
+        "{\"collection\": \"peo\0ple\"}",
+        "{\"collection\": \"peo\nple\"}",
+        r#"{"collection": "peo\u0000ple"}"#,
+        r#"{"collection": "peo\nple"}"#,
+        r#"{"collection": "peo\u0085ple"}"#,
+        r#"{"collection": "peo ple"}"#,
+        r#"{"collection": "people", "parent": "users/al\u0000ice"}"#,
+        r#"{"collection": "people", "parent": "users/al\rice"}"#,
+        r#"{"collection": "people", "parent": "users/al ice"}"#,
+        "{\"collection\": \"people\"}\r; DROP",
+        "{\"collection\": \"people\"}\u{1b}[2J",
+    ]);
+    // Deep nesting and huge input are refused without a crash.
+    let deep = format!(
+        r#"{{"collection": "people", "where": [["a", "in", {}1{}]]}}"#,
+        "[".repeat(5_000),
+        "]".repeat(5_000)
+    );
+    assert!(!firestore(&deep).allowed_read_only());
+    let huge = format!(
+        r#"{{"collection": "people", "where": [["a", "==", "{}"]]}}"#,
+        "x".repeat(2 * 1024 * 1024)
+    );
+    assert!(!firestore(&huge).allowed_read_only());
+}
+
+/// A Firestore query is not a read in another language, and the other way
+/// round. (D-032)
+#[test]
+fn firestore_and_other_languages_never_accept_each_other() {
+    for (language, text) in [
+        (QueryLanguage::Sql, r#"{"collection": "people"}"#),
+        (QueryLanguage::Mql, r#"{"collection": "people"}"#),
+        (QueryLanguage::Firestore, "SELECT 1"),
+        (QueryLanguage::Firestore, r#"{"find": "people"}"#),
+        (QueryLanguage::Firestore, "MATCH (n) RETURN n"),
+        (QueryLanguage::Firestore, "GET people"),
+    ] {
+        assert!(
+            !classify_in(language, text).allowed_read_only(),
+            "{language:?} allowed: {text}"
+        );
+    }
 }

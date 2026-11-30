@@ -11,6 +11,7 @@ use gridpnt::backend::d1::D1;
 use gridpnt::backend::databricks::{Databricks, auth};
 use gridpnt::backend::duckdb::{self, DuckDb};
 use gridpnt::backend::dynamodb::DynamoDb;
+use gridpnt::backend::firestore::Firestore;
 use gridpnt::backend::kusto::Kusto;
 use gridpnt::backend::libsql::{self, LibSql};
 use gridpnt::backend::mongodb::MongoDb;
@@ -22,6 +23,7 @@ use gridpnt::backend::redis::Redis;
 use gridpnt::backend::redshift::{self, Redshift};
 use gridpnt::backend::search::{self, Search};
 use gridpnt::backend::snowflake::{self, Snowflake};
+use gridpnt::backend::spanner::Spanner;
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::trino::{self, Trino};
 use gridpnt::backend::{Backend, db2, hana, oracle};
@@ -221,6 +223,8 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::D1(settings) => Box::new(D1::from_config(name.clone(), &settings)?),
         Kind::Kusto(settings) => Box::new(Kusto::from_config(name.clone(), &settings)?),
         Kind::Cosmos(settings) => Box::new(Cosmos::from_config(name.clone(), &settings)?),
+        Kind::Spanner(settings) => Box::new(Spanner::from_config(name.clone(), &settings)?),
+        Kind::Firestore(settings) => Box::new(Firestore::from_config(name.clone(), &settings)?),
         Kind::Search(settings) => {
             let credentials = search::Credentials::from_config(&settings)?;
             Box::new(Search::new(name.clone(), credentials, &settings.pins))

@@ -96,17 +96,6 @@ This project follows [Semantic Versioning](https://semver.org/).
   attribute types; pages read only the rows still needed, and a filter
   without the partition key is refused once with a full-table warning.
   Exact numbers, binary as blobs, and nested values as JSON.
-- **Cloudflare D1** (DB-026) over the Cloudflare API with
-  `CLOUDFLARE_API_TOKEN`: the SQL guard, SQLite catalog with primary and
-  foreign keys, and results read as they arrive up to the row cap. A token
-  with only the D1 Read permission keeps the server read-only too.
-- **Azure Data Explorer (Kusto) and Microsoft Fabric Eventhouse** (DB-024)
-  queried with KQL over HTTPS: a fail-closed KQL guard (reading operators,
-  harmless `evaluate` plugins, six `.show` commands), every request run
-  read-only on the server, one row past the cap requested and read as it
-  streams, server timeouts matching gridpnt's, and `.cancel query` on
-  cancel. Databases, tables, materialized views and columns in the
-  catalog; tokens from `az login` or `KUSTO_TOKEN`.
 - **Azure Cosmos DB for NoSQL** (DB-023) over its REST API with HMAC master
   or read-only keys from `COSMOS_KEY`, or Entra ID tokens from `az login`.
   Queries pass the SQL guard and run in the container named by a
@@ -114,6 +103,24 @@ This project follows [Semantic Versioning](https://semver.org/).
   continuations to the row cap. Databases, containers with partition keys,
   and sampled fields in the catalog; privacy mode hides column names taken
   from stored values.
+- **Azure Data Explorer (Kusto) and Microsoft Fabric Eventhouse** (DB-024)
+  queried with KQL over HTTPS: a fail-closed KQL guard (reading operators,
+  harmless `evaluate` plugins, six `.show` commands), every request run
+  read-only on the server, one row past the cap requested and read as it
+  streams, server timeouts matching gridpnt's, and `.cancel query` on
+  cancel. Databases, tables, materialized views and columns in the
+  catalog; tokens from `az login` or `KUSTO_TOKEN`.
+- **Google Cloud Spanner and Firestore** (DB-025) over their REST APIs with
+  Google credentials (service-account or ADC files, a token, or `gcloud`)
+  and emulator support that never sends a token. Spanner reads in
+  single-use read-only transactions (GoogleSQL and PostgreSQL dialects,
+  `INFORMATION_SCHEMA` catalog, streamed results, session-delete cancel);
+  Firestore takes a strict read-only JSON query with collections,
+  sub-collections and collection groups, and shows each document as a row.
+- **Cloudflare D1** (DB-026) over the Cloudflare API with
+  `CLOUDFLARE_API_TOKEN`: the SQL guard, SQLite catalog with primary and
+  foreign keys, and results read as they arrive up to the row cap. A token
+  with only the D1 Read permission keeps the server read-only too.
 - **Neo4j** (DB-009), including Aura, queried with Cypher over HTTP(S): the
   Query API with typed JSON on Neo4j 5.19 and newer, and the older
   transaction API on 4.4 to 5.18, found once per connection. Every statement

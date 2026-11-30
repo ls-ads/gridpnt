@@ -23,21 +23,25 @@ mod cosmos;
 mod d1;
 mod dynamodb;
 mod enterprise;
+mod firestore;
 mod kusto;
 mod mongodb;
 mod neo4j;
 mod redis;
 mod search;
+mod spanner;
 pub use cassandra::{Cassandra, CqlFlavor};
 pub use cosmos::{Cosmos, check_name as check_cosmos_name};
 pub use d1::D1;
 pub use dynamodb::DynamoDb;
 pub use enterprise::{Db2, Enterprise, Hana, Oracle};
+pub use firestore::Firestore;
 pub use kusto::Kusto;
 pub use mongodb::MongoDb;
 pub use neo4j::Neo4j;
 pub use redis::{Redis, RedisFlavor};
 pub use search::{Search, SearchAuth, SearchEngine};
+pub use spanner::Spanner;
 
 use std::path::PathBuf;
 
@@ -137,6 +141,8 @@ pub enum Kind {
     D1(D1),
     Kusto(Kusto),
     Cosmos(Cosmos),
+    Spanner(Spanner),
+    Firestore(Firestore),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -664,6 +670,8 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "mongodb" => mongodb::connection(section)?,
         "dynamodb" => dynamodb::connection(section)?,
         "d1" | "cloudflare-d1" => d1::connection(section)?,
+        "spanner" => spanner::connection(section)?,
+        "firestore" => firestore::connection(section)?,
         "cassandra" => cassandra::connection(section, CqlFlavor::Cassandra)?,
         "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
         "neo4j" => neo4j::connection(section)?,
@@ -860,6 +868,12 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     if write && matches!(kind, Kind::D1(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Cloudflare D1"));
+    }
+    if write && matches!(kind, Kind::Spanner(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Spanner"));
+    }
+    if write && matches!(kind, Kind::Firestore(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Firestore"));
     }
     if write && let Kind::Cassandra(cql) = &kind {
         return Err(format!(

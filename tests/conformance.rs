@@ -22,6 +22,8 @@ mod d1_mock;
 mod duckdb;
 #[path = "common/dynamodb_mock.rs"]
 mod dynamodb_mock;
+#[path = "common/gcp_mock.rs"]
+mod gcp_mock;
 #[path = "common/kusto_mock.rs"]
 mod kusto_mock;
 #[path = "common/libsql_mock.rs"]
@@ -1727,5 +1729,149 @@ fn cosmos_passes_conformance() {
     run_conformance(&mut CosmosFixture {
         _server: server,
         cosmos,
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Google Cloud Spanner and Firestore conformance (via loopback REST server)
+// ---------------------------------------------------------------------------
+
+struct SpannerFixture {
+    _server: gcp_mock::FakeGcp,
+    spanner: gridpnt::backend::spanner::Spanner,
+}
+
+impl ConformanceFixture for SpannerFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.spanner
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec![]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        // Spanner names hold only letters, digits and `_`; a reserved word
+        // is the name that needs quoting.
+        vec!["Select".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // Single-use read-only transactions, and the backend's own guard check.
+        true
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["`Select`"]
+    }
+}
+
+#[test]
+fn spanner_passes_conformance() {
+    use gridpnt::backend::spanner::{Access, Auth, Database, Spanner};
+
+    let server = gcp_mock::FakeGcp::start();
+    let access = Access {
+        base_url: server.url.clone(),
+        auth: Auth::Emulator(None),
+        trust_server_certificate: false,
+    };
+    let database = Database {
+        project: "p".into(),
+        instance: "i".into(),
+        database: "d".into(),
+    };
+    let spanner = Spanner::new("spanner-conf".into(), access, database, &[]).unwrap();
+    run_conformance(&mut SpannerFixture {
+        _server: server,
+        spanner,
+    });
+}
+
+struct FirestoreFixture {
+    _server: gcp_mock::FakeGcp,
+    firestore: gridpnt::backend::firestore::Firestore,
+}
+
+impl ConformanceFixture for FirestoreFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.firestore
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec![]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        r#"{"collection": "typed"}"#
+    }
+    fn many_rows_query(&self) -> &'static str {
+        r#"{"collection": "many"}"#
+    }
+    fn exact_five_query(&self) -> &'static str {
+        r#"{"collection": "exact"}"#
+    }
+    fn slow_query(&self) -> &'static str {
+        r#"{"collection": "slow"}"#
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // runQuery cannot write, and the backend checks the Firestore guard.
+        true
+    }
+    fn health_query(&self) -> &'static str {
+        r#"{"collection": "people", "limit": 1}"#
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "{\"collection\": "
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["\"we\\\"ird\""]
+    }
+    /// Every document row starts with its id; the typed values follow.
+    fn check_typed_rows(&self, rows: &[Vec<Value>]) {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], Value::Text("1".into()));
+        assert_eq!(
+            rows[0][1..],
+            [
+                Value::Integer(1),
+                Value::Text("Ada".into()),
+                Value::Real(9.5),
+                Value::Blob(2),
+                Value::Null
+            ]
+        );
+    }
+}
+
+#[test]
+fn firestore_passes_conformance() {
+    use gridpnt::backend::firestore::{Access, Auth, Firestore};
+
+    let server = gcp_mock::FakeGcp::start();
+    let access = Access {
+        base_url: server.url.clone(),
+        auth: Auth::Emulator(Some("Bearer owner")),
+        trust_server_certificate: false,
+    };
+    let firestore = Firestore::new("firestore-conf".into(), access, "p", "(default)", &[]).unwrap();
+    run_conformance(&mut FirestoreFixture {
+        _server: server,
+        firestore,
     });
 }
