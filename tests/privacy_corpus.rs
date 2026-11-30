@@ -710,6 +710,81 @@ fn cassandra_agent_sessions_are_shape_only_and_never_profile() {
     assert_no_canaries(&audit, "Cassandra audit log", &server_only);
 }
 
+#[path = "common/redis_mock.rs"]
+mod redis_mock;
+
+#[test]
+fn redis_errors_use_only_the_leading_code() {
+    for (code, category) in [
+        ("ERR", "database error"),
+        ("WRONGTYPE", "database error: DATATYPE_MISMATCH"),
+        ("NOPERM", "database error: PERMISSION_DENIED"),
+        ("READONLY", "database error: PERMISSION_DENIED"),
+        ("NOAUTH", "authentication failed"),
+        ("WRONGPASS", "authentication failed"),
+        ("LOADING", "database error: RESOURCE_LIMIT_EXCEEDED"),
+        ("BUSY", "database error: RESOURCE_LIMIT_EXCEEDED"),
+        ("MOVED", "database error"),
+        ("ASK", "database error"),
+        ("CLUSTERDOWN", "database error"),
+        ("UNRECOGNISED", "database error"),
+    ] {
+        let raw = format!("[Redis {code}] {CANARY_ERR} Binder Error: [Snowflake 002003] Permission denied");
+        assert_eq!(
+            SafeError::from_backend(&raw, true).as_str(),
+            format!("{category} (details withheld in privacy mode)")
+        );
+    }
+}
+
+#[test]
+fn redis_map_fields_values_and_errors_stay_out_of_mcp_and_audit() {
+    let server = redis_mock::FakeRedis::start();
+    let dir = Dir::new("privacy-redis");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(server.open()),
+        "cache".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"HGETALL people"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"GET wrong"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["0","people"]}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SET people x"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"GET pivot"}}}),
+        ],
+    );
+    assert!(
+        output.contains("field") && output.contains("row_count") && output.contains("DATATYPE_MISMATCH"),
+        "{output}"
+    );
+    assert!(
+        output.contains("profiling is not available") && output.contains("refused (read-only)"),
+        "{output}"
+    );
+    let reply: Json = serde_json::from_str(output.lines().last().unwrap()).unwrap();
+    assert!(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("row_count"),
+        "{reply}"
+    );
+    assert_no_canaries(&output, "Redis MCP output", &[redis_mock::SERVER_SECRET]);
+    let audit = std::fs::read_to_string(audit_file).unwrap();
+    assert!(
+        audit.contains("DATATYPE_MISMATCH") && audit.contains("HGETALL people"),
+        "{audit}"
+    );
+    assert_no_canaries(&audit, "Redis audit log", &[redis_mock::SERVER_SECRET]);
+}
+
 #[test]
 fn neo4j_errors_depend_only_on_the_status_code() {
     for (raw, expected) in [

@@ -28,6 +28,7 @@
 mod cql;
 mod cypher;
 mod esql;
+pub(crate) mod redis;
 
 /// What a piece of SQL would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,9 +101,8 @@ pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
         QueryLanguage::EsQl => esql::classify(text),
         QueryLanguage::Cql => cql::classify(text),
         QueryLanguage::Cypher => cypher::classify(text),
-        QueryLanguage::Mql | QueryLanguage::Redis => {
-            Verdict::new(Kind::Unknown, "gridpnt cannot check this query language yet")
-        }
+        QueryLanguage::Redis => redis::classify(text),
+        QueryLanguage::Mql => Verdict::new(Kind::Unknown, "gridpnt cannot check this query language yet"),
     }
 }
 

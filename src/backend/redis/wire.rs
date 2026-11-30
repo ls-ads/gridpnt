@@ -1,0 +1,409 @@
+//! One blocking RESP connection. An operation owns its deadline from DNS
+//! through the last read. Cancel can close the socket even during login.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Shutdown, TcpStream, ToSocketAddrs};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustls::pki_types::ServerName;
+use rustls_platform_verifier::BuilderVerifierExt;
+
+use super::resp::{self, BYTE_LIMIT, Error, Group, Reply, Result, invalid};
+use crate::backend::{Cancel, ResultSet, auth_ext::TrustAnyServerCert, endpoint};
+use crate::config::{Redis, SslMode};
+
+#[derive(Default)]
+struct Active {
+    generation: u64,
+    socket: Option<TcpStream>,
+}
+
+#[derive(Clone)]
+struct Operation {
+    active: Arc<Mutex<Active>>,
+    generation: u64,
+    deadline: Instant,
+}
+
+impl Operation {
+    fn remaining(&self) -> Result<Duration> {
+        if self.active.lock().unwrap().generation != self.generation {
+            return Err(Error::Broken("cancelled".into()));
+        }
+        Ok(time_left(self.deadline)?)
+    }
+
+    fn attach(&self, socket: &TcpStream) -> Result<()> {
+        let mut active = self.active.lock().unwrap();
+        if active.generation != self.generation {
+            return Err(Error::Broken("cancelled".into()));
+        }
+        active.socket = Some(socket.try_clone()?);
+        Ok(())
+    }
+}
+
+fn time_left(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| io::ErrorKind::TimedOut.into())
+}
+
+/// Recalculate the timeout on each OS read, including reads inside rustls.
+/// A peer cannot extend a deadline by sending one byte at a time.
+struct TimedSocket {
+    socket: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for TimedSocket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.socket.set_read_timeout(Some(time_left(self.deadline)?))?;
+        self.socket.read(buf)
+    }
+}
+impl Write for TimedSocket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.socket.set_write_timeout(Some(time_left(self.deadline)?))?;
+        self.socket.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+enum Stream {
+    Plain(TimedSocket),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TimedSocket>>),
+}
+impl Stream {
+    fn socket(&mut self) -> &mut TimedSocket {
+        match self {
+            Self::Plain(s) => s,
+            Self::Tls(s) => &mut s.sock,
+        }
+    }
+}
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            Self::Tls(s) => s.read(buf),
+        }
+    }
+}
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            Self::Tls(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            Self::Tls(s) => s.flush(),
+        }
+    }
+}
+
+fn connect(cfg: &Redis, op: &Operation) -> Result<TcpStream> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let host = cfg.host.clone();
+    let port = cfg.port;
+    let dial = op.clone();
+    // The platform resolver can block. Its worker only opens a socket; it
+    // never receives credentials or a command if the operation has ended.
+    thread::spawn(move || {
+        let outcome = (|| {
+            let mut last = io::Error::other("no addresses for Redis host");
+            for addr in (host.as_str(), port).to_socket_addrs()? {
+                match TcpStream::connect_timeout(&addr, dial.remaining()?) {
+                    Ok(s) => return Ok(s),
+                    Err(e) => last = e,
+                }
+            }
+            Err(last.into())
+        })();
+        let _ = tx.send(outcome);
+    });
+    loop {
+        match rx.recv_timeout(op.remaining()?.min(Duration::from_millis(50))) {
+            Ok(result) => return result,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => return Err(Error::Broken("could not open Redis socket".into())),
+        }
+    }
+}
+
+fn requires_tls(host: &str, peer: IpAddr, mode: Option<SslMode>) -> bool {
+    match mode {
+        Some(SslMode::Disable) => false,
+        Some(SslMode::Require) => true,
+        _ => !(endpoint::is_loopback(host) && peer.is_loopback()),
+    }
+}
+
+fn tls(host: &str, trust: bool, mut socket: TimedSocket) -> Result<Stream> {
+    let setup = |e: &dyn std::fmt::Display| Error::Broken(format!("Redis TLS setup failed: {e}"));
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| setup(&e))?;
+    let config = if trust {
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(TrustAnyServerCert))
+            .with_no_client_auth()
+    } else {
+        builder
+            .with_platform_verifier()
+            .map_err(|e| setup(&e))?
+            .with_no_client_auth()
+    };
+    let name = ServerName::try_from(host.to_string()).map_err(|e| setup(&e))?;
+    let mut conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| setup(&e))?;
+    while conn.is_handshaking() {
+        conn.complete_io(&mut socket)
+            .map_err(|e| Error::Broken(format!("Redis TLS handshake failed: {e}")))?;
+    }
+    Ok(Stream::Tls(Box::new(rustls::StreamOwned::new(conn, socket))))
+}
+
+pub(super) struct Connection {
+    io: BufReader<Stream>,
+    database: u32,
+    pub discard: bool,
+}
+
+impl Connection {
+    fn open(cfg: &Redis, password: Option<&str>, op: &Operation) -> Result<Self> {
+        let socket = connect(cfg, op)?;
+        op.attach(&socket)?;
+        socket.set_nodelay(true)?;
+        let use_tls = requires_tls(&cfg.host, socket.peer_addr()?.ip(), cfg.sslmode);
+        let timed = TimedSocket {
+            socket,
+            deadline: op.deadline,
+        };
+        let stream = if use_tls {
+            tls(&cfg.host, cfg.trust_server_certificate, timed)?
+        } else {
+            Stream::Plain(timed)
+        };
+        let mut conn = Self {
+            io: BufReader::new(stream),
+            database: 0,
+            discard: false,
+        };
+        conn.login(cfg, password).map_err(|e| match e {
+            // A TLS port closes a plain connection without replying.
+            Error::Broken(message) if !use_tls && message.starts_with("Redis connection lost") => Error::Broken(
+                format!("{message} (the server may expect TLS: set `sslmode = require` or use rediss://)"),
+            ),
+            other => other,
+        })?;
+        conn.select(cfg.database)?;
+        for cmd in [["CLIENT", "SETNAME", "gridpnt"], ["CLIENT", "NO-TOUCH", "ON"]] {
+            match conn.command(&cmd) {
+                Ok(_) | Err(Error::Server { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(conn)
+    }
+
+    fn login(&mut self, cfg: &Redis, password: Option<&str>) -> Result<()> {
+        let mut hello = vec!["HELLO", "3"];
+        let user = cfg.user.as_deref().unwrap_or("default");
+        // Even a passwordless named ACL user must authenticate. Otherwise
+        // Redis silently runs its commands with the default user's permissions.
+        let authenticate = password.is_some() || user != "default";
+        let password = password.unwrap_or_default();
+        if authenticate {
+            hello.extend(["AUTH", user, password]);
+        }
+        match self.command(&hello) {
+            Ok(Reply::Group(Group::Map, fields))
+                if fields
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .any(|p| matches!((&p[0], &p[1]), (Reply::Bytes(k), Reply::Int(3)) if k == b"proto")) =>
+            {
+                return Ok(());
+            }
+            Ok(_) => return Err(invalid("expected HELLO protocol version 3")),
+            Err(Error::Server { code, message }) if code == "NOPROTO" || (code == "ERR" && hello_unknown(&message)) => {
+            }
+            Err(e) => return Err(login_error(e, cfg)),
+        }
+        if authenticate {
+            let mut auth = vec!["AUTH"];
+            if let Some(user) = &cfg.user {
+                auth.push(user);
+            }
+            auth.push(password);
+            ok(self.command(&auth).map_err(|e| login_error(e, cfg))?)?;
+        }
+        Ok(())
+    }
+
+    fn select(&mut self, db: u32) -> Result<()> {
+        if db != self.database {
+            ok(self.command(&["SELECT", &db.to_string()])?)?;
+            self.database = db;
+        }
+        Ok(())
+    }
+
+    pub fn send(&mut self, args: &[impl AsRef<[u8]>]) -> Result<()> {
+        let mut frame = Vec::new();
+        resp::encode(&mut frame, args)?;
+        self.send_frames(&frame)
+    }
+    pub fn send_frames(&mut self, bytes: &[u8]) -> Result<()> {
+        self.io.get_mut().write_all(bytes)?;
+        Ok(self.io.get_mut().flush()?)
+    }
+    pub fn reader(&mut self) -> &mut impl BufRead {
+        &mut self.io
+    }
+
+    pub fn command(&mut self, args: &[impl AsRef<[u8]>]) -> Result<Reply> {
+        self.send(args)?;
+        resp::read(&mut self.io, BYTE_LIMIT)
+    }
+
+    pub fn query(&mut self, args: &[Vec<u8>], cap: usize) -> Result<ResultSet> {
+        self.send(args)?;
+        let result = super::rows::read(&mut self.io, args, cap)?;
+        self.discard = result.truncated;
+        Ok(result)
+    }
+}
+
+fn hello_unknown(message: &str) -> bool {
+    let mut words = message.split_ascii_whitespace();
+    words.next().is_some_and(|w| w.eq_ignore_ascii_case("unknown"))
+        && words.next().is_some_and(|w| w.eq_ignore_ascii_case("command"))
+        && words
+            .next()
+            .is_none_or(|w| w.trim_matches(['\'', '"', '`', ',']).eq_ignore_ascii_case("HELLO"))
+}
+
+fn ok(reply: Reply) -> Result<()> {
+    match reply {
+        Reply::Bytes(v) if v == b"OK" => Ok(()),
+        _ => Err(invalid("expected OK")),
+    }
+}
+
+fn login_error(e: Error, cfg: &Redis) -> Error {
+    match e {
+        Error::Server { code, .. } => Error::Server {
+            code,
+            message: format!(
+                "Redis login failed; check the ACL user and {} or REDISCLI_AUTH",
+                cfg.flavor.password_var()
+            ),
+        },
+        other => other,
+    }
+}
+
+pub(super) struct Session {
+    pub cfg: Redis,
+    password: Option<String>,
+    connection: Option<Connection>,
+    active: Arc<Mutex<Active>>,
+}
+
+impl Session {
+    pub fn new(cfg: &Redis) -> Self {
+        let password = [cfg.flavor.password_var(), "REDISCLI_AUTH"]
+            .into_iter()
+            .find_map(|var| std::env::var(var).ok().filter(|s| !s.is_empty()));
+        Self {
+            cfg: cfg.clone(),
+            password,
+            connection: None,
+            active: Arc::default(),
+        }
+    }
+
+    pub fn canceller(&self) -> Cancel {
+        let state = self.active.clone();
+        Box::new(move || {
+            let mut active = state.lock().unwrap();
+            active.generation = active.generation.wrapping_add(1);
+            if let Some(s) = &active.socket {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+        })
+    }
+
+    pub fn run<T>(
+        &mut self,
+        db: u32,
+        timeout: Duration,
+        f: impl FnOnce(&mut Connection) -> Result<T>,
+    ) -> crate::backend::Result<T> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or("Redis timeout out of range")?;
+        let op = Operation {
+            active: self.active.clone(),
+            generation: self.active.lock().unwrap().generation,
+            deadline,
+        };
+        let outcome = (|| {
+            if self.connection.is_none() {
+                self.connection = Some(Connection::open(&self.cfg, self.password.as_deref(), &op)?);
+            }
+            let conn = self.connection.as_mut().expect("connection just opened");
+            let socket = conn.io.get_mut().socket();
+            op.attach(&socket.socket)?;
+            socket.deadline = deadline;
+            conn.select(db)?;
+            f(conn)
+        })();
+        let mut active = self.active.lock().unwrap();
+        active.socket = None;
+        let cancelled = active.generation != op.generation;
+        let timed_out = Instant::now() >= deadline || matches!(&outcome, Err(Error::Broken(s)) if s == "timed out");
+        if cancelled
+            || timed_out
+            || self.connection.as_ref().is_some_and(|c| c.discard)
+            || matches!(&outcome, Err(Error::Broken(_) | Error::Limit))
+        {
+            self.connection = None;
+        }
+        if cancelled {
+            return Err("cancelled".into());
+        }
+        if timed_out {
+            return Err(format!("timed out after {} s", timeout.as_secs_f64()));
+        }
+        outcome.map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plaintext_requires_a_local_name_and_loopback_peer_or_explicit_disable() {
+        let local = "127.0.0.1".parse().unwrap();
+        let remote = "192.0.2.10".parse().unwrap();
+        assert!(!requires_tls("localhost", local, None));
+        assert!(requires_tls("localhost", remote, None));
+        assert!(requires_tls("cache.example.org", local, Some(SslMode::Prefer)));
+        assert!(requires_tls("cache.example.org", remote, None));
+        assert!(requires_tls("localhost", local, Some(SslMode::Require)));
+        assert!(!requires_tls("cache.example.org", remote, Some(SslMode::Disable)));
+    }
+}

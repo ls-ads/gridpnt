@@ -21,6 +21,7 @@ pub mod neo4j;
 pub mod oracle;
 pub mod postgres;
 mod process;
+pub mod redis;
 pub mod redshift;
 pub mod search;
 pub mod snowflake;
@@ -131,6 +132,11 @@ pub trait Backend: Send {
     /// `` `main`.`sales`.`orders` ``), or `None` if `path` is not a relation.
     fn relation_sql(&self, path: &[String]) -> Option<String>;
 
+    /// Resolve metadata needed to build a preview or skeleton from a cached path.
+    fn prepare_relation(&mut self, _path: &[String]) -> Result<()> {
+        Ok(())
+    }
+
     /// A query that shows the contents of the table or view at `path`, with
     /// names quoted the way this database requires. `None` if `path` is not
     /// something with rows.
@@ -154,6 +160,12 @@ pub trait Backend: Send {
     /// A backend must also enforce read-only itself wherever the database
     /// allows it, so the guard is never the only barrier.
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet>;
+
+    /// Run a guarded preview in its catalog scope. Most languages already
+    /// qualify the relation in the statement itself.
+    fn query_preview(&mut self, _path: &[String], text: &str, limits: &Limits) -> Result<ResultSet> {
+        self.query(text, limits)
+    }
 
     /// Run one human-confirmed write or DDL statement on a connection where
     /// `write = on` was explicitly configured in `connections.ini`. (SAFE-006)

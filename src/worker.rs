@@ -130,6 +130,7 @@ pub fn children(
 /// Build a copy-paste-ready `SELECT` skeleton for the table or view at `path`,
 /// using cached metadata when available (never waking a warehouse).
 pub fn select_skeleton(backend: &mut dyn Backend, cache: Option<&mut CatalogCache>, path: &[String]) -> Result<String> {
+    backend.prepare_relation(path)?;
     let relation = backend.relation_sql(path).ok_or("nothing to select here")?;
     let nodes = children(backend, cache, path, false)?;
     let cols: Vec<String> = nodes

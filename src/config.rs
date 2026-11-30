@@ -21,10 +21,12 @@
 mod cassandra;
 mod enterprise;
 mod neo4j;
+mod redis;
 mod search;
 pub use cassandra::{Cassandra, CqlFlavor};
 pub use enterprise::{Db2, Enterprise, Hana, Oracle};
 pub use neo4j::Neo4j;
+pub use redis::{Redis, RedisFlavor};
 pub use search::{Search, SearchAuth, SearchEngine};
 
 use std::path::PathBuf;
@@ -119,6 +121,7 @@ pub enum Kind {
     Search(Search),
     Cassandra(Cassandra),
     Neo4j(Neo4j),
+    Redis(Redis),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -641,6 +644,8 @@ fn connection(section: &Section) -> Result<Connection, String> {
         ty @ ("oracle" | "db2" | "hana" | "saphana") => enterprise::connection(section, ty)?,
         "elasticsearch" | "elastic" | "es" => search::connection(section, SearchEngine::Elasticsearch)?,
         "opensearch" => search::connection(section, SearchEngine::OpenSearch)?,
+        "redis" => redis::connection(section, RedisFlavor::Redis)?,
+        "valkey" => redis::connection(section, RedisFlavor::Valkey)?,
         "cassandra" => cassandra::connection(section, CqlFlavor::Cassandra)?,
         "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
         "neo4j" => neo4j::connection(section)?,
@@ -835,6 +840,12 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     if write && matches!(kind, Kind::Neo4j(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Neo4j"));
+    }
+    if write && let Kind::Redis(redis) = &kind {
+        return Err(format!(
+            "connection [{name}]: gridpnt only reads from {}",
+            redis.flavor.name()
+        ));
     }
     let privacy = optional_bool(section, "agent_privacy")?.unwrap_or(true);
     let comments = optional_bool(section, "agent_comments")?.unwrap_or(!privacy);

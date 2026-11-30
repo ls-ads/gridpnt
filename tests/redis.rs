@@ -1,0 +1,486 @@
+//! DB-021 through the real command framing and guard, against loopback peers.
+
+#[path = "common/dir.rs"]
+mod dir;
+#[path = "common/redis_mock.rs"]
+mod redis_mock;
+
+use std::fs;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use gridpnt::backend::redis::Redis;
+use gridpnt::backend::{Backend, Limits, NodeKind, QueryLanguage, Value};
+use gridpnt::config::{self, Kind, RedisFlavor, SslMode};
+use gridpnt::{exec, worker};
+use redis_mock::{FakeRedis, array, bulk, scan_page};
+
+fn limits(n: usize) -> Limits {
+    Limits {
+        row_cap: n,
+        timeout: Duration::from_secs(5),
+    }
+}
+fn path(db: &str, key: &str) -> Vec<String> {
+    vec![db.into(), key.into()]
+}
+
+#[test]
+fn settings_parse_both_flavors_and_refuse_stored_credentials() {
+    let parse = |s: &str| config::connections(&config::parse_ini(&format!("[cache]\n{s}")));
+    for (ty, flavor) in [("redis", RedisFlavor::Redis), ("valkey", RedisFlavor::Valkey)] {
+        let cfg = parse(&format!("type={ty}\nhost=localhost")).unwrap();
+        let Kind::Redis(r) = &cfg[0].kind else {
+            panic!("Redis connection expected")
+        };
+        assert_eq!((r.flavor, r.port, r.database, r.sslmode), (flavor, 6379, 0, None));
+        for bad in [
+            "password=secret",
+            "token=secret",
+            "REDISCLI_AUTH=secret",
+            "host=rediss://reader:secret@h",
+        ] {
+            let text = if bad.starts_with("host") {
+                bad.to_string()
+            } else {
+                format!("host=h\n{bad}")
+            };
+            let err = parse(&format!("type={ty}\n{text}")).unwrap_err();
+            assert!(err.contains(flavor.password_var()) && !err.contains("secret"), "{err}");
+        }
+    }
+    let cfg =
+        parse("type=valkey\nhost=rediss://[::1]:6380/2\nuser=reader\ntrust_server_certificate=on\npin=user:*,order:*")
+            .unwrap();
+    let Kind::Redis(r) = &cfg[0].kind else { panic!() };
+    assert_eq!(
+        (r.host.as_str(), r.port, r.database, r.sslmode),
+        ("::1", 6380, 2, Some(SslMode::Require))
+    );
+    assert_eq!(r.pins, ["user:*", "order:*"]);
+    assert!(r.trust_server_certificate);
+    for host in [
+        "https://cache.example",
+        "redis://cache.example",
+        "rediss://h:bad",
+        "rediss://h/abc",
+        "rediss://h/?secret=fixture",
+    ] {
+        assert!(
+            parse(&format!("type=redis\nhost={host}\nport=6379\ndatabase=0")).is_err(),
+            "{host}"
+        );
+    }
+    for bad in [
+        "write=on",
+        "database=-1",
+        "database=1;2",
+        "port=65536",
+        "sslmode=disable",
+    ] {
+        assert!(parse(&format!("type=redis\nhost=rediss://h\n{bad}")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn discovery_key_types_ttls_quoting_and_database_scoped_previews() {
+    let server = FakeRedis::start();
+    let mut r = server.open();
+    let roots = r.children(&[]).unwrap();
+    assert_eq!(roots.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["0", "2"]);
+    assert!(roots.iter().all(|n| n.kind == NodeKind::Schema && n.has_children));
+    let keys = r.children(&["0".into()]).unwrap();
+    assert!(keys.iter().all(|k| k.kind == NodeKind::Table && !k.has_children));
+    let people: Vec<_> = keys.iter().filter(|k| k.name == "people").collect();
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0].detail, "hash, TTL 120s");
+    assert!(r.children(&path("0", "people")).unwrap().is_empty());
+    for (key, cmd) in [
+        ("people", "HGETALL people"),
+        ("list", "LRANGE list 0 999"),
+        ("members", "SSCAN members 0 COUNT 1000"),
+        ("sorted", "ZRANGE sorted 0 999 WITHSCORES"),
+        ("stream", "XRANGE stream - + COUNT 1000"),
+        ("doc", "JSON.GET doc"),
+        ("we\"ird", r#"GET "we\"ird""#),
+    ] {
+        assert_eq!(r.preview_sql(&path("0", key)).as_deref(), Some(cmd));
+        assert_eq!(worker::select_skeleton(&mut r, None, &path("0", key)).unwrap(), cmd);
+    }
+    for (display, expected) in [
+        (r#""hello\xFF\x00""#, &b"hello\xff\0"[..]),
+        (r#""\"ambiguous""#, b"\"ambiguous"),
+        (r#""""#, b""),
+    ] {
+        assert!(keys.iter().any(|k| k.name == display), "{display}: {keys:?}");
+        exec::preview(&mut r, &path("0", display)).unwrap();
+        assert_eq!(server.commands().last().unwrap()[1], expected);
+    }
+    // Same key in two databases, including a cold path whose type is unknown.
+    assert_eq!(
+        exec::preview(&mut r, &path("2", "people")).unwrap().rows[0],
+        [Value::Text("database two".into())]
+    );
+    assert!(
+        exec::run(&mut r, "GET people")
+            .unwrap_err()
+            .starts_with("[Redis WRONGTYPE]")
+    );
+    assert_eq!(
+        worker::select_skeleton(&mut r, None, &path("0", "people")).unwrap(),
+        "HGETALL people"
+    );
+    assert!(server.commands().iter().any(|a| a[0] == b"SCAN" && a[1] == b"74"));
+}
+
+#[test]
+fn denied_info_empty_scan_pages_and_overlapping_pins() {
+    let server = FakeRedis::with(|_, a| match a[0].as_slice() {
+        b"INFO" => Some(b"-NOPERM missing INFO\r\n".to_vec()),
+        b"SCAN" if a[1] == b"0" => Some(scan_page("9", &[])),
+        b"SCAN" => Some(scan_page("0", &[b"user:1", b"user:1"])),
+        _ => None,
+    });
+    let mut cfg = server.settings();
+    cfg.database = 3;
+    cfg.pins = vec!["user:*".into(), "user:1".into()];
+    let mut r = Redis::from_config("cache".into(), &cfg);
+    assert_eq!(r.children(&[]).unwrap()[0].name, "3");
+    let keys = r.children(&["3".into()]).unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].name, "user:1");
+    let scans: Vec<_> = server.commands().into_iter().filter(|a| a[0] == b"SCAN").collect();
+    assert_eq!(scans.len(), 4);
+    assert!(
+        scans
+            .iter()
+            .all(|a| a[2] == b"MATCH" && a[4] == b"COUNT" && a[5] == b"1000")
+    );
+    assert_eq!((&scans[0][3], &scans[2][3]), (&b"user:*".to_vec(), &b"user:1".to_vec()));
+}
+
+#[test]
+fn catalog_stops_after_ten_thousand_distinct_keys_and_marks_the_list() {
+    let server = FakeRedis::with(|_, args| {
+        (args[0] == b"SCAN").then(|| {
+            let keys: Vec<_> = (0..10_005).map(|i| bulk(format!("k{i}").as_bytes())).collect();
+            array(&[bulk(b"123"), array(&keys)])
+        })
+    });
+    let mut redis = server.open();
+    let keys = redis.children(&["0".into()]).unwrap();
+    assert_eq!(keys.iter().filter(|k| k.kind == NodeKind::Table).count(), 10_000);
+    let notice = keys.last().unwrap();
+    assert!(notice.name.contains("incomplete") && !notice.has_children);
+    assert!(redis.preview_sql(&path("0", &notice.name)).is_none());
+    assert_eq!(server.commands().iter().filter(|a| a[0] == b"SCAN").count(), 1);
+}
+
+#[test]
+fn direct_queries_check_the_guard_and_frame_exact_argument_bytes() {
+    let server = FakeRedis::start();
+    let mut r = server.open();
+    assert_eq!(r.query_language(), QueryLanguage::Redis);
+    assert!(!r.supports_sql_lsp() && !r.supports_sql_profiling());
+    for s in ["SET a b", "GET a\nFLUSHDB", "CONFIG GET *", "INFO", "EVAL_RO x 0"] {
+        assert!(r.query(s, &limits(5)).unwrap_err().starts_with("refused (read-only)"));
+    }
+    assert!(server.commands().is_empty());
+    for (s, bytes) in [
+        (r#"eChO "\n\r\t\b\a\\\"\x00\xFF""#, &b"\n\r\t\x08\x07\\\"\0\xff"[..]),
+        (r#"ECHO 'it\'s\n'"#, b"it's\\n"),
+        (r#"ECHO "a; SET a b""#, b"a; SET a b"),
+    ] {
+        exec::run(&mut r, s).unwrap();
+        assert_eq!(server.commands().last().unwrap(), &[b"ECHO".to_vec(), bytes.to_vec()]);
+    }
+}
+
+#[test]
+fn maps_aggregates_cursor_and_scalar_types_keep_their_shapes() {
+    let server = FakeRedis::with(|_, args| {
+        let raw: &[u8] = match (args[0].as_slice(), args.get(1)?.as_slice()) {
+            (b"GET", b"verbatim") => b"=9\r\ntxt:hello\r\n",
+            (b"GET", b"nested") => b"~2\r\n%1\r\n+k\r\n*3\r\n#t\r\n_\r\n,2.5\r\n$2\r\n\xfe\xff\r\n",
+            (b"GET", b"mixed_map") => b"*1\r\n%2\r\n+k\r\n:1\r\n:12\r\n(+999999999999999999999999\r\n",
+            (b"GET", b"boolean") => b"#f\r\n",
+            (b"GET", b"double") => b",9.5\r\n",
+            (b"GET", b"int") => b":35\r\n",
+            (b"GET", b"big") => b"(999999999999999999999999\r\n",
+            (b"GET", b"nil") => b"$-1\r\n",
+            (b"GET", b"attrs") => b">2\r\n+notice\r\n+hi\r\n|1\r\n+x\r\n:1\r\n+answer\r\n",
+            (b"HGETALL", b"old") => b"*4\r\n+f\r\n+v\r\n+g\r\n+x\r\n",
+            (b"HSCAN", _) => b"*2\r\n$1\r\n4\r\n*2\r\n+a\r\n+b\r\n",
+            (b"SSCAN", _) => b"*2\r\n$2\r\n11\r\n*0\r\n",
+            _ => return None,
+        };
+        Some(raw.to_vec())
+    });
+    let mut r = server.open();
+    for (name, value) in [
+        ("verbatim", Value::Text("hello".into())),
+        ("boolean", Value::Text("false".into())),
+        ("double", Value::Real(9.5)),
+        ("int", Value::Integer(35)),
+        ("big", Value::Decimal("999999999999999999999999".into())),
+        ("nil", Value::Null),
+        ("attrs", Value::Text("answer".into())),
+    ] {
+        let result = exec::run(&mut r, &format!("GET {name}")).unwrap();
+        assert_eq!(result.columns, ["value"]);
+        assert_eq!(result.rows, [vec![value]]);
+    }
+    let nested = exec::run(&mut r, "GET nested").unwrap();
+    assert_eq!(nested.columns, ["index", "value"]);
+    assert_eq!(
+        nested.rows,
+        [
+            vec![Value::Integer(0), Value::Text(r#"{"k":[true,null,2.5]}"#.into())],
+            vec![Value::Integer(1), Value::Blob(2)]
+        ]
+    );
+    let mixed_map = exec::run(&mut r, "GET mixed_map").unwrap();
+    assert_eq!(
+        mixed_map.rows[0][1],
+        Value::Text(r#"[["k",1],[12,999999999999999999999999]]"#.into())
+    );
+    let old = exec::run(&mut r, "HGETALL old").unwrap();
+    assert_eq!(old.columns, ["field", "value"]);
+    assert_eq!(old.rows.len(), 2);
+    let scan = exec::run(&mut r, "HSCAN h 0").unwrap();
+    assert_eq!(scan.columns, ["field", "value", "next_cursor"]);
+    assert_eq!(
+        scan.rows[0],
+        [
+            Value::Text("a".into()),
+            Value::Text("b".into()),
+            Value::Text("4".into())
+        ]
+    );
+    let empty = exec::run(&mut r, "SSCAN s 0").unwrap();
+    assert_eq!(empty.rows[0], [Value::Null, Value::Text("11".into())]);
+}
+
+#[test]
+fn row_and_byte_caps_do_not_drain_an_unbounded_response() {
+    const MIB: usize = 1024 * 1024;
+    let server = FakeRedis::with(|_, a| match a.get(1)?.as_slice() {
+        b"oversize" => Some(format!("${}\r\n", 16 * MIB + 1).into_bytes()), // body never follows
+        b"exactbytes" => Some(bulk(&vec![b'a'; 16 * MIB])),
+        b"exactnested" => Some(array(&[bulk(&vec![b'x'; 16 * MIB - 19]), b"*1\r\n:1\r\n".to_vec()])),
+        b"bigrows" => Some(array(&[bulk(&vec![b'x'; 9 * MIB]), bulk(&vec![b'y'; 8 * MIB])])),
+        b"partial" => Some(b"*300000\r\n:1\r\n:2\r\n:3\r\n".to_vec()),
+        _ => None,
+    });
+    let mut r = server.open();
+    for (cmd, cap, wanted, truncated) in [
+        ("GET oversize", 5, 0, true),
+        ("GET exactbytes", 1, 1, false),
+        ("GET exactnested", 2, 2, false),
+        ("GET bigrows", 5, 1, true),
+        ("GET partial", 2, 2, true),
+        ("PING", 0, 0, true),
+        ("LRANGE five 0 -1", 5, 5, false),
+    ] {
+        let reply = exec::run_within(&mut r, cmd, &limits(cap)).unwrap();
+        assert_eq!((reply.rows.len(), reply.truncated), (wanted, truncated), "{cmd}");
+        assert_eq!(exec::run(&mut r, "PING").unwrap().rows[0], [Value::Text("PONG".into())]);
+    }
+}
+
+#[test]
+fn malformed_replies_and_nested_errors_never_desynchronise_the_next_query() {
+    let server = FakeRedis::with(|_, a| {
+        let raw = match a.get(1)?.as_slice() {
+            b"deep" => [b"*1\r\n".repeat(100), b":0\r\n".to_vec()].concat(),
+            b"negative" => b"*\x2d2\r\n".to_vec(),
+            b"huge" => b"$18446744073709551615\r\n".to_vec(),
+            b"badend" => b"$2\r\nxyZZ".to_vec(),
+            b"badbool" => b"#yes\r\n".to_vec(),
+            b"nestederror" => b"*2\r\n-WRONGTYPE bad\r\n+unread\r\n".to_vec(),
+            b"bloberr" => b"!16\r\nWRONGTYPE secret\r\n".to_vec(),
+            _ => return None,
+        };
+        Some(raw)
+    });
+    let mut r = server.open();
+    for k in [
+        "deep",
+        "negative",
+        "huge",
+        "badend",
+        "badbool",
+        "nestederror",
+        "bloberr",
+    ] {
+        let err = exec::run(&mut r, &format!("GET {k}")).unwrap_err();
+        if matches!(k, "nestederror" | "bloberr") {
+            assert!(err.starts_with("[Redis WRONGTYPE]"), "{err}");
+        }
+        assert_eq!(
+            exec::run(&mut r, "PING").unwrap().rows[0],
+            [Value::Text("PONG".into())],
+            "{k}"
+        );
+    }
+}
+
+fn mcp_query(server: &FakeRedis, label: &str, settings: &str, vars: &[(&str, &str)]) -> String {
+    let dir = dir::Dir::new(label);
+    let cfg_dir = dir.0.join("gridpnt");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::write(
+        cfg_dir.join("connections.ini"),
+        format!("[cache]\nhost=127.0.0.1\nport={}\n{settings}\n", server.port),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    for var in [
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ] {
+        cmd.env(var, &dir.0);
+    }
+    for var in ["REDIS_PASSWORD", "VALKEY_PASSWORD", "REDISCLI_AUTH"] {
+        cmd.env_remove(var);
+    }
+    for (k, v) in vars {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .args(["mcp", "cache"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{}", serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"PING"}}})).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn hello_auth_fallback_select_and_optional_client_commands() {
+    for (label, ty, user, pwvar, legacy) in [
+        ("modern", "redis", "reader", "REDIS_PASSWORD", false),
+        ("modern-default", "valkey", "", "VALKEY_PASSWORD", false),
+        ("old-with-user", "redis", "reader", "REDISCLI_AUTH", true),
+        ("old-password-only", "valkey", "", "REDISCLI_AUTH", true),
+    ] {
+        let server = FakeRedis::with(move |_, args| match args[0].as_slice() {
+            b"HELLO" if legacy => Some(b"-ERR unknown command 'HELLO', with args beginning with: '3'\r\n".to_vec()),
+            b"CLIENT" => Some(b"-ERR unsupported subcommand\r\n".to_vec()),
+            _ => None,
+        });
+        let cfg = format!("type={ty}\ndatabase=2\nuser={user}");
+        let out = mcp_query(
+            &server,
+            label,
+            &cfg,
+            &[("REDISCLI_AUTH", "fallback"), (pwvar, "fixture")],
+        );
+        assert!(out.contains("row_count"), "{out}");
+        let trace: Vec<_> = server
+            .commands()
+            .iter()
+            .map(|a| {
+                a.iter()
+                    .map(|b| std::str::from_utf8(b).unwrap())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        let mut wanted = vec![format!(
+            "HELLO 3 AUTH {} fixture",
+            if user.is_empty() { "default" } else { user }
+        )];
+        if legacy {
+            wanted.push(
+                if user.is_empty() {
+                    "AUTH fixture"
+                } else {
+                    "AUTH reader fixture"
+                }
+                .into(),
+            );
+        }
+        wanted.extend(["SELECT 2", "CLIENT SETNAME gridpnt", "CLIENT NO-TOUCH ON", "PING"].map(String::from));
+        assert_eq!(trace, wanted);
+    }
+    let server = FakeRedis::start();
+    let out = mcp_query(&server, "named-nopass", "type=redis\nuser=reader", &[]);
+    assert!(out.contains("row_count"), "{out}");
+    assert_eq!(
+        server.commands()[0],
+        [
+            b"HELLO".to_vec(),
+            b"3".to_vec(),
+            b"AUTH".to_vec(),
+            b"reader".to_vec(),
+            Vec::new()
+        ]
+    );
+    let server = FakeRedis::with(|_, args| (args[0] == b"HELLO").then(|| b"-WRONGPASS bad credentials\r\n".to_vec()));
+    assert!(
+        mcp_query(&server, "no-downgrade", "type=redis", &[("REDIS_PASSWORD", "demo")])
+            .contains("authentication failed")
+    );
+    assert_eq!(server.commands().len(), 1);
+}
+
+#[test]
+fn tls_finishes_before_auth_and_trust_is_explicit() {
+    let server = FakeRedis::tls();
+    let vars = [("REDIS_PASSWORD", "only-over-tls")];
+    let out = mcp_query(&server, "tls-untrusted", "type=redis\nsslmode=require", &vars);
+    assert!(!out.contains("row_count") && server.commands().is_empty(), "{out}");
+    let out = mcp_query(
+        &server,
+        "tls-trusted",
+        "type=redis\nsslmode=require\ntrust_server_certificate=on",
+        &vars,
+    );
+    assert!(out.contains("row_count"), "{out}");
+    assert_eq!(server.commands()[0].last().unwrap(), b"only-over-tls");
+}
+
+#[test]
+fn cancel_interrupts_login_and_the_next_query_reconnects() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let first = AtomicBool::new(true);
+    let server = FakeRedis::with(move |_, a| (a[0] == b"HELLO" && first.swap(false, Ordering::SeqCst)).then(Vec::new));
+    let mut r = server.open();
+    let cancel = r.canceller();
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| exec::run_within(&mut r, "PING", &limits(1)).unwrap_err());
+        let start = Instant::now();
+        while server.commands().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        cancel();
+        assert_eq!(slow.join().unwrap(), "cancelled");
+    });
+    exec::run(&mut r, "PING").unwrap();
+    assert_eq!(server.connections(), 2);
+}
+
+#[test]
+fn trickled_bytes_cannot_extend_the_query_deadline() {
+    let server = FakeRedis::start();
+    let mut r = server.open();
+    exec::run(&mut r, "PING").unwrap();
+    let short = Limits {
+        row_cap: 1,
+        timeout: Duration::from_millis(160),
+    };
+    let err = exec::run_within(&mut r, "GET drip", &short).unwrap_err();
+    assert!(err.starts_with("timed out"), "{err}");
+    exec::run(&mut r, "PING").unwrap();
+    assert_eq!(server.connections(), 2);
+}

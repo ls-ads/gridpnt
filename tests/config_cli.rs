@@ -437,6 +437,67 @@ fn cql_choices_keep_the_keyspace_and_never_offer_writes() {
 }
 
 #[test]
+fn redis_and_valkey_wizard_numbers_settings_and_credentials() {
+    let dir = Dir::new("redis-cli-settings");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    for (n, kind, env) in [(22, "redis", "REDIS_PASSWORD"), (23, "valkey", "VALKEY_PASSWORD")] {
+        let out = call(
+            cfg.clone(),
+            &["add", kind],
+            &format!("{n}\nrediss://cache.example.org\n6380\nreader\n3\nrequire\n\nuser:*\ndev\n\n"),
+        )
+        .unwrap();
+        for expected in [
+            "22) redis",
+            "23) valkey",
+            &format!("type = {kind}"),
+            "port = 6380",
+            "user = reader",
+            "database = 3",
+            "pin = user:*",
+            env,
+            "REDISCLI_AUTH",
+        ] {
+            assert!(out.contains(expected), "{expected}: {out}");
+        }
+        assert!(!out.contains("Guarded write mode"));
+    }
+    let listed = call(cfg.clone(), &["list"], "").unwrap();
+    assert!(listed.contains("cache.example.org:6380/3"), "{listed}");
+    let err = call(
+        cfg.clone(),
+        &["add", "bad", "--type", "redis", "--host", "localhost", "--write", "on"],
+        "",
+    )
+    .unwrap_err();
+    assert!(err.contains("only reads"), "{err}");
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "flags",
+            "--type",
+            "valkey",
+            "--host",
+            "localhost",
+            "--database",
+            "4",
+            "--sslmode",
+            "require",
+            "--trust-server-certificate",
+            "on",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("database = 4") && flags.contains("trust_server_certificate = on"),
+        "{flags}"
+    );
+}
+
+#[test]
 fn neo4j_choice_asks_for_a_database_and_never_offers_writes() {
     let dir = Dir::new("neo4j-cli");
     fs::create_dir_all(&dir.0).unwrap();

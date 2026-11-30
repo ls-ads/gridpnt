@@ -532,13 +532,8 @@ fn oracle_blocks_and_privileged_packages_cannot_run_in_either_mode() {
 /// refused whatever it says, and SQL keeps its own rules. (D-032)
 #[test]
 fn languages_without_a_classifier_are_refused() {
-    for (language, text) in [
-        (QueryLanguage::Mql, "db.people.find({})"),
-        (QueryLanguage::Redis, "GET key"),
-    ] {
-        let verdict = classify_in(language, text);
-        assert!(!verdict.allowed_read_only(), "{language:?} allowed: {text}");
-    }
+    let verdict = classify_in(QueryLanguage::Mql, "db.people.find({})");
+    assert!(!verdict.allowed_read_only(), "MQL allowed: {verdict:?}");
     assert_eq!(classify_in(QueryLanguage::Sql, "SELECT 1"), classify("SELECT 1"));
     assert!(!classify_in(QueryLanguage::Sql, "FROM people | LIMIT 1").allowed_read_only());
 }
@@ -730,6 +725,256 @@ fn cql_text_read_differently_is_refused() {
         "SELECT * FROM \"unterminated",
     ] {
         assert!(!cql(text).allowed_read_only(), "allowed: {text:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Redis and Valkey (DB-021). Each accepted input becomes one RESP argument array.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn redis_reads_are_allowed() {
+    for text in [
+        "pInG",
+        "  GET a  ",
+        "GET ''",
+        "MGET a b c",
+        "strlen k",
+        "GETRANGE k 0 -1",
+        "EXISTS a b",
+        "TYPE k",
+        "TTL k",
+        "PTTL k",
+        "EXPIRETIME k",
+        "PEXPIRETIME k",
+        "HGET h f",
+        "HMGET h a b",
+        "HGETALL h",
+        "HKEYS h",
+        "HVALS h",
+        "HLEN h",
+        "HEXISTS h f",
+        "HSTRLEN h f",
+        "HRANDFIELD h 2 WITHVALUES",
+        "HSCAN h 0",
+        "LRANGE l 0 9",
+        "LLEN l",
+        "LINDEX l -1",
+        "LPOS l x COUNT 1",
+        "SMEMBERS s",
+        "SISMEMBER s x",
+        "SMISMEMBER s a b",
+        "SCARD s",
+        "SRANDMEMBER s 2",
+        "SSCAN s 0 COUNT 1000",
+        "SINTER a b",
+        "SUNION a b",
+        "SDIFF a b",
+        "SINTERCARD 2 a b",
+        "ZRANGE z 0 -1 WITHSCORES",
+        "ZRANGE z 0 1 BYSCORE",
+        "ZRANGEBYLEX z - +",
+        "ZREVRANGEBYSCORE z +inf -inf",
+        "ZSCORE z x",
+        "ZMSCORE z a b",
+        "ZRANK z x",
+        "ZREVRANK z x",
+        "ZCARD z",
+        "ZCOUNT z 0 1",
+        "ZLEXCOUNT z - +",
+        "ZRANDMEMBER z",
+        "ZSCAN z 0",
+        "ZINTER 2 a b",
+        "ZUNION 2 a b",
+        "ZDIFF 2 a b",
+        "ZINTERCARD 2 a b",
+        "XRANGE x - + COUNT 3",
+        "XREVRANGE x + -",
+        "XLEN x",
+        "XINFO sTrEaM x",
+        "XINFO GROUPS x",
+        "XINFO CONSUMERS x g",
+        "GEOPOS g city",
+        "GEODIST g a b km",
+        "GEOHASH g city",
+        "GEOSEARCH g FROMMEMBER a BYRADIUS 1 km",
+        "GEORADIUS_RO g 1 2 3 km",
+        "GEORADIUSBYMEMBER_RO g a 2 km",
+        "BITCOUNT k",
+        "BITPOS k 1",
+        "GETBIT k 42",
+        "BITFIELD_RO k GET u8 0",
+        "LCS a b LEN",
+        "SORT_RO list DESC",
+        "SCAN 0 MATCH user:* COUNT 10",
+        "DBSIZE",
+        "TIME",
+        "ECHO ok",
+        "OBJECT ENCODING k",
+        "OBJECT REFCOUNT k",
+        "OBJECT IDLETIME k",
+        "OBJECT FREQ k",
+        "MEMORY USAGE k SAMPLES 3",
+        "JSON.GET doc $.name",
+        "JSON.TYPE doc",
+        "JSON.STRLEN doc",
+        "JSON.ARRLEN doc",
+        "JSON.OBJKEYS doc",
+        "FT.SEARCH idx \"red shoes\" LIMIT 0 5",
+        "FT.INFO idx",
+        "TS.RANGE series - +",
+        "TS.GET series",
+        "GET 'a; SET b 1'",
+        r#"GET "k\x00\xFF\r\n""#,
+        r#"ECHO 'it\'s SET'"#,
+        r#"ECHO "escapes \a\b\n\r\t\\\"""#,
+    ] {
+        let verdict = classify_in(QueryLanguage::Redis, text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {}", verdict.reason);
+    }
+}
+
+#[test]
+fn redis_writes_scripts_admin_and_unbounded_commands_are_refused() {
+    for command in "
+        SET SETNX SETEX PSETEX MSET MSETNX GETSET GETDEL GETEX APPEND SETRANGE INCR INCRBY
+        INCRBYFLOAT DECR DECRBY DEL UNLINK EXPIRE PEXPIRE EXPIREAT PEXPIREAT PERSIST RENAME
+        RENAMENX COPY RESTORE MIGRATE MOVE SWAPDB TOUCH FLUSHALL FLUSHDB HSET HSETNX HMSET
+        HDEL HINCRBY HINCRBYFLOAT HEXPIRE HPEXPIRE HEXPIREAT HPEXPIREAT HPERSIST HGETDEL HGETEX HSETEX
+        LPUSH LPUSHX RPUSH RPUSHX LPOP RPOP BLPOP BRPOP BLMOVE LMOVE LMPOP BLMPOP LSET LTRIM
+        LINSERT LREM RPOPLPUSH BRPOPLPUSH SADD SREM SPOP SMOVE SINTERSTORE SUNIONSTORE SDIFFSTORE
+        ZADD ZINCRBY ZREM ZREMRANGEBYRANK ZREMRANGEBYSCORE ZREMRANGEBYLEX ZRANGESTORE
+        ZINTERSTORE ZUNIONSTORE ZDIFFSTORE ZPOPMIN ZPOPMAX BZPOPMIN BZPOPMAX ZMPOP BZMPOP
+        XADD XDEL XTRIM XSETID XACK XCLAIM XAUTOCLAIM XGROUP XREAD XREADGROUP
+        GEOADD GEORADIUS GEORADIUSBYMEMBER GEOSEARCHSTORE SETBIT BITFIELD BITOP PFADD PFCOUNT
+        PFMERGE SORT KEYS EVAL EVALSHA EVAL_RO EVALSHA_RO FCALL FCALL_RO SCRIPT FUNCTION
+        MULTI EXEC DISCARD WATCH UNWATCH WAIT WAITAOF MONITOR PUBLISH SPUBLISH SUBSCRIBE
+        PSUBSCRIBE SSUBSCRIBE UNSUBSCRIBE PUBSUB CLIENT CONFIG DEBUG ACL SLOWLOG LATENCY
+        MODULE SHUTDOWN SAVE BGSAVE BGREWRITEAOF REPLICAOF SLAVEOF FAILOVER CLUSTER SELECT
+        DUMP RESET QUIT HELLO AUTH INFO SYNC PSYNC REPLCONF READONLY READWRITE COMMAND
+        JSON.SET JSON.DEL FT.CREATE FT.DROPINDEX FT.CURSOR TS.ADD TS.DEL UNKNOWN
+    "
+    .split_whitespace()
+    {
+        assert!(
+            !classify_in(QueryLanguage::Redis, &format!("{command} key")).allowed_read_only(),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn redis_ambiguous_inputs_and_mutating_options_are_refused() {
+    for text in [
+        "",
+        " \t",
+        "GET",
+        "GET a SET b c",
+        "GET a GET b",
+        "PING; SET x y",
+        "GET a;DEL b",
+        "MGET a ; DEL b",
+        "MGET a | SET b c",
+        "MGET a # SET b c",
+        "MGET a /* SET b */",
+        "GET a -- hi\nSET b c",
+        "GET a\rDEL b",
+        "GET a\r\nGET b",
+        "GET a\0SET x",
+        "GET a\u{85}SET b",
+        "GET a\u{2028}DEL b",
+        "GET a\u{2029}DEL b",
+        "GET 'a\u{2028}DEL b'",
+        "GET \"a\nSET b c\"",
+        "GET 'unterminated",
+        "GET \"unterminated",
+        "GET \"a\"DEL",
+        "GET 'a' 'b'",
+        "MGET a $(SET x y)",
+        "(GET key)",
+        "ＧＥＴ key",
+        "gEtDeL k",
+        r#""\x53ET" a b"#,
+        r#"ECHO "a\"; SET b c"#,
+        "XINFO HELP",
+        "OBJECT HELP",
+        "OBJECT DELETE x",
+        "MEMORY PURGE",
+        "CONFIG GET *",
+        "CLIENT LIST",
+        "INFO keyspace",
+        "zRaNgE z 0 -1 sToRe dst",
+        "SORT_RO a STORE dst",
+        "GEORADIUS_RO g 1 2 3 km STOREDIST dest",
+        "BITFIELD_RO k SET u8 0 0",
+        "BITFIELD_RO k GET u8 0 INCRBY u8 0 2",
+    ] {
+        assert!(!classify_in(QueryLanguage::Redis, text).allowed_read_only(), "{text:?}");
+    }
+}
+
+#[test]
+fn redis_bitmap_offsets_and_geo_argument_boundaries() {
+    assert!(classify_in(QueryLanguage::Redis, "BITFIELD_RO bits GET u8 #10").allowed_read_only());
+    for command in [
+        "GEOSEARCH locations",
+        "GEOSEARCH locations ASC",
+        "GEOSEARCH locations FROMMEMBER home",
+        "GEOSEARCH locations BYRADIUS 2 km",
+        "GEOSEARCH locations FROMMEMBER home BYRADIUS 2 km STORE copy",
+        "SSCAN s 0 NOVALUES",
+        "ZSCAN z 0 NOVALUES",
+    ] {
+        assert!(
+            !classify_in(QueryLanguage::Redis, command).allowed_read_only(),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn redis_complete_mutating_and_administrative_forms_are_refused() {
+    for command in [
+        "SET a b",
+        "SET k v GET",
+        "GETEX k PERSIST",
+        "SETBIT k 0 1",
+        "ZADD z 1 member",
+        "HSET map field value",
+        "LPUSH l value",
+        "SADD s value",
+        "XADD events * field value",
+        "PFCOUNT sketch",
+        "SINTERSTORE dest a b",
+        "ZINTERSTORE dest 2 a b",
+        "SORT list STORE out",
+        "XREADGROUP GROUP g c BLOCK 0 STREAMS s >",
+        "EVAL_RO 'return 1' 0",
+        "FCALL_RO fn 0",
+        "CONFIG SET maxmemory 1",
+        "CLIENT PAUSE 1000",
+        "ACL SETUSER x on",
+        "MODULE LOAD module",
+        "SCRIPT FLUSH",
+        "FUNCTION DELETE lib",
+        "BGREWRITEAOF",
+        "FLUSHALL ASYNC",
+        "PUBLISH channel value",
+        "MULTI",
+        "EXEC",
+        "MONITOR",
+        "WAIT 1 100",
+        "WAITAOF 1 1 300",
+        "INFO replication",
+        "FT.CURSOR READ idx 1",
+        "JSON.SET k $ 3",
+        "TS.ADD series * 2",
+        "CLUSTER SLOTS",
+    ] {
+        assert!(
+            !classify_in(QueryLanguage::Redis, command).allowed_read_only(),
+            "{command}"
+        );
     }
 }
 

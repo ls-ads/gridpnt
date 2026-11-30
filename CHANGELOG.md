@@ -89,6 +89,12 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Redis and Valkey** (DB-021) with RESP3 negotiation and RESP2 fallback
+  over TCP or TLS. Browse numbered databases and pinned key patterns, preview
+  values by key type, and run individual read commands from the TUI or MCP.
+  The client bounds results by rows and bytes and reconnects after cancellation.
+  Redis error codes are scrubbed in MCP privacy mode.
+
 - **Elasticsearch and OpenSearch** (DB-019). Elasticsearch 8.11+ is queried
   with ES|QL and OpenSearch with OpenSearch SQL, over HTTPS with OS trust-store
   TLS. Browse indices, aliases and data streams with columns from the index

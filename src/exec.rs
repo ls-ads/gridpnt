@@ -35,22 +35,29 @@ pub fn run(backend: &mut dyn Backend, sql: &str) -> Result<ResultSet> {
 
 /// Show the first rows of the table or view at `path`.
 pub fn preview(backend: &mut dyn Backend, path: &[String]) -> Result<ResultSet> {
+    backend.prepare_relation(path)?;
     let sql = backend.preview_sql(path).ok_or("nothing to preview here")?;
     let limits = Limits {
         row_cap: PREVIEW_ROWS,
         timeout: TIMEOUT,
     };
-    run_within(backend, &sql, &limits)
+    let sql = checked_read(backend, &sql)?;
+    backend.query_preview(path, sql, &limits)
 }
 
 /// `run` with explicit limits, for tests that need small ones.
 pub fn run_within(backend: &mut dyn Backend, sql: &str, limits: &Limits) -> Result<ResultSet> {
+    let sql = checked_read(backend, sql)?;
+    backend.query(sql, limits)
+}
+
+fn checked_read<'a>(backend: &dyn Backend, sql: &'a str) -> Result<&'a str> {
     let sql = sql.strip_prefix('\u{feff}').unwrap_or(sql);
     let verdict = guard::classify_in(backend.query_language(), sql);
     if !verdict.allowed_read_only() {
         return Err(format!("refused (read-only): {}", verdict.reason));
     }
-    backend.query(sql, limits)
+    Ok(sql)
 }
 
 /// Run a single human-confirmed write or DDL statement on a write-enabled

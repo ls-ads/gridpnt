@@ -11,8 +11,9 @@ Supabase, Neon, AlloyDB, and Greenplum), **SQL Server** (including Azure SQL,
 Microsoft Fabric, and Synapse), **MySQL / MariaDB** (including TiDB,
 StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
 **OpenSearch** (including Amazon OpenSearch Service), **Apache Cassandra**,
-**ScyllaDB**, and **Neo4j** (including Aura). Every connection is read-only
-by default, with optional guarded write mode per connection.
+**ScyllaDB**, **Neo4j** (including Aura), **Redis**, and **Valkey**. Every
+connection is read-only by default, with optional guarded write mode per
+connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -217,6 +218,14 @@ user = reader                  ; password from NEO4J_PASSWORD, or a bearer token
 database = neo4j               ; optional (default neo4j)
 pin = Person, KNOWS            ; optional label or relationship type pins
 
+[cache]
+type = redis                   ; or valkey
+host = rediss://cache.example.com
+port = 6379
+user = reader                  ; ACL user
+database = 0
+pin = user:*, order:*          ; optional SCAN MATCH patterns
+
 [pg_prod]
 type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
@@ -358,6 +367,32 @@ are passed to those programs through stdin or an existing userstore key.
   before Neo4j 5.13). Nodes, relationships, paths, lists and maps are shown
   as JSON. Cancel and timeout terminate the transaction on the server;
   Neo4j 4.4 may finish a query that reads no data before it stops.
+
+- **Redis / Valkey** accepts one read command per line, such as `GET "first name"`,
+  `HGETALL user:42`, or `SCAN 0 MATCH user:* COUNT 1000`. The password comes
+  from `REDIS_PASSWORD` (`VALKEY_PASSWORD` for Valkey) or `REDISCLI_AUTH`.
+  A named ACL user with no password is authenticated with an empty password.
+  Remote hosts use OS-verified TLS unless you set `sslmode = disable`.
+  Use `rediss://` or `sslmode = require` for TLS on loopback. Set
+  `trust_server_certificate = on` only to accept an unverified certificate.
+  A primary has no read-only session setting. Use a dedicated ACL user with
+  `+@read -@dangerous` or narrower command and key permissions. Databases
+  other than zero also require the `SELECT` privilege. The guard refuses
+  scripts, writes, administrative commands and `KEYS`.
+  gridpnt requests `CLIENT NO-TOUCH ON` to preserve LRU/LFU state where the
+  server and ACL allow it.
+  The catalog uses `INFO keyspace` for database discovery. If the ACL denies
+  it, the configured database is still available. User-entered `INFO` is
+  refused because it exposes server configuration. Opening a database scans
+  pinned patterns, lists up to 10,000 distinct keys, and marks an incomplete
+  listing. Key previews use the selected database. Typed and copied commands
+  run in the connection's configured database. SCAN results include a
+  `next_cursor` column for continuing the scan. An empty intermediate
+  page shows its cursor beside a NULL key. Cancel closes the socket and
+  the next query reconnects. A command already executing on the server can
+  finish after the disconnect. MCP returns query shape in privacy mode and
+  SQL profiling is unavailable. [Redis protocol](https://redis.io/docs/latest/develop/reference/protocol-spec/),
+  [Valkey NO-TOUCH](https://valkey.io/commands/client-no-touch/).
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back

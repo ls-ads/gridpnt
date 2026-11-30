@@ -13,6 +13,7 @@ use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::neo4j::Neo4j;
 use gridpnt::backend::postgres::Postgres;
+use gridpnt::backend::redis::Redis;
 use gridpnt::backend::redshift::{self, Redshift};
 use gridpnt::backend::search::{self, Search};
 use gridpnt::backend::snowflake::{self, Snowflake};
@@ -207,6 +208,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Oracle(s) => Box::new(oracle::open(name.clone(), s, oracle::credentials(), write_enabled)?),
         Kind::Db2(s) => Box::new(db2::open(name.clone(), s, db2::credentials(), write_enabled)?),
         Kind::Hana(s) => Box::new(hana::open(name.clone(), s, hana::credentials(), write_enabled)?),
+        Kind::Redis(settings) => Box::new(Redis::from_config(name.clone(), &settings)),
         Kind::Cassandra(settings) => Box::new(Cassandra::from_config(name.clone(), &settings)?),
         Kind::Neo4j(settings) => Box::new(Neo4j::from_config(name.clone(), &settings)?),
         Kind::Search(settings) => {

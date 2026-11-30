@@ -26,6 +26,8 @@ mod mysql_mock;
 mod neo4j_mock;
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
+#[path = "common/redis_mock.rs"]
+mod redis_mock;
 #[path = "common/redshift_mock.rs"]
 mod redshift_mock;
 #[path = "common/search_mock.rs"]
@@ -86,7 +88,7 @@ trait ConformanceFixture {
     fn people_path(&self) -> Vec<String>;
     /// Path containing awkward characters (spaces / quotes) to verify quoting.
     fn awkward_path(&self) -> Vec<String>;
-    /// Query returning one row: `[Integer(1), Text("Ada"), Real(9.5), Blob(2), Null]`.
+    /// Query that exercises the native result types checked by `check_typed_rows`.
     fn typed_query(&self) -> &'static str;
     /// Query returning more than 5 rows.
     fn many_rows_query(&self) -> &'static str;
@@ -97,6 +99,23 @@ trait ConformanceFixture {
     /// True when the database engine itself enforces read-only even if the
     /// guard is bypassed (SAFE-004).
     fn enforces_engine_readonly(&self) -> bool;
+    /// Column names that must appear under people. A leaf relation has none.
+    fn people_columns(&self) -> &[&str] {
+        &["id"]
+    }
+    fn check_typed_rows(&self, rows: &[Vec<Value>]) {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], Value::Integer(1));
+        assert_eq!(rows[0][1], Value::Text("Ada".into()));
+        assert_eq!(rows[0][2], Value::Real(9.5));
+        match &rows[0][3] {
+            Value::Blob(2) => {}
+            Value::Text(s) if s == "X'DEAD'" || s == r"\xDE\xAD" => {}
+            Value::Null if !self.has_binary_type() => {}
+            other => panic!("expected 2-byte binary value, got {other:?}"),
+        }
+        assert_eq!(rows[0][4], Value::Null);
+    }
     /// A trivial read in this database's query language.
     fn health_query(&self) -> &'static str {
         "SELECT 1"
@@ -130,11 +149,14 @@ fn run_conformance(f: &mut dyn ConformanceFixture) {
     );
     let people_path = f.people_path();
     let cols = f.backend().children(&people_path).expect("list columns");
-    assert!(
-        cols.iter()
-            .any(|c| c.name == "id" && c.kind == NodeKind::Column && !c.detail.is_empty()),
-        "expected typed column `id` in {cols:?}"
-    );
+    assert_eq!(cols.is_empty(), f.people_columns().is_empty());
+    for name in f.people_columns() {
+        assert!(
+            cols.iter()
+                .any(|c| c.name == *name && c.kind == NodeKind::Column && !c.detail.is_empty()),
+            "expected typed column {name} in {cols:?}"
+        );
+    }
 
     // 2. Preview & relation quoting on awkward identifiers.
     let awkward = f.awkward_path();
@@ -149,17 +171,7 @@ fn run_conformance(f: &mut dyn ConformanceFixture) {
     let typed_sql = f.typed_query();
     let res = exec::run(f.backend(), typed_sql).expect("typed query");
     assert!(!res.truncated);
-    assert_eq!(res.rows.len(), 1);
-    assert_eq!(res.rows[0][0], Value::Integer(1));
-    assert_eq!(res.rows[0][1], Value::Text("Ada".into()));
-    assert_eq!(res.rows[0][2], Value::Real(9.5));
-    match &res.rows[0][3] {
-        Value::Blob(2) => {}
-        Value::Text(s) if s == "X'DEAD'" || s == r"\xDE\xAD" => {}
-        Value::Null if !f.has_binary_type() => {}
-        other => panic!("expected 2-byte binary value, got {other:?}"),
-    }
-    assert_eq!(res.rows[0][4], Value::Null);
+    f.check_typed_rows(&res.rows);
 
     // 4. Row cap truncation vs exact cap.
     let cap5 = Limits {
@@ -1284,6 +1296,78 @@ fn cassandra_passes_conformance() {
     let server = cql_mock::FakeCql::start();
     let cql = Cassandra::plain("cql-conf".into(), "127.0.0.1", server.port, None, None);
     run_conformance(&mut CassandraFixture { _server: server, cql });
+}
+
+// Redis and Valkey share one RESP implementation.
+struct RedisFixture {
+    _server: redis_mock::FakeRedis,
+    redis: gridpnt::backend::redis::Redis,
+}
+
+impl ConformanceFixture for RedisFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.redis
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["0".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["0".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["0".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "MGET name photo missing"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "LRANGE many 0 -1"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "LRANGE five 0 -1"
+    }
+    fn slow_query(&self) -> &'static str {
+        "GET slow"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        false
+    } // Only the user's ACL can enforce this on a primary.
+    fn people_columns(&self) -> &[&str] {
+        &[]
+    }
+    fn check_typed_rows(&self, rows: &[Vec<Value>]) {
+        assert_eq!(
+            rows,
+            [
+                vec![Value::Integer(0), Value::Text("Ada".into())],
+                vec![Value::Integer(1), Value::Blob(2)],
+                vec![Value::Integer(2), Value::Null]
+            ]
+        );
+    }
+    fn health_query(&self) -> &'static str {
+        "PING"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "GET "
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &[r#""we\"ird""#]
+    }
+}
+
+#[test]
+fn redis_and_valkey_pass_conformance() {
+    for flavor in [
+        gridpnt::config::RedisFlavor::Redis,
+        gridpnt::config::RedisFlavor::Valkey,
+    ] {
+        let server = redis_mock::FakeRedis::start();
+        let mut cfg = server.settings();
+        cfg.flavor = flavor;
+        let redis = gridpnt::backend::redis::Redis::from_config("cache".into(), &cfg);
+        run_conformance(&mut RedisFixture { _server: server, redis });
+    }
 }
 
 // ---------------------------------------------------------------------------

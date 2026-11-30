@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -51,7 +51,7 @@ Common flags for `gridpnt config add NAME`:
   --sslkey FILE      client private key path (mTLS)
   --spn SPN          Kerberos / SSPI service principal name
   --trust-server-certificate on|off
-  --pin PINS         comma-separated catalog/schema pins
+  --pin PINS         comma-separated catalog/schema pins or Redis key patterns
   --env LABEL        environment badge (e.g. prod, dev)
   --write on|off     opt-in guarded write mode (default off)
   --agent-privacy on|off
@@ -75,31 +75,34 @@ const STARTER_INI: &str = "\
 # pin = main.sales
 ";
 
-const BACKEND_CHOICES: &[(&str, &str)] = &[
-    ("databricks", "Databricks SQL warehouse + Unity Catalog"),
-    ("snowflake", "Snowflake SQL REST API v2"),
-    ("postgres", "PostgreSQL (TCP or Unix socket)"),
-    ("mssql", "SQL Server / Azure SQL"),
-    ("mysql", "MySQL / MariaDB (TCP or Unix socket)"),
-    ("duckdb", "DuckDB database or Parquet/CSV/TSV/JSON file"),
-    ("sqlite", "SQLite database file"),
-    ("clickhouse", "ClickHouse HTTP/HTTPS interface"),
-    ("bigquery", "Google BigQuery REST API v2"),
-    ("trino", "Trino / Presto SQL REST API (/v1/statement)"),
-    ("athena", "Amazon Athena (AWS SigV4 HTTPS + Glue catalog)"),
-    ("libsql", "libSQL / Turso (Hrana HTTPS /v2/pipeline)"),
-    ("redshift", "Amazon Redshift Data API (Serverless & Provisioned)"),
-    ("oracle", "Oracle Database (ORDS or SQLcl)"),
-    ("db2", "IBM Db2 (REST service, db2 or CLPPlus)"),
-    ("hana", "SAP HANA (SQL REST or hdbsql)"),
-    ("elasticsearch", "Elasticsearch 8.11+ (ES|QL over HTTPS)"),
+const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
+    (1, "databricks", "Databricks SQL warehouse + Unity Catalog"),
+    (2, "snowflake", "Snowflake SQL REST API v2"),
+    (3, "postgres", "PostgreSQL (TCP or Unix socket)"),
+    (4, "mssql", "SQL Server / Azure SQL"),
+    (5, "mysql", "MySQL / MariaDB (TCP or Unix socket)"),
+    (6, "duckdb", "DuckDB database or Parquet/CSV/TSV/JSON file"),
+    (7, "sqlite", "SQLite database file"),
+    (8, "clickhouse", "ClickHouse HTTP/HTTPS interface"),
+    (9, "bigquery", "Google BigQuery REST API v2"),
+    (10, "trino", "Trino / Presto SQL REST API (/v1/statement)"),
+    (11, "athena", "Amazon Athena (AWS SigV4 HTTPS + Glue catalog)"),
+    (12, "libsql", "libSQL / Turso (Hrana HTTPS /v2/pipeline)"),
+    (13, "redshift", "Amazon Redshift Data API (Serverless & Provisioned)"),
+    (14, "oracle", "Oracle Database (ORDS or SQLcl)"),
+    (15, "db2", "IBM Db2 (REST service, db2 or CLPPlus)"),
+    (16, "hana", "SAP HANA (SQL REST or hdbsql)"),
+    (17, "elasticsearch", "Elasticsearch 8.11+ (ES|QL over HTTPS)"),
     (
+        18,
         "opensearch",
         "OpenSearch (SQL plugin over HTTPS, incl. Amazon OpenSearch)",
     ),
-    ("cassandra", "Apache Cassandra (CQL native protocol)"),
-    ("scylladb", "ScyllaDB (CQL native protocol)"),
-    ("neo4j", "Neo4j 4.4+ and Aura (Cypher over HTTPS)"),
+    (19, "cassandra", "Apache Cassandra (CQL native protocol)"),
+    (20, "scylladb", "ScyllaDB (CQL native protocol)"),
+    (21, "neo4j", "Neo4j 4.4+ and Aura (Cypher over HTTPS)"),
+    (22, "redis", "Redis (RESP over TCP or TLS)"),
+    (23, "valkey", "Valkey (RESP over TCP or TLS)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -478,10 +481,10 @@ fn interactive_add(
     }
 
     writeln!(out, "\nBackend type:").map_err(|e| e.to_string())?;
-    for (idx, (kind, desc)) in BACKEND_CHOICES.iter().enumerate() {
-        writeln!(out, "  {}) {:<11} {desc}", idx + 1, kind).map_err(|e| e.to_string())?;
+    for (number, kind, desc) in BACKEND_CHOICES {
+        writeln!(out, "  {number}) {kind:<11} {desc}").map_err(|e| e.to_string())?;
     }
-    let raw_type = prompt_required(input, out, "Type (1-16 or name)")?;
+    let raw_type = prompt_required(input, out, "Type (1-23 or name)")?;
     let backend = parse_backend_choice(&raw_type)?;
 
     let mut entries = vec![("type".to_string(), backend.to_string())];
@@ -945,6 +948,38 @@ fn interactive_add(
                 prompt_optional(input, out, "Index, alias or data stream pins (e.g. logs-*) [optional]")?,
             );
         }
+        "redis" | "valkey" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Host (e.g. localhost or rediss://cache.example.com)")?,
+            ));
+            push_opt(&mut entries, "port", prompt_optional(input, out, "Port [6379]")?);
+            push_opt(
+                &mut entries,
+                "user",
+                prompt_optional(input, out, "ACL user [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "database",
+                prompt_optional(input, out, "Database number [0]")?,
+            );
+            push_opt(
+                &mut entries,
+                "sslmode",
+                prompt_optional(input, out, "TLS (require / prefer / disable) [prefer]")?,
+            );
+            push_opt(
+                &mut entries,
+                "trust_server_certificate",
+                prompt_optional(input, out, "Trust an unverified server certificate (on / off) [off]")?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Key patterns (e.g. user:*,order:*) [optional]")?,
+            );
+        }
         "cassandra" | "scylladb" => {
             entries.push((
                 "host".into(),
@@ -1026,7 +1061,7 @@ fn interactive_add(
     // gridpnt only reads from these.
     if !matches!(
         backend,
-        "duckdb" | "elasticsearch" | "opensearch" | "cassandra" | "scylladb" | "neo4j"
+        "duckdb" | "elasticsearch" | "opensearch" | "cassandra" | "scylladb" | "neo4j" | "redis" | "valkey"
     ) {
         let write = prompt_optional(input, out, "Guarded write mode in TUI (on / off) [off]")?;
         if write
@@ -1056,30 +1091,29 @@ fn push_opt(entries: &mut Vec<(String, String)>, key: &str, value: Option<String
 }
 
 fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "1" | "databricks" | "dbx" => Ok("databricks"),
-        "2" | "snowflake" | "sf" => Ok("snowflake"),
-        "3" | "postgres" | "postgresql" | "pg" => Ok("postgres"),
-        "4" | "mssql" | "sqlserver" => Ok("mssql"),
-        "5" | "mysql" | "mariadb" => Ok("mysql"),
-        "6" | "duckdb" => Ok("duckdb"),
-        "7" | "sqlite" => Ok("sqlite"),
-        "8" | "clickhouse" | "ch" => Ok("clickhouse"),
-        "9" | "bigquery" | "bq" => Ok("bigquery"),
-        "10" | "trino" | "presto" => Ok("trino"),
-        "11" | "athena" => Ok("athena"),
-        "12" | "libsql" | "turso" => Ok("libsql"),
-        "13" | "redshift" => Ok("redshift"),
-        "14" | "oracle" => Ok("oracle"),
-        "15" | "db2" => Ok("db2"),
-        "16" | "hana" | "saphana" => Ok("hana"),
-        "17" | "elasticsearch" | "elastic" | "es" => Ok("elasticsearch"),
-        "18" | "opensearch" => Ok("opensearch"),
-        "19" | "cassandra" => Ok("cassandra"),
-        "20" | "scylladb" | "scylla" => Ok("scylladb"),
-        "21" | "neo4j" => Ok("neo4j"),
+    let choice = raw.trim().to_ascii_lowercase();
+    let number = choice.parse::<u8>().ok();
+    if let Some((_, kind, _)) = BACKEND_CHOICES
+        .iter()
+        .find(|(id, kind, _)| Some(*id) == number || *kind == choice)
+    {
+        return Ok(kind);
+    }
+    match choice.as_str() {
+        "dbx" => Ok("databricks"),
+        "sf" => Ok("snowflake"),
+        "postgresql" | "pg" => Ok("postgres"),
+        "sqlserver" => Ok("mssql"),
+        "mariadb" => Ok("mysql"),
+        "ch" => Ok("clickhouse"),
+        "bq" => Ok("bigquery"),
+        "presto" => Ok("trino"),
+        "turso" => Ok("libsql"),
+        "saphana" => Ok("hana"),
+        "elastic" | "es" => Ok("elasticsearch"),
+        "scylla" => Ok("scylladb"),
         other => Err(format!(
-            "unknown backend `{other}` (choose 1-21: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite, clickhouse, bigquery, trino, athena, libsql, redshift, oracle, db2, hana, elasticsearch, opensearch, cassandra, scylladb, neo4j)"
+            "unknown backend `{other}` (choose 1-23 from the menu or enter a backend name)"
         )),
     }
 }
@@ -1353,6 +1387,10 @@ fn kind_name(kind: &Kind) -> &'static str {
             config::SearchEngine::Elasticsearch => "elasticsearch",
             config::SearchEngine::OpenSearch => "opensearch",
         },
+        Kind::Redis(r) => match r.flavor {
+            config::RedisFlavor::Redis => "redis",
+            config::RedisFlavor::Valkey => "valkey",
+        },
         Kind::Cassandra(c) => match c.flavor {
             config::CqlFlavor::Cassandra => "cassandra",
             config::CqlFlavor::ScyllaDb => "scylladb",
@@ -1430,6 +1468,7 @@ fn summary(kind: &Kind) -> String {
             Some(port) => format!("{}:{port}", s.host),
             None => s.host.clone(),
         },
+        Kind::Redis(r) => format!("{}:{}/{}", r.host, r.port, r.database),
         Kind::Cassandra(c) => match &c.keyspace {
             Some(ks) => format!("{}:{}/{ks}", c.host, c.port),
             None => format!("{}:{}", c.host, c.port),
@@ -1501,6 +1540,10 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             config::SearchEngine::OpenSearch => {
                 "export OPENSEARCH_PASSWORD or OPENSEARCH_TOKEN (none needed when security is off)"
             }
+        }),
+        Kind::Redis(r) => Some(match r.flavor {
+            config::RedisFlavor::Redis => "set REDIS_PASSWORD or REDISCLI_AUTH for a password",
+            config::RedisFlavor::Valkey => "set VALKEY_PASSWORD or REDISCLI_AUTH for a password",
         }),
         Kind::Cassandra(c) => Some(match c.flavor {
             config::CqlFlavor::Cassandra => "export CASSANDRA_PASSWORD (none needed without authentication)",

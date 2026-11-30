@@ -76,6 +76,17 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     if raw.starts_with("timed out after ") {
         return "query timed out and was cancelled";
     }
+    if let Some(rest) = raw.strip_prefix("[Redis ") {
+        return match rest.split_once(']').map(|(code, _)| code) {
+            Some("WRONGTYPE") => "database error: DATATYPE_MISMATCH (details withheld in privacy mode)",
+            Some("NOPERM" | "READONLY") => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            Some("NOAUTH" | "WRONGPASS") => "authentication failed (details withheld in privacy mode)",
+            Some("LOADING" | "BUSY" | "OOM" | "TRYAGAIN") => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // The vendor code precedes all server-controlled prose. A malformed or
     // unknown prefix must not fall through to a different database's heuristics.
     if ["[Oracle ", "[Db2 ", "[HANA "]
@@ -752,7 +763,8 @@ impl AgentSession {
             self.record_audit("run_query", sql, verdict.kind, None, false, 0, "refused", Some(&error));
             return Err(error);
         }
-        if self.policy.privacy && contains_pivot(sql) {
+        // Redis always supplies fixed grid columns, including for hash fields.
+        if self.policy.privacy && self.backend.query_language() != guard::QueryLanguage::Redis && contains_pivot(sql) {
             let error = SafeError::own("refused (privacy mode): PIVOT can derive column names from cell values");
             self.record_audit("run_query", sql, verdict.kind, None, false, 0, "refused", Some(&error));
             return Err(error);
