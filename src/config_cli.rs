@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -36,6 +36,8 @@ Common flags for `gridpnt config add NAME`:
   --userstore-key KEY  hdbuserstore key name for hdbsql
   --port PORT        TCP port
   --database NAME    database name
+  --auth-source NAME  MongoDB authentication database (default admin)
+  --replica-set NAME  MongoDB replica set name
   --schema NAME      schema name
   --user USER        database username
   --warehouse ID     warehouse id (Databricks) or name (Snowflake)
@@ -103,6 +105,7 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
     (21, "neo4j", "Neo4j 4.4+ and Aura (Cypher over HTTPS)"),
     (22, "redis", "Redis (RESP over TCP or TLS)"),
     (23, "valkey", "Valkey (RESP over TCP or TLS)"),
+    (24, "mongodb", "MongoDB (MQL over OP_MSG)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -411,6 +414,8 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "user" => Some("user"),
         "warehouse" => Some("warehouse"),
         "role" => Some("role"),
+        "auth-source" | "auth_source" => Some("auth_source"),
+        "replica-set" | "replica_set" => Some("replica_set"),
         "keyspace" => Some("keyspace"),
         "service" => Some("service"),
         "auth" => Some("auth"),
@@ -484,7 +489,7 @@ fn interactive_add(
     for (number, kind, desc) in BACKEND_CHOICES {
         writeln!(out, "  {number}) {kind:<11} {desc}").map_err(|e| e.to_string())?;
     }
-    let raw_type = prompt_required(input, out, "Type (1-23 or name)")?;
+    let raw_type = prompt_required(input, out, "Type (1-24 or name)")?;
     let backend = parse_backend_choice(&raw_type)?;
 
     let mut entries = vec![("type".to_string(), backend.to_string())];
@@ -980,6 +985,27 @@ fn interactive_add(
                 prompt_optional(input, out, "Key patterns (e.g. user:*,order:*) [optional]")?,
             );
         }
+        "mongodb" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Host or comma-separated host:port seeds")?,
+            ));
+            for (key, question) in [
+                ("port", "Default port [27017]"),
+                ("user", "User [optional]"),
+                ("auth_source", "Authentication database [admin]"),
+                ("database", "Default database [test]"),
+                ("replica_set", "Replica set name [optional]"),
+                ("sslmode", "TLS (require / prefer / disable) [prefer]"),
+                (
+                    "trust_server_certificate",
+                    "Trust an unverified TLS certificate (on / off) [off]",
+                ),
+                ("pin", "Database or database.collection pins [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
         "cassandra" | "scylladb" => {
             entries.push((
                 "host".into(),
@@ -1061,7 +1087,7 @@ fn interactive_add(
     // gridpnt only reads from these.
     if !matches!(
         backend,
-        "duckdb" | "elasticsearch" | "opensearch" | "cassandra" | "scylladb" | "neo4j" | "redis" | "valkey"
+        "duckdb" | "elasticsearch" | "opensearch" | "cassandra" | "scylladb" | "neo4j" | "redis" | "valkey" | "mongodb"
     ) {
         let write = prompt_optional(input, out, "Guarded write mode in TUI (on / off) [off]")?;
         if write
@@ -1113,7 +1139,7 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "elastic" | "es" => Ok("elasticsearch"),
         "scylla" => Ok("scylladb"),
         other => Err(format!(
-            "unknown backend `{other}` (choose 1-23 from the menu or enter a backend name)"
+            "unknown backend `{other}` (choose 1-24 from the menu or enter a backend name)"
         )),
     }
 }
@@ -1391,6 +1417,7 @@ fn kind_name(kind: &Kind) -> &'static str {
             config::RedisFlavor::Redis => "redis",
             config::RedisFlavor::Valkey => "valkey",
         },
+        Kind::MongoDb(_) => "mongodb",
         Kind::Cassandra(c) => match c.flavor {
             config::CqlFlavor::Cassandra => "cassandra",
             config::CqlFlavor::ScyllaDb => "scylladb",
@@ -1469,6 +1496,21 @@ fn summary(kind: &Kind) -> String {
             None => s.host.clone(),
         },
         Kind::Redis(r) => format!("{}:{}/{}", r.host, r.port, r.database),
+        Kind::MongoDb(c) => {
+            let hosts = c
+                .seeds
+                .iter()
+                .map(|(host, port)| {
+                    if host.contains(':') {
+                        format!("[{host}]:{port}")
+                    } else {
+                        format!("{host}:{port}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{hosts}/{}", c.database)
+        }
         Kind::Cassandra(c) => match &c.keyspace {
             Some(ks) => format!("{}:{}/{ks}", c.host, c.port),
             None => format!("{}:{}", c.host, c.port),
@@ -1545,6 +1587,7 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             config::RedisFlavor::Redis => "set REDIS_PASSWORD or REDISCLI_AUTH for a password",
             config::RedisFlavor::Valkey => "set VALKEY_PASSWORD or REDISCLI_AUTH for a password",
         }),
+        Kind::MongoDb(_) => Some("set MONGODB_PASSWORD when connecting with a user"),
         Kind::Cassandra(c) => Some(match c.flavor {
             config::CqlFlavor::Cassandra => "export CASSANDRA_PASSWORD (none needed without authentication)",
             config::CqlFlavor::ScyllaDb => "export SCYLLA_PASSWORD (none needed without authentication)",

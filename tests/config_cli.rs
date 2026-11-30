@@ -523,3 +523,78 @@ fn neo4j_choice_asks_for_a_database_and_never_offers_writes() {
     .unwrap_err();
     assert!(err.contains("only reads"), "{err}");
 }
+
+#[test]
+fn mongodb_choice_24_and_flags_write_the_same_settings() {
+    let dir = Dir::new("mongo-config");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "docs"],
+        "24\nlocalhost:27018,localhost:27019\n\nreader\naccounts\nshop\nrs0\nrequire\noff\nshop.people\nprod\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("24) mongodb") && out.contains("MONGODB_PASSWORD") && !out.contains("Guarded write mode"),
+        "{out}"
+    );
+    let out = call(
+        cfg.clone(),
+        &[
+            "add",
+            "flagdocs",
+            "--type",
+            "mongodb",
+            "--host",
+            "localhost:27018,localhost:27019",
+            "--user",
+            "reader",
+            "--auth-source",
+            "accounts",
+            "--database",
+            "shop",
+            "--replica-set",
+            "rs0",
+            "--sslmode",
+            "require",
+            "--trust-server-certificate",
+            "off",
+            "--pin",
+            "shop.people",
+        ],
+        "",
+    )
+    .unwrap();
+    for s in [
+        "type = mongodb",
+        "auth_source = accounts",
+        "replica_set = rs0",
+        "pin = shop.people",
+    ] {
+        assert!(out.contains(s), "{out}");
+    }
+    let list = call(cfg.clone(), &["list"], "").unwrap();
+    assert!(
+        list.contains("mongodb") && list.contains("localhost:27018,localhost:27019/shop"),
+        "{list}"
+    );
+    assert!(
+        call(
+            cfg,
+            &[
+                "add",
+                "bad",
+                "--type",
+                "mongodb",
+                "--host",
+                "localhost",
+                "--write",
+                "on"
+            ],
+            ""
+        )
+        .unwrap_err()
+        .contains("only reads")
+    );
+}

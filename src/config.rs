@@ -20,11 +20,13 @@
 
 mod cassandra;
 mod enterprise;
+mod mongodb;
 mod neo4j;
 mod redis;
 mod search;
 pub use cassandra::{Cassandra, CqlFlavor};
 pub use enterprise::{Db2, Enterprise, Hana, Oracle};
+pub use mongodb::MongoDb;
 pub use neo4j::Neo4j;
 pub use redis::{Redis, RedisFlavor};
 pub use search::{Search, SearchAuth, SearchEngine};
@@ -122,6 +124,7 @@ pub enum Kind {
     Cassandra(Cassandra),
     Neo4j(Neo4j),
     Redis(Redis),
+    MongoDb(MongoDb),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -646,6 +649,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "opensearch" => search::connection(section, SearchEngine::OpenSearch)?,
         "redis" => redis::connection(section, RedisFlavor::Redis)?,
         "valkey" => redis::connection(section, RedisFlavor::Valkey)?,
+        "mongodb" => mongodb::connection(section)?,
         "cassandra" => cassandra::connection(section, CqlFlavor::Cassandra)?,
         "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
         "neo4j" => neo4j::connection(section)?,
@@ -831,6 +835,9 @@ fn connection(section: &Section) -> Result<Connection, String> {
             "connection [{name}]: gridpnt only reads from {}",
             search.engine.name()
         ));
+    }
+    if write && matches!(kind, Kind::MongoDb(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from MongoDB"));
     }
     if write && let Kind::Cassandra(cql) = &kind {
         return Err(format!(

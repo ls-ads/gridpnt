@@ -15,6 +15,7 @@ mod endpoint;
 pub mod enterprise;
 pub mod hana;
 pub mod libsql;
+pub mod mongodb;
 pub mod mssql;
 pub mod mysql;
 pub mod neo4j;

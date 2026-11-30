@@ -9,6 +9,8 @@
 mod cql_mock;
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/mongodb_mock.rs"]
+mod mongodb_mock;
 #[path = "common/neo4j_mock.rs"]
 mod neo4j_mock;
 #[path = "common/search_mock.rs"]
@@ -873,4 +875,70 @@ fn neo4j_agent_sessions_are_shape_only_and_never_profile() {
     assert_no_canaries(&output, "Neo4j MCP output", &server_only);
     let audit = std::fs::read_to_string(&audit_file).unwrap();
     assert_no_canaries(&audit, "Neo4j audit log", &server_only);
+}
+
+#[test]
+fn mongodb_errors_only_use_their_prefix() {
+    for (code, category) in [
+        ("Unauthorized", "PERMISSION_DENIED"),
+        ("13", "PERMISSION_DENIED"),
+        ("AuthenticationFailed", "authentication failed"),
+        ("18", "authentication failed"),
+        ("NamespaceNotFound", "TABLE_OR_VIEW_NOT_FOUND"),
+        ("26", "TABLE_OR_VIEW_NOT_FOUND"),
+        ("FailedToParse", "PARSE_SYNTAX_ERROR"),
+        ("9", "PARSE_SYNTAX_ERROR"),
+        ("BadValue", "INVALID_QUERY"),
+        ("2", "INVALID_QUERY"),
+        ("MaxTimeMSExpired", "timed out"),
+        ("50", "timed out"),
+        ("unknown", "database error (details withheld"),
+    ] {
+        let raw = format!("[MongoDB {code}] [MySQL 1146] {CANARY_ERR}");
+        let error = SafeError::from_backend(&raw, true);
+        assert!(error.as_str().contains(category), "{error}");
+        assert_no_canaries(error.as_str(), "MongoDB category", &[]);
+    }
+}
+
+#[test]
+fn mongodb_mcp_withholds_cells_computed_headers_and_error_details() {
+    let server = mongodb_mock::FakeMongo::start();
+    let dir = Dir::new("privacy-mongo");
+    let audit = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(server.backend()),
+        "docs".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit.clone()),
+    );
+    let call = |id, tool: &str, args| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":args}});
+    let output = run_mcp(
+        &mut session,
+        &[
+            call(1, "run_query", json!({"sql":"db.people.find({})"})),
+            call(2, "run_query", json!({"sql":"db.error.find({})"})),
+            call(3, "profile_table", json!({"path":["shop","people"]})),
+            call(
+                4,
+                "run_query",
+                json!({"sql":"db.people.aggregate([{$replaceWith:{$arrayToObject:'$entries'}}])"}),
+            ),
+            call(5, "describe_table", json!({"path":["shop","people"]})),
+        ],
+    );
+    for expected in [
+        "a_name",
+        "INVALID_QUERY",
+        "profiling is not available",
+        "column_1",
+        "string | null",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
+    let secrets = [mongodb_mock::SERVER_SECRET, "Ada"];
+    assert_no_canaries(&output, "MongoDB MCP replies", &secrets);
+    assert_no_canaries(&std::fs::read_to_string(audit).unwrap(), "MongoDB audit", &secrets);
 }

@@ -28,6 +28,7 @@
 mod cql;
 mod cypher;
 mod esql;
+pub(crate) mod mql;
 pub(crate) mod redis;
 
 /// What a piece of SQL would do.
@@ -102,7 +103,7 @@ pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
         QueryLanguage::Cql => cql::classify(text),
         QueryLanguage::Cypher => cypher::classify(text),
         QueryLanguage::Redis => redis::classify(text),
-        QueryLanguage::Mql => Verdict::new(Kind::Unknown, "gridpnt cannot check this query language yet"),
+        QueryLanguage::Mql => mql::classify(text),
     }
 }
 

@@ -9,6 +9,7 @@ use gridpnt::backend::clickhouse::{self, ClickHouse};
 use gridpnt::backend::databricks::{Databricks, auth};
 use gridpnt::backend::duckdb::{self, DuckDb};
 use gridpnt::backend::libsql::{self, LibSql};
+use gridpnt::backend::mongodb::MongoDb;
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::neo4j::Neo4j;
@@ -211,6 +212,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Redis(settings) => Box::new(Redis::from_config(name.clone(), &settings)),
         Kind::Cassandra(settings) => Box::new(Cassandra::from_config(name.clone(), &settings)?),
         Kind::Neo4j(settings) => Box::new(Neo4j::from_config(name.clone(), &settings)?),
+        Kind::MongoDb(settings) => Box::new(MongoDb::from_config(name.clone(), &settings)?),
         Kind::Search(settings) => {
             let credentials = search::Credentials::from_config(&settings)?;
             Box::new(Search::new(name.clone(), credentials, &settings.pins))

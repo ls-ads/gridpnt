@@ -87,6 +87,23 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    if let Some(rest) = raw.strip_prefix("[MongoDB ") {
+        return match rest.split_once(']').map(|(code, _)| code) {
+            Some("Unauthorized" | "13") => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            Some("AuthenticationFailed" | "18") => "authentication failed (details withheld in privacy mode)",
+            Some("NamespaceNotFound" | "26") => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            Some("FailedToParse" | "9") => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            Some("BadValue" | "2") => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            Some("TypeMismatch" | "14" | "ConversionFailure" | "241") => {
+                "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+            }
+            Some("MaxTimeMSExpired" | "ExceededTimeLimit" | "50" | "262") => "query timed out and was cancelled",
+            Some("Interrupted" | "11601") => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // The vendor code precedes all server-controlled prose. A malformed or
     // unknown prefix must not fall through to a different database's heuristics.
     if ["[Oracle ", "[Db2 ", "[HANA "]
@@ -763,8 +780,11 @@ impl AgentSession {
             self.record_audit("run_query", sql, verdict.kind, None, false, 0, "refused", Some(&error));
             return Err(error);
         }
-        // Redis always supplies fixed grid columns, including for hash fields.
-        if self.policy.privacy && self.backend.query_language() != guard::QueryLanguage::Redis && contains_pivot(sql) {
+        // Redis and MongoDB name their own columns, so a word such as PIVOT
+        // there is data, not a SQL pivot.
+        let language = self.backend.query_language();
+        let mql = language == guard::QueryLanguage::Mql;
+        if self.policy.privacy && !mql && language != guard::QueryLanguage::Redis && contains_pivot(sql) {
             let error = SafeError::own("refused (privacy mode): PIVOT can derive column names from cell values");
             self.record_audit("run_query", sql, verdict.kind, None, false, 0, "refused", Some(&error));
             return Err(error);
@@ -775,7 +795,12 @@ impl AgentSession {
         let elapsed = started.elapsed().as_millis();
 
         match outcome {
-            Ok(result) => {
+            Ok(mut result) => {
+                if self.policy.privacy && mql && guard::mql::has_computed_headers(sql) {
+                    for (index, name) in result.columns.iter_mut().enumerate() {
+                        *name = format!("column_{}", index + 1);
+                    }
+                }
                 let row_count = result.rows.len();
                 let truncated = result.truncated;
                 self.record_audit(

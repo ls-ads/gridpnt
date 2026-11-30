@@ -18,6 +18,8 @@ mod cql_mock;
 mod duckdb;
 #[path = "common/libsql_mock.rs"]
 mod libsql_mock;
+#[path = "common/mongodb_mock.rs"]
+mod mongodb_mock;
 #[path = "common/mssql_mock.rs"]
 mod mssql_mock;
 #[path = "common/mysql_mock.rs"]
@@ -1431,4 +1433,54 @@ fn neo4j_passes_conformance() {
     };
     let neo = Neo4j::new("neo4j-conf".into(), creds, &[]);
     run_conformance(&mut Neo4jFixture { _server: server, neo });
+}
+
+struct MongoFixture {
+    _server: mongodb_mock::FakeMongo,
+    db: gridpnt::backend::mongodb::MongoDb,
+}
+impl ConformanceFixture for MongoFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.db
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["shop".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["shop".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["shop".into(), "we\"ird".into()]
+    }
+    fn preview_prefix(&self) -> &'static str {
+        r#"{"find":"#
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &[r#"we\"ird"#]
+    }
+    fn typed_query(&self) -> &'static str {
+        "db.people.find({})"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "db.many.find({})"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "db.exact.find({})"
+    }
+    fn slow_query(&self) -> &'static str {
+        "db.slow.find({})"
+    }
+    fn health_query(&self) -> &'static str {
+        "db.health.find({})"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        false
+    } // MongoDB enforces privileges through roles.
+}
+
+#[test]
+fn mongodb_passes_conformance() {
+    let server = mongodb_mock::FakeMongo::start();
+    let db = server.backend();
+    run_conformance(&mut MongoFixture { _server: server, db });
 }

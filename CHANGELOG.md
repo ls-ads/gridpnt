@@ -89,12 +89,32 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **Redis and Valkey** (DB-021) with RESP3 negotiation and RESP2 fallback
-  over TCP or TLS. Browse numbered databases and pinned key patterns, preview
-  values by key type, and run individual read commands from the TUI or MCP.
-  The client bounds results by rows and bytes and reconnects after cancellation.
-  Redis error codes are scrubbed in MCP privacy mode.
-
+- **Neo4j** (DB-009), including Aura, queried with Cypher over HTTP(S): the
+  Query API with typed JSON on Neo4j 5.19 and newer, and the older
+  transaction API on 4.4 to 5.18, found once per connection. Every statement
+  runs in a server-side read transaction as well as through a Cypher guard
+  that allows reading clauses, read-only `SHOW` commands, built-in functions
+  and a short list of schema procedures. Browse labels and relationship
+  types with sampled property types; nodes, relationships and paths are
+  shown as JSON. Results are read as they arrive and stop one row past the
+  cap. Cancel and timeout terminate the transaction on the server. Passwords
+  come from `NEO4J_PASSWORD`, tokens from `NEO4J_TOKEN`.
+- **Redis and Valkey** (DB-021) through an in-house RESP2/RESP3 client over
+  TCP or TLS. One read command per input, checked against an allow-list with
+  per-command argument rules (no scripts, writes, admin commands, `KEYS` or
+  `INFO`). Browse numbered databases and up to 10,000 keys per scan with
+  types and TTLs, preview values by key type, and read results to the row and
+  byte caps. Passwords come from `REDIS_PASSWORD`, `VALKEY_PASSWORD` or
+  `REDISCLI_AUTH`; a least-privilege ACL user is the server-side read-only
+  layer.
+- **MongoDB** (DB-008) through an in-house OP_MSG and BSON client over TCP or
+  TLS with SCRAM-SHA-256 and SCRAM-SHA-1. Run shell-style reads (`find`,
+  `aggregate`, `countDocuments`, `distinct`) or read commands as Extended
+  JSON; writes, `$out`, `$merge` and server-side JavaScript are refused.
+  Browse databases, collections, views and sampled field types; results page
+  through cursors to the row cap under a server-side time limit. The password
+  comes from `MONGODB_PASSWORD`; a user with only the `read` role is the
+  server-side read-only layer.
 - **Elasticsearch and OpenSearch** (DB-019). Elasticsearch 8.11+ is queried
   with ES|QL and OpenSearch with OpenSearch SQL, over HTTPS with OS trust-store
   TLS. Browse indices, aliases and data streams with columns from the index
@@ -111,22 +131,14 @@ This project follows [Semantic Versioning](https://semver.org/).
   `varint`, `decimal`, `duration`, collections, tuples, user types and
   vectors), and confirm `ALLOW FILTERING` queries by running them twice.
   Passwords come from `CASSANDRA_PASSWORD` or `SCYLLA_PASSWORD`.
-- **Neo4j** (DB-009), including Aura, queried with Cypher over HTTP(S): the
-  Query API with typed JSON on Neo4j 5.19 and newer, and the older
-  transaction API on 4.4 to 5.18, found once per connection. Every statement
-  runs in a server-side read transaction as well as through a Cypher guard
-  that allows reading clauses, read-only `SHOW` commands, built-in functions
-  and a short list of schema procedures. Browse labels and relationship
-  types with sampled property types; nodes, relationships and paths are
-  shown as JSON. Results are read as they arrive and stop one row past the
-  cap. Cancel and timeout terminate the transaction on the server. Passwords
-  come from `NEO4J_PASSWORD`, tokens from `NEO4J_TOKEN`.
 - **A guard for each query language** (D-032). The guard now checks every
   query in the language its backend speaks: ES|QL commands are checked
   against a list of reading commands (inference commands are refused), CQL
   allows only `SELECT` and `DESCRIBE`, Cypher allows only reading clauses and
-  allow-listed functions and procedures, and a language without a classifier
-  is refused outright. The TUI, `gridpnt run`, MCP and the backends themselves
+  allow-listed functions and procedures, Redis commands and their arguments
+  are checked against an allow-list, MongoDB input is parsed into one command
+  document whose command, options and pipeline stages are checked, and a
+  language without a classifier is refused outright. The TUI, `gridpnt run`, MCP and the backends themselves
   all use the same check. LSP falls back to name completion for languages it
   cannot parse as SQL, and MCP profiling explains when a database cannot
   profile.

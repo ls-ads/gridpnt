@@ -528,14 +528,26 @@ fn oracle_blocks_and_privileged_packages_cannot_run_in_either_mode() {
     check(&["SELECT 'UTL_HTTP.request(x)', dbms_sql FROM labels"], Kind::Read);
 }
 
-/// Each query language has its own classifier. One without a classifier is
-/// refused whatever it says, and SQL keeps its own rules. (D-032)
+/// Each query language has its own classifier, so a read in one language is
+/// not taken as a read in another, and SQL keeps its own rules. (D-032)
 #[test]
-fn languages_without_a_classifier_are_refused() {
-    let verdict = classify_in(QueryLanguage::Mql, "db.people.find({})");
-    assert!(!verdict.allowed_read_only(), "MQL allowed: {verdict:?}");
+fn each_language_is_checked_by_its_own_classifier() {
     assert_eq!(classify_in(QueryLanguage::Sql, "SELECT 1"), classify("SELECT 1"));
     assert!(!classify_in(QueryLanguage::Sql, "FROM people | LIMIT 1").allowed_read_only());
+    for (language, text) in [
+        (QueryLanguage::Cypher, "SELECT 1"),
+        (QueryLanguage::Cypher, "GET key"),
+        (QueryLanguage::Redis, "MATCH (n) RETURN n"),
+        (QueryLanguage::Redis, "SELECT 1"),
+        (QueryLanguage::Mql, "GET key"),
+        (QueryLanguage::Mql, "MATCH (n) RETURN n"),
+        (QueryLanguage::Sql, "db.people.find({})"),
+    ] {
+        assert!(
+            !classify_in(language, text).allowed_read_only(),
+            "{language:?} allowed: {text}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1171,5 +1183,160 @@ fn cypher_scoped_calls_common_names_and_hidden_calls() {
     ] {
         let verdict = classify_in(QueryLanguage::Cypher, query);
         assert!(!verdict.allowed_read_only(), "{query}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MQL (MongoDB). Both input forms produce the command checked here. (DB-008)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mql_plain_reads() {
+    for query in [
+        "db.people.find({})",
+        "db.people.find({age: {$gte: 21}, name: 'drop(); //',}, {age:1}).sort({age:-1}).skip(1).limit(4)",
+        "db.people.find().projection({a:1})",
+        "db.people.countDocuments({a: null})",
+        "db.people.distinct('role', {active:true})",
+        "db.getCollectionNames()",
+        r#"{"find":"people","filter":{"_id":{"$oid":"00112233445566778899aabb"}}}"#,
+        "db.a.find({o:ObjectId('00112233445566778899aabb'), u:UUID('00112233-4455-6677-8899-aabbccddeeff')})",
+        "db.a.find({d:ISODate('1970-01-01T00:00:00Z'), e:new Date('2020-02-29'), t:Timestamp(42, 2)})",
+        "db.a.find({v:NumberLong('9007199254740993'), n:NumberInt(2), m:NumberDecimal('1.000000000000000000001')})",
+        "db.a.aggregate([{$match:{x:1}},{$set:{a:1}},{$facet:{counts:[{$count:'n'}]}},{$unset:'x'}])",
+        "db.a.aggregate([{$lookup:{from:'b',pipeline:[{$limit:1}],as:'b'}},{$unionWith:{coll:'c',pipeline:[{$sort:{x:1}}]}}])",
+        r#"{"listCollections":1,"nameOnly":true}"#,
+        r#"{"listIndexes":"a"}"#,
+        r#"{"dbStats":1}"#,
+        r#"{"collStats":"c"}"#,
+        r#"{"count":"c","query":{"x":1}}"#,
+        r#"{"distinct":"c","key":"a"}"#,
+    ] {
+        let verdict = classify_in(QueryLanguage::Mql, query);
+        assert!(verdict.allowed_read_only(), "{query}: {}", verdict.reason);
+    }
+}
+
+#[test]
+fn mql_only_one_parsed_read_command() {
+    for cmd in [
+        "insert",
+        "update",
+        "delete",
+        "bulkWrite",
+        "findAndModify",
+        "create",
+        "drop",
+        "dropDatabase",
+        "renameCollection",
+        "createIndexes",
+        "dropIndexes",
+        "collMod",
+        "convertToCapped",
+        "mapReduce",
+        "eval",
+        "aggregateOther",
+        "applyOps",
+        "createUser",
+        "dropUser",
+        "grantRolesToUser",
+        "revokeRolesFromUser",
+        "setParameter",
+        "shutdown",
+        "serverStatus",
+        "replSetReconfig",
+        "getMore",
+        "killCursors",
+        "killOp",
+        "saslStart",
+        "commitTransaction",
+        "abortTransaction",
+        "configureFailPoint",
+        "explain",
+        "profile",
+        "listDatabases",
+        "FIND",
+        "unknown",
+    ] {
+        let raw = format!(r#"{{"{cmd}":"t"}}"#);
+        assert!(!classify_in(QueryLanguage::Mql, &raw).allowed_read_only(), "{raw}");
+    }
+    for query in [
+        "db.a.drop()",
+        "db.a.FiNd({})",
+        "db.a.find({}); db.a.remove({})",
+        "db.a.find() db.b.find()",
+        "db.a.find()\u{2028}db.b.drop()",
+        "db.a.find() // x\u{0085}db.a.drop()",
+        "/* a */ db.a.find()",
+        "db.a.find(/* /* */ 1 */)",
+        "db.a.find({x:'oops\u{2029}end'})",
+        "db.a.find({x:'oops})",
+        "db.a.find({x:';'}).deleteOne({})",
+        "db.a.find({x:eval('1')})",
+        "db.a.find({x:/unterminated})",
+        r#"{"find":"t"}{"delete":"t"}"#,
+        r#"{"find":"t","find":"u"}"#,
+        r#"{"find":"a","insert":"b"}"#,
+        r#"{"find":"t","$readPreference":{"mode":"primary"}}"#,
+        r#"{"find":"t","tailable":true}"#,
+        r#"{"find":"t","filter":{"a\u0000x":1}}"#,
+        "db.a.aggregate([{$limit:1,$out:'oops'}])",
+        "db.a.aggregate([{$unknown:{}}])",
+        "db.a.aggregate([{$merge:'b'}])",
+        "db.a.aggregate([{$out:'b'}])",
+        "db.a.aggregate([{$facet:{a:[{$merge:'b'}]}}])",
+        "db.a.aggregate([{$unionWith:{coll:'b',pipeline:[{$out:'c'}]}}])",
+        "db.a.aggregate([{$lookup:{from:'x',as:'y',pipeline:[{$facet:{f:[{$newStage:{}}]}}]}}])",
+        "db.a.aggregate([{$group:{_id:null,f:{$accumulator:{}}}}])",
+        "db.a.find({x:{$elemMatch:{$where:'foo'}}})",
+        r#"{"find":"a","filter":{"\u0024where":"foo"}}"#,
+        "db.a.aggregate([{$project:{a:{$function:{body:'x'}}}}])",
+        "db.a.find({a:{$code:'foo'}})",
+        "db.a.find({a:NumberLong('1'); db.a.drop()})",
+        "db.a.find({x:new Function('return 1')})",
+        "db.a.find({x:1}).forEach(print)",
+        "db.a.find().limit(1.5)",
+    ] {
+        assert!(!classify_in(QueryLanguage::Mql, query).allowed_read_only(), "{query}");
+    }
+    let deep = format!("db.a.find({{a:{}0{}}})", "[".repeat(512), "]".repeat(512));
+    assert!(!classify_in(QueryLanguage::Mql, &deep).allowed_read_only());
+}
+
+#[test]
+fn mql_refuses_javascript_spelling_variants_and_internal_operators() {
+    for query in [
+        "db.a.find({$WhErE: 'x'})",
+        "db.a.find({x: {$FuNcTiOn: {}}})",
+        "db.a.find({$mapReduce: {}})",
+        "db.a.aggregate([{$group:{x:{$AccUmUlAtOr:{}}}}])",
+        "db.a.find({x:{$mapREDUCE: {}}})",
+        "db.a.find({x:{$_internalJsEmit: 'x'}})",
+        r#"{"find":"a","filter":{"$wher\u0065":"x"}}"#,
+    ] {
+        assert!(!classify_in(QueryLanguage::Mql, query).allowed_read_only(), "{query}");
+    }
+}
+
+#[test]
+fn mql_collection_names_with_dots_and_regex_literals() {
+    for query in [
+        r#"db.sales.people.find({label:/a[\/]b/im})"#,
+        "db.getCollectionNames.find()",
+    ] {
+        assert!(classify_in(QueryLanguage::Mql, query).allowed_read_only(), "{query}");
+    }
+}
+
+#[test]
+fn mql_extended_json_wrappers_require_their_declared_type() {
+    for query in [
+        r#"{"find":"c","filter":{"v":{"$minKey":0}}}"#,
+        r#"{"find":"c","filter":{"v":{"$undefined":false}}}"#,
+        r#"{"find":"c","filter":{"v":{"$symbol":2}}}"#,
+        r#"{"find":"c","filter":{"v":{"$dbPointer":{"$ref":"db.c","$id":null}}}}"#,
+    ] {
+        assert!(!classify_in(QueryLanguage::Mql, query).allowed_read_only(), "{query}");
     }
 }

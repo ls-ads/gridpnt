@@ -11,9 +11,9 @@ Supabase, Neon, AlloyDB, and Greenplum), **SQL Server** (including Azure SQL,
 Microsoft Fabric, and Synapse), **MySQL / MariaDB** (including TiDB,
 StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
 **OpenSearch** (including Amazon OpenSearch Service), **Apache Cassandra**,
-**ScyllaDB**, **Neo4j** (including Aura), **Redis**, and **Valkey**. Every
-connection is read-only by default, with optional guarded write mode per
-connection.
+**ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey**, and
+**MongoDB**. Every connection is read-only by default, with optional guarded
+write mode per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -226,6 +226,15 @@ user = reader                  ; ACL user
 database = 0
 pin = user:*, order:*          ; optional SCAN MATCH patterns
 
+[documents]
+type = mongodb
+host = mongo-a.example.com:27017, mongo-b.example.com:27017
+user = reader                  ; export MONGODB_PASSWORD
+auth_source = admin
+database = shop
+replica_set = rs0              ; optional
+pin = shop.people, archive     ; optional databases or collections
+
 [pg_prod]
 type = postgres                ; also accepts `cockroachdb` (port 26257), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
@@ -393,6 +402,26 @@ are passed to those programs through stdin or an existing userstore key.
   finish after the disconnect. MCP returns query shape in privacy mode and
   SQL profiling is unavailable. [Redis protocol](https://redis.io/docs/latest/develop/reference/protocol-spec/),
   [Valkey NO-TOUCH](https://valkey.io/commands/client-no-touch/).
+- **MongoDB** accepts shell reads such as
+  `db.people.find({age: {$gte: 18}}, {name: 1}).sort({name: 1}).limit(20)`
+  and Extended JSON commands such as `{"find":"people","$db":"shop"}`.
+  Aggregations, document counts, distinct values, collection and index lists,
+  and database or collection statistics are available. The parser recognizes
+  BSON literals and rejects JavaScript. Expand a collection or view to see
+  field names and types sampled from up to 100 documents.
+  Use a MongoDB user with only the `read` role on the databases needed.
+  MongoDB has no read-only session switch. Reads request `secondaryPreferred`
+  and `local` read concern. The client checks the configured seeds and takes
+  its password from `MONGODB_PASSWORD`. Remote hosts use OS-verified TLS
+  unless `sslmode = disable` is explicit. Use `sslmode = require` for TLS on
+  loopback. A self-signed test server requires `trust_server_certificate = on`
+  or a locally trusted certificate. Supply explicit hosts for SRV connections.
+  Omitting `database` selects `test` and omitting `auth_source` selects `admin`.
+  Query results stop at the row or byte limit. Each query carries a
+  server-side time limit (`maxTimeMS`) equal to its timeout, and cancel
+  closes the connection; either way the server stops the query.
+  In MCP privacy mode a pipeline that computes new top-level field names uses
+  positional column labels.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back
