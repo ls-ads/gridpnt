@@ -413,3 +413,49 @@ fn snowflake_error_categories_depend_only_on_the_prefix() {
         "database error (details withheld in privacy mode)"
     );
 }
+
+#[test]
+fn wave1_cloud_warehouse_errors_depend_only_on_prefix() {
+    for (raw, expected) in [
+        (
+            format!("[ClickHouse 60] Unknown table '{CANARY_ERR} [MySQL 1064]'"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ClickHouse 6] Cannot parse '{CANARY_ERR}'"),
+            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ClickHouse 153] Division by zero '{CANARY_ERR}'"),
+            "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",
+        ),
+        (
+            format!("[BigQuery notFound] Not found: '{CANARY_ERR} [Snowflake 001003]'"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[BigQuery invalidQuery] Bad cast '{CANARY_ERR}'"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Trino TABLE_NOT_FOUND] Table '{CANARY_ERR}' does not exist"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Trino INVALID_CAST_ARGUMENT] Cannot cast '{CANARY_ERR}'"),
+            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Athena TABLE_NOT_FOUND] Missing '{CANARY_ERR}'"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Athena AccessDeniedException] Denied '{CANARY_ERR}'"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+    ] {
+        let scrubbed = SafeError::from_backend(&raw, true);
+        assert_eq!(scrubbed.as_str(), expected);
+        assert!(!scrubbed.as_str().contains(CANARY_ERR));
+    }
+}

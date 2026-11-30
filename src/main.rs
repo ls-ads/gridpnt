@@ -3,6 +3,9 @@ use std::process::ExitCode;
 
 use gridpnt::audit::AuditLog;
 use gridpnt::backend::Backend;
+use gridpnt::backend::athena::{self, Athena};
+use gridpnt::backend::bigquery::{self, BigQuery};
+use gridpnt::backend::clickhouse::{self, ClickHouse};
 use gridpnt::backend::databricks::{Databricks, auth};
 use gridpnt::backend::duckdb::{self, DuckDb};
 use gridpnt::backend::mssql::Mssql;
@@ -10,6 +13,7 @@ use gridpnt::backend::mysql::Mysql;
 use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::snowflake::{self, Snowflake};
 use gridpnt::backend::sqlite::Sqlite;
+use gridpnt::backend::trino::{self, Trino};
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::{self, AgentPolicy, Connection, Kind};
 use gridpnt::lsp::LspServer;
@@ -178,6 +182,22 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Snowflake(settings) => {
             let credentials = snowflake::auth::from_system(&settings)?;
             Box::new(Snowflake::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
+        }
+        Kind::ClickHouse(settings) => {
+            let credentials = clickhouse::Credentials::from_config(&settings)?;
+            Box::new(ClickHouse::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
+        }
+        Kind::BigQuery(settings) => {
+            let credentials = bigquery::Credentials::from_config(&settings)?;
+            Box::new(BigQuery::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
+        }
+        Kind::Trino(settings) => {
+            let credentials = trino::Credentials::from_config(&settings)?;
+            Box::new(Trino::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
+        }
+        Kind::Athena(settings) => {
+            let credentials = athena::Credentials::from_config(&settings)?;
+            Box::new(Athena::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
         }
         Kind::Postgres(settings) => {
             Box::new(Postgres::connect(name.clone(), &settings)?.with_write_enabled(write_enabled))

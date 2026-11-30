@@ -2,8 +2,9 @@
 
 A terminal-native database tool. Keyboard only. One binary.
 
-Early development. Today it opens **SQLite** and **DuckDB** files, **Databricks**
-and **Snowflake** workspaces, **PostgreSQL** databases, **SQL Server**
+Early development. Today it opens **SQLite** and **DuckDB** files, **Databricks**,
+**Snowflake**, **ClickHouse**, **Google BigQuery**, **Trino / Presto**, and
+**Amazon Athena** workspaces, **PostgreSQL** databases, **SQL Server**
 databases, and **MySQL / MariaDB** databases. Every connection is read-only by
 default, with optional guarded write mode per connection.
 
@@ -112,6 +113,36 @@ role = ANALYST_RO              ; optional; use a least-privilege read-only role
 ; oauth_resource = api://snowflake-app/session:role:ANALYST ; for `auth = azure`
 pin = ANALYTICS.SALES          ; optional DATABASE or DATABASE.SCHEMA pins
 env = prod
+
+[ch_prod]
+type = clickhouse
+host = https://xyz.clickhouse.cloud:8443 ; or 127.0.0.1 for local HTTP
+user = analyst                 ; password via CLICKHOUSE_PASSWORD or CLICKHOUSE_API_KEY
+database = analytics
+pin = analytics.events
+
+[bq_prod]
+type = bigquery
+project = my-gcp-project       ; optional if in credentials_file or GOOGLE_CLOUD_PROJECT
+location = US                  ; optional; auth via gcloud ADC or credentials_file
+max_bytes_billed = 10737418240 ; optional hard safety cap (10 GiB)
+pin = analytics
+
+[trino_prod]
+type = trino                   ; use `type = presto` for X-Presto-* headers
+host = https://trino.internal:8443
+user = analyst                 ; auth via TRINO_PASSWORD or TRINO_TOKEN
+catalog = iceberg
+schema = sales
+
+[athena_prod]
+type = athena
+region = us-east-1             ; auth via ~/.aws/credentials, AWS_* env, or `aws sso login`
+profile = analytics            ; optional AWS profile
+workgroup = primary            ; optional; controls S3 output & scan cutoff
+output_location = s3://my-bucket/athena/
+catalog = AwsDataCatalog
+database = sales
 
 [pg_prod]
 type = postgres

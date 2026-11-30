@@ -111,6 +111,96 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // ClickHouse errors carry a fixed `[ClickHouse <code>]` prefix from the
+    // `X-ClickHouse-Exception-Code` header, so classify strictly by code.
+    if let Some(rest) = raw.strip_prefix("[ClickHouse ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "60" | "81" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "47" | "16" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "62" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "6" | "43" | "53" | "70" | "72" | "321" => {
+                "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+            }
+            "153" => "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",
+            "46" => "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)",
+            "164" | "497" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "193" | "516" => "authentication failed (details withheld in privacy mode)",
+            "159" => "query timed out and was cancelled",
+            "394" => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // BigQuery errors carry a fixed `[BigQuery <reason>]` prefix from the REST
+    // error envelope or JobStatus.errorResult.reason, never inspecting cell text.
+    if let Some(rest) = raw.strip_prefix("[BigQuery ")
+        && let Some((reason, _)) = rest.split_once(']')
+    {
+        return match reason {
+            "notFound" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "invalidQuery" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "accessDenied" | "billingNotEnabled" | "forbidden" => {
+                "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+            }
+            "authError" | "unauthorized" => "authentication failed (details withheld in privacy mode)",
+            "bytesBilledLimitExceeded" | "quotaExceeded" | "rateLimitExceeded" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            "stopped" => "cancelled",
+            "timeout" => "query timed out and was cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    if raw.contains("will scan ") && raw.contains("on BigQuery") {
+        return "query scan cost warning (confirm to proceed)";
+    }
+    // Trino / Presto errors carry a fixed `[Trino <errorName>]` prefix.
+    if let Some(rest) = raw.strip_prefix("[Trino ")
+        && let Some((name, _)) = rest.split_once(']')
+    {
+        return match name {
+            "TABLE_NOT_FOUND" | "SCHEMA_NOT_FOUND" | "CATALOG_NOT_FOUND" => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            "COLUMN_NOT_FOUND" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "SYNTAX_ERROR" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "INVALID_CAST_ARGUMENT" | "INVALID_FUNCTION_ARGUMENT" | "TYPE_MISMATCH" => {
+                "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+            }
+            "DIVISION_BY_ZERO" => "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",
+            "FUNCTION_NOT_FOUND" => "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)",
+            "AMBIGUOUS_NAME" => "database error: AMBIGUOUS_REFERENCE (details withheld in privacy mode)",
+            "PERMISSION_DENIED" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "USER_CANCELED" => "cancelled",
+            "EXCEEDED_TIME_LIMIT" => "query timed out and was cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Amazon Athena errors carry a fixed `[Athena <code>]` prefix.
+    if let Some(rest) = raw.strip_prefix("[Athena ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "TABLE_NOT_FOUND" | "ResourceNotFoundException" | "MetadataException" => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            "COLUMN_NOT_FOUND" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "SYNTAX_ERROR" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "INVALID_CAST_ARGUMENT" => "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+            "DIVISION_BY_ZERO" => "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",
+            "PERMISSION_DENIED" | "AccessDeniedException" => {
+                "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+            }
+            "UnrecognizedClientException" | "InvalidSignatureException" | "ExpiredTokenException" => {
+                "authentication failed (details withheld in privacy mode)"
+            }
+            "BYTES_SCANNED_LIMIT" | "TooManyRequestsException" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     if raw.contains("is stopped. Running a query will start it")
         || raw.contains("is suspended. Running a query will start it")
     {

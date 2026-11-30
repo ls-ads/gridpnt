@@ -98,6 +98,10 @@ pub enum Kind {
     DuckDb { path: PathBuf },
     Databricks(Databricks),
     Snowflake(Snowflake),
+    ClickHouse(ClickHouse),
+    BigQuery(BigQuery),
+    Trino(Trino),
+    Athena(Athena),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -264,6 +268,71 @@ pub struct Snowflake {
     pub pins: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClickHouse {
+    /// Endpoint URL or hostname (e.g. `https://xyz.clickhouse.cloud:8443` or `127.0.0.1`).
+    pub host: String,
+    pub port: Option<u16>,
+    pub user: Option<String>,
+    pub database: Option<String>,
+    pub sslmode: Option<SslMode>,
+    pub trust_server_certificate: bool,
+    /// Optional `database` or `database.table` pins.
+    pub pins: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BigQuery {
+    /// GCP project ID (optional when inferred from credentials file or GOOGLE_CLOUD_PROJECT).
+    pub project: Option<String>,
+    /// Optional BigQuery processing location (e.g. `US`, `EU`).
+    pub location: Option<String>,
+    /// Optional path to a Service Account or ADC JSON file (never inline keys).
+    pub credentials_file: Option<PathBuf>,
+    /// Optional endpoint override (defaults to `https://bigquery.googleapis.com`).
+    pub host: Option<String>,
+    /// Optional hard server-side `maximumBytesBilled` safety cap.
+    pub max_bytes_billed: Option<u64>,
+    /// Optional `dataset` or `dataset.table` pins.
+    pub pins: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Trino {
+    pub host: String,
+    pub port: Option<u16>,
+    pub user: Option<String>,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub role: Option<String>,
+    /// True when connecting to a PrestoDB coordinator (`X-Presto-*` headers).
+    pub presto_headers: bool,
+    pub sslmode: Option<SslMode>,
+    pub trust_server_certificate: bool,
+    /// Optional `catalog` or `catalog.schema` pins.
+    pub pins: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Athena {
+    /// AWS region (optional if set via AWS_REGION or ~/.aws/config).
+    pub region: Option<String>,
+    /// AWS profile in ~/.aws/credentials / ~/.aws/config.
+    pub profile: Option<String>,
+    /// Optional Athena workgroup (recommended — controls S3 output location & bytes-scanned cutoff).
+    pub workgroup: Option<String>,
+    /// Optional S3 result location (`s3://bucket/prefix/`).
+    pub output_location: Option<String>,
+    /// Optional default catalog (e.g. `AwsDataCatalog`).
+    pub catalog: Option<String>,
+    /// Optional default database.
+    pub database: Option<String>,
+    /// Optional VPC / proxy / mock endpoint URL override.
+    pub host: Option<String>,
+    /// Optional `catalog` or `catalog.database` pins.
+    pub pins: Vec<String>,
+}
+
 /// Turn parsed sections into connections.
 pub fn connections(sections: &[Section]) -> Result<Vec<Connection>, String> {
     sections.iter().map(connection).collect()
@@ -341,6 +410,115 @@ fn connection(section: &Section) -> Result<Connection, String> {
                     .or_else(|| optional("private_key_path"))
                     .map(PathBuf::from),
                 oauth_resource: optional("oauth_resource").or_else(|| optional("scope")),
+                pins: parse_pins(section.get("pin")),
+            })
+        }
+        "clickhouse" | "ch" => {
+            if section.get("password").is_some_and(|v| !v.is_empty())
+                || section.get("token").is_some_and(|v| !v.is_empty())
+                || section.get("api_key").is_some_and(|v| !v.is_empty())
+                || section.get("key").is_some_and(|v| !v.is_empty())
+            {
+                return Err(format!(
+                    "connection [{name}] must not store secrets in connections.ini; use CLICKHOUSE_PASSWORD or CLICKHOUSE_API_KEY"
+                ));
+            }
+            let port = match optional("port") {
+                Some(raw) => Some(
+                    raw.parse::<u16>()
+                        .map_err(|_| format!("connection [{name}] has invalid `port` `{raw}`"))?,
+                ),
+                None => None,
+            };
+            let sslmode = parse_sslmode(name, optional("sslmode"))?;
+            let trust_server_certificate = optional_bool(section, "trust_server_certificate")?.unwrap_or(false);
+            Kind::ClickHouse(ClickHouse {
+                host: required("host")?.to_string(),
+                port,
+                user: optional("user"),
+                database: optional("database"),
+                sslmode,
+                trust_server_certificate,
+                pins: parse_pins(section.get("pin")),
+            })
+        }
+        "bigquery" | "bq" => {
+            if section.get("private_key").is_some_and(|v| !v.is_empty())
+                || section.get("token").is_some_and(|v| !v.is_empty())
+                || section.get("client_secret").is_some_and(|v| !v.is_empty())
+                || section.get("password").is_some_and(|v| !v.is_empty())
+            {
+                return Err(format!(
+                    "connection [{name}] must not store secrets in connections.ini; use credentials_file, GOOGLE_APPLICATION_CREDENTIALS, or `gcloud auth application-default login`"
+                ));
+            }
+            let max_bytes_billed = match optional("max_bytes_billed") {
+                Some(raw) => Some(
+                    raw.parse::<u64>()
+                        .map_err(|_| format!("connection [{name}] has invalid `max_bytes_billed` `{raw}`"))?,
+                ),
+                None => None,
+            };
+            Kind::BigQuery(BigQuery {
+                project: optional("project").or_else(|| optional("database")),
+                location: optional("location"),
+                credentials_file: optional("credentials_file").map(PathBuf::from),
+                host: optional("host"),
+                max_bytes_billed,
+                pins: parse_pins(section.get("pin")),
+            })
+        }
+        "trino" | "presto" => {
+            if section.get("password").is_some_and(|v| !v.is_empty())
+                || section.get("token").is_some_and(|v| !v.is_empty())
+            {
+                return Err(format!(
+                    "connection [{name}] must not store secrets in connections.ini; use TRINO_PASSWORD/TRINO_TOKEN (or PRESTO_PASSWORD/PRESTO_TOKEN)"
+                ));
+            }
+            let port = match optional("port") {
+                Some(raw) => Some(
+                    raw.parse::<u16>()
+                        .map_err(|_| format!("connection [{name}] has invalid `port` `{raw}`"))?,
+                ),
+                None => None,
+            };
+            let sslmode = parse_sslmode(name, optional("sslmode"))?;
+            let trust_server_certificate = optional_bool(section, "trust_server_certificate")?.unwrap_or(false);
+            let presto_headers = required("type")?.eq_ignore_ascii_case("presto")
+                || optional("protocol").is_some_and(|p| p.eq_ignore_ascii_case("presto"));
+            Kind::Trino(Trino {
+                host: required("host")?.to_string(),
+                port,
+                user: optional("user"),
+                catalog: optional("catalog").or_else(|| optional("database")),
+                schema: optional("schema"),
+                role: optional("role"),
+                presto_headers,
+                sslmode,
+                trust_server_certificate,
+                pins: parse_pins(section.get("pin")),
+            })
+        }
+        "athena" => {
+            if section.get("secret_access_key").is_some_and(|v| !v.is_empty())
+                || section.get("aws_secret_access_key").is_some_and(|v| !v.is_empty())
+                || section.get("session_token").is_some_and(|v| !v.is_empty())
+                || section.get("token").is_some_and(|v| !v.is_empty())
+                || section.get("password").is_some_and(|v| !v.is_empty())
+            {
+                return Err(format!(
+                    "connection [{name}] must not store AWS secrets in connections.ini; use ~/.aws/credentials, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or `aws sso login`"
+                ));
+            }
+            Kind::Athena(Athena {
+                region: optional("region"),
+                profile: optional("profile"),
+                workgroup: optional("workgroup"),
+                output_location: optional("output_location"),
+                catalog: optional("catalog"),
+                database: optional("database"),
+                host: optional("host"),
                 pins: parse_pins(section.get("pin")),
             })
         }

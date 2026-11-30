@@ -1,7 +1,11 @@
 //! What every database must provide. One module per database implements
 //! `Backend`; nothing outside that module knows which database it is.
 
+pub mod athena;
 pub mod auth_ext;
+pub mod bigquery;
+pub mod clickhouse;
+pub mod cloud_auth;
 pub mod databricks;
 pub mod duckdb;
 pub mod mssql;
@@ -9,6 +13,7 @@ pub mod mysql;
 pub mod postgres;
 pub mod snowflake;
 pub mod sqlite;
+pub mod trino;
 
 use std::time::Duration;
 
@@ -66,6 +71,18 @@ pub struct Limits {
     pub row_cap: usize,
     /// Longest a query may run before it is cancelled.
     pub timeout: Duration,
+}
+
+/// Query language spoken by a backend. Drives fail-closed guard dispatch so
+/// non-SQL engines never loosen SQL safety rules. (D-032)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryLanguage {
+    Sql,
+    Cql,
+    EsQl,
+    Cypher,
+    Mql,
+    Redis,
 }
 
 /// Stops whatever the backend is currently running. Safe to call from any
@@ -132,6 +149,22 @@ pub trait Backend: Send {
     /// mutate state. Callers must go through `exec::run_confirmed_write`.
     fn execute_write(&mut self, _sql: &str, _limits: &Limits) -> Result<ResultSet> {
         Err("refused (read-only): writes are not enabled on this connection".into())
+    }
+
+    /// Query language spoken by this backend (defaults to SQL).
+    fn query_language(&self) -> QueryLanguage {
+        QueryLanguage::Sql
+    }
+
+    /// Whether SQL-92 aggregate profiling (`COUNT(DISTINCT)`, derived-table
+    /// `GROUP BY`) is supported by this backend.
+    fn supports_sql_profiling(&self) -> bool {
+        self.query_language() == QueryLanguage::Sql
+    }
+
+    /// Whether SQL completion/hover in `gridpnt lsp` is supported.
+    fn supports_sql_lsp(&self) -> bool {
+        self.query_language() == QueryLanguage::Sql
     }
 
     /// A handle that cancels a running `query` from another thread.

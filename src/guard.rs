@@ -439,6 +439,39 @@ const DANGEROUS_FUNCTIONS: &[&str] = &[
     "LO_EXPORT",
     "LOAD_EXTENSION",
     "LOAD_FILE",
+    // ClickHouse external-I/O, filesystem, executable, and SSRF table functions
+    // (matched only when immediately followed by `(`, so column names stay allowed).
+    "FILE",
+    "URL",
+    "URLCLUSTER",
+    "S3",
+    "S3CLUSTER",
+    "GCS",
+    "AZUREBLOBSTORAGE",
+    "AZUREBLOBSTORAGECLUSTER",
+    "HDFS",
+    "HDFSCLUSTER",
+    "REMOTE",
+    "REMOTESECURE",
+    "CLUSTER",
+    "CLUSTERALLREPLICAS",
+    "MYSQL",
+    "POSTGRESQL",
+    "MONGODB",
+    "REDIS",
+    "ODBC",
+    "JDBC",
+    "SQLITE",
+    "EXECUTABLE",
+    "ICEBERG",
+    "ICEBERGS3",
+    "ICEBERGAZURE",
+    "ICEBERGHDFS",
+    "ICEBERGLOCAL",
+    "DELTALAKE",
+    "DELTALAKES3",
+    "HUDI",
+    "INPUT",
 ];
 
 /// Read-only Snowflake `SYSTEM$*` inspection helpers allowed in `SELECT`.
@@ -505,6 +538,10 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
                 "TEXT",
                 "JSON",
                 "TABULAR",
+                "AST",
+                "SYNTAX",
+                "PIPELINE",
+                "ESTIMATE",
             ];
             let rest = tokens[1..]
                 .iter()
@@ -521,13 +558,12 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
             verdict
         }
 
-        "CREATE" | "DROP" | "UNDROP" | "ALTER" | "TRUNCATE" | "RENAME" | "COMMENT" | "GRANT" | "REVOKE" | "DENY" => {
-            Verdict::new(Kind::Ddl, format!("{first} changes structure or permissions"))
-        }
+        "CREATE" | "DROP" | "UNDROP" | "ALTER" | "TRUNCATE" | "RENAME" | "EXCHANGE" | "COMMENT" | "GRANT"
+        | "REVOKE" | "DENY" => Verdict::new(Kind::Ddl, format!("{first} changes structure or permissions")),
 
         "BEGIN" | "START" | "COMMIT" | "END" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "SET" | "RESET" | "USE"
         | "PRAGMA" | "ATTACH" | "DETACH" | "VACUUM" | "ANALYZE" | "REINDEX" | "LOCK" | "UNLOCK" | "FLUSH"
-        | "PREPARE" | "DEALLOCATE" | "HANDLER" => {
+        | "PREPARE" | "DEALLOCATE" | "HANDLER" | "SYSTEM" | "KILL" | "OPTIMIZE" | "BACKUP" | "RESTORE" => {
             Verdict::new(Kind::Session, format!("{first} changes session or database state"))
         }
 

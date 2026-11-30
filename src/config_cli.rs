@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -76,6 +76,10 @@ const BACKEND_CHOICES: &[(&str, &str)] = &[
     ("mysql", "MySQL / MariaDB (TCP or Unix socket)"),
     ("duckdb", "DuckDB database or Parquet/CSV/TSV/JSON file"),
     ("sqlite", "SQLite database file"),
+    ("clickhouse", "ClickHouse HTTP/HTTPS interface"),
+    ("bigquery", "Google BigQuery REST API v2"),
+    ("trino", "Trino / Presto SQL REST API (/v1/statement)"),
+    ("athena", "Amazon Athena (AWS SigV4 HTTPS + Glue catalog)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -377,6 +381,14 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "path" => Some("path"),
         "private-key-file" | "private_key_file" | "private-key-path" | "private_key_path" => Some("private_key_file"),
         "oauth-resource" | "oauth_resource" | "scope" => Some("oauth_resource"),
+        "project" => Some("project"),
+        "location" => Some("location"),
+        "credentials-file" | "credentials_file" => Some("credentials_file"),
+        "max-bytes-billed" | "max_bytes_billed" => Some("max_bytes_billed"),
+        "catalog" => Some("catalog"),
+        "region" => Some("region"),
+        "workgroup" => Some("workgroup"),
+        "output-location" | "output_location" => Some("output_location"),
         "client-id" | "client_id" => Some("client_id"),
         "sslmode" => Some("sslmode"),
         "sslcert" => Some("sslcert"),
@@ -647,6 +659,119 @@ fn interactive_add(
                 prompt_required(input, out, "Path to SQLite database file")?,
             ));
         }
+        "clickhouse" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Host or URL (e.g. https://xyz.clickhouse.cloud:8443 or 127.0.0.1)",
+                )?,
+            ));
+            push_opt(&mut entries, "port", prompt_optional(input, out, "Port [auto]")?);
+            push_opt(&mut entries, "user", prompt_optional(input, out, "User [default]")?);
+            push_opt(
+                &mut entries,
+                "database",
+                prompt_optional(input, out, "Default database [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Database/table pins (e.g. analytics) [optional]")?,
+            );
+        }
+        "bigquery" => {
+            push_opt(
+                &mut entries,
+                "project",
+                prompt_optional(input, out, "GCP project ID [optional if in credentials/env]")?,
+            );
+            push_opt(
+                &mut entries,
+                "location",
+                prompt_optional(input, out, "Location (e.g. US, EU) [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "credentials_file",
+                prompt_optional(input, out, "Service account / ADC JSON path [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "max_bytes_billed",
+                prompt_optional(input, out, "Max bytes billed safety cap [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Dataset/table pins (e.g. analytics) [optional]")?,
+            );
+        }
+        "trino" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Coordinator host or URL (e.g. https://trino.internal:8443)")?,
+            ));
+            push_opt(&mut entries, "port", prompt_optional(input, out, "Port [auto]")?);
+            push_opt(&mut entries, "user", prompt_optional(input, out, "User [optional]")?);
+            push_opt(
+                &mut entries,
+                "catalog",
+                prompt_optional(input, out, "Default catalog [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "schema",
+                prompt_optional(input, out, "Default schema [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Catalog/schema pins (e.g. iceberg.sales) [optional]")?,
+            );
+        }
+        "athena" => {
+            push_opt(
+                &mut entries,
+                "region",
+                prompt_optional(input, out, "AWS region (e.g. us-east-1) [optional if AWS_REGION set]")?,
+            );
+            push_opt(
+                &mut entries,
+                "profile",
+                prompt_optional(input, out, "AWS profile in ~/.aws/credentials [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "workgroup",
+                prompt_optional(input, out, "Athena workgroup (e.g. primary) [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "output_location",
+                prompt_optional(input, out, "S3 output location (s3://bucket/prefix/) [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "catalog",
+                prompt_optional(input, out, "Default catalog [AwsDataCatalog]")?,
+            );
+            push_opt(
+                &mut entries,
+                "database",
+                prompt_optional(input, out, "Default database [optional]")?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(
+                    input,
+                    out,
+                    "Catalog/database pins (e.g. AwsDataCatalog.sales) [optional]",
+                )?,
+            );
+        }
         _ => unreachable!(),
     }
 
@@ -692,8 +817,12 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "5" | "mysql" | "mariadb" => Ok("mysql"),
         "6" | "duckdb" => Ok("duckdb"),
         "7" | "sqlite" => Ok("sqlite"),
+        "8" | "clickhouse" | "ch" => Ok("clickhouse"),
+        "9" | "bigquery" | "bq" => Ok("bigquery"),
+        "10" | "trino" | "presto" => Ok("trino"),
+        "11" | "athena" => Ok("athena"),
         other => Err(format!(
-            "unknown backend `{other}` (choose 1-7: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite)"
+            "unknown backend `{other}` (choose 1-11: databricks, snowflake, postgres, mssql, mysql, duckdb, sqlite, clickhouse, bigquery, trino, athena)"
         )),
     }
 }
@@ -956,6 +1085,16 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::DuckDb { .. } => "duckdb",
         Kind::Databricks(_) => "databricks",
         Kind::Snowflake(_) => "snowflake",
+        Kind::ClickHouse(_) => "clickhouse",
+        Kind::BigQuery(_) => "bigquery",
+        Kind::Trino(t) => {
+            if t.presto_headers {
+                "presto"
+            } else {
+                "trino"
+            }
+        }
+        Kind::Athena(_) => "athena",
         Kind::Postgres(_) => "postgres",
         Kind::Mssql(_) => "mssql",
         Kind::Mysql(_) => "mysql",
@@ -979,6 +1118,29 @@ fn summary(kind: &Kind) -> String {
             match &s.warehouse {
                 Some(wh) => format!("{target} (warehouse {wh})"),
                 None => target.to_string(),
+            }
+        }
+        Kind::ClickHouse(c) => match &c.database {
+            Some(db) => format!("{}/{db}", c.host),
+            None => c.host.clone(),
+        },
+        Kind::BigQuery(b) => {
+            let proj = b.project.as_deref().unwrap_or("env");
+            match &b.location {
+                Some(loc) => format!("{proj} ({loc})"),
+                None => proj.to_string(),
+            }
+        }
+        Kind::Trino(t) => match (&t.catalog, &t.schema) {
+            (Some(c), Some(s)) => format!("{} ({c}.{s})", t.host),
+            (Some(c), None) => format!("{} ({c})", t.host),
+            _ => t.host.clone(),
+        },
+        Kind::Athena(a) => {
+            let reg = a.region.as_deref().unwrap_or("env");
+            match &a.workgroup {
+                Some(wg) => format!("{reg} (workgroup {wg})"),
+                None => reg.to_string(),
             }
         }
         Kind::Postgres(p) => format!("{}:{}/{}", p.host, p.port, p.database),
@@ -1011,6 +1173,16 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             }
         }),
         Kind::Postgres(_) => Some("set PGPASSWORD or ~/.pgpass (0600), or run `az login` / `aws` for IAM auth"),
+        Kind::ClickHouse(_) => {
+            Some("set CLICKHOUSE_PASSWORD or CLICKHOUSE_API_KEY (or use passwordless local default)")
+        }
+        Kind::BigQuery(_) => Some(
+            "run `gcloud auth application-default login`, set GOOGLE_APPLICATION_CREDENTIALS, or set `credentials_file`",
+        ),
+        Kind::Trino(_) => Some("set TRINO_PASSWORD / TRINO_TOKEN (or PRESTO_PASSWORD / PRESTO_TOKEN)"),
+        Kind::Athena(_) => {
+            Some("configure ~/.aws/credentials, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws sso login`")
+        }
         Kind::Mssql(_) => Some("set MSSQL_PASSWORD / SQLCMDPASSWORD, use Windows SSPI, or run `az login` for Entra"),
         Kind::Mysql(_) => Some("set MYSQL_PWD or ~/.my.cnf [client] (0600), or run `az login` / `aws` for IAM auth"),
     }

@@ -1,0 +1,358 @@
+//! Loopback Trino / Presto `/v1/statement` REST server for integration & conformance tests.
+
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use serde_json::{Value as Json, json};
+
+#[derive(Debug, Clone)]
+pub struct RecordedRequest {
+    pub method: String,
+    pub path: String,
+    pub user_header: Option<String>,
+    pub presto_user_header: Option<String>,
+}
+
+pub struct FakeTrino {
+    pub url: String,
+    stop: Arc<AtomicBool>,
+    pub requests: Arc<Mutex<Vec<RecordedRequest>>>,
+    pub cancelled: Arc<Mutex<Vec<String>>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl FakeTrino {
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let stop = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let cancelled = Arc::new(Mutex::new(Vec::new()));
+
+        let s_stop = Arc::clone(&stop);
+        let s_reqs = Arc::clone(&requests);
+        let s_canc = Arc::clone(&cancelled);
+        let s_url = base_url.clone();
+
+        let handle = thread::spawn(move || {
+            let queries: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+            let next_id = Arc::new(AtomicUsize::new(1));
+            while !s_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let reqs = Arc::clone(&s_reqs);
+                        let canc = Arc::clone(&s_canc);
+                        let qmap = Arc::clone(&queries);
+                        let ids = Arc::clone(&next_id);
+                        let bu = s_url.clone();
+                        thread::spawn(move || {
+                            let _ = handle_conn(stream, &bu, &reqs, &canc, &qmap, &ids);
+                        });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        FakeTrino {
+            url: base_url,
+            stop,
+            requests,
+            cancelled,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for FakeTrino {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn handle_conn(
+    mut stream: TcpStream,
+    base_url: &str,
+    requests: &Mutex<Vec<RecordedRequest>>,
+    cancelled: &Mutex<Vec<String>>,
+    queries: &Mutex<HashMap<String, String>>,
+    next_id: &AtomicUsize,
+) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+    let mut lines = head.lines();
+    let first = lines.next().unwrap_or("");
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let target = parts.next().unwrap_or("").to_string();
+
+    let mut content_len = 0usize;
+    let mut user_header = None;
+    let mut presto_user_header = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            let v = v.trim().to_string();
+            if kl == "content-length" {
+                content_len = v.parse().unwrap_or(0);
+            } else if kl == "x-trino-user" {
+                user_header = Some(v);
+            } else if kl == "x-presto-user" {
+                presto_user_header = Some(v);
+            }
+        }
+    }
+    while raw.len() < header_end + content_len {
+        let n = stream.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    let sql = String::from_utf8_lossy(&raw[header_end..raw.len().min(header_end + content_len)]).to_string();
+
+    requests.lock().unwrap().push(RecordedRequest {
+        method: method.clone(),
+        path: target.clone(),
+        user_header,
+        presto_user_header,
+    });
+
+    if method == "DELETE" && target.starts_with("/v1/statement/") {
+        cancelled.lock().unwrap().push(target);
+        return write_json(&mut stream, 204, &json!({}));
+    }
+
+    if method == "POST" && target == "/v1/statement" {
+        let id = format!("q{}", next_id.fetch_add(1, Ordering::SeqCst));
+        queries.lock().unwrap().insert(id.clone(), sql.clone());
+
+        if sql.contains("cross_origin_redirect") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "id": id,
+                    "nextUri": "http://evil.example.com:8080/v1/statement/steal"
+                }),
+            );
+        }
+
+        if sql.contains("error_canary") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "id": id,
+                    "error": {
+                        "errorName": "INVALID_CAST_ARGUMENT",
+                        "message": "Cannot cast 'TRINO_CANARY_555' to BIGINT"
+                    }
+                }),
+            );
+        }
+
+        return write_json(
+            &mut stream,
+            200,
+            &json!({
+                "id": id,
+                "nextUri": format!("{base_url}/v1/statement/executing/{id}/1")
+            }),
+        );
+    }
+
+    if method == "GET" && target.starts_with("/v1/statement/executing/") {
+        let rest = target.trim_start_matches("/v1/statement/executing/");
+        let mut segs = rest.split('/');
+        let id = segs.next().unwrap_or("");
+        let step: usize = segs.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+        let sql = queries.lock().unwrap().get(id).cloned().unwrap_or_default();
+
+        if sql.contains("slow_query") {
+            if cancelled.lock().unwrap().iter().any(|c| c.contains(id)) {
+                return write_json(
+                    &mut stream,
+                    200,
+                    &json!({ "id": id, "error": { "errorName": "USER_CANCELED", "message": "Query was canceled" } }),
+                );
+            }
+            return write_json(
+                &mut stream,
+                200,
+                &json!({ "id": id, "nextUri": format!("{base_url}/v1/statement/executing/{id}/{}", step + 1) }),
+            );
+        }
+
+        if sql == "SHOW CATALOGS" {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "columns": [{"name": "Catalog", "type": "varchar"}],
+                    "data": [["iceberg"], ["tpch"]]
+                }),
+            );
+        }
+
+        if sql.starts_with("SHOW SCHEMAS FROM") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "columns": [{"name": "Schema", "type": "varchar"}],
+                    "data": [["information_schema"], ["public"], ["sales"]]
+                }),
+            );
+        }
+
+        if sql.contains("information_schema.tables") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "columns": [{"name": "table_name", "type": "varchar"}, {"name": "table_type", "type": "varchar"}],
+                    "data": [
+                        ["active_people", "VIEW"],
+                        ["people", "BASE TABLE"],
+                        ["we\"ird", "BASE TABLE"]
+                    ]
+                }),
+            );
+        }
+
+        if sql.starts_with("DESCRIBE ") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "columns": [{"name": "Column", "type": "varchar"}, {"name": "Type", "type": "varchar"}],
+                    "data": [
+                        ["id", "bigint"],
+                        ["name", "varchar"],
+                        ["tags", "array(varchar)"],
+                        ["attrs", "map(varchar, bigint)"]
+                    ]
+                }),
+            );
+        }
+
+        if sql.contains("typed_sample") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "columns": [
+                        {"name": "id", "type": "bigint"},
+                        {"name": "name", "type": "varchar"},
+                        {"name": "score", "type": "double"},
+                        {"name": "photo", "type": "varbinary"},
+                        {"name": "empty", "type": "varchar"}
+                    ],
+                    "data": [[1, "Ada", 9.5, "3q0=", null]]
+                }),
+            );
+        }
+
+        if sql.contains("many_rows") {
+            if step == 1 {
+                return write_json(
+                    &mut stream,
+                    200,
+                    &json!({
+                        "columns": [{"name": "n", "type": "bigint"}],
+                        "data": [[1], [2], [3], [4]],
+                        "nextUri": format!("{base_url}/v1/statement/executing/{id}/2")
+                    }),
+                );
+            }
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "columns": [{"name": "n", "type": "bigint"}],
+                    "data": [[5], [6], [7], [8]]
+                }),
+            );
+        }
+
+        if sql.contains("exact_five") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "columns": [{"name": "n", "type": "bigint"}],
+                    "data": [[1], [2], [3], [4], [5]]
+                }),
+            );
+        }
+
+        if sql.contains("COUNT(*)") {
+            let col_count = sql.split(',').count();
+            let cols: Vec<Json> = (0..col_count)
+                .map(|i| json!({"name": format!("c{i}"), "type": "bigint"}))
+                .collect();
+            let row: Vec<Json> = (0..col_count).map(|_| json!(5)).collect();
+            return write_json(&mut stream, 200, &json!({ "columns": cols, "data": [row] }));
+        }
+
+        return write_json(
+            &mut stream,
+            200,
+            &json!({ "columns": [{"name": "ok", "type": "bigint"}], "data": [[1]] }),
+        );
+    }
+
+    write_json(
+        &mut stream,
+        404,
+        &json!({ "error": { "errorName": "NOT_FOUND", "message": "not found" } }),
+    )
+}
+
+fn write_json(stream: &mut TcpStream, status: u16, body: &Json) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        204 => "No Content",
+        _ => "Not Found",
+    };
+    let raw = if status == 204 { String::new() } else { body.to_string() };
+    let header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        raw.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(raw.as_bytes())?;
+    stream.flush()?;
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    Ok(())
+}

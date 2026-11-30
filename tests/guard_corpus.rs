@@ -427,6 +427,49 @@ fn snowflake_commands_and_reads_are_classified() {
 }
 
 #[test]
+fn clickhouse_commands_and_table_functions_are_classified() {
+    // Legitimate ClickHouse reads (including `system.tables` and columns named `url`/`file`/`cluster`).
+    check(
+        &[
+            "SELECT name, engine FROM system.tables WHERE database = 'default'",
+            "SELECT url, file, cluster, s3 FROM events LIMIT 10",
+            "EXPLAIN AST SELECT 1",
+            "EXPLAIN SYNTAX SELECT 1",
+            "EXPLAIN PIPELINE SELECT 1",
+            "EXPLAIN ESTIMATE SELECT * FROM events",
+        ],
+        Kind::Read,
+    );
+    // ClickHouse DDL / table exchange.
+    check(&["EXCHANGE TABLES a AND b"], Kind::Ddl);
+    // ClickHouse admin commands and external-I/O / SSRF table functions must never run.
+    check(
+        &[
+            "SYSTEM FLUSH LOGS",
+            "SYSTEM RELOAD DICTIONARIES",
+            "KILL QUERY WHERE query_id = 'abc'",
+            "OPTIMIZE TABLE events FINAL",
+            "BACKUP TABLE events TO Null",
+            "RESTORE TABLE events FROM Null",
+            "SELECT * FROM file('/etc/passwd', 'LineAsString')",
+            "SELECT * FROM url('http://169.254.169.254/latest/meta-data/', 'RawBLOB')",
+            "SELECT * FROM s3('https://bucket.s3.amazonaws.com/k.parquet')",
+            "SELECT * FROM gcs('https://storage.googleapis.com/b/f.parquet')",
+            "SELECT * FROM azureBlobStorage('https://acct.blob.core.windows.net/c/f')",
+            "SELECT * FROM remote('10.0.0.1', default, secret)",
+            "SELECT * FROM remoteSecure('10.0.0.1', default, secret)",
+            "SELECT * FROM executable('cat /etc/passwd', 'LineAsString', 'line String')",
+            "SELECT * FROM mysql('10.0.0.1:3306', 'db', 't', 'u', 'p')",
+            "SELECT * FROM postgresql('10.0.0.1:5432', 'db', 't', 'u', 'p')",
+            "SELECT * FROM \"file\"('/etc/passwd', 'LineAsString')",
+            "SELECT * FROM `url`('http://127.0.0.1:8080')",
+            "SELECT 1 FORMAT TabSeparated INTO OUTFILE '/tmp/pwn'",
+        ],
+        Kind::Session,
+    );
+}
+
+#[test]
 fn unguarded_update_and_delete_without_where_are_flagged() {
     for risky in [
         "DELETE FROM people",

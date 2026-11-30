@@ -89,6 +89,41 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Wave 1 cloud warehouses & analytical engines (DB-011..DB-014, D-032) — zero
+  new crates:**
+  - **Shared cloud authentication (`src/backend/cloud_auth.rs`):** pure-Rust
+    AWS SigV4 signing (`ring` HMAC-SHA256 + `sha2`) with `~/.aws/credentials`,
+    `~/.aws/config`, and `aws configure export-credentials` (SSO/assume-role)
+    support, plus GCP OAuth 2.0 Service Account RS256 JWT (`ring`), Application
+    Default Credentials, `GOOGLE_OAUTH_ACCESS_TOKEN`, and `gcloud` support.
+  - **ClickHouse (`type = clickhouse`, DB-011):** blocking HTTP/HTTPS
+    `JSONCompact` client with engine-level `readonly=2` (and automatic retry on
+    `Cannot modify` for server profiles locked to `readonly=1`), `KILL QUERY`
+    server-side cancellation, `system.*` catalog browsing with PK/nullable
+    badges and pins, `[ClickHouse <code>]` prefix scrubbing, and SQL guard
+    hardening against ClickHouse admin commands (`SYSTEM`, `KILL`, `OPTIMIZE`,
+    `EXCHANGE`, `BACKUP`, `RESTORE`) and external-I/O / SSRF table functions
+    (`file()`, `url()`, `s3()`, `gcs()`, `remote()`, `executable()`, etc.).
+  - **Google BigQuery (`type = bigquery`, DB-012):** blocking REST API v2
+    client with zero-cost metadata browsing (datasets, tables, nested
+    `STRUCT`/`ARRAY` schemas, PK/FK constraints), zero-cost `dryRun`
+    bytes-scanned cost warnings (1 GiB default) + `maximumBytesBilled`, async
+    job polling and pagination, server-side `/jobs/{id}/cancel`, and
+    `[BigQuery <reason>]` prefix scrubbing.
+  - **Trino & Presto (`type = trino` / `type = presto`, DB-013):** blocking
+    `/v1/statement` REST client supporting both `X-Trino-*` and legacy
+    `X-Presto-*` headers, same-origin validation on `nextUri` redirects,
+    server-side `DELETE <nextUri>` cancellation on `Ctrl-c`/timeout/early cap,
+    catalog/schema/table/view/column browsing, and `[Trino <errorName>]` prefix
+    scrubbing.
+  - **Amazon Athena (`type = athena`, DB-014):** blocking AWS SigV4 HTTPS
+    JSON-RPC client with zero-cost Glue/Athena metadata browsing (including
+    partition keys), workgroup & S3 output location support, paginated
+    `GetQueryResults` with automatic header-row stripping, `StopQueryExecution`
+    server-side cancellation, and `[Athena <code>]` prefix scrubbing.
+  - Added `QueryLanguage` + capability hooks on `Backend`, `gridpnt config`
+    wizard/flag support for all 4 engines, 11-backend shared conformance tests,
+    and prefix-scrubbing privacy corpus coverage.
 - **`gridpnt config` subcommand:** interactive wizard and flag-based CLI
   (`add`, `list`, `show`, `remove`, `path`, `edit`, `check`) for creating,
   updating, and validating `connections.ini` (and `colors.ini`) while

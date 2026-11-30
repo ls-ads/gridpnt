@@ -608,3 +608,61 @@ oauth_resource = api://snowflake-app/session:role:ANALYST
         assert!(err.contains("must not store secrets"), "{bad}: {err}");
     }
 }
+
+#[test]
+fn wave1_clickhouse_bigquery_trino_athena_parse_and_refuse_secrets() {
+    let text = "
+[ch]
+type = clickhouse
+host = https://abc.clickhouse.cloud:8443
+user = analyst
+database = events
+pin = events.clicks
+
+[bq]
+type = bigquery
+project = my-gcp-proj
+location = US
+credentials_file = ~/.config/gcp/sa.json
+max_bytes_billed = 10737418240
+pin = analytics
+
+[tr]
+type = trino
+host = https://trino.internal:8443
+user = alice
+catalog = iceberg
+schema = sales
+
+[pr]
+type = presto
+host = http://127.0.0.1:8080
+
+[ath]
+type = athena
+region = us-east-1
+profile = analytics
+workgroup = primary
+output_location = s3://bucket/athena/
+catalog = AwsDataCatalog
+database = sales
+";
+    let conns = config::connections(&parse_ini(text)).unwrap();
+    assert_eq!(conns.len(), 5);
+    assert!(matches!(&conns[0].kind, Kind::ClickHouse(c) if c.database.as_deref() == Some("events")));
+    assert!(matches!(&conns[1].kind, Kind::BigQuery(b) if b.max_bytes_billed == Some(10_737_418_240)));
+    assert!(matches!(&conns[2].kind, Kind::Trino(t) if !t.presto_headers));
+    assert!(matches!(&conns[3].kind, Kind::Trino(t) if t.presto_headers));
+    assert!(matches!(&conns[4].kind, Kind::Athena(a) if a.workgroup.as_deref() == Some("primary")));
+
+    for bad in [
+        "[ch]\ntype = clickhouse\nhost = 127.0.0.1\npassword = secret",
+        "[ch]\ntype = clickhouse\nhost = 127.0.0.1\napi_key = secret",
+        "[bq]\ntype = bigquery\nproject = p\nprivate_key = PEM",
+        "[tr]\ntype = trino\nhost = 127.0.0.1\npassword = secret",
+        "[ath]\ntype = athena\nregion = us-east-1\nsecret_access_key = secret",
+    ] {
+        let err = config::connections(&parse_ini(bad)).unwrap_err();
+        assert!(err.contains("must not store"), "{bad}: {err}");
+    }
+}

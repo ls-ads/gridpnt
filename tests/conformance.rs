@@ -6,6 +6,12 @@
 
 mod common;
 
+#[path = "common/athena_mock.rs"]
+mod athena_mock;
+#[path = "common/bigquery_mock.rs"]
+mod bigquery_mock;
+#[path = "common/clickhouse_mock.rs"]
+mod clickhouse_mock;
 #[path = "common/duckdb.rs"]
 mod duckdb;
 #[path = "common/mssql_mock.rs"]
@@ -16,6 +22,8 @@ mod mysql_mock;
 mod pg_mock;
 #[path = "common/snowflake_mock.rs"]
 mod snowflake_mock;
+#[path = "common/trino_mock.rs"]
+mod trino_mock;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -24,7 +32,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use athena_mock::FakeAthena;
+use bigquery_mock::FakeBigQuery;
+use clickhouse_mock::FakeClickHouse;
 use common::TempDb;
+use gridpnt::backend::athena::{Athena, Credentials as AthenaCredentials};
+use gridpnt::backend::bigquery::{BigQuery, Credentials as BqCredentials, DEFAULT_WARN_BYTES};
+use gridpnt::backend::clickhouse::{ClickHouse, Credentials as ChCredentials};
+use gridpnt::backend::cloud_auth::{AwsCredentials, GcpTokenSource};
 use gridpnt::backend::databricks::Databricks;
 use gridpnt::backend::databricks::auth::{Credentials, TokenSource};
 use gridpnt::backend::duckdb::DuckDb;
@@ -34,6 +49,7 @@ use gridpnt::backend::postgres::Postgres;
 use gridpnt::backend::snowflake::Snowflake;
 use gridpnt::backend::snowflake::auth::{Credentials as SfCredentials, TokenSource as SfTokenSource};
 use gridpnt::backend::sqlite::Sqlite;
+use gridpnt::backend::trino::{Auth as TrinoAuth, Credentials as TrinoCredentials, HeaderDialect, Trino};
 use gridpnt::backend::{Backend, Limits, NodeKind, Value};
 use gridpnt::config::{Mssql as MssqlConfig, Mysql as MysqlConfig, Postgres as PgConfig, SslMode};
 use gridpnt::exec;
@@ -41,6 +57,7 @@ use mssql_mock::FakeMssql;
 use mysql_mock::FakeMysql;
 use pg_mock::{AuthMode, FakePg};
 use snowflake_mock::FakeSnowflake;
+use trino_mock::FakeTrino;
 
 trait ConformanceFixture {
     fn backend(&mut self) -> &mut dyn Backend;
@@ -88,7 +105,10 @@ fn run_conformance(f: &mut dyn ConformanceFixture) {
     let preview = f.backend().preview_sql(&awkward).expect("preview_sql for relation");
     assert!(preview.starts_with("SELECT * FROM "), "{preview}");
     assert!(
-        preview.contains("we\"\"ird") || preview.contains("we``ird") || preview.contains("we\"ird"),
+        preview.contains("we\"\"ird")
+            || preview.contains("we``ird")
+            || preview.contains("we\\`ird")
+            || preview.contains("we\"ird"),
         "expected quoted awkward identifier: {preview}"
     );
 
@@ -646,5 +666,236 @@ fn snowflake_passes_conformance() {
     };
     let sf = Snowflake::new("sf-conf".into(), creds, &[]);
     let mut fixture = SnowflakeFixture { _server: server, sf };
+    run_conformance(&mut fixture);
+}
+
+// ---------------------------------------------------------------------------
+// 8. ClickHouse conformance (via loopback HTTP server)
+// ---------------------------------------------------------------------------
+
+struct ClickHouseFixture {
+    _server: FakeClickHouse,
+    ch: ClickHouse,
+}
+
+impl ConformanceFixture for ClickHouseFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.ch
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["analytics".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["analytics".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["analytics".into(), "we`ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn clickhouse_passes_conformance() {
+    let server = FakeClickHouse::start();
+    let creds = ChCredentials {
+        base_url: server.url.clone(),
+        user: "default".into(),
+        password: None,
+        database: Some("analytics".into()),
+        trust_server_certificate: false,
+    };
+    let ch = ClickHouse::new("ch-conf".into(), creds, &[]);
+    let mut fixture = ClickHouseFixture { _server: server, ch };
+    run_conformance(&mut fixture);
+}
+
+// ---------------------------------------------------------------------------
+// 9. Google BigQuery conformance (via loopback REST API v2 server)
+// ---------------------------------------------------------------------------
+
+struct BigQueryFixture {
+    _server: FakeBigQuery,
+    bq: BigQuery,
+}
+
+impl ConformanceFixture for BigQueryFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.bq
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["analytics".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["analytics".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["analytics".into(), "we`ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn bigquery_passes_conformance() {
+    let server = FakeBigQuery::start();
+    let creds = BqCredentials {
+        base_url: server.url.clone(),
+        project: "demo-proj".into(),
+        location: Some("US".into()),
+        max_bytes_billed: None,
+        warn_bytes: DEFAULT_WARN_BYTES,
+        source: GcpTokenSource::Bearer("bq-conf-token".into()),
+    };
+    let bq = BigQuery::new("bq-conf".into(), creds, &[]);
+    let mut fixture = BigQueryFixture { _server: server, bq };
+    run_conformance(&mut fixture);
+}
+
+// ---------------------------------------------------------------------------
+// 10. Trino / Presto conformance (via loopback `/v1/statement` server)
+// ---------------------------------------------------------------------------
+
+struct TrinoFixture {
+    _server: FakeTrino,
+    trino: Trino,
+}
+
+impl ConformanceFixture for TrinoFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.trino
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["iceberg".into(), "public".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["iceberg".into(), "public".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["iceberg".into(), "public".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn trino_passes_conformance() {
+    let server = FakeTrino::start();
+    let creds = TrinoCredentials {
+        base_url: server.url.clone(),
+        user: "analyst".into(),
+        auth: TrinoAuth::None,
+        catalog: Some("iceberg".into()),
+        schema: Some("public".into()),
+        role: None,
+        dialect: HeaderDialect::Trino,
+        trust_server_certificate: false,
+    };
+    let trino = Trino::new("tr-conf".into(), creds, &[]);
+    let mut fixture = TrinoFixture { _server: server, trino };
+    run_conformance(&mut fixture);
+}
+
+// ---------------------------------------------------------------------------
+// 11. Amazon Athena conformance (via loopback AWS SigV4 JSON-RPC server)
+// ---------------------------------------------------------------------------
+
+struct AthenaFixture {
+    _server: FakeAthena,
+    athena: Athena,
+}
+
+impl ConformanceFixture for AthenaFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.athena
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["AwsDataCatalog".into(), "analytics".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["AwsDataCatalog".into(), "analytics".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["AwsDataCatalog".into(), "analytics".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn athena_passes_conformance() {
+    let server = FakeAthena::start();
+    let host_header = server.url.trim_start_matches("http://").to_string();
+    let creds = AthenaCredentials {
+        base_url: server.url.clone(),
+        host_header,
+        region: "us-east-1".into(),
+        aws: AwsCredentials {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+            session_token: None,
+        },
+        catalog: Some("AwsDataCatalog".into()),
+        database: Some("analytics".into()),
+        workgroup: Some("primary".into()),
+        output_location: None,
+    };
+    let athena = Athena::new("athena-conf".into(), creds, &[]);
+    let mut fixture = AthenaFixture {
+        _server: server,
+        athena,
+    };
     run_conformance(&mut fixture);
 }
