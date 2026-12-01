@@ -5117,3 +5117,688 @@ fn firebird_alternative_quoting_is_refused() {
         Kind::Unknown,
     );
 }
+
+// ---------------------------------------------------------------------------
+// The allowlists of the JSON languages, one name at a time. The language
+// server offers exactly these names in completion (EDIT-005), so each is
+// pinned here: every name the guard allows passes on its own, and the same
+// name in another case is refused. Pinned before the allowlists moved from
+// code into data that the guards and the language server share.
+// ---------------------------------------------------------------------------
+
+/// `name` with its first ASCII letter's case flipped.
+fn other_case(name: &str) -> String {
+    let at = name.find(|c: char| c.is_ascii_alphabetic()).unwrap();
+    let mut out = name.to_string();
+    let flipped = if out.as_bytes()[at].is_ascii_lowercase() {
+        out[at..=at].to_ascii_uppercase()
+    } else {
+        out[at..=at].to_ascii_lowercase()
+    };
+    out.replace_range(at..=at, &flipped);
+    out
+}
+
+/// A shell-form argument as Extended JSON: double quotes, and every bare
+/// key quoted.
+fn json_keys(shell: &str) -> String {
+    let text = shell.replace('\'', "\"");
+    let mut out = String::new();
+    let mut chars = text.char_indices().peekable();
+    let mut in_string = false;
+    while let Some((at, c)) = chars.next() {
+        if c == '"' {
+            in_string = !in_string;
+        }
+        let starts_word = !in_string && (c.is_ascii_alphabetic() || c == '_' || c == '$');
+        if !starts_word {
+            out.push(c);
+            continue;
+        }
+        let mut end = at + c.len_utf8();
+        while let Some(&(next, d)) = chars.peek() {
+            if !(d.is_ascii_alphanumeric() || d == '_' || d == '$') {
+                break;
+            }
+            end = next + d.len_utf8();
+            chars.next();
+        }
+        let word = &text[at..end];
+        if text[end..].trim_start().starts_with(':') {
+            out.push_str(&format!("\"{word}\""));
+        } else {
+            out.push_str(word);
+        }
+    }
+    out
+}
+
+fn reads(language: QueryLanguage, text: &str) {
+    let verdict = classify_in(language, text);
+    assert!(verdict.allowed_read_only(), "{text}: {}", verdict.reason);
+}
+
+fn refused(language: QueryLanguage, text: &str) {
+    let verdict = classify_in(language, text);
+    assert!(!verdict.allowed_read_only(), "allowed but must be refused: {text}");
+}
+
+#[test]
+fn mql_allows_each_listed_stage_and_no_other_spelling() {
+    for (stage, argument) in [
+        ("$match", "{x:1}"),
+        ("$project", "{a:1}"),
+        ("$addFields", "{a:1}"),
+        ("$set", "{a:1}"),
+        ("$unset", "'x'"),
+        ("$group", "{_id:null}"),
+        ("$sort", "{x:1}"),
+        ("$limit", "1"),
+        ("$skip", "1"),
+        ("$unwind", "'$a'"),
+        (
+            "$graphLookup",
+            "{from:'b',startWith:'$a',connectFromField:'a',connectToField:'b',as:'c'}",
+        ),
+        ("$bucket", "{groupBy:'$a',boundaries:[0,1]}"),
+        ("$bucketAuto", "{groupBy:'$a',buckets:2}"),
+        ("$count", "'n'"),
+        ("$sortByCount", "'$a'"),
+        ("$sample", "{size:1}"),
+        ("$replaceRoot", "{newRoot:'$a'}"),
+        ("$replaceWith", "'$a'"),
+        ("$densify", "{field:'a',range:{step:1,bounds:'full'}}"),
+        ("$fill", "{output:{a:{value:0}}}"),
+        ("$setWindowFields", "{output:{}}"),
+        ("$geoNear", "{near:{type:'Point',coordinates:[0,0]},distanceField:'d'}"),
+        ("$redact", "'$$KEEP'"),
+        ("$facet", "{a:[{$limit:1}]}"),
+        ("$lookup", "{from:'b',localField:'a',foreignField:'b',as:'c'}"),
+        ("$unionWith", "'b'"),
+        ("$unionWith", "{coll:'b'}"),
+    ] {
+        reads(QueryLanguage::Mql, &format!("db.a.aggregate([{{{stage}:{argument}}}])"));
+        let json = json_keys(argument);
+        reads(
+            QueryLanguage::Mql,
+            &format!("{{\"aggregate\":\"a\",\"pipeline\":[{{\"{stage}\":{json}}}]}}"),
+        );
+        refused(
+            QueryLanguage::Mql,
+            &format!("db.a.aggregate([{{{}:{argument}}}])", other_case(stage)),
+        );
+    }
+    for stage in [
+        "$out",
+        "$merge",
+        "$changeStream",
+        "$collStats",
+        "$indexStats",
+        "$currentOp",
+        "$search",
+    ] {
+        refused(QueryLanguage::Mql, &format!("db.a.aggregate([{{{stage}:{{}}}}])"));
+    }
+}
+
+#[test]
+fn mql_allows_each_listed_command_option_and_no_other_spelling() {
+    for (base, options) in [
+        (
+            r#""find":"c""#,
+            &[
+                r#""filter":{}"#,
+                r#""projection":{}"#,
+                r#""sort":{}"#,
+                r#""skip":0"#,
+                r#""limit":1"#,
+                r#""hint":"i""#,
+                r#""collation":{}"#,
+                r#""let":{}"#,
+                r#""$db":"d""#,
+            ][..],
+        ),
+        (
+            r#""aggregate":"c","pipeline":[]"#,
+            &[
+                r#""cursor":{}"#,
+                r#""hint":"i""#,
+                r#""collation":{}"#,
+                r#""let":{}"#,
+                r#""$db":"d""#,
+            ][..],
+        ),
+        (
+            r#""count":"c""#,
+            &[
+                r#""query":{}"#,
+                r#""skip":0"#,
+                r#""limit":1"#,
+                r#""hint":"i""#,
+                r#""collation":{}"#,
+            ][..],
+        ),
+        (r#""distinct":"c","key":"a""#, &[r#""query":{}"#, r#""collation":{}"#][..]),
+        (
+            r#""listCollections":1"#,
+            &[
+                r#""filter":{}"#,
+                r#""nameOnly":true"#,
+                r#""authorizedCollections":true"#,
+                r#""cursor":{}"#,
+            ][..],
+        ),
+        (r#""listIndexes":"c""#, &[r#""cursor":{}"#][..]),
+        (r#""dbStats":1"#, &[r#""scale":1"#, r#""freeStorage":1"#][..]),
+        (r#""collStats":"c""#, &[r#""scale":1"#][..]),
+    ] {
+        reads(QueryLanguage::Mql, &format!("{{{base}}}"));
+        for option in options {
+            reads(QueryLanguage::Mql, &format!("{{{base},{option}}}"));
+            let name = option.split('"').nth(1).unwrap();
+            let renamed = option.replacen(name, &other_case(name), 1);
+            refused(QueryLanguage::Mql, &format!("{{{base},{renamed}}}"));
+        }
+        let command = base.split('"').nth(1).unwrap();
+        let renamed = base.replacen(command, &other_case(command), 1);
+        refused(QueryLanguage::Mql, &format!("{{{renamed}}}"));
+    }
+}
+
+#[test]
+fn mql_allows_each_listed_shell_method_and_modifier_and_no_other_spelling() {
+    for query in [
+        "db.a.find()",
+        "db.a.find({}, {a:1})",
+        "db.a.find().sort({a:1})",
+        "db.a.find().limit(1)",
+        "db.a.find().skip(1)",
+        "db.a.find().projection({a:1})",
+        "db.a.aggregate([])",
+        "db.a.countDocuments()",
+        "db.a.countDocuments({a:1})",
+        "db.a.distinct('a')",
+        "db.a.distinct('a', {b:1})",
+        "db.getCollectionNames()",
+    ] {
+        reads(QueryLanguage::Mql, query);
+    }
+    for query in [
+        "db.a.Find()",
+        "db.a.find().Sort({a:1})",
+        "db.a.find().LIMIT(1)",
+        "db.a.find().Skip(1)",
+        "db.a.find().Projection({a:1})",
+        "db.a.Aggregate([])",
+        "db.a.countdocuments()",
+        "db.a.Distinct('a')",
+        "db.GetCollectionNames()",
+        "db.a.findOne({})",
+        "db.a.count()",
+        "db.a.find().count()",
+        "db.a.find().hint({a:1})",
+        "db.a.find().batchSize(1)",
+    ] {
+        refused(QueryLanguage::Mql, query);
+    }
+}
+
+#[test]
+fn mql_refuses_each_listed_operator_in_every_case_and_place() {
+    for operator in [
+        "$where",
+        "$function",
+        "$accumulator",
+        "$code",
+        "$scope",
+        "mapreduce",
+        "$mapreduce",
+        "$out",
+        "$merge",
+        "$_internalJs",
+        "$internalOperator",
+    ] {
+        // The prefixes `$_` and `$internal` are matched as written.
+        let prefixed = operator.starts_with("$_") || operator.starts_with("$internal");
+        let spellings = if prefixed {
+            vec![operator.to_string()]
+        } else {
+            vec![operator.to_string(), operator.to_ascii_uppercase(), other_case(operator)]
+        };
+        for spelled in spellings {
+            refused(QueryLanguage::Mql, &format!("db.a.find({{x:{{'{spelled}':1}}}})"));
+            refused(QueryLanguage::Mql, &format!("db.a.find({{}}, {{'{spelled}':1}})"));
+            refused(
+                QueryLanguage::Mql,
+                &format!("db.a.aggregate([{{$project:{{a:{{'{spelled}':1}}}}}}])"),
+            );
+            refused(
+                QueryLanguage::Mql,
+                &format!("{{\"find\":\"a\",\"filter\":{{\"x\":[{{\"{spelled}\":1}}]}}}}"),
+            );
+        }
+    }
+    // Operators the guard does not list stay ordinary keys.
+    for operator in ["$expr", "$regex", "$elemMatch", "$lookupX", "$Internal", "$INTERNALx"] {
+        reads(QueryLanguage::Mql, &format!("db.a.find({{x:{{'{operator}':1}}}})"));
+    }
+}
+
+#[test]
+fn mango_allows_each_listed_option_and_no_other_spelling() {
+    for (key, value) in [
+        ("fields", "[\"a\"]"),
+        ("sort", "[\"a\"]"),
+        ("limit", "1"),
+        ("skip", "1"),
+        ("use_index", "\"i\""),
+        ("bookmark", "\"b\""),
+        ("r", "1"),
+        ("stale", "\"ok\""),
+        ("update", "true"),
+        ("stable", "true"),
+        ("execution_stats", "true"),
+        ("conflicts", "true"),
+        ("database", "\"people\""),
+    ] {
+        reads(QueryLanguage::Mango, &format!("{{\"selector\": {{}}, \"{key}\": {value}}}"));
+        refused(
+            QueryLanguage::Mango,
+            &format!("{{\"selector\": {{}}, \"{}\": {value}}}", other_case(key)),
+        );
+    }
+    refused(QueryLanguage::Mango, "{\"Selector\": {}}");
+}
+
+#[test]
+fn firestore_allows_each_listed_key_operator_and_value_type_and_no_other_spelling() {
+    for (key, value) in [
+        ("select", r#"["a"]"#),
+        ("where", "[]"),
+        ("orderBy", r#"[["a", "asc"]]"#),
+        ("limit", "1"),
+        ("offset", "1"),
+        ("parent", r#""users/alice""#),
+    ] {
+        reads(
+            QueryLanguage::Firestore,
+            &format!(r#"{{"collection": "c", "{key}": {value}}}"#),
+        );
+        refused(
+            QueryLanguage::Firestore,
+            &format!(r#"{{"collection": "c", "{}": {value}}}"#, other_case(key)),
+        );
+    }
+    reads(QueryLanguage::Firestore, r#"{"collectionGroup": "c"}"#);
+    refused(QueryLanguage::Firestore, r#"{"Collection": "c"}"#);
+    refused(QueryLanguage::Firestore, r#"{"collectiongroup": "c"}"#);
+    for (operator, value) in [
+        ("==", "1"),
+        ("!=", "1"),
+        ("<", "1"),
+        ("<=", "1"),
+        (">", "1"),
+        (">=", "1"),
+        ("in", "[1]"),
+        ("not-in", "[1]"),
+        ("array-contains", "1"),
+        ("array-contains-any", "[1]"),
+    ] {
+        reads(
+            QueryLanguage::Firestore,
+            &format!(r#"{{"collection": "c", "where": [["a", "{operator}", {value}]]}}"#),
+        );
+    }
+    for operator in ["is-null", "is-not-null", "is-nan", "is-not-nan"] {
+        reads(
+            QueryLanguage::Firestore,
+            &format!(r#"{{"collection": "c", "where": [["a", "{operator}"]]}}"#),
+        );
+        refused(
+            QueryLanguage::Firestore,
+            &format!(
+                r#"{{"collection": "c", "where": [["a", "{}"]]}}"#,
+                operator.to_ascii_uppercase()
+            ),
+        );
+    }
+    for operator in ["IN", "Not-in", "Array-contains", "array_contains", "=", "<>"] {
+        refused(
+            QueryLanguage::Firestore,
+            &format!(r#"{{"collection": "c", "where": [["a", "{operator}", 1]]}}"#),
+        );
+    }
+    for (kind, value) in [
+        ("timestamp", "2024-01-01T00:00:00Z"),
+        ("reference", "users/alice"),
+        ("bytes", "3q0="),
+    ] {
+        reads(
+            QueryLanguage::Firestore,
+            &format!(r#"{{"collection": "c", "where": [["a", "==", {{"{kind}": "{value}"}}]]}}"#),
+        );
+        refused(
+            QueryLanguage::Firestore,
+            &format!(
+                r#"{{"collection": "c", "where": [["a", "==", {{"{}": "{value}"}}]]}}"#,
+                other_case(kind)
+            ),
+        );
+    }
+    for direction in ["ASC", "Desc", "ascending", "descending"] {
+        refused(
+            QueryLanguage::Firestore,
+            &format!(r#"{{"collection": "c", "orderBy": [["a", "{direction}"]]}}"#),
+        );
+    }
+}
+
+#[test]
+fn vector_allows_each_listed_key_and_no_other_spelling() {
+    for (key, value) in [
+        ("collection", r#""docs""#),
+        ("vector", "[0.5]"),
+        ("ids", r#"["a"]"#),
+        ("filter", "{}"),
+        ("limit", "1"),
+        ("fields", r#"["a"]"#),
+        ("namespace", r#""eu""#),
+        ("using", r#""text""#),
+        ("include_vectors", "true"),
+    ] {
+        reads(QueryLanguage::Vector, &format!("{{\"{key}\": {value}}}"));
+        refused(QueryLanguage::Vector, &format!("{{\"{}\": {value}}}", other_case(key)));
+    }
+}
+
+#[test]
+fn solr_allows_each_listed_key_parameter_parser_and_transformer_and_no_other_spelling() {
+    for (key, value) in [
+        ("collection", r#""people""#),
+        ("query", r#""*:*""#),
+        ("filter", r#""a:1""#),
+        ("fields", r#""id""#),
+        ("sort", r#""id asc""#),
+        ("limit", "1"),
+        ("offset", "1"),
+        ("facet", "{}"),
+        ("params", "{}"),
+        ("queries", r#"{"q": "a:1"}"#),
+    ] {
+        reads(QueryLanguage::Solr, &format!("{{\"{key}\": {value}}}"));
+        refused(QueryLanguage::Solr, &format!("{{\"{}\": {value}}}", other_case(key)));
+    }
+    for parameter in [
+        "df",
+        "q.op",
+        "sow",
+        "qf",
+        "mm",
+        "mm.autoRelax",
+        "pf",
+        "pf2",
+        "pf3",
+        "ps",
+        "ps2",
+        "ps3",
+        "qs",
+        "tie",
+        "bq",
+        "bf",
+        "boost",
+        "uf",
+        "lowercaseOperators",
+        "stopwords",
+        "q.alt",
+    ] {
+        reads(QueryLanguage::Solr, &format!(r#"{{"params": {{"{parameter}": "x"}}}}"#));
+        refused(
+            QueryLanguage::Solr,
+            &format!(r#"{{"params": {{"{}": "x"}}}}"#, other_case(parameter)),
+        );
+    }
+    reads(QueryLanguage::Solr, r#"{"params": {"defType": "edismax"}}"#);
+    refused(QueryLanguage::Solr, r#"{"params": {"deftype": "edismax"}}"#);
+    for parser in [
+        "lucene",
+        "edismax",
+        "dismax",
+        "func",
+        "frange",
+        "field",
+        "term",
+        "terms",
+        "prefix",
+        "raw",
+        "bool",
+        "boost",
+        "complexphrase",
+        "surround",
+        "knn",
+        "vectorSimilarity",
+        "child",
+        "parent",
+        "collapse",
+        "rerank",
+        "geofilt",
+        "bbox",
+        "join",
+        "graph",
+        "mlt",
+        "simple",
+        "payload_score",
+        "payload_check",
+        "significantTerms",
+        "hash",
+        "minhash",
+    ] {
+        reads(QueryLanguage::Solr, &format!(r#"{{"query": {{"{parser}": "x"}}}}"#));
+        reads(QueryLanguage::Solr, &format!(r#"{{"query": "{{!{parser}}}x"}}"#));
+        refused(
+            QueryLanguage::Solr,
+            &format!(r#"{{"query": {{"{}": "x"}}}}"#, other_case(parser)),
+        );
+    }
+    for transformer in [
+        "docid", "shard", "explain", "child", "json", "xml", "value", "elevated", "excluded", "geo",
+    ] {
+        reads(QueryLanguage::Solr, &format!(r#"{{"fields": "id,[{transformer}]"}}"#));
+        refused(
+            QueryLanguage::Solr,
+            &format!(r#"{{"fields": "id,[{}]"}}"#, other_case(transformer)),
+        );
+    }
+    for parameter in [
+        "type=lucene",
+        "v=x",
+        "tag=t",
+        "cache=false",
+        "cost=1",
+        "ex=t",
+        "key=k",
+        "df=f",
+        "q.op=AND",
+        "sow=true",
+        "qf=a",
+        "mm=1",
+        "pf=a",
+        "tie=0.1",
+        "bq=a",
+        "bf=a",
+        "boost=a",
+        "uf=a",
+        "f=a",
+        "separator=x",
+        "method=x",
+        "l=1",
+        "u=2",
+        "incl=true",
+        "incu=true",
+        "b=a",
+        "inOrder=true",
+        "must=a",
+        "should=a",
+        "filter=a",
+        "excludeTags=t",
+        "includeTags=t",
+        "topK=1",
+        "preFilter=a",
+        "of=a",
+        "which=a",
+        "filters=a",
+        "score=max",
+        "field=a",
+        "min=a",
+        "max=a",
+        "sort=a",
+        "nullPolicy=ignore",
+        "hint=x",
+        "size=1",
+        "reRankQuery=a",
+        "reRankDocs=1",
+        "reRankWeight=1",
+        "sfield=a",
+        "pt=1,1",
+        "d=1",
+        "from=a",
+        "to=b",
+        "fromIndex=c",
+        "traversalFilter=a",
+        "maxDepth=1",
+        "returnRoot=true",
+        "returnOnlyLeaf=true",
+        "mintf=1",
+        "mindf=1",
+        "maxqt=1",
+        "func=a",
+        "operator=AND",
+        "numTerms=1",
+        "workers=1",
+        "worker=1",
+        "partitionKeys=a",
+        "sim=a",
+        "tp=a",
+    ] {
+        reads(QueryLanguage::Solr, &format!(r#"{{"query": "{{!lucene {parameter}}}x"}}"#));
+    }
+    for parameter in ["zkHost=x", "solrUrl=x", "Type=lucene", "TopK=1"] {
+        refused(QueryLanguage::Solr, &format!(r#"{{"query": "{{!lucene {parameter}}}x"}}"#));
+    }
+}
+
+#[test]
+fn etcd_azure_table_meilisearch_and_rtdb_allow_each_listed_key_and_no_other_spelling() {
+    for (language, base, keys) in [
+        (
+            QueryLanguage::Etcd,
+            r#""key": "a""#,
+            &[("limit", "1"), ("revision", "1"), ("keys_only", "true")][..],
+        ),
+        (
+            QueryLanguage::AzureTable,
+            r#""table": "people""#,
+            &[("filter", r#""a eq 1""#), ("select", r#"["a"]"#), ("top", "1")][..],
+        ),
+        (
+            QueryLanguage::Meilisearch,
+            r#""index": "movies""#,
+            &[
+                ("q", r#""x""#),
+                ("offset", "1"),
+                ("limit", "1"),
+                ("cropLength", "1"),
+                ("filter", r#""a = 1""#),
+                ("facets", r#"["a"]"#),
+                ("sort", r#"["a:asc"]"#),
+                ("attributesToRetrieve", r#"["a"]"#),
+                ("attributesToCrop", r#"["a"]"#),
+                ("attributesToHighlight", r#"["a"]"#),
+                ("attributesToSearchOn", r#"["a"]"#),
+                ("locales", r#"["eng"]"#),
+                ("distinct", r#""a""#),
+                ("cropMarker", r#""…""#),
+                ("highlightPreTag", r#""<b>""#),
+                ("highlightPostTag", r#""</b>""#),
+                ("showMatchesPosition", "true"),
+                ("showRankingScore", "true"),
+                ("showRankingScoreDetails", "true"),
+                ("retrieveVectors", "true"),
+                ("matchingStrategy", r#""last""#),
+                ("rankingScoreThreshold", "0.5"),
+            ][..],
+        ),
+        (
+            QueryLanguage::Rtdb,
+            r#""path": "users""#,
+            &[("orderBy", r#""$key""#), ("limitToFirst", "1"), ("limitToLast", "1")][..],
+        ),
+    ] {
+        reads(language, &format!("{{{base}}}"));
+        for (key, value) in keys {
+            reads(language, &format!("{{{base}, \"{key}\": {value}}}"));
+            refused(language, &format!("{{{base}, \"{}\": {value}}}", other_case(key)));
+        }
+        let first = base.split('"').nth(1).unwrap();
+        refused(language, &format!("{{{}}}", base.replacen(first, &other_case(first), 1)));
+    }
+    reads(QueryLanguage::Etcd, r#"{"prefix": "a"}"#);
+    refused(QueryLanguage::Etcd, r#"{"Prefix": "a"}"#);
+    for (key, value) in [("startAt", "1"), ("endAt", "1"), ("equalTo", "1")] {
+        reads(
+            QueryLanguage::Rtdb,
+            &format!(r#"{{"path": "users", "orderBy": "age", "{key}": {value}}}"#),
+        );
+        refused(
+            QueryLanguage::Rtdb,
+            &format!(r#"{{"path": "users", "orderBy": "age", "{}": {value}}}"#, other_case(key)),
+        );
+    }
+    for order in ["$key", "$value", "$priority"] {
+        reads(QueryLanguage::Rtdb, &format!(r#"{{"path": "users", "orderBy": "{order}"}}"#));
+        refused(
+            QueryLanguage::Rtdb,
+            &format!(r#"{{"path": "users", "orderBy": "{}"}}"#, order.to_ascii_uppercase()),
+        );
+    }
+    for strategy in ["last", "all", "frequency"] {
+        reads(QueryLanguage::Meilisearch, &format!(r#"{{"matchingStrategy": "{strategy}"}}"#));
+        refused(
+            QueryLanguage::Meilisearch,
+            &format!(r#"{{"matchingStrategy": "{}"}}"#, other_case(strategy)),
+        );
+    }
+    for key in ["hybrid", "vector", "media", "page", "hitsPerPage"] {
+        refused(QueryLanguage::Meilisearch, &format!(r#"{{"{key}": 1}}"#));
+    }
+    for operator in ["eq", "ne", "gt", "ge", "lt", "le"] {
+        reads(QueryLanguage::AzureTable, &format!(r#"{{"filter": "a {operator} 1"}}"#));
+        refused(
+            QueryLanguage::AzureTable,
+            &format!(r#"{{"filter": "a {} 1"}}"#, operator.to_ascii_uppercase()),
+        );
+    }
+    for joiner in ["and", "or"] {
+        reads(
+            QueryLanguage::AzureTable,
+            &format!(r#"{{"filter": "a eq 1 {joiner} b eq 2"}}"#),
+        );
+        refused(
+            QueryLanguage::AzureTable,
+            &format!(r#"{{"filter": "a eq 1 {} b eq 2"}}"#, joiner.to_ascii_uppercase()),
+        );
+    }
+    reads(QueryLanguage::AzureTable, r#"{"filter": "not a eq 1"}"#);
+    refused(QueryLanguage::AzureTable, r#"{"filter": "NOT a eq 1"}"#);
+    for literal in [
+        "datetime'2024-01-01T00:00:00Z'",
+        "guid'a455c695-df98-5678-aaaa-81d3367e5a34'",
+        "X'00ff'",
+        "binary'00ff'",
+    ] {
+        reads(QueryLanguage::AzureTable, &format!(r#"{{"filter": "a eq {literal}"}}"#));
+        refused(
+            QueryLanguage::AzureTable,
+            &format!(r#"{{"filter": "a eq {}"}}"#, other_case(literal)),
+        );
+    }
+}
