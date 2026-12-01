@@ -215,6 +215,19 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Language server polish:** on a connection with `pin`, no table, label,
+  index, collection, log group or sheet outside the pins is called unknown
+  (columns are still checked), in every language. KQL warnings never query
+  the database. Renaming a Cypher `YIELD` column writes `YIELD label AS x`;
+  LogQL rename follows `line_format` and `label_format` templates. MetricsQL
+  completion no longer offers words the read-only check refuses. A SurrealQL
+  `LET` affects only its own statement. A statement with a syntax error is
+  never reformatted. Typing an opening bracket no longer merges the SPARQL or
+  MongoDB statements after it. Vector-store filters complete only the
+  connected store's keys; MongoDB completes `foreignField` and `$db`.
+  Diagnostics beyond syntax carry truthful codes (`arity`, `type`, `case`,
+  `refused`, `unknown-function`), and quick-fix titles read one way
+  ("Change to `x`").
 - **Firebird:** the read-only check now refuses `RDB$RESET_CONTEXT()`, which
   Firebird 5.0.4 added and which clears a whole context namespace inside a
   read-only transaction, just as `RDB$SET_CONTEXT()` sets one.
