@@ -264,7 +264,7 @@ type = cosmos                  ; Azure Cosmos DB for NoSQL (SQL over HTTPS)
 host = https://myaccount.documents.azure.com:443/
 database = shop                ; optional
 container = people             ; queries without a `-- container:` line run here
-; key from COSMOS_KEY (use a read-only key), or `az login`
+; key from COSMOS_KEY (use a read-only key), or `az login` (sent only over HTTPS)
 
 [telemetry]
 type = kusto                   ; or adx / eventhouse; KQL over HTTPS
@@ -461,7 +461,9 @@ are passed to those programs through stdin or an existing userstore key.
   mTLS client certificates (`sslcert`/`sslkey` or `PGSSLCERT`/`PGSSLKEY`),
   Windows SSPI / Kerberos, Microsoft Entra ID (`auth = azure` via `az`), and
   AWS RDS IAM (`auth = aws` via `aws`). Passwords come from `PGPASSWORD` or
-  `~/.pgpass` (`PGPASSFILE`).
+  `~/.pgpass` (`PGPASSFILE`). A server asking for a clear-text password
+  (or token) gets one only over TLS, a Unix socket or this machine's
+  loopback.
 - **SQL Server:** supports SQL authentication (`auth = sql` via `MSSQL_PASSWORD`
   / `SQLCMDPASSWORD`), Windows Integrated Authentication (`auth = windows` /
   `integrated`, using native Windows SSPI Negotiate/Kerberos with your current
@@ -614,10 +616,12 @@ are passed to those programs through stdin or an existing userstore key.
   tricks and operators outside the list are refused. Rows are documents:
   `__name__` first, then the fields seen; the query asks for one document
   past the cap. Credentials for both come from
-  `GOOGLE_APPLICATION_CREDENTIALS`, `credentials_file`,
-  `GOOGLE_OAUTH_ACCESS_TOKEN` or `gcloud`; an emulator (a loopback `host`,
+  `credentials_file`, `GOOGLE_OAUTH_ACCESS_TOKEN`,
+  `GOOGLE_APPLICATION_CREDENTIALS` or `gcloud`, in that order; an emulator (a loopback `host`,
   or `SPANNER_EMULATOR_HOST` / `FIRESTORE_EMULATOR_HOST`) never receives a
-  Google token.
+  Google token. A connection's own `credentials_file` is used before
+  anything in the environment, and a Google token goes only to Google's
+  API hosts (under `googleapis.com`), never to another `host`.
 - **Cloudflare D1** is SQLite behind the Cloudflare API, so the SQL guard,
   SQLite quoting and the SQLite catalog apply (tables, views, primary and
   foreign keys). The token comes from `CLOUDFLARE_API_TOKEN`; give it only
@@ -631,7 +635,8 @@ are passed to those programs through stdin or an existing userstore key.
   SQL API cannot write. `COUNT(DISTINCT ...)` is approximate on Druid by
   default, so whole-table profiling is not offered.
 - **Apache Pinot** sends queries to a Broker and reads tables and schemas
-  from the Controller (`controller = ...`; without it the catalog is empty).
+  from the Controller (`controller = ...`; without it, browsing the catalog
+  says to set it).
   Pinot returns only 10 rows for a query without `LIMIT`, so previews ask for
   100. Each query carries `timeoutMs`; cancel asks the Broker to stop it,
   which works when query cancellation is on in the cluster. `multistage = on`
@@ -660,7 +665,9 @@ are passed to those programs through stdin or an existing userstore key.
 - **InfluxDB** 1.x and 2.x are queried with InfluxQL; InfluxDB 3 with SQL (or
   InfluxQL with `language = influxql`). Only reads run: `SELECT` without
   `INTO`, `SHOW`, and `EXPLAIN`. InfluxDB 1.x runs some writes even over a
-  read-only GET, so use a user or token that may only read. Results are read
+  read-only GET, so use a user or token that may only read. A regex may not
+  hold quotes, `;`, `--` or line breaks (write `\x27` or `\x22` for a
+  quote), so it can never be read as anything else. Results are read
   as they stream and stop at the cap; series from `GROUP BY` show their tags
   as columns, and a `name` column appears when several measurements answer.
 - **QuestDB** runs SQL through its HTTP API with `limit` and a server-side
@@ -687,7 +694,9 @@ are passed to those programs through stdin or an existing userstore key.
   `SHOW CHANGES` run, one statement at a time; anything that writes, defines,
   changes the session, calls custom (`fn::`) or network (`http::`) functions,
   embeds JavaScript, or touches files or sequences is refused. A `SELECT`
-  carries a `TIMEOUT` for the time gridpnt will wait. A user defined on the
+  carries a `TIMEOUT` for the time gridpnt will wait. A regex literal
+  (`/^A/`) may not hold quotes, `;`, `#` or line breaks, since SurrealDB
+  could otherwise read the text around it differently. A user defined on the
   database with the `VIEWER` role (`auth_level = database`) is the safest.
 - **ArangoDB** is queried with AQL; `INSERT`, `UPDATE`, `REPLACE`, `REMOVE`
   and `UPSERT` are refused, as are user-defined functions, `CALL` and
@@ -845,6 +854,10 @@ changed by you in `connections.ini`, never by an agent:
 
 - `run_query` returns only the result shape (column names, types, row count,
   truncation flag, and elapsed time) — never cell values. `PIVOT` is refused.
+  Where column names could come from stored values (a document store
+  returning a nested object, whose keys may be data such as email
+  addresses), columns are named by position instead; names the query writes
+  itself, and a collection's own top-level fields, are kept.
 - Profiling returns whole-table counts, null rates, distinct counts,
   uniqueness, and duplicate counts — never `min`/`max`, sample rows, or group
   keys.

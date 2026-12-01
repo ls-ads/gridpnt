@@ -233,6 +233,13 @@ impl Client {
             0 => Ok(()), // AuthenticationOk
             3 => {
                 // AuthenticationCleartextPassword
+                let plain = matches!(self.stream.get_ref(), Transport::Plain(_));
+                if !cleartext_allowed(plain, &cfg.host) {
+                    return Err(format!(
+                        "refused to send a password in clear text to {} over unencrypted TCP; use TLS (`sslmode = require`)",
+                        cfg.host
+                    ));
+                }
                 let pw = require_password(cfg)?;
                 let mut body = Vec::with_capacity(pw.len() + 1);
                 write_cstr(&mut body, pw);
@@ -779,6 +786,14 @@ fn write_cstr(out: &mut Vec<u8>, text: &str) {
     out.push(0);
 }
 
+/// A password (or a cloud token used as one) goes in clear text only over
+/// TLS, a Unix socket or this machine's loopback, never across a network
+/// unencrypted, where a server or anyone in between could ask for it.
+/// (DIST-003)
+fn cleartext_allowed(plain_tcp: bool, host: &str) -> bool {
+    !plain_tcp || crate::backend::endpoint::is_loopback(host.trim_start_matches('[').trim_end_matches(']'))
+}
+
 struct RowDesc {
     names: Vec<String>,
     types: Vec<String>,
@@ -892,5 +907,20 @@ fn parse_pg_error(payload: &[u8]) -> PgError {
         PgError::QueryCanceled(message)
     } else {
         PgError::Other(format_error_response(payload))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cleartext_allowed;
+
+    #[test]
+    fn a_clear_text_password_never_crosses_a_network_unencrypted() {
+        assert!(cleartext_allowed(false, "db.example.com"));
+        assert!(cleartext_allowed(true, "localhost"));
+        assert!(cleartext_allowed(true, "127.0.0.1"));
+        assert!(cleartext_allowed(true, "::1"));
+        assert!(!cleartext_allowed(true, "db.example.com"));
+        assert!(!cleartext_allowed(true, "10.0.0.5"));
     }
 }

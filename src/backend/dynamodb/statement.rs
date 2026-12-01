@@ -1,7 +1,8 @@
 //! Just enough of a PartiQL `SELECT` to know which table (or index) it reads
 //! and whether its filter names the partition key. The guard has already
-//! checked the text; this only decides whether to warn about a scan, and
-//! anything it cannot read is treated as a possible scan.
+//! checked the text; this only decides whether to warn about a scan. Text
+//! naming no table it can read gets no warning (DynamoDB refuses it), and a
+//! filter on a table whose keys cannot be looked up counts as a possible scan.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {

@@ -53,6 +53,14 @@ impl Credentials {
             Some(key) => Auth::Key(decode_key(key)?),
             // `az` runs only when the first request needs a token, so opening
             // a connection stays instant.
+            // An Entra token covers every Cosmos DB account the user can
+            // reach, so it travels only over HTTPS, as Kusto's does. The
+            // emulator takes its well-known key in COSMOS_KEY.
+            None if base_url.starts_with("http://") => {
+                return Err(
+                    "Cosmos DB's Entra sign-in is sent only over HTTPS; set COSMOS_KEY for the emulator".into(),
+                );
+            }
             None => Auth::Entra(Box::new(|| {
                 auth_ext::az_access_token(&["--resource", ENTRA_RESOURCE])
                     .map_err(|e| format!("no Cosmos DB credentials: COSMOS_KEY is not set, and {e}"))
@@ -215,11 +223,15 @@ mod tests {
                 .base_url,
             "https://myaccount.documents.azure.com:443"
         );
-        // Without COSMOS_KEY, an Entra ID token is fetched only when needed.
+        // Without COSMOS_KEY, an Entra ID token is fetched only when needed,
+        // and it travels only over HTTPS.
         assert!(matches!(
-            Credentials::from_parts(&cfg("localhost"), Some("  ")).unwrap().auth,
+            Credentials::from_parts(&cfg("myaccount.documents.azure.com"), Some("  "))
+                .unwrap()
+                .auth,
             Auth::Entra(_)
         ));
+        assert!(Credentials::from_parts(&cfg("localhost"), None).is_err());
         assert!(Credentials::from_parts(&cfg("http://cosmos.example.com"), key).is_err());
     }
 }

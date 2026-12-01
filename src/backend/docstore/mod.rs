@@ -304,7 +304,11 @@ impl Backend for DocStore {
         }
     }
 
-    fn column_names_from_values(&self, text: &str, _columns: &[String]) -> bool {
+    fn column_names_from_values(&self, text: &str, columns: &[String]) -> bool {
+        // One column named `value` is gridpnt's own name for plain values.
+        if columns.len() == 1 && columns[0] == "value" {
+            return false;
+        }
         match self.store() {
             DocumentStore::SurrealDb => guard::surrealql::names_fields_from_data(text),
             DocumentStore::ArangoDb => guard::aql::names_attributes_from_data(text),

@@ -87,10 +87,20 @@ pub(super) fn fields(client: &Client, name: &str, timeout: Duration) -> Result<V
     let reply = check(client.send("POST", &path, Some(&sample), timeout)?)?;
     let metadatas = reply["metadatas"].as_array().cloned().unwrap_or_default();
     nodes.extend(sampled_fields(&metadatas).into_iter().map(|mut node| {
-        node.name = field_name(&node.name);
+        node.name = metadata_name(&node.name);
         node
     }));
     Ok(nodes)
+}
+
+/// A metadata field's column: renamed when it would hide a record's own
+/// columns, which in Chroma include its `document` text.
+fn metadata_name(key: &str) -> String {
+    if key == "document" {
+        "payload.document".into()
+    } else {
+        field_name(key)
+    }
 }
 
 pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize, timeout: Duration) -> Result<Records> {
@@ -104,9 +114,10 @@ pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize,
     let (path, mut body, nested) = match &query.search {
         Search::Scan => ("get", json!({"limit": limit, "offset": 0}), false),
         Search::Ids(ids) => {
-            // Chroma's ids are strings.
+            // Chroma's ids are strings; ask for no more than the cap allows.
             let ids: Vec<String> = ids
                 .iter()
+                .take(limit)
                 .map(|id| id.as_str().map_or(id.to_string(), str::to_string))
                 .collect();
             ("get", json!({ "ids": ids }), false)
@@ -142,7 +153,7 @@ pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize,
         }
         for (key, value) in metadatas.get(i).and_then(Json::as_object).into_iter().flatten() {
             if selected(query, key) {
-                keys.push((field_name(key), value.clone()));
+                keys.push((metadata_name(key), value.clone()));
             }
         }
         if query.include_vectors {

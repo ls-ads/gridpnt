@@ -691,6 +691,17 @@ fn scan_read(tokens: &[Token]) -> Verdict {
                     format!("{ident}() accesses server files, extensions, or system admin functions"),
                 );
             }
+            // Quoting changes nothing: "nextval"('s') calls the same function
+            // and "S"."NEXTVAL" reads the same pseudo-column as the bare words.
+            let after_dot = i > 0 && tokens[i - 1] == Token::Dot;
+            let advances = match ident.as_str() {
+                "NEXTVAL" => next_is_paren || after_dot,
+                "SETVAL" => next_is_paren,
+                _ => false,
+            };
+            if advances {
+                return Verdict::new(Kind::Write, "advancing a sequence changes data");
+            }
             continue;
         }
         let Token::Word(word) = token else { continue };
@@ -720,8 +731,15 @@ fn scan_read(tokens: &[Token]) -> Verdict {
             return Verdict::new(Kind::Write, "advancing a sequence changes data");
         }
         // Inside a read, USE KEYS (Couchbase) and USE INDEX (Couchbase,
-        // MySQL) are hints, not a change of database.
-        let hint = word == "USE" && matches!(next_word(1), "KEYS" | "INDEX");
+        // MySQL) are hints, not a change of database, when a value or an
+        // index list follows. Without one, SQL Server reads `USE KEYS` as a
+        // second statement that switches to a database named KEYS.
+        let hint = word == "USE"
+            && match next_word(1) {
+                "KEYS" => matches!(tokens.get(i + 2), Some(Token::Other | Token::QuotedIdent(_))),
+                "INDEX" => tokens.get(i + 2) == Some(&Token::OpenParen),
+                _ => false,
+            };
         if SESSION_WORDS.contains(&word.as_str()) && !hint {
             return Verdict::new(
                 Kind::Session,

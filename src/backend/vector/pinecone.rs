@@ -69,10 +69,30 @@ pub(super) fn collections(client: &Client, timeout: Duration) -> Result<Vec<Cata
 fn index_url(client: &Client, name: &str, timeout: Duration) -> Result<(String, u64)> {
     let index = check(client.send("GET", &format!("/indexes/{}", encode(name)), None, timeout)?)?;
     let host = index["host"].as_str().ok_or("Pinecone gave no host for this index")?;
-    let base = &client.creds.base_url;
-    let local = base.starts_with("http://");
-    let authority = host.trim_start_matches("https://").trim_start_matches("http://");
-    let domain = authority.split([':', '/']).next().unwrap_or("");
+    let local = client.creds.base_url.starts_with("http://");
+    Ok((index_base_url(host, local)?, index["dimension"].as_u64().unwrap_or(0)))
+}
+
+/// The base URL for an index host Pinecone reported: a plain host and port
+/// under `pinecone.io`, or on this machine when the control plane is too.
+/// `#`, `?` or `@` could send the request somewhere other than the name
+/// checked, so only letters, digits, `.`, `-` and a port may name the host,
+/// and a path (which Pinecone Local's stand-ins use) holds only plain
+/// characters.
+fn index_base_url(host: &str, local: bool) -> Result<String> {
+    let rest = host.trim_start_matches("https://").trim_start_matches("http://");
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let plain_authority = !authority.is_empty()
+        && authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'));
+    let plain_path = path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'/'));
+    if !(plain_authority && plain_path) {
+        return Err("refusing to send the API key to an index host that is not a plain host name".into());
+    }
+    let domain = authority.split(':').next().unwrap_or("");
     let trusted = if local {
         endpoint::is_loopback(domain)
     } else {
@@ -82,10 +102,7 @@ fn index_url(client: &Client, name: &str, timeout: Duration) -> Result<(String, 
         return Err(format!("refusing to send the API key to index host `{domain}`"));
     }
     let scheme = if local { "http" } else { "https" };
-    Ok((
-        format!("{scheme}://{authority}"),
-        index["dimension"].as_u64().unwrap_or(0),
-    ))
+    Ok(format!("{scheme}://{rest}"))
 }
 
 fn namespace_param(query: &VectorQuery) -> String {
@@ -188,7 +205,14 @@ pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize,
             let reply = check(client.send("POST", &format!("{url}/query"), Some(&body), timeout)?)?;
             reply["matches"].as_array().cloned().unwrap_or_default()
         }
-        Search::Ids(values) => fetch(client, &url, &ids(values), &namespace, timeout)?,
+        // Ask for no more records than the cap allows.
+        Search::Ids(values) => fetch(
+            client,
+            &url,
+            &ids(&values[..values.len().min(limit)]),
+            &namespace,
+            timeout,
+        )?,
         Search::Scan => {
             if query.filter.is_some() {
                 return Err("Pinecone filters apply to vector searches".into());
@@ -214,4 +238,35 @@ pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize,
         records.push(keys);
     }
     Ok(records)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::index_base_url;
+
+    #[test]
+    fn the_key_goes_only_to_plain_pinecone_hosts() {
+        assert_eq!(
+            index_base_url("idx-1.svc.aped-1.pinecone.io", false).unwrap(),
+            "https://idx-1.svc.aped-1.pinecone.io"
+        );
+        assert_eq!(index_base_url("localhost:5081", true).unwrap(), "http://localhost:5081");
+        assert_eq!(
+            index_base_url("127.0.0.1:5081/idx/people", true).unwrap(),
+            "http://127.0.0.1:5081/idx/people"
+        );
+        for (host, local) in [
+            ("evil.example#.pinecone.io", false),
+            ("evil.example?.pinecone.io", false),
+            ("user@idx.pinecone.io", false),
+            ("evil.example/x.pinecone.io", false),
+            ("idx.pinecone.io/a#b", false),
+            ("evil.example", false),
+            ("idx.pinecone.io.evil.example", false),
+            ("evil.example:5081", true),
+            ("idx.pinecone.io", true),
+        ] {
+            assert!(index_base_url(host, local).is_err(), "{host}");
+        }
+    }
 }

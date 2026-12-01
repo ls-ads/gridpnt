@@ -2118,6 +2118,11 @@ fn aql_attribute_names_computed_from_values_stay_hidden() {
         "FOR v IN vault RETURN ZIP([v.secret], [1])",
         "FOR v IN vault RETURN zip([v.secret], [1])",
         "FOR v IN vault RETURN JSON_PARSE(CONCAT('{\"', v.secret, '\": 1}'))",
+        // A nested object's keys can be data (a map keyed by email, say).
+        "FOR v IN vault RETURN v.nested",
+        "FOR v IN vault RETURN DISTINCT v.nested.deeper",
+        "FOR v IN vault RETURN MERGE(v, v.nested)",
+        "FOR v IN vault RETURN FIRST([v.nested])",
     ];
     assert_names_from_values_stay_hidden(backend, &queries, arangodb_mock::SERVER_SECRET, "arangodb");
 }
@@ -2136,6 +2141,9 @@ fn surrealql_field_names_computed_from_values_stay_hidden() {
         "SELECT VALUE object::extend({ a: 1 }, object::from_entries([[secret, 2]])) FROM vault",
         "SELECT VALUE value::patch({}, [{ op: 'add', path: '/' + secret, value: 1 }]) FROM vault",
         "SELECT VALUE <object> secret FROM vault",
+        // A nested object's keys can be data.
+        "SELECT VALUE nested FROM vault",
+        "SELECT VALUE meta.byUser FROM vault",
     ];
     assert_names_from_values_stay_hidden(backend, &queries, surrealdb_mock::SERVER_SECRET, "surrealdb");
 }
@@ -2224,6 +2232,11 @@ fn sqlpp_field_names_computed_from_values_stay_hidden() {
         "SELECT RAW object_put(v, v.secret, 1) FROM vault AS v",
         "SELECT OBJECT x : 1 FOR x IN [v.secret] END AS o FROM vault AS v",
         "SELECT JSON_DECODE(v.raw) AS o FROM vault AS v",
+        // A nested object's keys can be data.
+        "SELECT RAW v.nested FROM vault AS v",
+        "SELECT v.nested.* FROM vault AS v",
+        "SELECT * FROM (SELECT RAW v.nested FROM vault AS v) AS x",
+        "SELECT n.* FROM vault AS v UNNEST v.items AS n",
     ];
     assert_names_from_values_stay_hidden(couchbase(&server), &queries, couchbase_mock::SERVER_SECRET, "couchbase");
 }

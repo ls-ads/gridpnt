@@ -6,10 +6,16 @@
 //! - `SHOW` followed by one of InfluxQL's read forms;
 //! - `EXPLAIN [ANALYZE]` of such a `SELECT`.
 //!
-//! `INTO` is refused anywhere outside strings and quoted names, even inside a
-//! regex, so how a `/` is read (division or regex) can never hide it. The
-//! lexer refuses `;`, comments, backticks, control characters, Unicode line
-//! separators, stray backslashes and unquoted non-ASCII text.
+//! A `/` starts a regex where InfluxDB's parser expects a value (after
+//! SELECT, FROM, WHERE, AND, OR, BY, DISTINCT, an operator, `(` or `,`) and
+//! divides after a value, a field name or a `*` wildcard. InfluxQL has no NOT
+//! keyword, so `not` is a field name. Should the guard and the server still
+//! read a `/` differently, a regex may not hold quotes, `;`, `--` or line
+//! breaks, so neither reading can hide a quote, a comment or a second
+//! statement from the other. `INTO` is refused anywhere outside strings and
+//! quoted names, even inside a regex. The lexer refuses `;`, comments,
+//! backticks, control characters, Unicode line separators, stray backslashes
+//! and unquoted non-ASCII text.
 
 use super::{Kind, Verdict};
 
@@ -55,6 +61,8 @@ enum Token<'a> {
     Literal,
     /// A `/regex/`; `true` when its text holds the word INTO.
     Regex(bool),
+    /// A `*` where a value is expected: every field, not multiplication.
+    Wildcard,
     Symbol(&'a str),
 }
 
@@ -103,7 +111,7 @@ pub(super) fn classify(text: &str) -> Verdict {
 /// Whether a token ends an operand, after which `/` divides.
 fn operand_end(token: Option<&Token>) -> bool {
     match token {
-        Some(Token::Name | Token::Literal | Token::Regex(_)) => true,
+        Some(Token::Name | Token::Literal | Token::Regex(_) | Token::Wildcard) => true,
         Some(Token::Symbol(s)) => *s == ")",
         Some(Token::Word(w)) => !KEYWORDS_BEFORE_REGEX.iter().any(|k| k.eq_ignore_ascii_case(w)),
         None => false,
@@ -117,8 +125,8 @@ const KEYWORDS_BEFORE_REGEX: &[&str] = &[
     "WHERE",
     "AND",
     "OR",
-    "NOT",
     "BY",
+    "DISTINCT",
     "ON",
     "WITH",
     "KEY",
@@ -182,9 +190,15 @@ fn lex(text: &str) -> Result<Vec<Token<'_>>, &'static str> {
             b'/' if !operand_end(tokens.last()) => {
                 let end = escaped(b, i, b'/').ok_or("unterminated InfluxQL regex")?;
                 let body = &text[i..end - 1];
+                if body.contains(['\'', '"', ';', '\n', '\r']) || body.contains("--") {
+                    return Err(
+                        "an InfluxQL regex may not hold quotes, `;`, `--` or line breaks (write \\x27 or \\x22 for a quote)",
+                    );
+                }
                 i = end;
                 Token::Regex(has_word(body, "INTO"))
             }
+            b'*' if !operand_end(tokens.last()) => Token::Wildcard,
             b'-' if b.get(i) == Some(&b'-') => return Err("comments are not accepted in InfluxQL"),
             b';' => return Err("only one InfluxQL statement may be run at a time"),
             b'=' | b'!' | b'<' | b'>' => {

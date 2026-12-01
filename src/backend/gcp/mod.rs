@@ -4,7 +4,8 @@
 //!
 //! - Credentials are borrowed through `cloud_auth`: a service-account or ADC
 //!   file, `GOOGLE_OAUTH_ACCESS_TOKEN`, or `gcloud`. (SAFE-009)
-//! - A Google token goes only to Google over TLS. An emulator (a loopback
+//! - A Google token goes only to Google's API hosts (under googleapis.com)
+//!   over TLS; any other host is refused. An emulator (a loopback
 //!   address, a plain-HTTP address, or the `*_EMULATOR_HOST` variable Google's
 //!   own tools read) never gets one: the Spanner emulator gets no
 //!   `Authorization` header and the Firestore emulator gets `Bearer owner`,
@@ -27,7 +28,7 @@ use serde_json::Value as Json;
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
-use super::cloud_auth::{GcpTokenSource, resolve_gcp_from_system};
+use super::cloud_auth::{GcpTokenSource, is_google_api, resolve_gcp_from_system};
 use super::{Result, endpoint};
 use crate::config::SslMode;
 
@@ -148,6 +149,13 @@ impl Access {
             };
             return Ok((access, None));
         }
+        if !is_google_api(&base_url) {
+            return Err(format!(
+                "refusing to send a Google token to `{}`: Google's APIs are under googleapis.com (an emulator runs on this machine, or is named by {})",
+                host_name(&base_url),
+                service.emulator_env
+            ));
+        }
         let (source, project) = resolve_gcp_from_system(credentials_file, service.scope)?;
         let access = Access {
             base_url,
@@ -193,7 +201,7 @@ fn env(name: &str) -> Option<String> {
 }
 
 /// The host in `https://host:port/path`, `host:port` or `[v6]:port`.
-fn host_name(address: &str) -> &str {
+pub(crate) fn host_name(address: &str) -> &str {
     let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
     let authority = rest.split('/').next().unwrap_or(rest);
     match authority.strip_prefix('[') {
@@ -591,6 +599,21 @@ mod tests {
             "[Firestore UNAVAILABLE] <html>down</html>"
         );
         assert_eq!(error_message("Spanner", 418, b""), "[Spanner HTTP_418] HTTP 418");
+    }
+
+    #[test]
+    fn a_google_token_goes_only_to_googleapis() {
+        for host in [
+            "https://spanner.evil.example",
+            "spanner.example.com",
+            "https://googleapis.com.evil.example",
+        ] {
+            let error = Access::resolve_with(&SPANNER, Some(host), None, None, false, None).unwrap_err();
+            assert!(error.contains("refusing to send a Google token"), "{host}: {error}");
+        }
+        let error =
+            Access::resolve_with(&FIRESTORE, Some("https://evil.example"), None, None, false, None).unwrap_err();
+        assert!(error.contains("FIRESTORE_EMULATOR_HOST"), "{error}");
     }
 
     #[test]

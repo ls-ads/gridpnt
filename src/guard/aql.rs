@@ -84,11 +84,72 @@ fn after_with<'a>(tokens: &[Token<'a>]) -> Option<Token<'a>> {
 /// Functions whose results may name attributes after stored values.
 const NAMING_FUNCTIONS: &[&str] = &["ZIP", "JSON_PARSE"];
 
-/// Whether a result of `text` may name attributes after stored values: a
-/// computed attribute name (`{ [expr]: value }`), ZIP or JSON_PARSE. Privacy
-/// mode then names columns by position. (D-024)
+/// Whether a result of `text` may name attributes after stored values, so
+/// privacy mode must name columns by position. (D-024)
+///
+/// Names are safe only when the query writes them (`RETURN { a: x, b: y }`
+/// with plain keys) or when they are a collection's own top-level attributes
+/// (`FOR d IN coll ... RETURN d`), which the catalog shows anyway. Anything
+/// else can name columns after data: a nested object (`RETURN
+/// d.emailsByUser`, whose keys may be email addresses), MERGE, a computed
+/// name (`{ [expr]: value }`), ZIP or JSON_PARSE.
 pub(crate) fn names_attributes_from_data(text: &str) -> bool {
     let Ok(tokens) = lex(text) else { return true };
+    computes_names(&tokens) || !names_written_or_documents(&tokens)
+}
+
+/// True for a top-level `RETURN` of an object literal up to the end of the
+/// query, or of the variable of a top-level `FOR v IN coll` over a collection
+/// or view named directly (not a variable the query binds itself).
+fn names_written_or_documents(tokens: &[Token]) -> bool {
+    let word = |i: usize, w: &str| matches!(tokens.get(i), Some(Token::Word(x)) if x.eq_ignore_ascii_case(w));
+    // Whether each token stands outside every bracket.
+    let mut depth = 0usize;
+    let top: Vec<bool> = tokens
+        .iter()
+        .map(|token| {
+            if let Token::Symbol('}' | ']' | ')') = token {
+                depth = depth.saturating_sub(1);
+            }
+            let outside = depth == 0;
+            if let Token::Symbol('{' | '[' | '(') = token {
+                depth += 1;
+            }
+            outside
+        })
+        .collect();
+    let Some(ret) = (0..tokens.len()).rev().find(|&i| top[i] && word(i, "RETURN")) else {
+        return false;
+    };
+    let at = if word(ret + 1, "DISTINCT") { ret + 2 } else { ret + 1 };
+    match tokens.get(at) {
+        Some(Token::Symbol('{')) => (at + 1..tokens.len()).find(|&i| top[i]) == Some(tokens.len() - 1),
+        Some(Token::Word(var)) if at + 1 == tokens.len() => {
+            let bound_here = |name: &str| {
+                tokens.iter().enumerate().any(|(i, t)| {
+                    matches!(t, Token::Word(w) if *w == name)
+                        && (["LET", "INTO", "COLLECT", "AGGREGATE"]
+                            .iter()
+                            .any(|k| i > 0 && word(i - 1, k))
+                            || (tokens.get(i + 1) == Some(&Token::Symbol('='))
+                                && tokens.get(i + 2) != Some(&Token::Symbol('='))))
+                })
+            };
+            (0..ret).any(|i| {
+                top[i]
+                    && word(i, "FOR")
+                    && matches!(tokens.get(i + 1), Some(Token::Word(v)) if v == var)
+                    && word(i + 2, "IN")
+                    && matches!(tokens.get(i + 3), Some(Token::Word(coll)) if !bound_here(coll))
+                    && matches!(tokens.get(i + 4), None | Some(Token::Word(_)))
+            })
+        }
+        _ => false,
+    }
+}
+
+/// A computed attribute name (`{ [expr]: value }`), ZIP or JSON_PARSE.
+fn computes_names(tokens: &[Token]) -> bool {
     let mut open: Vec<char> = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
         let before = i.checked_sub(1).and_then(|j| tokens.get(j));
@@ -193,4 +254,36 @@ fn lex(text: &str) -> Result<Vec<Token<'_>>, &'static str> {
         tokens.push(token);
     }
     Ok(tokens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names_attributes_from_data as from_data;
+
+    #[test]
+    fn written_names_and_whole_documents_are_safe_and_nothing_else_is() {
+        for safe in [
+            "FOR d IN people RETURN d",
+            "FOR d IN people FILTER d.age > 1 SORT d.name LIMIT 5 RETURN d",
+            "WITH people FOR d IN people RETURN d",
+            "FOR d IN people RETURN { name: d.name, home: d.address }",
+            "FOR d IN people RETURN DISTINCT { city: d.city }",
+            "FOR d IN people COLLECT city = d.city WITH COUNT INTO n RETURN { city, n }",
+        ] {
+            assert!(!from_data(safe), "{safe}");
+        }
+        for unsafe_ in [
+            "FOR d IN people RETURN d.address",
+            "FOR d IN people FOR a IN d.addresses RETURN a",
+            "LET xs = (FOR d IN people RETURN d.address) FOR x IN xs RETURN x",
+            "FOR d IN people COLLECT c = d.city INTO g RETURN g",
+            "FOR v IN 1..2 OUTBOUND 'people/1' knows RETURN v",
+            "FOR d IN people RETURN MERGE(d, { a: 1 })",
+            "FOR d IN @@coll RETURN d",
+            "FOR d IN people RETURN { a: 1 }.a",
+            "FOR d IN people RETURN { [d.k]: 1 }",
+        ] {
+            assert!(from_data(unsafe_), "{unsafe_}");
+        }
+    }
 }

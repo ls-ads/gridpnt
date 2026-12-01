@@ -26,7 +26,7 @@ use serde_json::{Map, Value as Json, json};
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
-use super::cloud_auth::{BIGQUERY_OAUTH_SCOPE, GcpTokenSource, aws_uri_encode, resolve_gcp_from_system};
+use super::cloud_auth::{BIGQUERY_OAUTH_SCOPE, GcpTokenSource, aws_uri_encode, is_google_api, resolve_gcp_from_system};
 use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
 use crate::config;
 
@@ -59,7 +59,19 @@ impl Credentials {
             Some(h) => normalise_base_url(h)?,
             None => DEFAULT_BASE_URL.to_string(),
         };
-        let (source, file_project) = resolve_gcp_from_system(cfg.credentials_file.as_deref(), BIGQUERY_OAUTH_SCOPE)?;
+        // A Google token goes only to Google's API hosts. An emulator on this
+        // machine gets the stand-in `owner`, as Firestore's does, and never a
+        // real credential.
+        let host = super::gcp::host_name(&base_url);
+        let (source, file_project) = if base_url.starts_with("http://") || super::endpoint::is_loopback(host) {
+            (GcpTokenSource::Bearer("owner".into()), None)
+        } else if is_google_api(&base_url) {
+            resolve_gcp_from_system(cfg.credentials_file.as_deref(), BIGQUERY_OAUTH_SCOPE)?
+        } else {
+            return Err(format!(
+                "refusing to send a Google token to `{host}`: Google's APIs are under googleapis.com"
+            ));
+        };
         let project = cfg
             .project
             .clone()

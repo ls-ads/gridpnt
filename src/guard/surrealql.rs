@@ -10,6 +10,12 @@
 //! methods that write them, such as `.put()`) and sequences (`sequence::`).
 //! The lexer refuses `;`, comments, control characters, Unicode line
 //! separators and unquoted non-ASCII.
+//!
+//! Where a value can start, SurrealDB reads `/.../` as a regex; the guard
+//! reads every `/` as division. The two readings agree unless the text up to
+//! the next `/` holds a quote, `;`, a comment mark or a line break, which
+//! would change how the rest is read, so such a `/` is refused unless it
+//! follows a value (a literal, `)` or `]`), where it can only divide.
 
 use super::{Kind, Verdict};
 
@@ -114,12 +120,95 @@ pub(super) fn classify(text: &str) -> Verdict {
     }
 }
 
-/// Whether a result of `text` may name fields after stored values: `object::`
-/// functions (`from_entries`, `extend` ...), `value::` functions (`patch`),
-/// `encoding::` decoders, or an `object` type (`<object> x`). Privacy mode
-/// then names columns by position. (D-024)
+/// Whether a result of `text` may name fields after stored values, so privacy
+/// mode must name columns by position. (D-024)
+///
+/// Names are safe only for INFO and SHOW, and for a SELECT whose fields are
+/// written in the query or are `*` of tables or records named directly (the
+/// fields the catalog shows anyway). `SELECT VALUE` and `x.*` can return a
+/// nested object whose keys are data; so can `object::` functions
+/// (`from_entries`, `extend` ...), `value::` functions (`patch`),
+/// `encoding::` decoders and an `object` type (`<object> x`).
 pub(crate) fn names_fields_from_data(text: &str) -> bool {
     let Ok(tokens) = lex(text) else { return true };
+    builds_names(&tokens) || !names_written_or_table_fields(&tokens)
+}
+
+/// Clauses that may follow the tables of a SELECT.
+const SELECT_CLAUSES: &[&str] = &[
+    "WHERE",
+    "SPLIT",
+    "GROUP",
+    "ORDER",
+    "LIMIT",
+    "START",
+    "FETCH",
+    "TIMEOUT",
+    "PARALLEL",
+    "TEMPFILES",
+    "EXPLAIN",
+    "WITH",
+];
+
+fn names_written_or_table_fields(tokens: &[Token]) -> bool {
+    let word = |i: usize, w: &str| matches!(tokens.get(i), Some(Token::Word(x)) if x.eq_ignore_ascii_case(w));
+    if word(0, "INFO") || word(0, "SHOW") {
+        return true;
+    }
+    if !word(0, "SELECT") || word(1, "VALUE") {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut star = false;
+    let mut from = None;
+    for (i, token) in tokens.iter().enumerate().skip(1) {
+        match token {
+            Token::Symbol("(" | "[" | "{") => depth += 1,
+            Token::Symbol(")" | "]" | "}") => depth = depth.saturating_sub(1),
+            // `x.*` expands a nested object; a lone `*` is every field.
+            Token::Symbol("*") if depth == 0 => {
+                if tokens[i - 1] == Token::Symbol(".") {
+                    return false;
+                }
+                star = true;
+            }
+            Token::Word(w) if depth == 0 && w.eq_ignore_ascii_case("FROM") => {
+                from = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let Some(from) = from else { return false };
+    !star || names_tables(&tokens[from + 1..])
+}
+
+/// True when `t` (what follows FROM) names tables or records directly:
+/// `person`, `person:tobie`, `person:⟨x⟩`, separated by commas, then a clause.
+fn names_tables(t: &[Token]) -> bool {
+    let mut i = usize::from(matches!(t.first(), Some(Token::Word(w)) if w.eq_ignore_ascii_case("ONLY")));
+    loop {
+        if !matches!(t.get(i), Some(Token::Word(_))) {
+            return false;
+        }
+        i += 1;
+        if t.get(i) == Some(&Token::Symbol(":")) {
+            if !matches!(t.get(i + 1), Some(Token::Word(_) | Token::Literal)) {
+                return false;
+            }
+            i += 2;
+        }
+        match t.get(i) {
+            Some(Token::Symbol(",")) => i += 1,
+            None => return true,
+            Some(Token::Word(w)) => return SELECT_CLAUSES.iter().any(|c| c.eq_ignore_ascii_case(w)),
+            _ => return false,
+        }
+    }
+}
+
+/// `object::`, `value::` and `encoding::` functions, and the `object` type.
+fn builds_names(tokens: &[Token]) -> bool {
     let symbol = |i: usize, s: &str| tokens.get(i) == Some(&Token::Symbol(s));
     tokens.iter().enumerate().any(|(i, token)| {
         let Token::Word(word) = token else { return false };
@@ -250,6 +339,11 @@ fn spans(text: &str) -> Result<Vec<(usize, Token<'_>)>, &'static str> {
             }
             '#' => return Err("comments are not accepted in SurrealQL"),
             ';' => return Err("only one SurrealQL statement may be run at a time"),
+            '/' if !follows_value(tokens.last()) && !regex_reading_agrees(&text[start + 1..]) => {
+                return Err(
+                    "this `/` could start a regex, and the text up to the next `/` would then be read differently; keep quotes, `;`, `#` and line breaks out of regexes, and out of the text after a division up to the next `/`",
+                );
+            }
             ':' if chars.peek().is_some_and(|(_, n)| *n == ':') => {
                 chars.next();
                 Token::Symbol("::")
@@ -261,6 +355,30 @@ fn spans(text: &str) -> Result<Vec<(usize, Token<'_>)>, &'static str> {
         tokens.push((start, token));
     }
     Ok(tokens)
+}
+
+/// Whether the last token ends a value, after which `/` can only divide.
+fn follows_value(last: Option<&(usize, Token)>) -> bool {
+    matches!(last, Some((_, Token::Literal | Token::Symbol(")" | "]"))))
+}
+
+/// Whether reading `after` (the text following a `/`) as the rest of a regex
+/// leaves everything after the regex lexed as it is when the `/` divides:
+/// true when the text up to the next unescaped `/` holds no quote, `;`,
+/// comment mark or line break, or when no `/` follows at all.
+fn regex_reading_agrees(after: &str) -> bool {
+    let mut escaped = false;
+    for (i, c) in after.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '/' {
+            let body = &after[..i];
+            return !(body.contains(['\'', '"', '`', '⟨', '⟩', ';', '#', '\n', '\r']) || body.contains("--"));
+        }
+    }
+    true
 }
 
 /// Consume up to and including `close`; a backslash escapes the next
@@ -278,7 +396,33 @@ fn closing(chars: &mut std::iter::Peekable<std::str::CharIndices>, close: char, 
 
 #[cfg(test)]
 mod tests {
-    use super::timeout_position;
+    use super::{names_fields_from_data as from_data, timeout_position};
+
+    #[test]
+    fn written_names_and_table_fields_are_safe_and_nothing_else_is() {
+        for safe in [
+            "SELECT * FROM person",
+            "SELECT * FROM person:tobie",
+            "SELECT * FROM ONLY person:⟨tobie smith⟩",
+            "SELECT * FROM person, article WHERE age > 1",
+            "SELECT name, address FROM person",
+            "SELECT *, ->knows->person AS friends FROM person LIMIT 5",
+            "SELECT count() AS n FROM person GROUP ALL",
+            "INFO FOR DB",
+        ] {
+            assert!(!from_data(safe), "{safe}");
+        }
+        for unsafe_ in [
+            "SELECT VALUE address FROM person",
+            "SELECT address.* FROM person",
+            "SELECT * FROM (SELECT VALUE address FROM person)",
+            "SELECT * FROM $rows",
+            "SELECT * FROM type::table('person')",
+            "SELECT VALUE object::from_entries([[name, 1]]) FROM person",
+        ] {
+            assert!(from_data(unsafe_), "{unsafe_}");
+        }
+    }
 
     #[test]
     fn a_timeout_goes_at_the_end_of_a_select_or_before_its_last_clauses() {

@@ -136,6 +136,8 @@ pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize,
             result["points"].as_array().cloned().unwrap_or_default()
         }
         Search::Ids(ids) => {
+            // Ask for no more records than the cap allows.
+            let ids = &ids[..ids.len().min(limit)];
             let body = json!({"ids": ids, "with_payload": with_payload, "with_vector": query.include_vectors});
             let result = check(client.send("POST", &format!("{}/points", base(name)), Some(&body), timeout)?)?;
             result.as_array().cloned().unwrap_or_default()

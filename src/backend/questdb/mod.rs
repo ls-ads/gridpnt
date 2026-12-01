@@ -1,4 +1,5 @@
-//! QuestDB over its HTTP API (`/exec`). (DB-032, D-035)
+//! QuestDB over its HTTP API: `/api/v1/sql/execute`, or `/exec` on servers
+//! without it. (DB-032, D-035)
 //!
 //! - Read-only: the SQL guard checks every statement, here as well as in
 //!   `exec`. QuestDB's HTTP API runs any statement, so a server set

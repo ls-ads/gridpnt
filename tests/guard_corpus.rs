@@ -38,6 +38,12 @@ fn advancing_a_sequence_is_a_write_in_every_dialect() {
             // Oracle, Snowflake, SAP HANA
             "SELECT s.NEXTVAL FROM dual",
             "SELECT app.s.nextval",
+            // Quoting the name changes nothing.
+            "SELECT \"nextval\"('s')",
+            "SELECT \"setval\"('s', 1000)",
+            "SELECT \"pg_catalog\".\"setval\"('s', 1)",
+            "SELECT `nextval`('s')",
+            "SELECT \"S\".\"NEXTVAL\" FROM dual",
         ],
         Kind::Write,
     );
@@ -49,6 +55,7 @@ fn advancing_a_sequence_is_a_write_in_every_dialect() {
             "SELECT next_value, nextvalue FROM t",
             "SELECT * FROM t FETCH NEXT 5 ROWS ONLY",
             "SELECT * FROM t WHERE status = 'NEXT VALUE FOR s'",
+            "SELECT \"nextval\" FROM t",
         ],
         Kind::Read,
     );
@@ -99,6 +106,11 @@ fn couchbase_sqlpp_writes_and_admin_statements_are_refused() {
         "USE people",
         "SELECT * FROM people USE people",
         "SELECT 1 FROM t USE",
+        // In SQL Server these switch to a database named KEYS or INDEX.
+        "SELECT 1 USE KEYS",
+        "SELECT 1 USE KEYS SELECT 2",
+        "SELECT * FROM t USE INDEX",
+        "SELECT * FROM t USE INDEX SELECT 2",
         // An array of keys reads differently across databases (`[x]` quotes a
         // name in SQL Server), so the shared guard refuses it.
         "SELECT * FROM people USE KEYS [\"ada\", \"grace\"]",
@@ -2434,6 +2446,13 @@ fn influxql_selects_shows_and_explains_are_reads() {
         "SELECT /^usage/ FROM cpu",
         "SELECT * FROM /cpu.*/ LIMIT 5",
         "SELECT a / 2, b/c FROM cpu",
+        // Division, then a string holding a slash (telegraf's disk paths).
+        "SELECT used / total FROM disk WHERE path = '/'",
+        // InfluxQL has no NOT keyword: this is a field named not.
+        "SELECT not / 2 FROM cpu",
+        "SELECT count(*) / 2, a * 2 / 3 FROM cpu",
+        "SELECT mean(value) FROM cpu GROUP BY /ho.*/",
+        "SHOW TAG VALUES WITH KEY =~ /ho.*/",
         "SELECT \"into\" FROM cpu",
         "SELECT * FROM cpu WHERE note = 'SELECT * INTO x FROM y; DROP DATABASE z -- /*'",
         "SELECT * FROM cpu WHERE note = 'it\\'s fine'",
@@ -2511,6 +2530,18 @@ fn influxql_refuses_text_that_could_be_read_two_ways() {
         "SELECT * FROM cpü",
         "SELECT * FROM cpu WHERE a = 1 \\",
         "SELECT * FROM cpu WHERE a = `b`",
+        // After a field (here one named not) or a `*` wildcard, InfluxDB
+        // divides; a quote inside what would otherwise be a regex must not
+        // hide INTO or a second statement.
+        "SELECT realfield, not / \"a/\" INTO x FROM m WHERE t =~ /\"|()/",
+        "SELECT f, not / \"a/\" FROM m; DROP DATABASE telegraf; SELECT f FROM m WHERE t =~ /\"|()/",
+        "SELECT * / 'a/' INTO \"x\" FROM m WHERE f =~ /'/",
+        // Regexes holding quotes, `;`, comment marks or line breaks.
+        "SELECT * FROM cpu WHERE a =~ /it's/",
+        "SELECT * FROM cpu WHERE a =~ /\"x/ OR b = \"/\"",
+        "SELECT * FROM cpu WHERE a =~ /a;b/",
+        "SELECT * FROM cpu WHERE a =~ /a--b/",
+        "SELECT * FROM cpu WHERE a =~ /a\nb/",
     ] {
         let verdict = influxql(text);
         assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
@@ -2630,6 +2661,9 @@ fn surrealql_selects_and_info_are_reads() {
         "SELECT meta.update, meta.delete, file.put FROM person",
         "SELECT name.len(), tags.join(', '), name.uppercase() FROM person",
         "SELECT VALUE object::keys(meta) FROM person",
+        "SELECT * FROM person WHERE name = /^A.*/",
+        "SELECT count() / 2 AS half FROM person WHERE path = 'a/b'",
+        "SELECT age / 2 AS half FROM person",
         "INFO FOR DB",
         "INFO FOR TABLE person",
         "SHOW CHANGES FOR TABLE person SINCE 1",
@@ -2701,6 +2735,15 @@ fn surrealql_refuses_text_that_could_be_read_two_ways() {
         "SELECT * FROM person\0",
         "SELECT * FROM person WHERE a = 1\u{2028}",
         "SELECT * FROM persön",
+        // SurrealDB reads `/.../` as a regex where a value can start; a quote
+        // inside one must not hide `;` and another statement.
+        "SELECT * FROM t WHERE a = /'/; DELETE t; SELECT * FROM t WHERE b = /'/",
+        "SELECT * FROM t WHERE a = /\"/; DELETE t; SELECT * FROM t WHERE b = /\"/",
+        "SELECT * FROM t WHERE a = /`/ OR b = /`/",
+        "SELECT * FROM t WHERE a = /⟨/ OR b = /⟩/",
+        // After a name the slash may divide or start a regex; with a quote
+        // before the next slash the two readings differ, so it is refused.
+        "SELECT a / b FROM t WHERE c = 'x/y'",
     ] {
         let verdict = surrealql(text);
         assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");

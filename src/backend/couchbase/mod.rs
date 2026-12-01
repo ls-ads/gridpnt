@@ -10,9 +10,9 @@
 //! - Timeout and cancel: each request carries `timeout`, so the server stops
 //!   it then; cancel also deletes it from `/admin/active_requests` by its
 //!   `client_context_id`, which only administrators may do.
-//! - Catalog: buckets, scopes and collections from `system:buckets`,
-//!   `system:scopes` and `system:all_keyspaces`; fields from `INFER`, asked
-//!   for no sample values.
+//! - Catalog: buckets from `system:buckets`, and scopes and collections from
+//!   `system:all_keyspaces` (`system:scopes` leaves out `_default`); fields
+//!   from `INFER`, asked for no sample values.
 //! - Credentials: `user` with COUCHBASE_PASSWORD. (SAFE-009)
 //! - Errors start with `[Couchbase <code>]` for privacy mode.
 
@@ -321,11 +321,173 @@ fn unwrap_star(statement: &str, signature: Option<&Json>, rows: Vec<Json>) -> (V
     (rows.into_iter().map(|mut row| row[&key].take()).collect(), true)
 }
 
-/// Whether a result of `statement` may name columns after stored values: an
-/// object built in the query (`{expr: value}`, `OBJECT ... FOR`), the
-/// `OBJECT_*` functions that add or rename fields, or JSON decoded from text.
-/// Privacy mode then names columns by position. (D-024)
+/// Whether a result of `statement` may name columns after stored values, so
+/// privacy mode must name them by position. (D-024)
+///
+/// Names are safe only when the query writes them, or when they are a
+/// keyspace's own top-level fields (`SELECT *` or `SELECT p.*` of a keyspace
+/// named directly), which the catalog shows anyway. RAW, ELEMENT and VALUE
+/// can return a nested object whose keys are data, and so can `x.*` of
+/// anything else; so can an object built in the query (`{expr: value}`,
+/// `OBJECT ... FOR`), the `OBJECT_*` functions and JSON decoded from text.
 fn names_from_values(statement: &str) -> bool {
+    builds_names(statement) || !names_written_or_documents(statement)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Sqlpp {
+    /// An unquoted word, as written.
+    Word(String),
+    /// A backtick-quoted name, unquoted.
+    Name(String),
+    Dot,
+    Star,
+    Open,
+    Close,
+    /// Strings, numbers, parameters, operators.
+    Other,
+}
+
+fn sqlpp_tokens(statement: &str) -> Vec<Sqlpp> {
+    let mut out = Vec::new();
+    let mut chars = statement.chars().peekable();
+    while let Some(c) = chars.next() {
+        let token = match c {
+            c if c.is_whitespace() => continue,
+            'a'..='z' | 'A'..='Z' | '_' => {
+                let mut word = c.to_string();
+                while let Some(&n) = chars.peek() {
+                    if !(n.is_ascii_alphanumeric() || n == '_') {
+                        break;
+                    }
+                    word.push(n);
+                    chars.next();
+                }
+                Sqlpp::Word(word)
+            }
+            '`' | '\'' | '"' => {
+                let mut text = String::new();
+                while let Some(n) = chars.next() {
+                    if n == '\\' {
+                        chars.next();
+                    } else if n == c {
+                        break;
+                    } else {
+                        text.push(n);
+                    }
+                }
+                if c == '`' { Sqlpp::Name(text) } else { Sqlpp::Other }
+            }
+            '.' => Sqlpp::Dot,
+            '*' => Sqlpp::Star,
+            '(' | '[' | '{' => Sqlpp::Open,
+            ')' | ']' | '}' => Sqlpp::Close,
+            _ => Sqlpp::Other,
+        };
+        out.push(token);
+    }
+    out
+}
+
+/// Words that may follow the keyspace (and its alias) after FROM.
+const FROM_CLAUSES: &[&str] = &[
+    "WHERE",
+    "USE",
+    "JOIN",
+    "INNER",
+    "LEFT",
+    "RIGHT",
+    "OUTER",
+    "NEST",
+    "UNNEST",
+    "LET",
+    "GROUP",
+    "ORDER",
+    "LIMIT",
+    "OFFSET",
+    "UNION",
+    "INTERSECT",
+    "EXCEPT",
+    "HAVING",
+    "LETTING",
+    "WINDOW",
+];
+
+fn names_written_or_documents(statement: &str) -> bool {
+    let t = sqlpp_tokens(statement);
+    let word = |i: usize, w: &str| matches!(t.get(i), Some(Sqlpp::Word(x)) if x.eq_ignore_ascii_case(w));
+    if word(0, "EXPLAIN") {
+        return true;
+    }
+    if !word(0, "SELECT") {
+        return false;
+    }
+    let mut i = 1;
+    if word(i, "DISTINCT") || word(i, "ALL") {
+        i += 1;
+    }
+    if word(i, "RAW") || word(i, "ELEMENT") || word(i, "VALUE") {
+        return false;
+    }
+    // `*` (every field) and `x.*` (x's fields) in the projection.
+    let mut stars: Vec<Option<&Sqlpp>> = Vec::new();
+    let mut depth = 0usize;
+    let mut from = None;
+    while let Some(token) = t.get(i) {
+        match token {
+            Sqlpp::Open => depth += 1,
+            Sqlpp::Close => depth = depth.saturating_sub(1),
+            Sqlpp::Star if depth == 0 => {
+                if i >= 2 && t[i - 1] == Sqlpp::Dot {
+                    // Only a single name before the dot: `p.*`, not `p.a.*`.
+                    if i >= 3 && t[i - 3] == Sqlpp::Dot {
+                        return false;
+                    }
+                    stars.push(Some(&t[i - 2]));
+                } else {
+                    stars.push(None);
+                }
+            }
+            Sqlpp::Word(w) if depth == 0 && w.eq_ignore_ascii_case("FROM") => {
+                from = Some(i);
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if stars.is_empty() {
+        return true;
+    }
+    let Some(from) = from else { return false };
+    // FROM must name a keyspace directly: names joined by dots, then an
+    // optional alias.
+    let name = |i: usize| matches!(t.get(i), Some(Sqlpp::Word(_) | Sqlpp::Name(_)));
+    let mut j = from + 1;
+    if !name(j) {
+        return false;
+    }
+    while t.get(j + 1) == Some(&Sqlpp::Dot) && name(j + 2) {
+        j += 2;
+    }
+    let mut alias = &t[j];
+    j += 1;
+    if word(j, "AS") {
+        j += 1;
+    }
+    let clause = |i: usize| FROM_CLAUSES.iter().any(|c| word(i, c));
+    if name(j) && !clause(j) {
+        alias = &t[j];
+    }
+    stars.iter().all(|star| match star {
+        None => true,
+        Some(qualifier) => *qualifier == alias,
+    })
+}
+
+/// An object built in the query, the `OBJECT_*` functions, or JSON decoded
+/// from text.
+fn builds_names(statement: &str) -> bool {
     let mut chars = statement.chars().peekable();
     let mut word = String::new();
     while let Some(c) = chars.next() {
@@ -432,8 +594,9 @@ impl Backend for Couchbase {
         Ok(documents::table(&rows, &order, limits.row_cap))
     }
 
-    fn column_names_from_values(&self, text: &str, _columns: &[String]) -> bool {
-        names_from_values(text)
+    fn column_names_from_values(&self, text: &str, columns: &[String]) -> bool {
+        // One column named `value` is gridpnt's own name for plain values.
+        !(columns.len() == 1 && columns[0] == "value") && names_from_values(text)
     }
 
     fn canceller(&self) -> Cancel {
@@ -447,6 +610,32 @@ impl Backend for Couchbase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn written_names_and_keyspace_fields_are_safe_and_nothing_else_is() {
+        for safe in [
+            "SELECT * FROM people",
+            "SELECT p.* FROM people p",
+            "SELECT p.* FROM `travel-sample`.inventory.airline AS p WHERE p.id = 1",
+            "SELECT airline.* FROM `travel-sample`.inventory.airline",
+            "SELECT * FROM people p UNNEST p.tags t",
+            "SELECT name, address FROM people",
+            "EXPLAIN SELECT * FROM people",
+        ] {
+            assert!(!names_from_values(safe), "{safe}");
+        }
+        for unsafe_ in [
+            "SELECT RAW p.address FROM people p",
+            "SELECT DISTINCT RAW p FROM people p",
+            "SELECT p.address.* FROM people p",
+            "SELECT t.* FROM people p UNNEST p.tags t",
+            "SELECT * FROM (SELECT RAW p.address FROM people p) AS x",
+            "SELECT x.* FROM people p",
+            "SELECT {p.name: 1} FROM people p",
+        ] {
+            assert!(names_from_values(unsafe_), "{unsafe_}");
+        }
+    }
 
     #[test]
     fn select_star_unwraps_the_keyspace_object_and_nothing_else_does() {

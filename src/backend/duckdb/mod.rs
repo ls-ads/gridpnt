@@ -530,6 +530,9 @@ impl DuckDb {
         cmd.arg("-cmd")
             .arg(format!("SET temp_directory = {}", literal(temp_str)));
 
+        // Views are made after safe mode, so even what binding one reads (a
+        // table's metadata, a workbook's sheet) stays within the allowed path.
+        let mut views_to_make = Vec::new();
         match &self.source {
             Source::DataFile {
                 views,
@@ -545,8 +548,7 @@ impl DuckDb {
                     // sheets become views only when this SQL names them.
                     if views.len() == 1 || mentions(sql, view) {
                         let name = self.quote_ident(view);
-                        cmd.arg("-cmd")
-                            .arg(format!("CREATE VIEW {name} AS SELECT * FROM {call}"));
+                        views_to_make.push(format!("CREATE VIEW {name} AS SELECT * FROM {call}"));
                     }
                 }
                 let allowed = match access {
@@ -570,6 +572,9 @@ impl DuckDb {
         cmd.arg("-cmd").arg(".safe_mode");
         if self.version < (1, 5, 0) {
             cmd.arg("-cmd").arg("SET lock_configuration = true");
+        }
+        for view in views_to_make {
+            cmd.arg("-cmd").arg(view);
         }
         cmd.arg("-c").arg(sql);
         Ok(cmd)
@@ -813,8 +818,9 @@ mod tests {
         let views = |sql: &str| args(sql).into_iter().filter(|a| a.starts_with("CREATE VIEW")).count();
         let sent = args("SELECT * FROM \"Odd sheet's name\"");
         let at = |start: &str| sent.iter().position(|a| a.starts_with(start)).unwrap();
-        assert!(at("LOAD excel") < at("CREATE VIEW") && at("CREATE VIEW") < at("SET allowed_paths"));
-        assert!(at("SET allowed_paths = ['b.xlsx']") < at(".safe_mode"));
+        // The extension loads first; views bind only once reads are confined.
+        assert!(at("LOAD excel") < at("SET allowed_paths = ['b.xlsx']"));
+        assert!(at("SET allowed_paths") < at(".safe_mode") && at(".safe_mode") < at("CREATE VIEW"));
         assert!(sent[at("CREATE VIEW")].starts_with("CREATE VIEW \"Odd sheet's name\" AS SELECT * FROM read_xlsx"));
         assert_eq!(views("SELECT * FROM \"Odd sheet's name\""), 1);
         // The catalog names a sheet in a string literal.

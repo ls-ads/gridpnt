@@ -164,6 +164,8 @@ pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize,
             post(client, "entities/query", body, timeout)?
         }
         Search::Ids(ids) => {
+            // Ask for no more records than the cap allows.
+            let ids = &ids[..ids.len().min(limit)];
             let body = json!({"collectionName": name, "id": ids, "outputFields": output});
             post(client, "entities/get", body, timeout)?
         }

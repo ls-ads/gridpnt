@@ -359,27 +359,49 @@ struct OAuthTokenReply {
     access_token: String,
 }
 
-/// Resolve GCP OAuth token source (and optional default project ID) from
-/// `credentials_file`, `GOOGLE_OAUTH_ACCESS_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS`,
+/// Whether `base_url` is one of Google's API hosts over HTTPS, the only
+/// place a Google token may go. Regional, private (`private.googleapis.com`,
+/// `restricted.googleapis.com`) and Private Service Connect endpoints are all
+/// under googleapis.com.
+pub fn is_google_api(base_url: &str) -> bool {
+    let Some(rest) = base_url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => authority,
+    };
+    let host = host.to_ascii_lowercase();
+    host.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && (host == "googleapis.com" || host.ends_with(".googleapis.com"))
+}
+
+/// Resolve GCP OAuth token source (and optional default project ID) from the
+/// connection's own `credentials_file` first (so a least-privilege service
+/// account is never overridden by the environment), then
+/// `GOOGLE_OAUTH_ACCESS_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS`,
 /// `~/.config/gcloud/application_default_credentials.json`, or `gcloud`.
 pub fn resolve_gcp_from_system(
     credentials_file: Option<&Path>,
     scope: &str,
 ) -> Result<(GcpTokenSource, Option<String>)> {
+    if let Some(path) = credentials_file.map(expand_tilde_path) {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read Google credentials file {}: {e}", path.display()))?;
+        return parse_gcp_credentials_json(&text, scope);
+    }
     if let Ok(tok) = std::env::var("GOOGLE_OAUTH_ACCESS_TOKEN")
         && !tok.trim().is_empty()
     {
         return Ok((GcpTokenSource::Bearer(tok.trim().to_string()), None));
     }
 
-    let candidate_file = credentials_file
-        .map(expand_tilde_path)
-        .or_else(|| {
-            std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        })
+    let candidate_file = std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
         .or_else(default_adc_path);
 
     if let Some(path) = candidate_file
@@ -753,6 +775,31 @@ pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn google_tokens_go_only_to_googleapis_over_https() {
+        use super::is_google_api;
+        for ok in [
+            "https://spanner.googleapis.com",
+            "https://bigquery.googleapis.com:443/bigquery/v2",
+            "https://spanner.us-central1.rep.googleapis.com",
+            "https://restricted.googleapis.com",
+            "https://firestore-myendpoint.p.googleapis.com",
+        ] {
+            assert!(is_google_api(ok), "{ok}");
+        }
+        for refused in [
+            "http://spanner.googleapis.com",
+            "https://spanner.googleapis.com.evil.example",
+            "https://evilgoogleapis.com",
+            "https://evil.example",
+            "https://evil.example#.googleapis.com",
+            "https://user@x.googleapis.com",
+            "https://x.googleapis.com?.evil",
+        ] {
+            assert!(!is_google_api(refused), "{refused}");
+        }
+    }
+
     use super::*;
 
     #[test]

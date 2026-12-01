@@ -12,6 +12,32 @@ This project follows [Semantic Versioning](https://semver.org/).
   every SQL dialect. `USE KEYS` and `USE INDEX` hints inside a read are no
   longer taken for a change of database.
 
+- **Guards:** InfluxQL could read a `/` after a field named `not`, or after
+  a `*` wildcard, as the start of a regex where InfluxDB divides, so a quote
+  inside could hide `INTO` or a second statement; it now follows InfluxDB's
+  parser, and a regex may not hold quotes, `;`, `--` or line breaks.
+  SurrealQL regex literals (`/.../`) could hide a second statement the same
+  way; a `/` whose regex reading would hold a quote, `;`, `#` or a line
+  break is now refused. Quoting a sequence function (`"nextval"('s')`,
+  `"S"."NEXTVAL"`) no longer gets it past the SQL guard, and `USE KEYS`
+  needs a value and `USE INDEX` an index list, so SQL Server can no longer
+  read either as a switch of database.
+- **Privacy mode for document stores:** ArangoDB, SurrealDB and Couchbase
+  results name their columns by position unless the query writes the names
+  or reads whole documents of a collection named directly, since a nested
+  object's keys can be data (`RETURN d.emailsByUser`, `SELECT VALUE`,
+  `SELECT RAW`, `x.*`).
+- **Credentials:** a Google token now goes only to Google's API hosts
+  (under `googleapis.com`) over HTTPS, a connection's `credentials_file`
+  comes before `GOOGLE_OAUTH_ACCESS_TOKEN` (and must exist), and a local
+  BigQuery emulator no longer receives a Google token. Cosmos DB's Entra
+  token travels only over HTTPS. PostgreSQL sends a clear-text password only
+  over TLS, a Unix socket or loopback. Pinecone index hosts must be plain
+  host names.
+- **Smaller fixes:** fetching vector records by id asks for no more than one
+  record past the cap; a Chroma metadata field named `document` appears as
+  `payload.document`; DuckDB binds a workbook's or table's views only after
+  safe mode confines what it may read; the README's Pinot catalog note.
 - **Server-side cancel after a client-side timeout:** Kusto, Spanner, Neo4j
   and the search engines no longer drop their server-side cancel when
   gridpnt's own request timeout fires a moment before the query's deadline.
