@@ -406,8 +406,10 @@ fn hovering_a_table_works_even_when_its_parent_schema_is_not_cached() {
 #[path = "common/search_mock.rs"]
 mod search_mock;
 
-/// ES|QL is not SQL, so completion offers the names gridpnt knows instead of
-/// guessing at SQL structure, and hover stays quiet. (D-032)
+/// ES|QL is read by its own engine, not as SQL: after `KEEP` completion
+/// offers the fields of the index `FROM` names, after `FROM` the indexes,
+/// both fetched from the connection when the cache lacks them, and hover
+/// over an index shows its fields. (D-032, D-052)
 #[test]
 fn non_sql_backends_complete_names_without_parsing_sql() {
     use gridpnt::backend::search::{Auth, Credentials, Search};
@@ -435,5 +437,10 @@ fn non_sql_backends_complete_names_without_parsing_sql() {
     );
     assert_eq!(labels(&replies[0]["result"]), ["user.first"]);
     assert!(labels(&replies[1]["result"]).contains(&"people"), "{}", replies[1]);
-    assert!(replies[2]["result"].is_null(), "{}", replies[2]);
+    let hover = replies[2]["result"]["contents"]["value"].as_str().unwrap_or_default();
+    assert!(
+        hover.contains("`people`") && hover.contains("user.first"),
+        "{}",
+        replies[2]
+    );
 }

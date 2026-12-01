@@ -7,6 +7,13 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **SPL, ES|QL, SPARQL, AQL, SurrealQL, Redis commands and A1 ranges in the
+  language server** (M5, wave L8): a parser for each, completion from the
+  catalog and from what the query has built so far (pipeline fields,
+  variables, prefixes, keys and sheets), hover cards, signature help,
+  diagnostics, formatting, typo fixes and language-specific code actions
+  (declare a SPARQL prefix; use Redis's read-only `_RO` commands). Redis
+  `GRAPH.RO_QUERY` strings get the full Cypher features inside the quotes.
 - **Cypher, KQL and the metrics and log languages in the language server**
   (M5, wave L7): Cypher, KQL, PromQL and MetricsQL, LogQL, LogsQL and
   CloudWatch Logs Insights each get a parser of their own, completion from
