@@ -30,7 +30,7 @@ use super::features::{self, BASIC_KINDS, Fold, KindTable, SemanticToken, Symbol}
 use super::functions::{self, FunctionList};
 use super::syntax::Node;
 use super::syntax::parser::SyntaxError;
-use super::{basic, lexical, names, sql};
+use super::{basic, json, lexical, names, sql};
 use crate::guard::QueryLanguage;
 
 /// Set when the editor cancels a request; long loops check it.
@@ -114,7 +114,10 @@ pub enum CompletionKind {
     Class = 7,
     Interface = 8,
     Module = 9,
+    Property = 10,
+    Value = 12,
     Keyword = 14,
+    Constant = 21,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +240,13 @@ pub trait LanguageService: Send + Sync {
         CompletionList::default()
     }
 
+    /// The text a completion at `at` replaces, when that is not simply the
+    /// word the editor sees there: a name with `$` or `-` in it, or text
+    /// inside quotes. Every item's label then replaces exactly this range.
+    fn completion_range(&self, _q: &Query<'_>, _at: usize) -> Option<Range<usize>> {
+        None
+    }
+
     /// Documentation for a completion item the editor shows, by label.
     fn completion_documentation(&self, _q: &Query<'_>, _label: &str) -> Option<String> {
         None
@@ -316,11 +326,20 @@ pub trait LanguageService: Send + Sync {
 pub fn for_dialect(dialect: &Dialect) -> &'static dyn LanguageService {
     match (dialect.engine, dialect.language) {
         (Engine::Sql, QueryLanguage::Sql | QueryLanguage::Cql) => sql::service::for_dialect(dialect),
+        // Solr takes SQL or a JSON request; its service reads each statement
+        // with the engine it is written for.
+        (_, QueryLanguage::Solr) => &json::service::SolrService,
+        (Engine::Json, _) => &json::service::JsonService,
         _ => &names::NamesService,
     }
 }
 
 /// Every service, so the server can advertise what any of them answers.
-pub fn all() -> [&'static dyn LanguageService; 2] {
-    [sql::service::any(), &names::NamesService]
+pub fn all() -> [&'static dyn LanguageService; 4] {
+    [
+        sql::service::any(),
+        &names::NamesService,
+        &json::service::JsonService,
+        &json::service::SolrService,
+    ]
 }

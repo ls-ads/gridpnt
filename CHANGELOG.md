@@ -7,6 +7,13 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **JSON query languages in the language server** (M5, wave L6): MongoDB
+  (including the mongosh-style shell form), CouchDB Mango, Firestore, the
+  vector stores, Solr JSON, etcd, Azure Table (with its OData filter),
+  Meilisearch (with its filter) and Firebase get completion drawn from the
+  same allowlists the read-only check enforces, hover, diagnostics, formatting,
+  outline, highlighting and code actions; MongoDB also gets signature help,
+  inlay hints, and rename for aggregation variables and stage-made fields.
 - **A SQL engine for the language server** (M5, wave L2): an error-tolerant
   parser and semantic model shared by every SQL dialect. Generic SQL and the
   PostgreSQL, MySQL, SQLite and DuckDB families get clause-aware completion,

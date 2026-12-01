@@ -5278,7 +5278,10 @@ fn mql_allows_each_listed_command_option_and_no_other_spelling() {
                 r#""collation":{}"#,
             ][..],
         ),
-        (r#""distinct":"c","key":"a""#, &[r#""query":{}"#, r#""collation":{}"#][..]),
+        (
+            r#""distinct":"c","key":"a""#,
+            &[r#""query":{}"#, r#""collation":{}"#][..],
+        ),
         (
             r#""listCollections":1"#,
             &[
@@ -5363,7 +5366,11 @@ fn mql_refuses_each_listed_operator_in_every_case_and_place() {
         let spellings = if prefixed {
             vec![operator.to_string()]
         } else {
-            vec![operator.to_string(), operator.to_ascii_uppercase(), other_case(operator)]
+            vec![
+                operator.to_string(),
+                operator.to_ascii_uppercase(),
+                other_case(operator),
+            ]
         };
         for spelled in spellings {
             refused(QueryLanguage::Mql, &format!("db.a.find({{x:{{'{spelled}':1}}}})"));
@@ -5401,7 +5408,10 @@ fn mango_allows_each_listed_option_and_no_other_spelling() {
         ("conflicts", "true"),
         ("database", "\"people\""),
     ] {
-        reads(QueryLanguage::Mango, &format!("{{\"selector\": {{}}, \"{key}\": {value}}}"));
+        reads(
+            QueryLanguage::Mango,
+            &format!("{{\"selector\": {{}}, \"{key}\": {value}}}"),
+        );
         refused(
             QueryLanguage::Mango,
             &format!("{{\"selector\": {{}}, \"{}\": {value}}}", other_case(key)),
@@ -5679,10 +5689,16 @@ fn solr_allows_each_listed_key_parameter_parser_and_transformer_and_no_other_spe
         "sim=a",
         "tp=a",
     ] {
-        reads(QueryLanguage::Solr, &format!(r#"{{"query": "{{!lucene {parameter}}}x"}}"#));
+        reads(
+            QueryLanguage::Solr,
+            &format!(r#"{{"query": "{{!lucene {parameter}}}x"}}"#),
+        );
     }
     for parameter in ["zkHost=x", "solrUrl=x", "Type=lucene", "TopK=1"] {
-        refused(QueryLanguage::Solr, &format!(r#"{{"query": "{{!lucene {parameter}}}x"}}"#));
+        refused(
+            QueryLanguage::Solr,
+            &format!(r#"{{"query": "{{!lucene {parameter}}}x"}}"#),
+        );
     }
 }
 
@@ -5739,7 +5755,10 @@ fn etcd_azure_table_meilisearch_and_rtdb_allow_each_listed_key_and_no_other_spel
             refused(language, &format!("{{{base}, \"{}\": {value}}}", other_case(key)));
         }
         let first = base.split('"').nth(1).unwrap();
-        refused(language, &format!("{{{}}}", base.replacen(first, &other_case(first), 1)));
+        refused(
+            language,
+            &format!("{{{}}}", base.replacen(first, &other_case(first), 1)),
+        );
     }
     reads(QueryLanguage::Etcd, r#"{"prefix": "a"}"#);
     refused(QueryLanguage::Etcd, r#"{"Prefix": "a"}"#);
@@ -5750,18 +5769,27 @@ fn etcd_azure_table_meilisearch_and_rtdb_allow_each_listed_key_and_no_other_spel
         );
         refused(
             QueryLanguage::Rtdb,
-            &format!(r#"{{"path": "users", "orderBy": "age", "{}": {value}}}"#, other_case(key)),
+            &format!(
+                r#"{{"path": "users", "orderBy": "age", "{}": {value}}}"#,
+                other_case(key)
+            ),
         );
     }
     for order in ["$key", "$value", "$priority"] {
-        reads(QueryLanguage::Rtdb, &format!(r#"{{"path": "users", "orderBy": "{order}"}}"#));
+        reads(
+            QueryLanguage::Rtdb,
+            &format!(r#"{{"path": "users", "orderBy": "{order}"}}"#),
+        );
         refused(
             QueryLanguage::Rtdb,
             &format!(r#"{{"path": "users", "orderBy": "{}"}}"#, order.to_ascii_uppercase()),
         );
     }
     for strategy in ["last", "all", "frequency"] {
-        reads(QueryLanguage::Meilisearch, &format!(r#"{{"matchingStrategy": "{strategy}"}}"#));
+        reads(
+            QueryLanguage::Meilisearch,
+            &format!(r#"{{"matchingStrategy": "{strategy}"}}"#),
+        );
         refused(
             QueryLanguage::Meilisearch,
             &format!(r#"{{"matchingStrategy": "{}"}}"#, other_case(strategy)),

@@ -1,7 +1,7 @@
 //! MongoDB inputs are data. The shell grammar builds the same ordered command
 //! document as Extended JSON, so the guard can inspect both in one place.
 
-mod literals;
+pub(crate) mod literals;
 mod parser;
 
 use super::{Kind, Verdict};
@@ -42,7 +42,10 @@ pub(crate) const COMMANDS: &[(&str, &[&str])] = &[
     ("aggregate", &["pipeline", "cursor", "hint", "collation", "let"]),
     ("count", &["query", "skip", "limit", "hint", "collation"]),
     ("distinct", &["key", "query", "collation"]),
-    ("listCollections", &["filter", "nameOnly", "authorizedCollections", "cursor"]),
+    (
+        "listCollections",
+        &["filter", "nameOnly", "authorizedCollections", "cursor"],
+    ),
     ("listIndexes", &["cursor"]),
     ("dbStats", &["scale", "freeStorage"]),
     ("collStats", &["scale"]),

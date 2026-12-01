@@ -14,7 +14,8 @@
 //!   on each, and the syntax tree, reused across edits.
 //! - `syntax` (with `parser`), `basic`, `features`: the shared syntax
 //!   toolkit and what every language gets from it.
-//! - `service`, `sql`, `names`: the language services, one per engine.
+//! - `service`, `sql`, `json`, `names`: the language services, one per
+//!   engine.
 //! - `catalog`, `functions`: the catalog index and function lists.
 //! - `diagnostics`, `commands`, `sniff`: guard warnings, commands, lenses.
 //!
@@ -42,6 +43,7 @@ pub mod dialect;
 pub mod document;
 pub mod features;
 pub mod functions;
+pub mod json;
 pub mod lexical;
 pub mod names;
 pub mod position;

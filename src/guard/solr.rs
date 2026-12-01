@@ -357,10 +357,8 @@ fn plain_strings(value: &Json) -> Result<(), String> {
 /// listed one by one.
 fn reaches_out(key: &str) -> Result<(), String> {
     let lower = key.to_ascii_lowercase();
-    let refused = REACHING_OUT.contains(&lower.as_str())
-        || REACHING_OUT_PREFIXES
-            .iter()
-            .any(|prefix| lower.starts_with(prefix));
+    let refused =
+        REACHING_OUT.contains(&lower.as_str()) || REACHING_OUT_PREFIXES.iter().any(|prefix| lower.starts_with(prefix));
     if refused {
         Err(format!("`{key}` is not allowed anywhere in a Solr request"))
     } else {

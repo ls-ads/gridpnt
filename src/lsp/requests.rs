@@ -165,6 +165,7 @@ fn answer<W: Write>(
                 return Ok(empty_result(method));
             };
             let list = service.completion(&q, at);
+            let replaced = service.completion_range(&q, at).map(|range| snapshot.range(&range));
             let uri = snapshot.document.uri.clone();
             let snippets = super::read(&shared.state).snippets;
             let items: Vec<Json> = list
@@ -181,7 +182,15 @@ fn answer<W: Write>(
                     if let Some(filter) = item.filter_text {
                         json["filterText"] = json!(filter);
                     }
-                    if let Some(snippet) = item.snippet.filter(|_| snippets) {
+                    let snippet = item.snippet.filter(|_| snippets);
+                    // A text edit replaces the range given; it carries the
+                    // snippet when there is one, as LSP reads `newText` in
+                    // the item's text format.
+                    if let Some(range) = &replaced {
+                        let new_text = snippet.clone().map_or_else(|| json["label"].clone(), Json::from);
+                        json["textEdit"] = json!({ "range": range, "newText": new_text });
+                    }
+                    if let Some(snippet) = snippet {
                         json["insertText"] = json!(snippet);
                         json["insertTextFormat"] = json!(2);
                     }
