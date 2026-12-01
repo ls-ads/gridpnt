@@ -46,6 +46,9 @@ static SERVICES: [SqlService; 6] = [
 
 /// The service for documents in `dialect`.
 pub fn for_dialect(dialect: &Dialect) -> &'static dyn LanguageService {
+    if let Some(service) = dialects::service(dialect.id) {
+        return service;
+    }
     let profile = dialects::for_dialect(dialect);
     SERVICES
         .iter()
@@ -153,6 +156,10 @@ impl LanguageService for SqlService {
 
     fn completion(&self, q: &Query<'_>, at: usize) -> CompletionList {
         complete::completion(self.profile, q, at)
+    }
+
+    fn completion_range(&self, q: &Query<'_>, at: usize) -> Option<Range<usize>> {
+        complete::range(self.profile, q, at)
     }
 
     /// A function's signatures and description, or the card of a table,

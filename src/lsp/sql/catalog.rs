@@ -9,8 +9,33 @@
 use super::model::{self, Column};
 use crate::backend::{CatalogNode, NodeKind};
 use crate::lsp::catalog::{Fetch, Rank, View};
-use crate::lsp::complete::{MAX_COMPLETIONS, best, candidate, kind_label, node_kind};
+use crate::lsp::complete::{MAX_COMPLETIONS, best, kind_label, match_rank, node_kind};
 use crate::lsp::service::{Completion, CompletionKind};
+
+/// How a dialect writes a name in a query: as it is, or quoted its way
+/// (`"sales-2026"`, `` `travel-sample` ``).
+pub type Write<'a> = &'a dyn Fn(&str) -> String;
+
+/// A completion of `name`, written the dialect's way, when the name
+/// matches `prefix`; an editor filters a quoted one by the name itself.
+pub fn name_candidate(
+    name: &str,
+    kind: CompletionKind,
+    detail: String,
+    prefix: &str,
+    write: Write<'_>,
+) -> Option<Completion> {
+    let rank = match_rank(name, prefix)?;
+    let label = write(name);
+    Some(Completion {
+        filter_text: (label != name).then(|| name.to_string()),
+        label,
+        kind,
+        detail,
+        rank,
+        snippet: None,
+    })
+}
 
 /// Most columns shown in one table's hover card.
 pub const MAX_HOVER_COLUMNS: usize = 40;
@@ -109,7 +134,13 @@ pub fn ends_with(path: &[String], tail: &[String]) -> bool {
 
 /// The names under the catalog path `chain` matching `prefix` (`main.` or
 /// `main.sales.ord`); true when more matched than fit.
-pub fn complete_path(lookup: &Lookup<'_>, chain: &[String], prefix: &str, out: &mut Vec<Completion>) -> bool {
+pub fn complete_path(
+    lookup: &Lookup<'_>,
+    chain: &[String],
+    prefix: &str,
+    write: Write<'_>,
+    out: &mut Vec<Completion>,
+) -> bool {
     let view = lookup.view;
     // A local file is always listed; a remote one only for a path already
     // shown in its parent, or a table the connection knows.
@@ -124,11 +155,12 @@ pub fn complete_path(lookup: &Lookup<'_>, chain: &[String], prefix: &str, out: &
     };
     let (found, more) = best(listing.iter(), |node: &CatalogNode| &node.name, prefix);
     for (rank, node) in found {
+        let label = write(&node.name);
         out.push(Completion {
-            label: node.name.clone(),
+            filter_text: (label != node.name).then(|| node.name.clone()),
+            label,
             kind: node_kind(node.kind),
             detail: detail_of(node),
-            filter_text: None,
             rank,
             snippet: None,
         });
@@ -139,23 +171,29 @@ pub fn complete_path(lookup: &Lookup<'_>, chain: &[String], prefix: &str, out: &
 /// Tables for `FROM` and its kin: the catalog's top level, and tables and
 /// views anywhere in it, so `FROM ord` offers `main.sales.orders` without
 /// typing `main.sales.` first. True when more matched than fit.
-pub fn complete_tables(lookup: &Lookup<'_>, prefix: &str, out: &mut Vec<Completion>) -> bool {
+pub fn complete_tables(lookup: &Lookup<'_>, prefix: &str, write: Write<'_>, out: &mut Vec<Completion>) -> bool {
     // Root items: catalogs on Databricks, tables and views on SQLite.
     for node in lookup.view.children(&[], Fetch::Always) {
-        out.extend(candidate(
+        out.extend(name_candidate(
             &node.name,
             node_kind(node.kind),
             detail_of(&node),
-            None,
             prefix,
+            write,
         ));
     }
     let (hits, more) = lookup.view.search_relations(prefix, MAX_COMPLETIONS);
     for hit in hits {
         let qualified = hit.path.join(".");
-        let filter_text = (qualified != hit.node.name).then(|| format!("{} {qualified}", hit.node.name));
+        let label: Vec<String> = hit.path.iter().map(|part| write(part)).collect();
+        let label = label.join(".");
+        let filter_text = if qualified != hit.node.name {
+            Some(format!("{} {qualified}", hit.node.name))
+        } else {
+            (label != qualified).then(|| qualified.clone())
+        };
         out.push(Completion {
-            label: qualified,
+            label,
             kind: node_kind(hit.node.kind),
             detail: detail_of(&hit.node),
             filter_text,
@@ -172,14 +210,14 @@ pub fn complete_tables(lookup: &Lookup<'_>, prefix: &str, out: &mut Vec<Completi
 
 /// The catalog's top level, as completion offers it where no table is in
 /// scope yet.
-pub fn complete_root(lookup: &Lookup<'_>, prefix: &str, out: &mut Vec<Completion>) {
+pub fn complete_root(lookup: &Lookup<'_>, prefix: &str, write: Write<'_>, out: &mut Vec<Completion>) {
     for node in lookup.view.children(&[], Fetch::Always) {
-        out.extend(candidate(
+        out.extend(name_candidate(
             &node.name,
             node_kind(node.kind),
             kind_label(node.kind).to_string(),
-            None,
             prefix,
+            write,
         ));
     }
 }
@@ -282,11 +320,11 @@ pub fn object_card(lookup: &Lookup<'_>, path: &[String]) -> Option<String> {
 }
 
 /// A column of a catalog table, as completion offers it.
-pub fn column_completion(column: &Column, tag: &str, prefix: &str) -> Option<Completion> {
+pub fn column_completion(column: &Column, tag: &str, prefix: &str, write: Write<'_>) -> Option<Completion> {
     let detail = if column.detail.is_empty() {
         tag.to_string()
     } else {
         format!("{} ({tag})", column.detail)
     };
-    candidate(&column.name, CompletionKind::Field, detail, None, prefix)
+    name_candidate(&column.name, CompletionKind::Field, detail, prefix, write)
 }

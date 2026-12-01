@@ -3,8 +3,10 @@
 //!
 //! To add a dialect: write `dialects/<family>.rs` with a `Profile` (and a
 //! `Grammar` if its grammar goes beyond the shared one), declare it below,
-//! and route its `DIALECTS` ids to it in `for_dialect`. Nothing else in
-//! the SQL engine changes.
+//! and route its `DIALECTS` ids to it in `for_dialect`. A dialect whose
+//! answers need more than its grammar (Cosmos DB's container fields, SOQL's
+//! relationships) has a `Tailored` service, routed in `service`. Nothing
+//! else in the SQL engine changes.
 
 pub mod duckdb;
 pub mod generic;
@@ -12,8 +14,28 @@ pub mod mysql;
 pub mod postgres;
 pub mod sqlite;
 
+// The SQL-like languages and the stores of wave L5, and what they share.
+pub mod calcite;
+pub mod cosmos;
+pub mod cql;
+pub mod datafusion;
+pub mod dremio;
+pub mod druid;
+pub mod forms;
+pub mod influxql;
+pub mod opensearch;
+pub mod partiql;
+pub mod pinot;
+pub mod questdb;
+pub mod solr;
+pub mod soql;
+pub mod sqlpp;
+pub mod tailored;
+pub mod tdengine;
+
 use super::profile::Profile;
 use crate::lsp::dialect::Dialect;
+use crate::lsp::service::LanguageService;
 
 /// The profile that reads documents in `dialect`. A SQL dialect without a
 /// profile of its own yet is read with the generic grammar, unchecked
@@ -36,12 +58,54 @@ pub fn profile(id: &str) -> &'static Profile {
         "sqlite" | "access" => &sqlite::SQLITE,
         // DuckDB, MotherDuck, DuckLake, Iceberg, Delta Sharing and files.
         "duckdb" => &duckdb::DUCKDB,
+        "druid" => &druid::DRUID,
+        "pinot" => &pinot::PINOT,
+        "dremio" => &dremio::DREMIO,
+        "solr" => &solr::SOLR,
+        "opensearch" => &opensearch::OPENSEARCH,
+        // InfluxDB 3's SQL.
+        "datafusion" => &datafusion::DATAFUSION,
+        "questdb" => &questdb::QUESTDB,
+        "tdengine" => &tdengine::TDENGINE,
+        // Couchbase's SQL++ (N1QL).
+        "sqlpp" => &sqlpp::SQLPP,
+        "cosmos" => &cosmos::COSMOS,
+        // Cassandra, ScyllaDB and YugabyteDB's YCQL.
+        "cql" => &cql::CQL,
+        // DynamoDB's PartiQL.
+        "partiql" => &partiql::PARTIQL,
+        "influxql" => &influxql::INFLUXQL,
+        // Salesforce.
+        "soql" => &soql::SOQL,
         _ => &generic::UNCHECKED,
     }
 }
 
+/// The service of a dialect that tailors the SQL service's answers, if
+/// it does.
+pub fn service(id: &str) -> Option<&'static dyn LanguageService> {
+    let service: &'static dyn LanguageService = match id {
+        "druid" => &druid::SERVICE,
+        "pinot" => &pinot::SERVICE,
+        "dremio" => &dremio::SERVICE,
+        "solr" => &solr::SERVICE,
+        "opensearch" => &opensearch::SERVICE,
+        "datafusion" => &datafusion::SERVICE,
+        "questdb" => &questdb::SERVICE,
+        "tdengine" => &tdengine::SERVICE,
+        "sqlpp" => &sqlpp::SERVICE,
+        "cosmos" => &cosmos::SERVICE,
+        "cql" => &cql::SERVICE,
+        "partiql" => &partiql::SERVICE,
+        "influxql" => &influxql::SERVICE,
+        "soql" => &soql::SERVICE,
+        _ => return None,
+    };
+    Some(service)
+}
+
 /// Every profile, for tests and for checking their word lists.
-pub fn all() -> [&'static Profile; 6] {
+pub fn all() -> [&'static Profile; 20] {
     [
         &generic::GENERIC,
         &generic::UNCHECKED,
@@ -49,6 +113,20 @@ pub fn all() -> [&'static Profile; 6] {
         &mysql::MYSQL,
         &sqlite::SQLITE,
         &duckdb::DUCKDB,
+        &druid::DRUID,
+        &pinot::PINOT,
+        &dremio::DREMIO,
+        &solr::SOLR,
+        &opensearch::OPENSEARCH,
+        &datafusion::DATAFUSION,
+        &questdb::QUESTDB,
+        &tdengine::TDENGINE,
+        &sqlpp::SQLPP,
+        &cosmos::COSMOS,
+        &cql::CQL,
+        &partiql::PARTIQL,
+        &influxql::INFLUXQL,
+        &soql::SOQL,
     ]
 }
 
@@ -83,6 +161,9 @@ mod tests {
             let own = matches!(
                 dialect.id,
                 "generic" | "postgres" | "mysql" | "sqlite" | "access" | "duckdb"
+                // and wave L5's
+                | "druid" | "pinot" | "dremio" | "solr" | "opensearch" | "datafusion" | "questdb"
+                | "tdengine" | "sqlpp" | "cosmos" | "cql" | "partiql" | "influxql" | "soql"
             );
             assert_eq!(profile.checked, own, "{}", dialect.id);
         }

@@ -602,5 +602,8 @@ pub fn is_close(kind: SyntaxKind) -> bool {
 
 /// The tokens of `text` by `profile`, kept for the parser to borrow.
 pub fn lex(text: &str, profile: &Profile) -> Vec<crate::lsp::syntax::parser::Lexeme> {
-    lexer::lex(text, &profile.lexing)
+    profile
+        .grammar
+        .lex(text, &profile.lexing)
+        .unwrap_or_else(|| lexer::lex(text, &profile.lexing))
 }

@@ -11,10 +11,12 @@
 //! so `FROM ` lists only tables.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
-use super::catalog::{self, Lookup};
+use super::catalog::{self, Lookup, name_candidate};
 use super::grammar;
 use super::model::{self, Model, Source};
+use super::navigate::quote_if_needed;
 use super::parser::{Expected, Role};
 use super::profile::{Case, Profile};
 use super::service::{Stmt, statement_before};
@@ -169,7 +171,10 @@ impl Cx<'_> {
                     ));
                 }
             }
-            Role::Schema => catalog::complete_root(&self.lookup, self.prefix, &mut self.out),
+            Role::Schema => {
+                let write = writer(self.profile);
+                catalog::complete_root(&self.lookup, self.prefix, &write, &mut self.out)
+            }
             Role::Window => {
                 let windows: Vec<String> = self
                     .model
@@ -177,13 +182,14 @@ impl Cx<'_> {
                     .iter()
                     .flat_map(|&id| self.model.scopes[id].windows.iter().map(|w| w.text.clone()))
                     .collect();
+                let write = writer(self.profile);
                 for window in windows {
-                    self.push(candidate(
+                    self.push(name_candidate(
                         &window,
                         CompletionKind::Variable,
                         "window".into(),
-                        None,
                         self.prefix,
+                        &write,
                     ));
                 }
             }
@@ -228,21 +234,23 @@ impl Cx<'_> {
             .filter(|c| c.name.range.start < word_start)
             .map(|c| c.name.text.clone())
             .collect();
+        let write = writer(self.profile);
         for cte in ctes {
-            self.push(candidate(
+            self.push(name_candidate(
                 &cte,
                 CompletionKind::Interface,
                 "CTE".into(),
-                None,
                 self.prefix,
+                &write,
             ));
         }
-        self.incomplete |= catalog::complete_tables(&self.lookup, self.prefix, &mut self.out);
+        self.incomplete |= catalog::complete_tables(&self.lookup, self.prefix, &write, &mut self.out);
     }
 
     /// The columns of the tables in scope, qualified by their alias where
     /// two tables have a column of one name, and the aliases themselves.
     fn columns(&mut self) {
+        let write = writer(self.profile);
         let chain = self.model.chain(self.scope);
         let mut found: Vec<(String, model::Column, String)> = Vec::new();
         let mut any_relation = false;
@@ -251,12 +259,12 @@ impl Cx<'_> {
                 any_relation = true;
                 let tag = relation_tag(relation);
                 if let Some(alias) = &relation.alias {
-                    self.push(candidate(
+                    self.push(name_candidate(
                         &alias.text,
                         CompletionKind::Variable,
                         tag.clone(),
-                        None,
                         self.prefix,
+                        &write,
                     ));
                 }
                 let columns = self.model.relation_columns(id, index, &self.lookup);
@@ -280,7 +288,7 @@ impl Cx<'_> {
         for (qualifier, column, tag) in &found {
             let shared = seen.get(&column.name.to_lowercase()).copied().unwrap_or(0) > 1;
             if shared && !qualifier.is_empty() {
-                let label = format!("{qualifier}.{}", column.name);
+                let label = format!("{}.{}", write(qualifier), write(&column.name));
                 if let Some(rank) = match_rank(&column.name, self.prefix) {
                     self.out.push(Completion {
                         label,
@@ -292,23 +300,24 @@ impl Cx<'_> {
                     });
                 }
             } else {
-                self.push(catalog::column_completion(column, tag, self.prefix));
+                self.push(catalog::column_completion(column, tag, self.prefix, &write));
             }
         }
         // With no table in scope yet, offer the catalog's top level.
         if !any_relation && self.model.ctes.is_empty() {
-            catalog::complete_root(&self.lookup, self.prefix, &mut self.out);
+            catalog::complete_root(&self.lookup, self.prefix, &write, &mut self.out);
         }
     }
 
     /// The columns of the table an `INSERT`, `UPDATE` or `MERGE` writes.
     fn target_columns(&mut self) {
+        let write = writer(self.profile);
         for id in self.model.chain(self.scope) {
             if let Some(index) = self.model.scopes[id].relations.iter().position(|r| r.target) {
                 let relation = &self.model.scopes[id].relations[index];
                 let tag = relation_tag(relation);
                 for column in self.model.relation_columns(id, index, &self.lookup).list {
-                    self.push(catalog::column_completion(&column, &tag, self.prefix));
+                    self.push(catalog::column_completion(&column, &tag, self.prefix, &write));
                 }
                 return;
             }
@@ -323,6 +332,7 @@ impl Cx<'_> {
     /// After `name.`: the columns of a table, CTE or alias in scope, or
     /// the names under a catalog path.
     fn qualified(&mut self, chain: &[String], roles: &[Role]) {
+        let write = writer(self.profile);
         let wants_columns = roles.is_empty()
             || roles
                 .iter()
@@ -345,7 +355,7 @@ impl Cx<'_> {
                 let columns = self.model.relation_columns(id, index, &self.lookup);
                 let before = self.out.len();
                 for column in columns.list {
-                    self.push(catalog::column_completion(&column, &tag, self.prefix));
+                    self.push(catalog::column_completion(&column, &tag, self.prefix, &write));
                 }
                 if self.out.len() > before || !matches!(relation.source, Source::Table(_)) {
                     return;
@@ -353,7 +363,21 @@ impl Cx<'_> {
             }
         }
         // Otherwise walk the catalog (`catalog.schema.table`).
-        self.incomplete |= catalog::complete_path(&self.lookup, chain, self.prefix, &mut self.out);
+        self.incomplete |= catalog::complete_path(&self.lookup, chain, self.prefix, &write, &mut self.out);
+    }
+}
+
+/// How names are written in completions: the dialect's way for a dialect
+/// with a profile of its own (`"sales-2026"`, `` `travel-sample` ``), as
+/// they are for one read with the generic grammar, whose quotes are not
+/// known.
+pub fn writer(profile: &'static Profile) -> impl Fn(&str) -> String {
+    move |name: &str| {
+        if profile.checked {
+            quote_if_needed(profile, name)
+        } else {
+            name.to_string()
+        }
     }
 }
 
@@ -488,6 +512,38 @@ fn scope_for(model: &Model, before: &str, word_start: usize) -> Option<usize> {
     model
         .scope_at(last.saturating_sub(1))
         .or_else(|| model.scope_at(word_start))
+}
+
+/// What a completion at `at` replaces when the name being typed opened
+/// with the dialect's quote: from the quote (to the closing one, if it is
+/// there), so a name written quoted or bare replaces it whole. `None`
+/// elsewhere: the editor's own word is right.
+pub fn range(profile: &'static Profile, q: &Query<'_>, at: usize) -> Option<Range<usize>> {
+    if !profile.checked {
+        return None;
+    }
+    let statement = statement_before(q, at)?;
+    let rel = at.checked_sub(statement.start)?;
+    let cover = statement.tree.covering(rel, Bias::Left)?;
+    let token = cover.token_range();
+    let text = &cover.token.item.text;
+    let quoted = match cover.token.item.kind {
+        // Inside it: right after its closing quote is past it.
+        SyntaxKind::QUOTED_NAME => rel < token.end,
+        // An opening quote with nothing closing it yet.
+        SyntaxKind::UNTERMINATED => text.starts_with(['"', '`', '[']),
+        _ => false,
+    };
+    if !quoted || rel <= token.start {
+        return None;
+    }
+    let end = if cover.token.item.kind == SyntaxKind::QUOTED_NAME {
+        token.end
+    } else {
+        let after = q.text().get(at..).unwrap_or("");
+        rel + after.find(|c: char| !is_word_char(c)).unwrap_or(after.len())
+    };
+    Some(statement.doc(token.start..end))
 }
 
 /// Whether `rel` falls inside a comment or a string of the statement.

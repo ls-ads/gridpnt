@@ -71,8 +71,9 @@ pub fn statement(p: &mut P<'_>) {
 /// the start of a statement.
 const WORD_STATEMENTS: &[&str] = &["GRANT", "REVOKE", "ANALYZE", "VACUUM", "COMMENT", "COPY"];
 
-/// The statement itself, by its first word.
-fn body(p: &mut P<'_>) {
+/// The statement itself, by its first word (also what a dialect's own
+/// `EXPLAIN` explains).
+pub fn body(p: &mut P<'_>) {
     if p.profile.grammar.statement(p) {
         return;
     }

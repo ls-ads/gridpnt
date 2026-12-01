@@ -195,6 +195,9 @@ fn peek_infix(p: &P<'_>) -> Option<(Infix, u8)> {
         }
         return None;
     }
+    if let Some((tokens, power)) = p.profile.grammar.infix(p) {
+        return Some((Infix::Binary(tokens), power));
+    }
     let syntax = &p.profile.syntax;
     match p.current() {
         OPERATOR => {

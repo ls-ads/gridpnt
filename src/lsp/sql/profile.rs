@@ -9,7 +9,7 @@
 //! where it needs to, implements `Grammar`; `dialects::for_dialect` lists
 //! them.
 
-use crate::lsp::syntax::parser::CompletedMarker;
+use crate::lsp::syntax::parser::{CompletedMarker, Lexeme};
 
 use super::parser::P;
 
@@ -191,6 +191,28 @@ pub trait Grammar: Sync {
     fn infix_word(&self, _word: &str) -> Option<u8> {
         None
     }
+
+    /// An operator of one or more tokens where the parser stands, which
+    /// the shared grammar does not know or reads otherwise (`CONTAINS
+    /// KEY`, `=~`, `??`): how many tokens it takes and how tightly it
+    /// binds. Asked before the shared operators.
+    fn infix(&self, _p: &P<'_>) -> Option<(usize, u8)> {
+        None
+    }
+
+    /// The tokens of `text`, for a dialect whose text the shared lexer
+    /// cannot split alone (InfluxQL's `/regex/`, CQL's `//` comments).
+    /// `None` leaves it to the shared lexer.
+    fn lex(&self, _text: &str, _rules: &Lexing) -> Option<Vec<Lexeme>> {
+        None
+    }
+
+    /// Whether `name` may be written bare, where the dialect's rule is not
+    /// the shared one (letters, digits and `_`, not reserved): CQL folds a
+    /// bare name to lower case, and SOQL cannot quote a name at all.
+    fn bare_name(&self, _name: &str) -> Option<bool> {
+        None
+    }
 }
 
 /// Where in a query a dialect clause may stand.
@@ -198,6 +220,9 @@ pub trait Grammar: Sync {
 pub enum Site {
     /// After the `FROM` clause, before `WHERE`.
     AfterFrom,
+    /// After the `WHERE` clause (or `FROM`, without one), before `GROUP
+    /// BY` (QuestDB's `SAMPLE BY`, TDengine's windows).
+    AfterWhere,
     /// After the `GROUP BY` items (`WITH ROLLUP`).
     AfterGroupBy,
     /// After everything else in a query (`FOR UPDATE`, `LOCK IN SHARE

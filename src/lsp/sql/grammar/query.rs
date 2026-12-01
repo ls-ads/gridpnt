@@ -165,6 +165,9 @@ fn select_core(p: &mut P<'_>) -> CompletedMarker {
             continue;
         } else if last < 3 && p.at_kw("WHERE") {
             3
+        } else if last < 4 && p.profile.grammar.clause(p, Site::AfterWhere) {
+            last = 3;
+            continue;
         } else if last < 4 && p.at_kws(&["GROUP", "BY"]) {
             4
         } else if last < 5 && p.at_kw("HAVING") {
@@ -667,6 +670,11 @@ pub fn tail(p: &mut P<'_>) {
         order_by(p);
     }
     loop {
+        // The dialect's own first, so its `FOR ...` (SOQL's `FOR VIEW`)
+        // is not read as a lock.
+        if p.profile.grammar.clause(p, Site::QueryEnd) {
+            continue;
+        }
         if p.at_kw("LIMIT") {
             limit(p);
         } else if p.at_kw("OFFSET") {
@@ -681,7 +689,7 @@ pub fn tail(p: &mut P<'_>) {
             fetch(p);
         } else if p.at_kw("FOR") && !p.nth_kw(1, "SYSTEM_TIME") {
             lock(p);
-        } else if !p.profile.grammar.clause(p, Site::QueryEnd) {
+        } else {
             break;
         }
     }

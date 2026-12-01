@@ -35,7 +35,7 @@ pub fn code_actions(profile: &'static Profile, q: &Query<'_>, range: Range<usize
     let lookup = Lookup::cached_or_local(q.catalog);
     let mut out = Vec::new();
     expand_star(profile, &statement, &model, &lookup, rel, &mut out);
-    qualify(&statement, &model, &lookup, rel, &mut out);
+    qualify(profile, &statement, &model, &lookup, rel, &mut out);
     if profile.checked {
         quote_name(profile, &statement, rel, &mut out);
         add_limit(profile, &statement, &mut out);
@@ -89,7 +89,17 @@ fn expand_star(
                     match (several, relation.name()) {
                         (true, Some(table)) => written.push(format!("{}.{name}", quote_if_needed(profile, table))),
                         _ if !qualifier.is_empty() => {
-                            let shown: Vec<&str> = qualifier.iter().map(|n| n.text.as_str()).collect();
+                            // The qualifier as written: quoted if it was.
+                            let shown: Vec<String> = qualifier
+                                .iter()
+                                .map(|n| {
+                                    if n.quoted {
+                                        quote(profile, &n.text)
+                                    } else {
+                                        n.text.clone()
+                                    }
+                                })
+                                .collect();
                             written.push(format!("{}.{name}", shown.join(".")));
                         }
                         _ => written.push(name),
@@ -127,7 +137,14 @@ fn star_of(relation: &model::Relation) -> Vec<model::Name> {
 
 /// Prefix each unqualified column of the query at the cursor with its
 /// table's alias or name, when the query reads several tables.
-fn qualify(statement: &Stmt<'_>, model: &Model, lookup: &Lookup<'_>, rel: usize, out: &mut Vec<CodeAction>) {
+fn qualify(
+    profile: &Profile,
+    statement: &Stmt<'_>,
+    model: &Model,
+    lookup: &Lookup<'_>,
+    rel: usize,
+    out: &mut Vec<CodeAction>,
+) {
     let Some(scope) = model.scope_at(rel) else { return };
     if model.scopes[scope].relations.len() < 2 {
         return;
@@ -146,7 +163,7 @@ fn qualify(statement: &Stmt<'_>, model: &Model, lookup: &Lookup<'_>, rel: usize,
         {
             edits.push(Edit {
                 range: statement.doc(column.range.start..column.range.start),
-                new_text: format!("{name}."),
+                new_text: format!("{}.", quote_if_needed(profile, name)),
             });
         }
     }

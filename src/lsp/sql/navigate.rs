@@ -422,6 +422,9 @@ pub fn rename(profile: &Profile, q: &Query<'_>, at: usize, new_name: &str) -> Re
 
 /// `name` as the dialect writes it: bare when it can be, quoted otherwise.
 pub fn quote_if_needed(profile: &Profile, name: &str) -> String {
+    if let Some(bare) = profile.grammar.bare_name(name) {
+        return if bare { name.to_string() } else { quote(profile, name) };
+    }
     let plain = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if plain && !profile.is_reserved(name) {

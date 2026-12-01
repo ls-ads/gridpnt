@@ -2,6 +2,26 @@
 //! offer for a dialect until, or unless, its engine lists its own. Standard
 //! SQL for every SQL dialect, plus a few of each engine's own for the
 //! engines whose lists are read live. (EDIT-008)
+//!
+//! The SQL-like languages and the stores with a SQL of their own keep
+//! their lists in a module each, below; the languages that are not SQL
+//! (CQL, PartiQL, InfluxQL, SOQL, Cosmos DB SQL, SQL++) take none of
+//! standard SQL's (`standard`).
+
+mod cosmos;
+mod cql;
+mod datafusion;
+mod dremio;
+mod druid;
+mod influxql;
+mod opensearch;
+mod partiql;
+mod pinot;
+mod questdb;
+mod solr;
+mod soql;
+mod sqlpp;
+mod tdengine;
 
 use super::FunctionKind;
 
@@ -527,6 +547,29 @@ pub(super) fn extras(dialect: &str) -> &'static [Entry] {
         "tsql" => TSQL,
         "duckdb" => DUCKDB,
         "clickhouse" => CLICKHOUSE,
+        "druid" => druid::FUNCTIONS,
+        "pinot" => pinot::FUNCTIONS,
+        "dremio" => dremio::FUNCTIONS,
+        "questdb" => questdb::FUNCTIONS,
+        "tdengine" => tdengine::FUNCTIONS,
+        "sqlpp" => sqlpp::FUNCTIONS,
+        "cosmos" => cosmos::FUNCTIONS,
+        "cql" => cql::FUNCTIONS,
+        "partiql" => partiql::FUNCTIONS,
+        "influxql" => influxql::FUNCTIONS,
+        "soql" => soql::FUNCTIONS,
+        "solr" => solr::FUNCTIONS,
+        "opensearch" => opensearch::FUNCTIONS,
+        "datafusion" => datafusion::FUNCTIONS,
         _ => &[],
+    }
+}
+
+/// Standard SQL's functions, for a dialect that has them: none for the
+/// languages that only look like SQL, whose lists stand alone.
+pub(super) fn standard(dialect: &str) -> &'static [Entry] {
+    match dialect {
+        "sqlpp" | "cosmos" | "cql" | "partiql" | "influxql" | "soql" => &[],
+        _ => STANDARD,
     }
 }

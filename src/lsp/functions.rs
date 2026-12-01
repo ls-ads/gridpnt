@@ -10,6 +10,7 @@
 //! added to the built-in list rather than replacing it.
 
 mod builtin;
+mod sql_like;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -131,7 +132,7 @@ pub fn built_in(dialect: &Dialect) -> FunctionList {
         return FunctionList::new(dialect.id, None, Origin::BuiltIn, Vec::new());
     }
     let mut functions = from_entries(builtin::extras(dialect.id));
-    for standard in from_entries(builtin::STANDARD) {
+    for standard in from_entries(builtin::standard(dialect.id)) {
         if !functions.iter().any(|f| f.name.eq_ignore_ascii_case(&standard.name)) {
             functions.push(standard);
         }
@@ -250,7 +251,7 @@ pub fn reader(dialect: &str) -> Option<&'static Reader> {
         "clickhouse" => Some(&CLICKHOUSE_READER),
         "mysql" => Some(&MYSQL_READER),
         "tsql" => Some(&TSQL_READER),
-        _ => None,
+        other => sql_like::reader(other),
     }
 }
 

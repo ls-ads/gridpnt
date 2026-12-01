@@ -236,6 +236,12 @@ impl Fmt {
         };
         let text = &*token.text;
         let prev = self.prev.text.as_str();
+        // A type's own brackets, CQL's `frozen<map<text, int>>`: tight, but
+        // `> >` stays apart where `>>` is an operator.
+        if parent == TYPE && (matches!(text, "<" | ">") || prev == "<") {
+            let shift = text == ">" && prev == ">" && self.profile.lexing.operators.contains(&">>");
+            return shift;
+        }
         // Two operators always keep a space: joined they could read as
         // another operator (`@` and `-5` as `@-`) or a comment (`- -5` as
         // `--5`).

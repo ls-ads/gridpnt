@@ -912,13 +912,32 @@ impl Builder {
                 }
             }
             _ => {
+                // `FOR x IN l`, and SQL++'s `ANY x IN l, y IN m SATISFIES`
+                // and `ARRAY ... FOR x IN l, y IN m END`: each name after
+                // the opening word or a comma of its list is bound.
                 let mut after_for = false;
+                let mut in_list = false;
                 for (element, at) in &elements {
                     match element {
-                        Element::Token(t) if t.text.eq_ignore_ascii_case("FOR") => after_for = true,
+                        Element::Token(t)
+                            if ["FOR", "ANY", "EVERY", "SOME"]
+                                .iter()
+                                .any(|w| t.text.eq_ignore_ascii_case(w)) =>
+                        {
+                            after_for = true;
+                        }
+                        Element::Token(t)
+                            if ["WHEN", "SATISFIES", "END", "IF"]
+                                .iter()
+                                .any(|w| t.text.eq_ignore_ascii_case(w)) =>
+                        {
+                            in_list = false;
+                        }
+                        Element::Token(t) if t.kind == COMMA && in_list => after_for = true,
                         Element::Node(n) if after_for && n.kind == COLUMN_REF => {
                             bound.extend(names(n, *at));
                             after_for = false;
+                            in_list = true;
                         }
                         _ => {}
                     }

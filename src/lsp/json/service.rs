@@ -381,14 +381,11 @@ impl LanguageService for SolrService {
                             }),
                     );
                 }
-                Element::Node(node) => {
-                    let table = if crate::guard::solr::is_json(&node.text()) {
-                        &JSON_KINDS
-                    } else {
-                        sql().kinds()
-                    };
+                // A SQL statement's tokens come from the SQL service below,
+                // which tells tables, columns and aliases apart.
+                Element::Node(node) if crate::guard::solr::is_json(&node.text()) => {
                     out.extend(
-                        features::semantic_tokens(node, table, None)
+                        features::semantic_tokens(node, &JSON_KINDS, None)
                             .into_iter()
                             .map(|t| SemanticToken {
                                 range: shift(&t.range, start),
@@ -396,8 +393,17 @@ impl LanguageService for SolrService {
                             }),
                     );
                 }
+                Element::Node(_) => {}
             }
         }
+        let sql_only = sql_ranges(q);
+        out.extend(
+            sql()
+                .semantic_tokens(q, range.clone())
+                .into_iter()
+                .filter(|t| inside(&sql_only, &t.range)),
+        );
+        out.sort_by_key(|t| t.range.start);
         if let Some(range) = range {
             out.retain(|t| t.range.end > range.start && t.range.start < range.end);
         }

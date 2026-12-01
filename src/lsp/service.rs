@@ -319,19 +319,19 @@ pub trait LanguageService: Send + Sync {
     }
 }
 
-/// The service for documents in `dialect`. Today SQL (and CQL, which reads
-/// like it) has catalog-aware completion and hover; every other language
-/// completes the names gridpnt knows and gets the generic features. Waves
-/// L2 to L8 add engines here.
+/// The service for documents in `dialect`. The SQL engine reads every SQL
+/// dialect and the SQL-like languages (CQL, PartiQL, InfluxQL, SOQL), and
+/// Solr's SQL through Solr's own service; the JSON engine reads the JSON
+/// languages; every other language completes the names gridpnt knows and
+/// gets the generic features. Waves L2 to L8 add engines here.
 pub fn for_dialect(dialect: &Dialect) -> &'static dyn LanguageService {
     match (dialect.engine, dialect.language) {
-        (Engine::Sql, QueryLanguage::Sql | QueryLanguage::Cql) => sql::service::for_dialect(dialect),
         // Solr takes SQL or a JSON request; its service reads each statement
         // with the engine it is written for.
         (_, QueryLanguage::Solr) => &json::service::SolrService,
+        (Engine::Sql, _) => sql::service::for_dialect(dialect),
         (Engine::Json, _) => &json::service::JsonService,
         (Engine::Text, language) => text::service(dialect.id, language).unwrap_or(&names::NamesService),
-        _ => &names::NamesService,
     }
 }
 
