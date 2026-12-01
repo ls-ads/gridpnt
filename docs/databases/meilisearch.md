@@ -110,6 +110,19 @@ without changing the page); and any key that is not a search parameter, so
 a document, a setting, a key or a task can never be named. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+Besides what [Your editor](../editor.md#the-json-languages) lists for
+every JSON language, `gridpnt lsp` reads the `filter` string as
+Meilisearch's filter language as you type. Completion offers the index's
+fields, filterable ones first, `_geoRadius`, `_geoBoundingBox`,
+`_geoPolygon` and `NOT` where a condition starts; the operators after a
+field; and `AND`, `OR` and `TO` after a condition. The read-only check
+lets any filter through, since Meilisearch reads it, so a filter
+Meilisearch would refuse is marked as an error of its own, with the code
+`filter`, where it goes wrong. In `sort`, completion offers `field:asc`
+and `field:desc`, sortable fields first.
+
 ## Notes
 
 - **Limits.** A search asks for one hit past the 10,000-row cap: its own

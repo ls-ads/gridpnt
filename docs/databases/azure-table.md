@@ -123,6 +123,17 @@ arithmetic, paths, lists, parameter aliases and anything else are
 refused, as are unknown or repeated keys and table or property names the
 service would not accept. See [Safety](../safety.md).
 
+## In your editor
+
+Besides what [Your editor](../editor.md#the-json-languages) lists for
+every JSON language, `gridpnt lsp` reads the `filter` string as OData as
+you type. Completion offers the table's properties, `PartitionKey`,
+`RowKey`, `Timestamp` and `not` where a property goes; `eq`, `ne`, `gt`,
+`ge`, `lt` and `le` after one; `true`, `false`, `datetime''`, `guid''`
+and `X''` where a value goes; and `and` and `or` after a comparison.
+When the read-only check refuses a filter, its reason is shown where the
+filter goes wrong, and the filter is highlighted word by word.
+
 ## Notes
 
 - **Limits.** Entities come a page at a time (up to 1,000 each), with

@@ -4,7 +4,9 @@ Two commands connect gridpnt to the editor you already use. `gridpnt run`
 sends SQL from the editor to a running gridpnt. `gridpnt lsp` is a
 language server for every query language gridpnt connects to: it marks
 the statements gridpnt would refuse, completes names from your catalog,
-and sends the statement you choose to the gridpnt beside your editor.
+and sends the statement you choose to the gridpnt beside your editor. For
+SQL and the JSON query languages, such as MongoDB's, it does more: see
+[What each language gets](#what-each-language-gets).
 
 ## Run SQL from your editor
 
@@ -439,21 +441,237 @@ gridpnt connects to 27 query languages. Every one of them gets:
   and columns in the cached catalogs of every connection, up to 200 at a
   time.
 
-SQL, in every dialect, and CQL also get:
+SQL and the JSON languages also have an engine of their own, which reads
+each statement as you type, even half written, and knows what may come
+next and what each name refers to. What a language gets on top of the
+list above depends on its group:
 
-- **Completion** of catalogs, schemas, tables, views and columns, of the
-  aliases and common table expressions in the statement, and of
-  functions. It offers table names from anywhere in the catalog, so
-  `from ord` can complete to `main.sales.orders`. A `.`, a backtick or a
-  double quote asks for completion straight away.
-- **Hover** over a table, which shows its columns and their types; a
-  column, which shows its type; an alias or a common table expression;
-  and a function, which shows its signatures and what it does.
-- **Signature help** while you type a function's arguments.
-- Highlighting of keywords and function names, and common table
-  expressions in the outline.
+- **SQL with its own grammar**: the `generic`, `postgres`, `mysql`,
+  `sqlite` and `duckdb` dialects, and `access`, whose queries run in
+  SQLite. These cover PostgreSQL, MySQL, SQLite and DuckDB and the
+  databases that speak their dialects, such as CockroachDB, MariaDB,
+  libSQL and MotherDuck.
+- **Other SQL**: every other SQL dialect, and CQL, read with the generic
+  grammar until they have grammars of their own.
+- **JSON**: MongoDB's query language, CouchDB Mango, Firestore queries,
+  vector search, Solr's JSON requests, etcd, Azure Table, Meilisearch and
+  the Firebase Realtime Database.
+- **Other languages**: PartiQL, InfluxQL, SOQL, Cypher, KQL, PromQL and
+  MetricsQL, LogQL, LogsQL, Logs Insights, SPL, ES|QL, SPARQL, AQL,
+  SurrealQL, Redis commands and A1 ranges.
 
-More features per language are being added.
+| Feature | SQL with its own grammar | Other SQL | JSON | Other languages |
+|---|---|---|---|---|
+| Completion | By clause, with snippets | By clause, with snippets | What the check accepts, by place | Catalog names |
+| Hover | Names and functions | Names and functions | Keys, operators, catalog names | Directive line only |
+| Signature help | Functions | Functions | MongoDB shell form | No |
+| Syntax errors | Yes | No | Yes | No |
+| Unknown names | Tables and columns | No | Collections, tables, indexes | No |
+| Definition, references, rename | CTEs, aliases, derived columns | CTEs, aliases, derived columns | MongoDB aggregations | No |
+| Formatting | Yes | No | Yes | No |
+| Code actions of its own | Expand `*`, qualify, quote, limit rows | Expand `*`, qualify | Add a key, quote, make a list | No |
+| Inlay hints | Argument names, `*` columns | Argument names, `*` columns | MongoDB shell form | No |
+| Outline | Statements, CTEs, created tables | Statements, CTEs, created tables | Statements, keys, pipeline stages | Statements |
+| Semantic highlighting | Names by what they name | Names by what they name | Keys, operators, filters | Comments, strings, numbers |
+
+Engines for more languages, and grammars for more SQL dialects, are being
+added. A Solr document can hold both SQL and JSON requests; each statement
+is read by the engine it is written for.
+
+#### SQL
+
+The SQL engine parses each statement with a grammar of SQL's clauses that
+carries on past mistakes, so the statement you are typing still has a
+shape. It works out what each name refers to: the tables in scope and
+their aliases, common table expressions (CTEs), subqueries, and the
+columns each of them makes. A dialect with its own grammar reads its own
+syntax, such as PostgreSQL's dollar-quoted strings and `$1` parameters,
+MySQL's backticks and `#` comments, SQLite's `[name]` quoting, and
+DuckDB's `FROM`-first queries and `[1, 2]` lists. So a comma just before
+`FROM` is fine in DuckDB and an error in PostgreSQL.
+
+- **Completion** follows the clause you are in. After `FROM` or `JOIN`
+  it offers schemas, tables, views and the statement's CTEs. In the
+  select list or `WHERE`, it offers the columns of the tables in scope (a
+  column two tables share comes qualified, as `o.id`), their aliases, and
+  functions once you type a letter. After `INSERT INTO t (` or
+  `UPDATE t SET` it offers that table's columns; after `::`, `CAST(x AS`
+  or in a column definition, types; after `SET`, `SHOW` or `PRAGMA`, the
+  dialect's settings; after `OVER`, the query's named windows. It offers
+  the keywords that may come next, in the case you are typing, but where
+  a name is wanted they wait for your first letter, so `FROM ` lists only
+  tables. Table names come from anywhere in the catalog, so `from ord`
+  can complete to `main.sales.orders`. A function is inserted with its
+  brackets and its parameters as placeholders, in editors that take
+  snippets. A `.`, a backtick or a double quote asks for completion
+  straight away.
+- **Hover** shows what a name stands for: a column's type and table; a
+  table's or view's description and columns; the table an alias names; a
+  CTE's columns; a schema's description and how much of it is cached;
+  and a function's signatures and what it does.
+- **Signature help** shows a function's parameters while you type its
+  arguments, and which one you are on.
+- **Syntax errors** as you type: the first problem in each statement,
+  since what follows it is usually a consequence. A statement the grammar
+  does not know at all, such as Cypher in a `.sql` file, is left to the
+  read-only check.
+- **Unknown tables and columns**, as warnings, in a document with a
+  connection. A name is checked only when the cached catalog lists
+  everything it could be: the schema a qualified table is in, every
+  catalog and schema for an unqualified one, or, for a column, the
+  columns of every table in scope. The check never asks the database, so
+  it starts once that part of the catalog has been read, in the grid or
+  by completion. Never flagged are tables the document creates (with
+  `CREATE TABLE`, `CREATE VIEW` or `SELECT ... INTO`), CTEs, aliases, the
+  engine's own columns such as `rowid` and `ctid`, date parts such as
+  `year` in `extract(year FROM d)`, lambda parameters, and the engine's
+  own tables, in the table below.
+- **Definition, references, highlights and rename** for the names a
+  statement makes: CTEs, table aliases, the columns of CTEs and
+  subqueries, select-list aliases used again in `ORDER BY` and the like,
+  and named windows. Definition also finds the `CREATE TABLE`,
+  `CREATE VIEW` or `SELECT ... INTO` that makes a table elsewhere in the
+  document. Tables and columns from the catalog are not renamed. A new
+  name that needs quotes gets the dialect's, and renaming a column that a
+  CTE or subquery takes without an alias adds one (`id AS order_id`), so
+  it still reads the same column.
+- **Formatting** of the document, or of the statements a selection
+  touches, in one style: keywords in upper case, and names, functions,
+  types and literals as you wrote them; each clause on a line of its own
+  (`SELECT`, `FROM`, each join, `WHERE`, `GROUP BY`, `ORDER BY`, `LIMIT`
+  and so on); a list on its clause's line when it fits in 100 columns,
+  else one item a line, indented four spaces; a long `WHERE` broken
+  before its `AND`s and `OR`s; a CTE's query indented under `name AS (`,
+  and a subquery kept on one line when it fits; a `CREATE TABLE` with one
+  column a line. Comments stay where they were. Only whitespace and the
+  case of keywords change, and formatting twice changes nothing more. A
+  statement with a syntax error, or one the formatter has no layout for,
+  such as `GRANT`, is left as written.
+- **Code actions** on the statement at the cursor: expand `*` (or `t.*`)
+  into the columns it stands for, once they are known, qualified when the
+  query reads several tables; qualify the column names of a query that
+  reads several tables with their table's alias or name; quote the name
+  at the cursor in the dialect's quotes; add `LIMIT 100` to a query with
+  no limit; and in `generic` and `postgres`, which take both, write a
+  query's `LIMIT n` as `FETCH FIRST n ROWS ONLY`, or back.
+- **Inlay hints**: before each argument of a call with two or more, its
+  parameter's name, as in `power(base: 2, exponent: 10)`, where the
+  function list names it and the argument is not already that name; and
+  after a `*`, the columns it stands for, up to eight, when the cache
+  knows them all.
+- **The outline** lists each statement with the CTEs it defines and the
+  table or view it creates, each with its columns. CTEs, subqueries and
+  `CASE` expressions fold too.
+- **Semantic highlighting** tells tables, schemas, columns, aliases,
+  functions, types, parameters, keywords and operators apart.
+
+A name is the engine's own when any part of it, in any case, is one of
+these, so every table in `information_schema` or `pg_catalog` is never
+flagged:
+
+| Dialect | The engine's own tables and schemas |
+|---|---|
+| `generic` | `information_schema`, `mysql`, `performance_schema`, `sys`, `dual`, and names starting `pg_`, `sqlite_` or `duckdb_` |
+| `postgres` | `information_schema`, and names starting `pg_` |
+| `mysql` | `information_schema`, `mysql`, `performance_schema`, `sys` and `dual` |
+| `sqlite`, `access` | Names starting `sqlite_` or `pragma_` |
+| `duckdb` | `information_schema`, and names starting `duckdb_`, `pg_` or `sqlite_` |
+
+Every other SQL dialect, and CQL, is read with the generic grammar, which
+accepts what the dialects above accept where they do not conflict. That
+is enough for completion, hover, signature help, definitions, references
+and rename, inlay hints, the outline and highlighting, and for the code
+actions that do not depend on how the dialect writes things: expanding
+`*` and qualifying column names. It is not enough to say that a statement
+is wrong, or how it should be laid out, so these dialects get no syntax
+errors, no warnings about unknown names and no formatting until they have
+a grammar of their own.
+
+#### The JSON languages
+
+The JSON engine reads MongoDB's query language, CouchDB Mango, Firestore
+queries, vector search, Solr's JSON requests, etcd, Azure Table,
+Meilisearch and the Firebase Realtime Database. A statement is one JSON
+value, in strict JSON, as the read-only check reads it. MongoDB also
+takes the shell form, as `mongosh` writes it:
+`db.orders.find({status: 'A'}).limit(5)`, with bare keys, single quotes,
+trailing commas, regular expressions and constructors such as
+`ObjectId('...')`. Each language has a schema of what may stand where,
+built from the same lists of keys, operators and stages that the
+read-only check enforces.
+
+- **Completion** offers what may stand at the cursor, and only what the
+  check accepts: the keys the object you are in may still take, the words
+  a value may be, and names from the catalog, such as collections and
+  their fields. In MongoDB that means its read commands and their
+  options, the shell's reading methods, the pipeline stages that only
+  read, operators, `$field` paths and `$$variables`, but never `$where`,
+  `$out` or `insertOne`. A key comes with its quotes, except in the shell
+  form, where a plain name needs none. Inside a vector search's `filter`
+  it offers every vector store's filter keys, each saying which store
+  takes it. Inside a string that holds a language of its own, it follows
+  that language: Azure Table's and Meilisearch's filters, Meilisearch's
+  `sort`, Solr's query, sort and field lists, and the Realtime Database's
+  `orderBy`.
+- **Hover** on a key, operator, stage or word says what it does and what
+  it takes, and on a collection or field, what the cached catalog holds.
+- **Signature help** and **inlay hints** for MongoDB's shell methods and
+  constructors: the parameters of the call you are typing, and their
+  names before the arguments of a call that takes two or more.
+- **Diagnostics**, with the [codes](#diagnostic-codes) below: syntax
+  errors where they are; the read-only check's reason on the very key,
+  value, stage or method it is about; mistakes the schema knows, such as
+  an operator the database does not have; problems inside a Meilisearch
+  filter; and collections the cached catalog does not hold. A comment is
+  a syntax error too, since the check refuses it: only the directive line
+  may be one. Until a statement is free of syntax errors, only those
+  show, beside the check's verdict.
+- **Formatting** of the document, or of the statements a selection
+  touches, which changes only whitespace. An object, list or argument
+  list stays on one line when it fits in 80 columns and holds no comment,
+  and otherwise puts each item on a line of its own, indented two spaces.
+  A key gets a space after its colon, and an object in the shell form a
+  space inside its braces, as in `{ $match: { status: 'A' } }`. Comments
+  stay where they were, and a statement that cannot be read whole, such
+  as one missing a bracket, is left as written.
+- **The outline** names each statement by what it runs, such as
+  `db.orders.aggregate` or `find orders`, and lists its keys, or its
+  pipeline's stages, with the stages of `$facet`, `$lookup` and
+  `$unionWith` pipelines inside them.
+- **Semantic highlighting** of keys, operators and values, and of
+  MongoDB's `db`, collections and methods; inside Azure Table's and
+  Meilisearch's filters and MongoDB's `$field` and `$$variable` strings,
+  word by word.
+- **Code actions** that add a key the object needs, such as Mango's
+  `selector` or Firestore's `collection`; in strict JSON, quote a key
+  written without quotes, or write a single-quoted string with double
+  quotes; and put a value in a list where the language wants a list.
+- **Definition, references, highlights and rename** for the names a
+  MongoDB aggregation makes: its variables, used as `$$name`, and the
+  fields a stage makes for the stages after it.
+
+The pages for [MongoDB](databases/mongodb.md#in-your-editor),
+[Azure Table](databases/azure-table.md#in-your-editor),
+[Meilisearch](databases/meilisearch.md#in-your-editor) and
+[Solr](databases/solr.md#in-your-editor) say what else their languages
+get.
+
+#### Diagnostic codes
+
+Every diagnostic has the source `gridpnt` and a code, which your editor
+can show and filter on:
+
+| Code | Severity | Languages | What it marks |
+|---|---|---|---|
+| `write`, `ddl` | Warning; information on a connection with `write = on` | All | A statement that changes data or structure, on its first line |
+| `session`, `multiple`, `unknown` | Warning | All | A session command, more than one statement, or a statement the check does not recognise, on its first line |
+| `context` | Warning, or information | All | A mistake in the directive, or a dialect in another language than the connection's |
+| `syntax` | Error | SQL with its own grammar, JSON | Where a statement does not parse: the first place in a SQL statement, every place in a JSON one |
+| `unknown-table`, `unknown-column` | Warning | SQL with its own grammar | A table, view or column the cached catalog does not have |
+| `guard` | Warning | JSON | The read-only check's reason, on the part of the statement it is about |
+| `schema` | Warning | JSON | An operator the database does not have, a value of the wrong kind, a key that does not belong there, or a required key left out |
+| `filter` | Error | Meilisearch | A filter Meilisearch would refuse, though the check lets it through |
+| `catalog` | Warning | JSON | A collection, table, index, database or node the cached catalog does not have; never an etcd key |
 
 ### Dialects
 
@@ -494,16 +712,17 @@ with its query.
 
 ### The catalog and function lists
 
-Completion, hover and workspace symbols work from the same catalog cache
-as the grid and `gridpnt mcp`, and pick up what they read, so a part of
-the catalog you re-read in the grid with `R` is soon up to date in your
-editor too.
+Completion, hover, warnings about unknown names, inlay hints and
+workspace symbols work from the same catalog cache as the grid and
+`gridpnt mcp`, and pick up what they read, so a part of the catalog you
+re-read in the grid with `R` is soon up to date in your editor too.
 
 When a request needs something the cache lacks, such as the columns of a
 table it has not seen, the language server asks the database in the
 background. A request waits up to three quarters of a second for the
 answer (two seconds for a local file), and a slower answer is there for
-the next one. The language server asks only through a connection it may
+the next one. Warnings about unknown names never ask: they use only what
+is cached. The language server asks only through a connection it may
 open:
 
 - the target it was started with;

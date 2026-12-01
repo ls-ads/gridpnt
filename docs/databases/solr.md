@@ -155,6 +155,19 @@ Refused anywhere in a request: the keys `qt`, `wt`, `shards`, `shards.*`,
 control characters. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads each statement of a Solr document with the engine it
+is written for; see
+[Your editor](../editor.md#what-each-language-gets). A JSON request gets
+what every JSON language gets, with completion inside its strings too:
+after `{!` in a query, the query parsers above, then local parameters;
+elsewhere in a query, fields, as `field:`; in `sort`, fields and
+`score`, then `asc` or `desc`; and after `[` in `fields`, the result
+transformers above. SQL is read with the generic SQL grammar, so it gets
+completion, hover and rename, but no syntax errors or formatting, and
+its names are not highlighted by what they name.
+
 ## Notes
 
 - **Limits.** A JSON request asks for one document past the 10,000-row

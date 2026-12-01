@@ -132,6 +132,38 @@ refuses any other command, any pipeline stage outside the reading ones
 sets its own), comments and text after the command. See
 [Safety](../safety.md).
 
+## In your editor
+
+In `gridpnt lsp`, shell reads and command documents both get what
+[Your editor](../editor.md#the-json-languages) lists for every JSON
+language. Completion offers only what the read-only check accepts: the
+shell reads, modifiers and commands above, each command's options, the
+stages that only read, operators, constructors, `$field` paths from the
+catalog and from fields that earlier stages made, and the `$$` variables
+in scope. Signature help and inlay hints name the parameters of shell
+methods and constructors, such as `find(filter?, projection?)`.
+
+The names an aggregation makes have definitions, references, highlights
+and rename:
+
+- variables, used as `$$name`: `$let`'s `vars`, the `as` of `$map` and
+  `$filter`, `$lookup`'s `let`, seen in its `pipeline`, and a command
+  document's `let`, seen throughout it;
+- fields, used by the stages after the one that makes them: `$lookup`'s
+  and `$graphLookup`'s `as`, `$unwind`'s `includeArrayIndex`, `$count`,
+  what `$group`, `$addFields`, `$set`, `$bucket`, `$bucketAuto`,
+  `$setWindowFields` and `$facet` output, and `$project`'s computed
+  fields. A `$lookup` or `$unionWith` pipeline reads another collection,
+  so it does not see the fields made before it; a `$facet` pipeline
+  does.
+
+A new name must be one MongoDB takes: a variable starts with a lower-case
+letter, and a field neither starts with `$` nor holds a `.`. A collection
+a statement names, including a `$lookup`'s `from`, is marked missing
+(`catalog`) only when the cache lists the collections of the database
+`$db` names or, without `$db`, of every database, and none of them holds
+it.
+
 ## Notes
 
 - **Limits.** A query keeps up to 10,000 rows (a preview 1,000) and 16 MiB
