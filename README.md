@@ -71,8 +71,9 @@ A data file appears as a view named after its file stem. For example,
 `SELECT * FROM "daily-sales"` reads `daily-sales.parquet`. Each sheet of a
 workbook is a view named after the sheet (`SELECT * FROM "Q1 budget"`), and
 a Delta Lake or Iceberg table is a view named after its directory; these need
-the official `excel`, `delta` or `iceberg` extension installed first, and
-DuckDB may then read only that workbook or table directory. Use a literal
+the official `excel`, `delta` or `iceberg` extension installed first (Iceberg
+also needs `avro`, which it uses to read its manifests), and DuckDB may then
+read only that workbook or table directory. Use a literal
 path without DuckDB glob characters (`*`, `?`, `[`). For remote URLs
 (`https://`, `s3://`, `gs://`, `r2://`, `hf://`) and MotherDuck (`md:` /
 `motherduck:`), install the official `httpfs` or `motherduck` DuckDB extension

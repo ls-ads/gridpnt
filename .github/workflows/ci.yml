@@ -75,7 +75,7 @@ jobs:
           import subprocess
 
           # gridpnt never installs extensions; people do this once, so CI does too.
-          subprocess.run(["duckdb", "-c", "INSTALL excel; INSTALL delta; INSTALL iceberg;"], check=True)
+          subprocess.run(["duckdb", "-c", "INSTALL excel; INSTALL delta; INSTALL iceberg; INSTALL avro;"], check=True)
           dest = Path(os.environ["RUNNER_TEMP"]) / "iceberg"
           dest.mkdir()
           archive = dest / "iceberg_data.zip"

@@ -189,7 +189,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   `<vector Nd>`, keys only from the environment, and every read asking for
   at most one record past the cap.
 - **Excel workbooks, Delta Lake and Apache Iceberg tables** (DB-038) open in
-  DuckDB with its pre-installed `excel`, `delta` and `iceberg` extensions:
+  DuckDB with its pre-installed `excel`, `delta` and `iceberg` (with `avro`)
+  extensions:
   one view per sheet (the sheet names read from the workbook itself), and
   one view per table directory, with DuckDB's safe mode limited to that
   workbook or directory. A missing extension says how to install it;

@@ -320,13 +320,21 @@ fn table_source(path: &Path) -> Result<(Source, String)> {
 
 /// A clearer message for an extension DuckDB does not have installed.
 fn extension_hint(extension: &str, error: String) -> String {
-    if error.contains("Extension \"") && error.contains("not found") {
-        format!(
-            "DuckDB's {extension} extension is not installed. Run `duckdb -c \"INSTALL {extension}\"` once; gridpnt never installs extensions."
-        )
-    } else {
-        error
+    if !(error.contains("Extension \"") && error.contains("not found")) {
+        return error;
     }
+    let (missing, install) = match extension {
+        // Iceberg reads its Avro manifest files through the avro extension,
+        // which it loads itself and cannot load unless it is installed.
+        "iceberg" => (
+            "iceberg extension, or the avro extension it needs,".to_string(),
+            "INSTALL iceberg; INSTALL avro".to_string(),
+        ),
+        other => (format!("{other} extension"), format!("INSTALL {other}")),
+    };
+    format!(
+        "DuckDB's {missing} is not installed. Run `duckdb -c \"{install}\"` once; gridpnt never installs extensions."
+    )
 }
 
 impl DuckDb {
@@ -823,5 +831,11 @@ mod tests {
             "DuckDB's excel extension is not installed. Run `duckdb -c \"INSTALL excel\"` once; gridpnt never installs extensions."
         );
         assert_eq!(extension_hint("excel", "Binder Error: x".into()), "Binder Error: x");
+        // DuckDB 2.0's iceberg extension refuses to load without avro.
+        let error = "Invalid Input Error: ... \"The iceberg extension requires the avro extension, but it could not be loaded.\nExtension \"/x/avro.duckdb_extension\" not found.";
+        assert_eq!(
+            extension_hint("iceberg", error.into()),
+            "DuckDB's iceberg extension, or the avro extension it needs, is not installed. Run `duckdb -c \"INSTALL iceberg; INSTALL avro\"` once; gridpnt never installs extensions."
+        );
     }
 }
