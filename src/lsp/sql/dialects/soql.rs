@@ -174,7 +174,7 @@ impl Grammar for SoqlGrammar {
             Site::AfterFrom => using_scope(p),
             Site::AfterWhere => with(p),
             Site::QueryEnd => for_clause(p) || update_clause(p),
-            Site::AfterGroupBy => false,
+            Site::AfterGroupBy | Site::Into | Site::InSelect => false,
         }
     }
 

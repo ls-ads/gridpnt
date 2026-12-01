@@ -35,3 +35,4 @@ pub mod parser;
 pub mod profile;
 pub mod service;
 pub mod syntax;
+pub mod variables;

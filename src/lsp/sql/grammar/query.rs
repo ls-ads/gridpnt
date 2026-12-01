@@ -161,6 +161,9 @@ fn select_core(p: &mut P<'_>) -> CompletedMarker {
     // Clauses must come in this order; each is looked for only after the
     // ones before it, which is also what completion offers.
     let mut last = 0;
+    if p.profile.grammar.clause(p, Site::Into) {
+        last = 1;
+    }
     loop {
         let next = if last < 1 && p.at_kw("INTO") {
             1
@@ -182,6 +185,8 @@ fn select_core(p: &mut P<'_>) -> CompletedMarker {
             6
         } else if last < 7 && p.profile.syntax.qualify && p.at_kw("QUALIFY") {
             7
+        } else if last >= 2 && p.profile.grammar.clause(p, Site::InSelect) {
+            continue;
         } else {
             break;
         };
@@ -478,7 +483,12 @@ pub fn table_ref(p: &mut P<'_>) {
             if p.at(IDENT) && p.nth(1) == L_PAREN {
                 p.bump_kw();
             }
-            if p.at(L_PAREN) {
+            if p.at(L_PAREN) && (p.nth_kw(2, "PERCENT") || p.nth_kw(2, "ROWS")) {
+                // SQL Server's `TABLESAMPLE (10 PERCENT)`.
+                p.bump();
+                sample_size(p);
+                p.expect(R_PAREN, "`)`");
+            } else if p.at(L_PAREN) {
                 super::expr::paren(p);
             } else {
                 sample_size(p);

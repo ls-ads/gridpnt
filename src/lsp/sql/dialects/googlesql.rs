@@ -299,7 +299,7 @@ impl Grammar for GoogleGrammar {
     fn clause(&self, p: &mut P<'_>, site: Site) -> bool {
         match site {
             Site::AfterFrom | Site::AfterWhere | Site::QueryEnd => analytic::pipe(p),
-            Site::AfterGroupBy => false,
+            Site::AfterGroupBy | Site::Into | Site::InSelect => false,
         }
     }
 

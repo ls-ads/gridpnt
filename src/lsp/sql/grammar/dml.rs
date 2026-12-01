@@ -354,10 +354,15 @@ pub fn merge(p: &mut P<'_>, m: Marker) {
     p.bump_kw();
     p.eat_kw("INTO");
     target(p, false);
-    if p.expect_kw("USING") {
+    // `USING` with its source, as in `DELETE`, so the clause keeps its word
+    // on its line.
+    if p.at_kw("USING") {
         let u = p.start();
+        p.bump_kw();
         table_ref(p);
         p.done(u, USING_CLAUSE);
+    } else {
+        p.expect_kw("USING");
     }
     if p.at_kw("ON") {
         query::join_condition(p);
@@ -387,6 +392,12 @@ pub fn merge(p: &mut P<'_>, m: Marker) {
                         set_clause(p);
                     }
                 }
+                // Oracle's `WHERE cond` and `DELETE WHERE cond` after it.
+                merge_where(p);
+                if p.nth_kw(0, "DELETE") && p.nth_kw(1, "WHERE") {
+                    p.bump_kw();
+                    merge_where(p);
+                }
             } else if p.eat_kw("DELETE") {
             } else if p.at_kw("INSERT") {
                 p.bump_kw();
@@ -401,6 +412,8 @@ pub fn merge(p: &mut P<'_>, m: Marker) {
                 } else if p.at_op("*") || p.at_kw("ROW") {
                     p.bump();
                 }
+                // Oracle's `WHERE cond` after the values.
+                merge_where(p);
             } else if p.eat_kws(&["DO", "NOTHING"]) {
             } else {
                 p.error("expected `UPDATE`, `DELETE`, `INSERT` or `DO NOTHING`");
@@ -408,6 +421,19 @@ pub fn merge(p: &mut P<'_>, m: Marker) {
         }
         p.done(w, MERGE_WHEN);
     }
+    // Db2's `ELSE IGNORE` for rows no `WHEN` takes.
+    if p.nth_kw(0, "ELSE") && p.nth_kw(1, "IGNORE") {
+        p.bump_kw();
+        p.bump_kw();
+    }
     returning(p);
     p.done(m, MERGE_STMT);
+}
+
+/// The `WHERE` Oracle allows in a `WHEN` of `MERGE`: read where it stands,
+/// but not offered as other dialects' text is typed.
+fn merge_where(p: &mut P<'_>) {
+    if p.nth_kw(0, "WHERE") {
+        where_clause(p);
+    }
 }

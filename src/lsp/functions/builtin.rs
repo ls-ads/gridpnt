@@ -1,23 +1,29 @@
 //! The built-in function lists: what completion, signature help and hover
 //! offer for a dialect until, or unless, its engine lists its own. Standard
 //! SQL for every SQL dialect, plus a few of each engine's own for the
-//! engines whose lists are read live. (EDIT-008)
+//! engines whose lists are read live, and full lists for SQL Server,
+//! Oracle, Db2, HANA, Teradata and Firebird. (EDIT-008)
 //!
-//! The SQL-like languages, the stores with a SQL of their own and the
+//! The SQL-like languages, the stores with a SQL of their own, the
 //! analytic warehouses (Snowflake, GoogleSQL, Spark SQL, Trino, Redshift,
-//! ClickHouse) keep their lists in a module each, below; the languages
-//! that are not SQL (CQL, PartiQL, InfluxQL, SOQL, Cosmos DB SQL, SQL++)
-//! take none of standard SQL's (`standard`).
+//! ClickHouse) and the six dialects of wave L3 keep their lists in a
+//! module each, below; the languages that are not SQL (CQL, PartiQL,
+//! InfluxQL, SOQL, Cosmos DB SQL, SQL++) take none of standard SQL's
+//! (`standard`).
 
 mod clickhouse;
 mod cosmos;
 mod cql;
 mod datafusion;
+mod db2;
 mod dremio;
 mod druid;
+mod firebird;
 mod googlesql;
+mod hana;
 mod influxql;
 mod opensearch;
+mod oracle;
 mod partiql;
 mod pinot;
 mod questdb;
@@ -28,7 +34,9 @@ mod soql;
 mod spark;
 mod sqlpp;
 mod tdengine;
+mod teradata;
 mod trino;
+mod tsql;
 
 use super::FunctionKind;
 
@@ -392,73 +400,6 @@ pub(super) const SQLITE: &[Entry] = &[
     ),
 ];
 
-pub(super) const TSQL: &[Entry] = &[
-    ("getdate", Scalar, "", "datetime", "The current date and time."),
-    (
-        "dateadd",
-        Scalar,
-        "datepart, number, date",
-        "",
-        "`date` moved by `number` units of `datepart`.",
-    ),
-    (
-        "datediff",
-        Scalar,
-        "datepart, start, end",
-        "int",
-        "How many `datepart` boundaries lie from `start` to `end`.",
-    ),
-    (
-        "isnull",
-        Scalar,
-        "value, replacement",
-        "",
-        "`replacement` when `value` is null.",
-    ),
-    (
-        "convert",
-        Scalar,
-        "type, value, style",
-        "",
-        "`value` converted to `type`.",
-    ),
-    (
-        "format",
-        Scalar,
-        "value, format, culture",
-        "nvarchar",
-        "A value formatted as text.",
-    ),
-    (
-        "string_agg",
-        Aggregate,
-        "value, separator",
-        "nvarchar",
-        "The values joined by `separator`.",
-    ),
-    (
-        "try_cast",
-        Scalar,
-        "value AS type",
-        "",
-        "`value` converted to `type`, or null when it cannot be.",
-    ),
-    (
-        "iif",
-        Scalar,
-        "condition, then, else",
-        "",
-        "`then` when `condition` is true, otherwise `else`.",
-    ),
-    (
-        "len",
-        Scalar,
-        "text",
-        "int",
-        "The number of characters, not counting trailing spaces.",
-    ),
-];
-
 pub(super) const DUCKDB: &[Entry] = &[
     ("list_value", Scalar, "value, ...", "list", "A list of the arguments."),
     (
@@ -503,8 +444,13 @@ pub(super) fn extras(dialect: &str) -> &'static [Entry] {
         "postgres" => POSTGRES,
         "mysql" => MYSQL,
         "sqlite" => SQLITE,
-        "tsql" => TSQL,
+        "tsql" => tsql::TSQL,
         "duckdb" => DUCKDB,
+        "oracle" => oracle::ORACLE,
+        "db2" => db2::DB2,
+        "hana" => hana::HANA,
+        "teradata" => teradata::TERADATA,
+        "firebird" => firebird::FIREBIRD,
         "clickhouse" => clickhouse::FUNCTIONS,
         "snowflake" => snowflake::FUNCTIONS,
         "googlesql" => googlesql::FUNCTIONS,
@@ -525,6 +471,19 @@ pub(super) fn extras(dialect: &str) -> &'static [Entry] {
         "solr" => solr::FUNCTIONS,
         "opensearch" => opensearch::FUNCTIONS,
         "datafusion" => datafusion::FUNCTIONS,
+        _ => &[],
+    }
+}
+
+/// The standard functions a dialect does not have, so they are not
+/// offered: SQL Server has `LEN` and `DATEPART`, Oracle `SUBSTR` and
+/// `CEIL`, and so on.
+pub(super) fn missing(dialect: &str) -> &'static [&'static str] {
+    match dialect {
+        "tsql" => &["extract", "length", "mod"],
+        "oracle" => &["ceiling", "substring"],
+        "hana" => &["ceiling"],
+        "firebird" => &["concat", "length"],
         _ => &[],
     }
 }

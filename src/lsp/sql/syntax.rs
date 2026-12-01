@@ -152,6 +152,25 @@ pub const OPTIONS: SyntaxKind = k(149);
 /// A bracketed run of words inside `OPTIONS` or an `OTHER_STMT`.
 pub const GROUP: SyntaxKind = k(150);
 
+// Procedural code (T-SQL, PL/SQL, SQL PL, SQLScript, PSQL) and the
+// clauses of the dialects that have it.
+/// `BEGIN ... END` and its kin (`EXECUTE BLOCK`, `DO BEGIN`), or the end
+/// of one begun in an earlier statement.
+pub const BLOCK: SyntaxKind = k(180);
+/// `IF`, `WHILE`, `LOOP`, `FOR`, `REPEAT`, a `CASE` statement, an
+/// exception handler: a condition or header and the statements it runs.
+pub const CONTROL_STMT: SyntaxKind = k(181);
+/// `DECLARE` and the declarations of a PL/SQL declare section.
+pub const DECLARE_STMT: SyntaxKind = k(182);
+/// The name a declaration or a routine's parameter binds.
+pub const VARIABLE: SyntaxKind = k(183);
+/// What ends a batch or block in a client's script: `GO`, a `/` line.
+pub const BATCH_SEPARATOR: SyntaxKind = k(184);
+/// `TOP n`, `FIRST n SKIP m`: a row limit written after `SELECT`.
+pub const TOP_CLAUSE: SyntaxKind = k(185);
+/// A statement label (`retry:`, `<<outer>>`).
+pub const LABEL: SyntaxKind = k(186);
+
 // Kinds of wave L4's dialects, numbered from 200 so other waves' kinds do
 // not collide with them.
 /// ClickHouse's `WITH expr AS name`: a value named for the query.
@@ -160,6 +179,7 @@ pub const WITH_VALUE: SyntaxKind = k(200);
 /// Whether `kind` is one of the statement kinds above.
 pub fn is_statement(kind: SyntaxKind) -> bool {
     (QUERY.0..=OTHER_STMT.0).contains(&kind.0)
+        || matches!(kind, BLOCK | CONTROL_STMT | DECLARE_STMT | BATCH_SEPARATOR | LABEL)
 }
 
 /// What the SQL tree's kinds mean to folding, selection and the outline.
@@ -180,7 +200,16 @@ pub static SQL_KINDS: KindTable = KindTable {
         (SyntaxKind::BLOCK_COMMENT, TokenType::Comment),
         (SyntaxKind::DIRECTIVE, TokenType::Comment),
     ],
-    folds: &[SyntaxKind::STATEMENT, CTE, SUBQUERY, CASE_EXPR, TABLE_ELEMENTS, GROUP],
+    folds: &[
+        SyntaxKind::STATEMENT,
+        CTE,
+        SUBQUERY,
+        CASE_EXPR,
+        TABLE_ELEMENTS,
+        GROUP,
+        BLOCK,
+        CONTROL_STMT,
+    ],
     symbols: &[(SyntaxKind::STATEMENT, SymbolKind::Event)],
 };
 

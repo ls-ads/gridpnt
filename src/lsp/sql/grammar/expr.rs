@@ -236,6 +236,10 @@ fn peek_infix(p: &P<'_>) -> Option<(Infix, u8)> {
                     "BETWEEN" => (Infix::Between, LIKE),
                     "IN" if !p.no_in => (Infix::In, LIKE),
                     "LIKE" | "ILIKE" | "SIMILAR" | "GLOB" | "REGEXP" | "RLIKE" | "MATCH" => (Infix::Like, LIKE),
+                    // Firebird's `NOT CONTAINING` and `NOT STARTING WITH`.
+                    "CONTAINING" | "STARTING" if p.profile.grammar.infix_word(p.nth_text(1)).is_some() => {
+                        (Infix::Like, LIKE)
+                    }
                     // SQLite's `x NOT NULL`.
                     "NULL" if p.nth(1) == IDENT => (Infix::IsNull, IS),
                     _ => return None,
@@ -243,7 +247,9 @@ fn peek_infix(p: &P<'_>) -> Option<(Infix, u8)> {
                 _ => {
                     let power = p.profile.grammar.infix_word(word)?;
                     match upper.as_str() {
-                        "GLOB" | "REGEXP" | "RLIKE" | "MATCH" | "SOUNDS" => (Infix::Like, power),
+                        "GLOB" | "REGEXP" | "RLIKE" | "MATCH" | "SOUNDS" | "CONTAINING" | "STARTING" => {
+                            (Infix::Like, power)
+                        }
                         "MEMBER" => (Infix::Binary(2), power),
                         // ClickHouse's `GLOBAL IN` and `GLOBAL NOT IN`.
                         "GLOBAL" if p.nth_kw(1, "IN") => (Infix::Binary(2), power),
@@ -324,7 +330,11 @@ fn special_infix(p: &mut P<'_>, infix: Infix, power: u8) -> SyntaxKind {
             if p.at_kw("SIMILAR") || p.at_kw("SOUNDS") {
                 p.bump_kw();
             }
+            let starting = p.nth_kw(0, "STARTING");
             p.bump_kw();
+            if starting {
+                p.eat_kw("WITH");
+            }
             if p.at_any_kw(&["ANY", "ALL", "SOME"]) && p.nth(1) == L_PAREN {
                 quantified(p);
             } else {
@@ -656,6 +666,9 @@ pub fn callee(p: &mut P<'_>) {
 /// in upper case, for the few whose arguments read specially
 /// (`EXTRACT(YEAR FROM d)`, `POSITION(a IN b)`, `TRIM(LEADING ...)`).
 pub fn args(p: &mut P<'_>, name: &str) {
+    if p.profile.grammar.arguments(p, name) {
+        return;
+    }
     let m = p.start();
     p.bump();
     if !p.enter() {
@@ -1033,7 +1046,10 @@ fn cast(p: &mut P<'_>) -> CompletedMarker {
     }
     expr(p);
     if p.expect_kw("AS") {
-        super::types::expect_type(p);
+        // Teradata's `CAST(x AS FORMAT 'YYYY-MM-DD')`: a format alone.
+        if !(p.nth_kw(0, "FORMAT") && p.nth(1) == SyntaxKind::STRING) {
+            super::types::expect_type(p);
+        }
         if p.eat_kw("FORMAT") {
             expr(p);
         }

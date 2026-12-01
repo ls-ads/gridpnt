@@ -212,7 +212,12 @@ pub trait Grammar: Sync {
 
     /// Whether `name` may be written bare, where the dialect's rule is not
     /// the shared one (letters, digits and `_`, not reserved): CQL folds a
-    /// bare name to lower case, and SOQL cannot quote a name at all.
+    /// bare name to lower case, SOQL cannot quote a name at all, and most
+    /// of wave L3's dialects take `$` or `#` in a name (`V$SESSION`,
+    /// T-SQL's `#recent`). Where a dialect folds bare names to upper case
+    /// (Oracle, Db2, HANA, Firebird), the fold is not this rule's: a name
+    /// written in the document is right as written, and one from the
+    /// catalog is quoted for its case by `navigate::catalog_name`.
     fn bare_name(&self, _name: &str) -> Option<bool> {
         None
     }
@@ -221,19 +226,21 @@ pub trait Grammar: Sync {
     /// the shared lexer's at each place: pushed to `out`, returning true,
     /// or nothing. `prev` is the kind of the token just before, whitespace
     /// included, for forms that depend on what they touch (`raw:path`
-    /// against `= :param`).
+    /// against `= :param`; Oracle's `q'[...]'`, T-SQL's `#temp`).
     fn lex_token(&self, _rest: &str, _prev: Option<SyntaxKind>, _out: &mut Vec<Lexeme>) -> bool {
         false
     }
 
-    /// What may stand in `FROM` beyond the shared forms (Spark's `VALUES`
-    /// without brackets).
+    /// What may stand in `FROM` beyond the shared forms, before its alias
+    /// (Spark's `VALUES` without brackets, Db2's `FINAL TABLE (INSERT
+    /// ...)`).
     fn table(&self, _p: &mut P<'_>) -> bool {
         false
     }
 
     /// Whether a suffix only this dialect has follows an expression
-    /// (`raw:path`, ClickHouse's `t.1`). Checked before the shared ones.
+    /// (`raw:path`, ClickHouse's `t.1`, Oracle's `(+)`, Teradata's
+    /// `(FORMAT '...')`, Db2's `30 DAYS`). Checked before the shared ones.
     fn at_postfix(&self, _p: &P<'_>) -> bool {
         false
     }
@@ -270,19 +277,62 @@ pub trait Grammar: Sync {
         &[]
     }
 
-    /// Code actions only this dialect offers, for the statement at `rel`.
+    /// Code actions only this dialect offers, for the statement at `rel`
+    /// (offsets from its start).
     fn code_actions(&self, _q: &Query<'_>, _statement: &Stmt<'_>, _rel: usize, _out: &mut Vec<CodeAction>) {}
+
+    /// The keyword a word stands for, where the dialect abbreviates one
+    /// (Teradata's `SEL` for `SELECT`), upper case.
+    fn keyword_alias(&self, _word: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether a new statement starts where the parser stands although no
+    /// `;` ended the one before (a T-SQL batch, a SQL*Plus command on a
+    /// line of its own). Statements read only as words stop there too.
+    fn ends_statement(&self, _p: &P<'_>) -> bool {
+        false
+    }
+
+    /// The bracketed arguments of a call the dialect reads its own way
+    /// (T-SQL's `CONVERT(type, value)`), as an `ARG_LIST`; `name` is the
+    /// function's name in upper case.
+    fn arguments(&self, _p: &mut P<'_>, _name: &str) -> bool {
+        false
+    }
+
+    /// How a name written without quotes is stored, where the dialect
+    /// folds its case (upper in Oracle, Db2, HANA and Firebird): such a
+    /// name in other letters must be quoted to keep them.
+    fn unquoted_case(&self) -> Option<Case> {
+        None
+    }
+
+    /// Whether the dialect's `IF ... THEN`, `LOOP`, `WHILE ... DO`, `REPEAT`
+    /// and `CASE` statements run to an `END` of their own (PL/SQL, SQL PL,
+    /// SQLScript, Teradata's SPL), as a `BEGIN` does in every dialect.
+    fn control_ends(&self) -> bool {
+        false
+    }
 }
 
 /// Where in a query a dialect clause may stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Site {
+    /// Right after the select list, where `INTO` stands: dialects whose
+    /// `SELECT ... INTO` names variables rather than a new table read it
+    /// here (Oracle's `BULK COLLECT INTO`).
+    Into,
     /// After the `FROM` clause, before `WHERE`.
     AfterFrom,
     /// After the `WHERE` clause (or `FROM`, without one), before `GROUP
     /// BY` (QuestDB's `SAMPLE BY`, TDengine's windows, Snowflake's
     /// `CONNECT BY`).
     AfterWhere,
+    /// After any clause of a `SELECT` once `FROM` is read, before the
+    /// query's `ORDER BY` (Oracle's `CONNECT BY` and `MODEL`, Firebird's
+    /// `PLAN`, Teradata's `SAMPLE`).
+    InSelect,
     /// After the `GROUP BY` items (`WITH ROLLUP`).
     AfterGroupBy,
     /// After everything else in a query (`FOR UPDATE`, `LOCK IN SHARE
@@ -308,6 +358,27 @@ impl Profile {
     pub fn is_bare_function(&self, word: &str) -> bool {
         self.bare_functions.iter().any(|f| f.eq_ignore_ascii_case(word))
     }
+}
+
+/// For `Grammar::lex_token`: the one token a dialect found at the start of
+/// the text, if it found one, pushed to `out`.
+pub fn push_token(found: Option<(SyntaxKind, usize)>, out: &mut Vec<Lexeme>) -> bool {
+    match found {
+        Some((kind, len)) => {
+            out.push(Lexeme { kind, len });
+            true
+        }
+        None => false,
+    }
+}
+
+/// Whether `name` is an ASCII letter or `_`, then letters, digits, `_` and
+/// any of the characters in `extra`.
+pub fn plain_name(name: &str, extra: &str) -> bool {
+    name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || extra.contains(c))
 }
 
 /// Whether the sorted upper-case `list` holds `word`, in any case.

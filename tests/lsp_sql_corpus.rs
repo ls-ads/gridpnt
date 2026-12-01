@@ -1,6 +1,7 @@
 //! The SQL engine over its corpus: every profile reads its valid queries
-//! without an error, every prefix of every query reads quickly and
-//! without a panic, nesting and size cannot exhaust a stack, and
+//! without an error, every procedural script reads piece by piece as the
+//! server cuts it at each `;`, every prefix of every query reads quickly
+//! and without a panic, nesting and size cannot exhaust a stack, and
 //! formatting keeps every token, settles in one pass, and reads back
 //! without an error. (EDIT-005, EDIT-009, D-052)
 
@@ -12,7 +13,9 @@ use std::time::{Duration, Instant};
 use gridpnt::lsp::sql::{dialects, format, grammar, model};
 use gridpnt::lsp::syntax::{Node, SyntaxKind};
 
-const PROFILES: [&str; 5] = ["generic", "postgres", "mysql", "sqlite", "duckdb"];
+const PROFILES: [&str; 11] = [
+    "generic", "postgres", "mysql", "sqlite", "duckdb", "tsql", "oracle", "db2", "hana", "teradata", "firebird",
+];
 
 fn problems_in(id: &str, text: &str) -> Option<String> {
     let (tree, errors) = grammar::parse(text, dialects::profile(id));
@@ -56,6 +59,65 @@ fn every_profile_reads_its_corpus_without_an_error() {
         problems.join("\n")
     );
     eprintln!("{read} corpus queries read without an error");
+}
+
+/// The statements of `text` as the server finds them in a document of the
+/// dialect `id`: cut at every `;` the guard reads, so procedural code
+/// arrives in pieces.
+fn pieces(id: &str, text: &str) -> Vec<String> {
+    let dialect = gridpnt::lsp::dialect::by_name(id).expect("a dialect");
+    let context = gridpnt::lsp::context::Context {
+        connection: None,
+        dialect,
+        directive: None,
+        body_start: 0,
+        chosen_by: "test",
+        notes: Vec::new(),
+    };
+    gridpnt::lsp::analysis::analyze(text, &context, None)
+        .statements
+        .iter()
+        .map(|s| s.text.to_string())
+        .collect()
+}
+
+#[test]
+fn every_script_reads_piece_by_piece_without_an_error() {
+    let mut problems = Vec::new();
+    let mut read = 0;
+    for id in PROFILES {
+        for script in corpus::scripts_for(id) {
+            for piece in pieces(id, script) {
+                read += 1;
+                problems.extend(problems_in(id, &piece));
+                // Every prefix of a piece reads too, as it is typed.
+                let profile = dialects::profile(id);
+                for (end, _) in piece.char_indices() {
+                    let (tree, _) = grammar::parse(&piece[..end], profile);
+                    assert_eq!(tree.text(), &piece[..end]);
+                    grammar::expected_at_end(&piece[..end], profile);
+                }
+                // A piece the formatter takes keeps its tokens and settles.
+                let (tree, errors) = grammar::parse(&piece, profile);
+                if errors.is_empty() {
+                    let once = format::format_statement(profile, &tree);
+                    let (again, again_errors) = grammar::parse(&once, profile);
+                    if !again_errors.is_empty() || tokens(&tree) != tokens(&again) {
+                        problems.push(format!("{id}: formatting changed {piece:?}\n{once}"));
+                    } else if format::format_statement(profile, &again) != once {
+                        problems.push(format!("{id}: formatting {piece:?} again changed it"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{} of {read}:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+    eprintln!("{read} script statements read without an error");
 }
 
 /// The non-trivia tokens of a tree, keywords in upper case.
@@ -114,8 +176,9 @@ fn every_prefix_of_every_query_reads_quickly() {
             }
         }
     }
+    // Twelve seconds a profile, for a debug build on a busy machine.
     assert!(
-        started.elapsed() < Duration::from_secs(60),
+        started.elapsed() < Duration::from_secs(12 * PROFILES.len() as u64),
         "reading every prefix took {:?}",
         started.elapsed()
     );

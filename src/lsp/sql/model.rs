@@ -269,6 +269,7 @@ pub fn trimmed(node: &Node, start: usize) -> Range<usize> {
 /// The names of a `NAME`, `OBJECT_NAME` or `COLUMN_REF` node, in order.
 pub fn names(node: &Node, start: usize) -> Vec<Name> {
     let mut out = Vec::new();
+    let mut after_dot = false;
     for token in node.tokens(start) {
         let kind = token.item.kind;
         if matches!(
@@ -276,6 +277,13 @@ pub fn names(node: &Node, start: usize) -> Vec<Name> {
             IDENT | SyntaxKind::QUOTED_NAME | FUNCTION_NAME | TYPE_WORD | KEYWORD
         ) {
             out.push(name_of(&token.item.text, token.start, kind == SyntaxKind::QUOTED_NAME));
+            after_dot = false;
+        } else if kind == DOT {
+            // T-SQL's `db..t`: the part left out, as an empty name.
+            if after_dot {
+                out.push(name_of("", token.start, false));
+            }
+            after_dot = true;
         }
     }
     out

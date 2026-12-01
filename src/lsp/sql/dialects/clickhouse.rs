@@ -290,7 +290,7 @@ impl Grammar for ClickHouseGrammar {
     fn clause(&self, p: &mut P<'_>, site: Site) -> bool {
         match site {
             Site::AfterFrom => prewhere(p),
-            Site::AfterWhere => false,
+            Site::AfterWhere | Site::Into | Site::InSelect => false,
             Site::AfterGroupBy => {
                 if p.at_kws(&["WITH", "TOTALS"]) || p.at_kws(&["WITH", "ROLLUP"]) || p.at_kws(&["WITH", "CUBE"]) {
                     p.bump_kw();

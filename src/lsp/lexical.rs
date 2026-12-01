@@ -353,6 +353,10 @@ pub fn lexeme(text: &str, profile: &Profile) -> Lexeme {
             Some(at) => (SyntaxKind::BLOCK_COMMENT, open.len() + at + close.len()),
             None => (SyntaxKind::UNTERMINATED, text.len()),
         }
+    } else if profile.separator == Separator::SqlSemicolon
+        && let Some(found) = alternative_quoted(text)
+    {
+        found
     } else if let Some(quote) = profile.quotes.iter().find(|q| text.starts_with(q.open)) {
         quoted(text, quote)
     } else {
@@ -367,6 +371,45 @@ pub fn lexeme(text: &str, profile: &Profile) -> Lexeme {
         }
     };
     Lexeme { kind, len }
+}
+
+/// Oracle's and Firebird's `q'[...]'` (and `nq'...'`): a string that a
+/// lone quote inside does not end, closed by its delimiter and a quote.
+/// The guard refuses such text, so this only decides where the refused
+/// statement ends: at the `;` those databases would end it, rather than
+/// wherever the quotes inside it happen to pair up.
+fn alternative_quoted(text: &str) -> Option<(SyntaxKind, usize)> {
+    let bytes = text.as_bytes();
+    let prefix = if bytes.len() > 2 && bytes[..2].eq_ignore_ascii_case(b"nq") {
+        2
+    } else if bytes.first().is_some_and(|b| b.eq_ignore_ascii_case(&b'q')) {
+        1
+    } else {
+        return None;
+    };
+    if bytes.get(prefix) != Some(&b'\'') {
+        return None;
+    }
+    let open = text[prefix + 1..].chars().next()?;
+    if open.is_whitespace() || open == '\'' {
+        return None;
+    }
+    let close = match open {
+        '[' => ']',
+        '{' => '}',
+        '(' => ')',
+        '<' => '>',
+        c => c,
+    };
+    let mut search = prefix + 1 + open.len_utf8();
+    while let Some(at) = text[search..].find(close) {
+        let end = search + at + close.len_utf8();
+        if text[end..].starts_with('\'') {
+            return Some((SyntaxKind::STRING, end + 1));
+        }
+        search = end;
+    }
+    Some((SyntaxKind::UNTERMINATED, text.len()))
 }
 
 /// The length of the whitespace at the start of `text`, if any.
@@ -455,6 +498,17 @@ mod tests {
         assert_eq!(got[6].0, SyntaxKind::LINE_COMMENT);
         assert_eq!(got[10].0, SyntaxKind::STRING);
         assert_eq!(got[12].0, SyntaxKind::SEPARATOR);
+    }
+
+    #[test]
+    fn alternative_quoting_holds_its_quotes_and_semicolons() {
+        let got = kinds("SELECT q'[it's; ok]' x; SELECT nq'{a}' FROM dual", QueryLanguage::Sql);
+        assert_eq!(got[2], (SyntaxKind::STRING, "q'[it's; ok]'".into()));
+        assert_eq!(got[5].0, SyntaxKind::SEPARATOR);
+        assert!(got.contains(&(SyntaxKind::STRING, "nq'{a}'".into())), "{got:?}");
+        // A word ending in `q` and a `q` alone are names as before.
+        let plain = kinds("SELECT iq'x', q FROM t", QueryLanguage::Sql);
+        assert_eq!(plain[2], (SyntaxKind::WORD, "iq".into()));
     }
 
     #[test]

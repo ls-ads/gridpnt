@@ -6,12 +6,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::dialects::{
-    self, clickhouse, duckdb, generic, googlesql, mysql, postgres, redshift, snowflake, spark, sqlite, trino,
+    self, clickhouse, db2, duckdb, firebird, generic, googlesql, hana, mysql, oracle, postgres, redshift, snowflake,
+    spark, sqlite, teradata, trino, tsql,
 };
 use super::model::{self, Model};
 use super::profile::Profile;
 use super::syntax::*;
-use super::{actions, catalog, check, complete, format, grammar, hints, info, navigate};
+use super::{actions, catalog, check, complete, format, grammar, hints, info, navigate, variables};
 use crate::guard::QueryLanguage;
 use crate::lsp::dialect::Dialect;
 use crate::lsp::features::{self, KindTable, SemanticToken, Symbol, SymbolKind, TokenType};
@@ -27,7 +28,7 @@ pub struct SqlService {
     pub profile: &'static Profile,
 }
 
-static SERVICES: [SqlService; 12] = [
+static SERVICES: [SqlService; 18] = [
     SqlService {
         profile: &generic::GENERIC,
     },
@@ -43,6 +44,18 @@ static SERVICES: [SqlService; 12] = [
     },
     SqlService {
         profile: &duckdb::DUCKDB,
+    },
+    SqlService { profile: &tsql::TSQL },
+    SqlService {
+        profile: &oracle::ORACLE,
+    },
+    SqlService { profile: &db2::DB2 },
+    SqlService { profile: &hana::HANA },
+    SqlService {
+        profile: &teradata::TERADATA,
+    },
+    SqlService {
+        profile: &firebird::FIREBIRD,
     },
     SqlService {
         profile: &snowflake::SNOWFLAKE,
@@ -148,6 +161,14 @@ pub fn statements<'a>(q: &'a Query<'_>) -> impl Iterator<Item = Stmt<'a>> {
     })
 }
 
+impl SqlService {
+    /// Whether `@@name` is one of T-SQL's globals here, rather than, say,
+    /// a MySQL system variable.
+    fn has_globals(&self) -> bool {
+        self.profile.id == "tsql"
+    }
+}
+
 impl LanguageService for SqlService {
     fn features(&self) -> Features {
         Features::COMPLETION
@@ -171,11 +192,18 @@ impl LanguageService for SqlService {
     }
 
     fn completion(&self, q: &Query<'_>, at: usize) -> CompletionList {
+        // After `@`, `@@` or `:`: the variables the code declares, and
+        // T-SQL's globals.
+        if self.profile.checked
+            && let Some(list) = variables::complete(q, at, self.has_globals())
+        {
+            return list;
+        }
         complete::completion(self.profile, q, at)
     }
 
     fn completion_range(&self, q: &Query<'_>, at: usize) -> Option<Range<usize>> {
-        complete::range(self.profile, q, at)
+        complete::range(self.profile, q, at).or_else(|| complete::name_range(self.profile, q, at))
     }
 
     /// A function's signatures and description, or the card of a table,
@@ -188,36 +216,52 @@ impl LanguageService for SqlService {
             return Some(info::function_card(&found));
         }
         let lookup = catalog::Lookup::cached_or_local(q.catalog);
-        let written: Vec<String> = label.split('.').map(str::to_string).collect();
+        // A label may be quoted the dialect's way (`[Order Details]`).
+        let written: Vec<String> = label
+            .split('.')
+            .map(|part| match part.starts_with(['"', '`', '[']) {
+                true => model::unquote(part),
+                false => part.to_string(),
+            })
+            .collect();
         catalog::object_card(&lookup, &lookup.table_path(&written))
     }
 
     fn hover(&self, q: &Query<'_>, at: usize) -> Option<Hover> {
-        info::hover(self.profile, q, at)
+        let variable = || {
+            self.profile
+                .checked
+                .then(|| variables::hover(q, at, self.has_globals()))
+                .flatten()
+        };
+        info::hover(self.profile, q, at).or_else(variable)
     }
 
     fn signature_help(&self, q: &Query<'_>, at: usize) -> Option<SignatureHelp> {
         info::signature_help(q, at)
     }
 
+    // A variable the document declares answers first: its name is never
+    // a CTE or alias.
     fn definition(&self, q: &Query<'_>, at: usize) -> Vec<Range<usize>> {
-        navigate::definition(q, at)
+        variables::definition(q, at).unwrap_or_else(|| navigate::definition(q, at))
     }
 
     fn references(&self, q: &Query<'_>, at: usize, include_declaration: bool) -> Vec<Range<usize>> {
-        navigate::references(q, at, include_declaration)
+        variables::references(q, at, include_declaration)
+            .unwrap_or_else(|| navigate::references(q, at, include_declaration))
     }
 
     fn highlights(&self, q: &Query<'_>, at: usize) -> Vec<Highlight> {
-        navigate::highlights(q, at)
+        variables::highlights(q, at).unwrap_or_else(|| navigate::highlights(q, at))
     }
 
     fn prepare_rename(&self, q: &Query<'_>, at: usize) -> Option<Range<usize>> {
-        navigate::prepare_rename(q, at)
+        variables::prepare_rename(q, at).or_else(|| navigate::prepare_rename(q, at))
     }
 
     fn rename(&self, q: &Query<'_>, at: usize, new_name: &str) -> Result<Vec<Edit>, String> {
-        navigate::rename(self.profile, q, at, new_name)
+        variables::rename(q, at, new_name).unwrap_or_else(|| navigate::rename(self.profile, q, at, new_name))
     }
 
     fn code_actions(&self, q: &Query<'_>, range: Range<usize>) -> Vec<CodeAction> {
@@ -292,6 +336,24 @@ impl LanguageService for SqlService {
                 });
             }
         }
+        // The variables procedural code declares, under their statement.
+        if self.profile.checked {
+            for declared in variables::declared_in(q) {
+                if let Some(symbol) = symbols
+                    .iter_mut()
+                    .find(|s| s.range.start <= declared.range.start && declared.range.end <= s.range.end)
+                {
+                    symbol.children.push(Symbol {
+                        name: declared.name,
+                        detail: declared.detail,
+                        kind: SymbolKind::Variable,
+                        range: declared.range.clone(),
+                        selection: declared.range,
+                        children: Vec::new(),
+                    });
+                }
+            }
+        }
         symbols
     }
 }
@@ -333,6 +395,7 @@ fn name_types(kind: SyntaxKind) -> Option<(TokenType, TokenType)> {
         COLUMN_REF => Some((TokenType::Property, TokenType::Variable)),
         ALIAS | WINDOW_DEF | WINDOW_SPEC | OVER_CLAUSE => Some((TokenType::Variable, TokenType::Variable)),
         CTE => Some((TokenType::Class, TokenType::Class)),
+        VARIABLE => Some((TokenType::Variable, TokenType::Variable)),
         COLUMN_LIST | COLUMN_DEF | ASSIGNMENT => Some((TokenType::Property, TokenType::Property)),
         _ => None,
     }

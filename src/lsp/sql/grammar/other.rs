@@ -8,11 +8,11 @@ use crate::lsp::sql::syntax::*;
 use crate::lsp::syntax::SyntaxKind;
 use crate::lsp::syntax::parser::Marker;
 
-/// Words, operators and bracketed groups up to `stop` or the end. A
-/// bracketed query is read as one, so completion works inside
-/// `COPY (SELECT ...) TO ...`.
+/// Words, operators and bracketed groups up to `stop`, the end, or where
+/// the dialect starts a new statement without a `;`. A bracketed query is
+/// read as one, so completion works inside `COPY (SELECT ...) TO ...`.
 pub fn words_until(p: &mut P<'_>, stop: impl Fn(&P<'_>) -> bool) {
-    while !p.at_end() && !stop(p) {
+    while !p.at_end() && !stop(p) && !p.profile.grammar.ends_statement(p) {
         word_or_group(p);
     }
 }
@@ -39,8 +39,12 @@ fn word_or_group(p: &mut P<'_>) {
     }
 }
 
-/// A statement read as words, as `kind`.
+/// A statement read as words, as `kind`. Its first word is its own, even
+/// where the dialect would start a statement with it.
 pub fn words(p: &mut P<'_>, m: Marker, kind: SyntaxKind) {
+    if !p.at_end() {
+        word_or_group(p);
+    }
     words_until(p, |_| false);
     p.done(m, kind);
 }

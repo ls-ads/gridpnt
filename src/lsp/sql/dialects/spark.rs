@@ -389,6 +389,7 @@ impl Grammar for SparkGrammar {
                 false
             }
             Site::QueryEnd => organize(p) || analytic::pipe(p),
+            Site::Into | Site::InSelect => false,
         }
     }
 

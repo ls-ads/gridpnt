@@ -14,10 +14,10 @@
 //! and brackets without an error: the guard already says it does not know
 //! it (EDIT-007), and a dialect's own statement should not be marked wrong.
 
-mod ddl;
-mod dml;
+pub mod ddl;
+pub mod dml;
 pub mod expr;
-mod other;
+pub mod other;
 pub mod query;
 pub mod types;
 
@@ -50,11 +50,25 @@ pub fn expected_at_end(text: &str, profile: &'static Profile) -> Vec<Expected> {
     p.finish().2
 }
 
-/// One statement, as a `STATEMENT` node.
+/// One statement, as a `STATEMENT` node. Where the dialect lets a
+/// statement follow another with no `;` between (a T-SQL batch), the
+/// node holds each of them.
 pub fn statement(p: &mut P<'_>) {
     let m = p.start();
     if !p.at_end() || p.at_cursor() {
         body(p);
+        loop {
+            let at = p.offset();
+            // Asked at the end of the text too, so completion offers the
+            // statements that may start there.
+            if !p.profile.grammar.ends_statement(p) || p.at_end() {
+                break;
+            }
+            body(p);
+            if p.offset() == at {
+                break;
+            }
+        }
     }
     if !p.at_end() {
         p.error(format!("unexpected {}", p.describe()));
@@ -71,8 +85,10 @@ pub fn statement(p: &mut P<'_>) {
 /// the start of a statement.
 const WORD_STATEMENTS: &[&str] = &["GRANT", "REVOKE", "ANALYZE", "VACUUM", "COMMENT", "COPY"];
 
-/// The statement itself, by its first word (also what a dialect's own
-/// `EXPLAIN` explains, or what follows its statement hint).
+/// The statement itself, by its first word: the dialect's own first, then
+/// the shared grammar's. Dialects call it for the statements inside their
+/// blocks, for what their own `EXPLAIN` explains, and for what follows a
+/// statement hint.
 pub fn body(p: &mut P<'_>) {
     if p.profile.grammar.statement(p) {
         return;
@@ -222,6 +238,10 @@ pub fn object_path(p: &mut P<'_>, role: Role) -> bool {
     p.name(role);
     while p.at(DOT) {
         p.bump();
+        // T-SQL's `db..t`, the schema left to the default.
+        if p.at(DOT) {
+            continue;
+        }
         if !p.member(role) {
             break;
         }
@@ -237,7 +257,19 @@ pub fn column_list(p: &mut P<'_>, role: Role) {
     // At the end of the text a name is asked for first, so completion
     // offers the columns after `(` and after each `,`.
     while !p.at(R_PAREN) {
-        if !p.any_name(role) {
+        if matches!(p.current(), IDENT | SyntaxKind::QUOTED_NAME) && p.nth(1) == DOT {
+            // Oracle's `INSERT (t.a, t.b)` in a `MERGE`: one column, named
+            // with its table.
+            let column = p.start();
+            p.any_name(role);
+            while p.at(DOT) {
+                p.bump();
+                if !p.member(role) {
+                    break;
+                }
+            }
+            p.done(column, COLUMN_REF);
+        } else if !p.any_name(role) {
             if p.at_end() {
                 break;
             }

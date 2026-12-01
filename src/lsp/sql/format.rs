@@ -20,8 +20,11 @@
 //!
 //! Only statements that parsed without an error and whose shape the
 //! grammar knows are formatted; others (`GRANT`, `VACUUM`, ...) are left
-//! exactly as written. Formatting never changes a token other than a
-//! keyword's case, and formatting its own output changes nothing.
+//! exactly as written. So is procedural code that `;`s cut into pieces:
+//! every statement inside an open block, up to its `END`. A whole block (a
+//! T-SQL `BEGIN ... END` or `IF` with no `;` inside) is laid out with its
+//! statements indented four spaces. Formatting never changes a token other
+//! than a keyword's case, and formatting its own output changes nothing.
 
 use std::ops::Range;
 
@@ -37,13 +40,21 @@ const INDENT: &str = "    ";
 
 pub fn format(profile: &'static Profile, q: &Query<'_>, range: Option<Range<usize>>) -> Vec<Edit> {
     let mut edits = Vec::new();
+    // The blocks open before each statement. A `;` cuts procedural code
+    // into statements read one by one, and one inside a block is left as
+    // it is written, indentation and all.
+    let mut depth = 0;
     for statement in statements(q) {
+        let inside = depth > 0;
+        if statement.errors.is_empty() {
+            depth = nest(profile, statement.tree, depth);
+        }
         if let Some(range) = &range
             && (statement.end() < range.start || statement.start > range.end)
         {
             continue;
         }
-        if !statement.errors.is_empty() || !formattable(statement.tree) {
+        if inside || !statement.errors.is_empty() || !formattable(statement.tree) {
             continue;
         }
         let text = format_statement(profile, statement.tree);
@@ -57,11 +68,20 @@ pub fn format(profile: &'static Profile, q: &Query<'_>, range: Option<Range<usiz
     edits
 }
 
-/// Whether the statement has a shape the formatter knows.
+/// Whether the statement has a shape the formatter knows: every statement
+/// of it, where a dialect (T-SQL) runs several with no `;` between.
 fn formattable(tree: &Node) -> bool {
-    let Some(statement) = super::syntax::nodes(tree).find(|n| is_statement(n.kind)) else {
-        return false;
-    };
+    let statements: Vec<&Node> = super::syntax::nodes(tree).filter(|n| is_statement(n.kind)).collect();
+    match statements.as_slice() {
+        [] => false,
+        [only] => known(only, false),
+        several => several.iter().all(|s| known(s, true)),
+    }
+}
+
+/// Whether the formatter knows `statement`'s shape. Among several, or in a
+/// block, the plain statements of procedural code are written out too.
+fn known(statement: &Node, among_others: bool) -> bool {
     match statement.kind {
         QUERY | INSERT_STMT | UPDATE_STMT | DELETE_STMT | MERGE_STMT | CREATE_TABLE | CREATE_VIEW | CREATE_INDEX => {
             true
@@ -69,7 +89,83 @@ fn formattable(tree: &Node) -> bool {
         EXPLAIN_STMT => {
             super::syntax::nodes(statement).any(|n| matches!(n.kind, QUERY | INSERT_STMT | UPDATE_STMT | DELETE_STMT))
         }
+        // T-SQL's `DECLARE @n int` stands on its own; elsewhere `DECLARE`
+        // begins a block's declarations (PL/SQL), left as written.
+        DECLARE_STMT => {
+            let mut variables = super::syntax::nodes(statement)
+                .filter(|n| n.kind == VARIABLE)
+                .peekable();
+            variables.peek().is_some() && variables.all(|v| first_word(v).is_some_and(|w| w.starts_with('@')))
+        }
+        BATCH_SEPARATOR | LABEL => true,
+        SET_STMT | CALL_STMT | TRANSACTION_STMT | USE_STMT => among_others,
+        // A whole `BEGIN ... END`, and T-SQL's `IF` and `WHILE`; not the
+        // parts of a block a `;` cut into several statements.
+        BLOCK | CONTROL_STMT => {
+            whole(statement)
+                && super::syntax::nodes(statement)
+                    .filter(|n| is_statement(n.kind))
+                    .all(|n| known(n, true))
+        }
         _ => false,
+    }
+}
+
+/// The depth of open blocks after `tree`, from `depth` before it: one
+/// deeper for each `BEGIN` it leaves open (and, in the dialects where they
+/// run to an `END` of their own, each `IF ... THEN`, `LOOP`, `DO`, `REPEAT`
+/// and `CASE` statement), one shallower for each `END` of a block an
+/// earlier statement opened. A bracket left open counts the same way: a
+/// Teradata macro's statements stand between `AS (` and `)`.
+fn nest(profile: &Profile, tree: &Node, depth: usize) -> usize {
+    let mut depth = depth;
+    let mut after_end = false;
+    nest_in(profile.grammar.control_ends(), tree, &mut depth, &mut after_end);
+    depth
+}
+
+fn nest_in(control: bool, node: &Node, depth: &mut usize, after_end: &mut bool) {
+    for child in node.children() {
+        match child {
+            // A `CASE ... END` expression, and `BEGIN TRANSACTION`.
+            Element::Node(inner) if matches!(inner.kind, CASE_EXPR | TRANSACTION_STMT) => *after_end = false,
+            Element::Node(inner) => nest_in(control, inner, depth, after_end),
+            Element::Token(token) if token.kind == KEYWORD => {
+                let block = node.kind == BLOCK;
+                let statement = node.kind == CONTROL_STMT;
+                let word = token.text.to_ascii_uppercase();
+                match word.as_str() {
+                    "END" if block || statement => *depth = depth.saturating_sub(1),
+                    "BEGIN" if block => *depth += 1,
+                    // Not the `IF` of `END IF`.
+                    "IF" | "LOOP" | "DO" | "REPEAT" | "CASE" if control && statement && !*after_end => *depth += 1,
+                    _ => {}
+                }
+                *after_end = word == "END";
+            }
+            Element::Token(token) if token.kind == L_PAREN => *depth += 1,
+            Element::Token(token) if token.kind == R_PAREN => *depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+}
+
+/// Whether a block is whole: `BEGIN` to `END`, or a control statement
+/// without the `THEN`, `LOOP`, `DO` and `END` of the dialects whose
+/// blocks a `;` always cuts.
+fn whole(node: &Node) -> bool {
+    let words: Vec<&str> = node
+        .children()
+        .iter()
+        .filter_map(|child| match child {
+            Element::Token(t) if t.kind == KEYWORD => Some(&*t.text),
+            _ => None,
+        })
+        .collect();
+    let has = |word: &str| words.iter().any(|w| w.eq_ignore_ascii_case(word));
+    match node.kind {
+        BLOCK => words.first().is_some_and(|w| w.eq_ignore_ascii_case("BEGIN")) && has("END"),
+        _ => !["THEN", "LOOP", "DO", "END"].iter().any(|w| has(w)),
     }
 }
 
@@ -102,6 +198,8 @@ struct Fmt {
     break_pending: bool,
     /// The whitespace before the next token held a line break.
     saw_newline: bool,
+    /// The whitespace before the next token held an empty line.
+    saw_blank: bool,
 }
 
 impl Fmt {
@@ -114,6 +212,7 @@ impl Fmt {
             prev: Prev::default(),
             break_pending: false,
             saw_newline: false,
+            saw_blank: false,
         }
     }
 
@@ -177,6 +276,7 @@ impl Fmt {
         match token.kind {
             SyntaxKind::WHITESPACE => {
                 self.saw_newline |= token.text.contains('\n');
+                self.saw_blank |= token.text.matches('\n').count() >= 2;
                 return;
             }
             SyntaxKind::LINE_COMMENT | SyntaxKind::BLOCK_COMMENT => {
@@ -204,6 +304,7 @@ impl Fmt {
         };
         self.out.push_str(&text);
         self.saw_newline = false;
+        self.saw_blank = false;
         self.prev = Prev {
             kind: Some(token.kind),
             text: token.text.to_string(),
@@ -223,6 +324,7 @@ impl Fmt {
         }
         self.out.push_str(token.text.trim_end_matches(['\r', '\n']));
         self.saw_newline = false;
+        self.saw_blank = false;
         if token.kind == SyntaxKind::LINE_COMMENT {
             self.break_pending = true;
         } else {
@@ -261,6 +363,10 @@ impl Fmt {
             COMMA | R_PAREN | R_BRACK | R_BRACE | DOT | SyntaxKind::SEPARATOR
         ) {
             return false;
+        }
+        // A range `1 .. 12` keeps its space: `1..12` reads as `1` `.` `.12`.
+        if prev_kind == DOT && token.kind == SyntaxKind::NUMBER {
+            return !text.starts_with('.');
         }
         if matches!(prev_kind, DOT | L_PAREN | L_BRACK | L_BRACE) {
             return false;
@@ -309,6 +415,9 @@ impl Fmt {
             SUBQUERY => self.subquery(node, false),
             TABLE_ELEMENTS => self.elements(node),
             CREATE_VIEW => self.create_view(node),
+            SyntaxKind::STATEMENT => self.statements(node),
+            BLOCK => self.block(node),
+            CONTROL_STMT => self.control(node),
             _ => self.inline(node),
         }
     }
@@ -317,6 +426,103 @@ impl Fmt {
     fn inline(&mut self, node: &Node) {
         for child in node.children() {
             match child {
+                Element::Node(inner) => self.node(inner),
+                Element::Token(token) => self.token(token, node.kind),
+            }
+        }
+    }
+
+    /// Start the line of a statement after another, with the empty line
+    /// that stood between them, if one did.
+    fn statement_line(&mut self) {
+        if self.saw_blank && !self.flat && !self.out.is_empty() {
+            let trimmed = self.out.trim_end_matches([' ', '\n']).len();
+            self.out.truncate(trimmed);
+            self.out.push('\n');
+        }
+        self.newline();
+    }
+
+    /// The statements of a statement: each after the first on a line of its
+    /// own (T-SQL runs several with no `;` between them).
+    fn statements(&mut self, node: &Node) {
+        let mut first = true;
+        for child in node.children() {
+            match child {
+                Element::Node(inner) if is_statement(inner.kind) => {
+                    if !first {
+                        self.statement_line();
+                    }
+                    first = false;
+                    self.node(inner);
+                }
+                Element::Node(inner) => self.node(inner),
+                Element::Token(token) => self.token(token, node.kind),
+            }
+        }
+    }
+
+    /// `BEGIN [TRY]`, its statements indented a line each, `END [TRY]`.
+    fn block(&mut self, node: &Node) {
+        let mut inside = false;
+        for child in node.children() {
+            match child {
+                Element::Node(inner) if is_statement(inner.kind) => {
+                    if !inside {
+                        self.indent += 1;
+                        inside = true;
+                        self.newline();
+                    } else {
+                        self.statement_line();
+                    }
+                    self.node(inner);
+                }
+                Element::Token(token) if token.kind == KEYWORD && token.text.eq_ignore_ascii_case("END") => {
+                    if inside {
+                        self.indent = self.indent.saturating_sub(1);
+                        inside = false;
+                    }
+                    self.newline();
+                    self.token(token, node.kind);
+                }
+                Element::Node(inner) => self.node(inner),
+                Element::Token(token) => self.token(token, node.kind),
+            }
+        }
+        if inside {
+            self.indent = self.indent.saturating_sub(1);
+        }
+    }
+
+    /// T-SQL's `IF condition` or `WHILE condition` with the statement it
+    /// runs below: a `BEGIN ... END` at the same indent, a single statement
+    /// indented; `ELSE` likewise, and `ELSE IF` on one line.
+    fn control(&mut self, node: &Node) {
+        let mut after_else = false;
+        for child in node.children() {
+            match child {
+                Element::Node(inner) if is_statement(inner.kind) => {
+                    let else_if = after_else
+                        && inner.kind == CONTROL_STMT
+                        && first_word(inner).is_some_and(|w| w.eq_ignore_ascii_case("IF"));
+                    if else_if || inner.kind == BLOCK {
+                        if !else_if {
+                            self.newline();
+                        }
+                        self.node(inner);
+                    } else {
+                        self.indent += 1;
+                        self.newline();
+                        self.node(inner);
+                        self.indent = self.indent.saturating_sub(1);
+                    }
+                    after_else = false;
+                }
+                Element::Token(token) if token.kind == KEYWORD && token.text.eq_ignore_ascii_case("ELSE") => {
+                    self.newline();
+                    self.token(token, node.kind);
+                    after_else = true;
+                }
                 Element::Node(inner) => self.node(inner),
                 Element::Token(token) => self.token(token, node.kind),
             }
@@ -585,4 +791,12 @@ fn is_boolean_chain(node: &Node) -> bool {
     node.children().iter().any(|child| {
         matches!(child, Element::Token(t) if t.kind == KEYWORD && (t.text.eq_ignore_ascii_case("AND") || t.text.eq_ignore_ascii_case("OR")))
     })
+}
+
+/// The first word of `node`.
+fn first_word(node: &Node) -> Option<&str> {
+    node.tokens(0)
+        .into_iter()
+        .find(|t| !t.item.kind.is_trivia())
+        .map(|t| &*t.item.text)
 }

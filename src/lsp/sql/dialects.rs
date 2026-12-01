@@ -8,11 +8,18 @@
 //! relationships) has a `Tailored` service, routed in `service`. Nothing
 //! else in the SQL engine changes.
 
+pub mod db2;
 pub mod duckdb;
+pub mod firebird;
 pub mod generic;
+pub mod hana;
 pub mod mysql;
+pub mod oracle;
 pub mod postgres;
+pub mod procedural;
 pub mod sqlite;
+pub mod teradata;
+pub mod tsql;
 
 // The analytic engines of wave L4, and what they share.
 pub mod analytic;
@@ -67,6 +74,13 @@ pub fn profile(id: &str) -> &'static Profile {
         "sqlite" | "access" => &sqlite::SQLITE,
         // DuckDB, MotherDuck, DuckLake, Iceberg, Delta Sharing and files.
         "duckdb" => &duckdb::DUCKDB,
+        // SQL Server, Azure SQL, Fabric, Synapse and Dataverse.
+        "tsql" => &tsql::TSQL,
+        "oracle" => &oracle::ORACLE,
+        "db2" => &db2::DB2,
+        "hana" => &hana::HANA,
+        "teradata" => &teradata::TERADATA,
+        "firebird" => &firebird::FIREBIRD,
         // Wave L4's analytic engines.
         "snowflake" => &snowflake::SNOWFLAKE,
         // BigQuery and Spanner's GoogleSQL databases.
@@ -124,7 +138,7 @@ pub fn service(id: &str) -> Option<&'static dyn LanguageService> {
 }
 
 /// Every profile, for tests and for checking their word lists.
-pub fn all() -> [&'static Profile; 26] {
+pub fn all() -> [&'static Profile; 32] {
     [
         &generic::GENERIC,
         &generic::UNCHECKED,
@@ -132,6 +146,12 @@ pub fn all() -> [&'static Profile; 26] {
         &mysql::MYSQL,
         &sqlite::SQLITE,
         &duckdb::DUCKDB,
+        &tsql::TSQL,
+        &oracle::ORACLE,
+        &db2::DB2,
+        &hana::HANA,
+        &teradata::TERADATA,
+        &firebird::FIREBIRD,
         &snowflake::SNOWFLAKE,
         &googlesql::GOOGLESQL,
         &spark::SPARK,
@@ -180,12 +200,14 @@ mod tests {
     }
 
     #[test]
-    fn every_sql_dialect_has_a_profile_and_only_the_l2_ones_are_checked() {
+    fn every_sql_dialect_has_a_profile_and_only_those_with_their_own_are_checked() {
         for dialect in crate::lsp::dialect::DIALECTS {
             let profile = for_dialect(dialect);
             let own = matches!(
                 dialect.id,
                 "generic" | "postgres" | "mysql" | "sqlite" | "access" | "duckdb"
+                // and wave L3's
+                | "tsql" | "oracle" | "db2" | "hana" | "teradata" | "firebird"
                 // and wave L5's
                 | "druid" | "pinot" | "dremio" | "solr" | "opensearch" | "datafusion" | "questdb"
                 | "tdengine" | "sqlpp" | "cosmos" | "cql" | "partiql" | "influxql" | "soql"

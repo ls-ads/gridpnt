@@ -16,7 +16,7 @@ use std::ops::Range;
 use super::catalog::{self, Lookup, Write, name_candidate};
 use super::grammar;
 use super::model::{self, Model, Source};
-use super::navigate::{as_written, quote_if_needed, quote_local};
+use super::navigate::{as_written, catalog_name, quote_local};
 use super::parser::{Expected, Role};
 use super::profile::{Case, Profile};
 use super::service::{Stmt, statement_before};
@@ -75,6 +75,8 @@ pub fn completion(profile: &'static Profile, q: &Query<'_>, at: usize) -> Comple
     // The statement as typed up to the cursor (with the spaces after its
     // last token), and the text after it.
     let before = &q.text()[start..at];
+    // Whether a name may start with `#` (T-SQL's temporary tables).
+    let hash_names = profile.grammar.bare_name("#t") == Some(true);
     // Inside a name begun with the dialect's quote (`"my c`), the name so
     // far is what to match, and what is wanted is what was before the
     // quote; only names are offered there.
@@ -86,9 +88,9 @@ pub fn completion(profile: &'static Profile, q: &Query<'_>, at: usize) -> Comple
             let quote = before[open..].chars().next().map_or(0, char::len_utf8);
             (before[open + quote..].to_string(), open)
         }
-        None => word_before(before),
+        None => word_before(before, hash_names),
     };
-    let chain = qualifier_chain(&before[..word_start]);
+    let chain = qualifier_chain(&before[..word_start], hash_names);
     let expected = grammar::expected_at_end(&before[..word_start], profile);
     let model = statement.as_ref().map(Stmt::model).unwrap_or_default();
     let scope = scope_for(&model, before, word_start);
@@ -103,6 +105,7 @@ pub fn completion(profile: &'static Profile, q: &Query<'_>, at: usize) -> Comple
         lookup: Lookup::new(q.catalog, Fetch::Always),
         out: Vec::new(),
         incomplete: false,
+        at,
     };
     let roles: Vec<Role> = expected
         .iter()
@@ -142,6 +145,8 @@ struct Cx<'a> {
     lookup: Lookup<'a>,
     out: Vec<Completion>,
     incomplete: bool,
+    /// The cursor, in the document.
+    at: usize,
 }
 
 impl Cx<'_> {
@@ -156,6 +161,16 @@ impl Cx<'_> {
                 self.columns();
                 if !self.prefix.is_empty() {
                     self.functions(next_is_paren);
+                }
+                // The variables procedural code declared before the cursor.
+                if self.profile.checked {
+                    for variable in super::variables::in_scope(self.q, self.at) {
+                        if let Some(rank) = match_rank(&variable.label, self.prefix)
+                            .or_else(|| match_rank(variable.label.trim_start_matches('@'), self.prefix))
+                        {
+                            self.out.push(Completion { rank, ..variable });
+                        }
+                    }
                 }
             }
             Role::TargetColumn => self.target_columns(),
@@ -433,14 +448,15 @@ impl Cx<'_> {
     }
 }
 
-/// How names are written in completions: the dialect's way for a dialect
-/// with a profile of its own (`"sales-2026"`, `` `travel-sample` ``), as
-/// they are for one read with the generic grammar, whose quotes are not
-/// known.
+/// How the catalog's names are written in completions: the dialect's way
+/// for a dialect with a profile of its own (`"sales-2026"`, `` `travel-
+/// sample` ``; quoted for their case where the dialect folds bare names,
+/// as Oracle's `"archive"`), as they are for one read with the generic
+/// grammar, whose quotes are not known.
 pub fn writer(profile: &'static Profile) -> impl Fn(&str) -> String {
     move |name: &str| {
         if profile.checked {
-            quote_if_needed(profile, name)
+            catalog_name(profile, name)
         } else {
             name.to_string()
         }
@@ -557,19 +573,25 @@ fn is_word_char(c: char) -> bool {
 
 /// The word being typed just before the end of `before`, and where it
 /// starts. Inside an unfinished quoted name, the text after the quote.
-fn word_before(before: &str) -> (String, usize) {
-    let start = before
+/// With `hash_names`, the `#` or `##` a name may start with is part of it
+/// (T-SQL's `#recent`).
+fn word_before(before: &str, hash_names: bool) -> (String, usize) {
+    let mut start = before
         .char_indices()
         .rev()
         .take_while(|(_, c)| is_word_char(*c))
         .last()
         .map_or(before.len(), |(i, _)| i);
+    if hash_names {
+        let hashes = start - before[..start].trim_end_matches('#').len();
+        start -= hashes.min(2);
+    }
     (before[start..].to_string(), start)
 }
 
 /// The names before the dots just before the word: `main.sales.` gives
 /// `["main", "sales"]`, `"My Schema".` gives `["My Schema"]`.
-fn qualifier_chain(before: &str) -> Vec<String> {
+fn qualifier_chain(before: &str, hash_names: bool) -> Vec<String> {
     let mut chain = Vec::new();
     let mut rest = before;
     while let Some(head) = rest.strip_suffix('.') {
@@ -583,7 +605,7 @@ fn qualifier_chain(before: &str) -> Vec<String> {
                 }
             }
             _ => {
-                let (word, start) = word_before(head);
+                let (word, start) = word_before(head, hash_names);
                 if word.is_empty() {
                     break;
                 }
@@ -638,6 +660,27 @@ pub fn range(profile: &'static Profile, q: &Query<'_>, at: usize) -> Option<Rang
     Some(statement.doc(token.start..end))
 }
 
+/// What a completion at `at` replaces when the name being typed holds a
+/// `$` or `#` (`RDB$RELATIONS`, `V$SESSION`, T-SQL's `#orders`): the whole
+/// name, which is more than the word an editor sees. `None` for any other
+/// word.
+pub fn name_range(profile: &'static Profile, q: &Query<'_>, at: usize) -> Option<Range<usize>> {
+    if !profile.checked {
+        return None;
+    }
+    let before = q.text().get(..at)?;
+    let start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || matches!(c, '_' | '$' | '#'))
+        .last()
+        .map_or(at, |(i, _)| i);
+    let word = &before[start..];
+    // `$1` is a parameter, not a name.
+    let named = word.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '#');
+    (named && word.contains(['$', '#'])).then_some(start..at)
+}
+
 /// Whether `rel` falls inside a comment or a string of the statement.
 fn inside_comment_or_string(statement: &Stmt<'_>, rel: usize) -> bool {
     let Some(cover) = statement.tree.covering(rel, Bias::Left) else {
@@ -658,11 +701,15 @@ mod tests {
 
     #[test]
     fn words_and_qualifiers_before_the_cursor() {
-        assert_eq!(word_before("SELECT o.tot"), ("tot".to_string(), 9));
-        assert_eq!(word_before("SELECT "), (String::new(), 7));
-        assert_eq!(qualifier_chain("SELECT * FROM main.sales."), ["main", "sales"]);
-        assert_eq!(qualifier_chain("SELECT \"My Schema\".`t`."), ["My Schema", "t"]);
-        assert!(qualifier_chain("SELECT a").is_empty());
+        assert_eq!(word_before("SELECT o.tot", false), ("tot".to_string(), 9));
+        assert_eq!(word_before("SELECT ", false), (String::new(), 7));
+        assert_eq!(word_before("SELECT a #b", false), ("b".to_string(), 10));
+        assert_eq!(word_before("FROM #rec", true), ("#rec".to_string(), 5));
+        assert_eq!(word_before("FROM ##g", true), ("##g".to_string(), 5));
+        assert_eq!(qualifier_chain("SELECT * FROM main.sales.", false), ["main", "sales"]);
+        assert_eq!(qualifier_chain("SELECT \"My Schema\".`t`.", false), ["My Schema", "t"]);
+        assert_eq!(qualifier_chain("SELECT #recent.", true), ["#recent"]);
+        assert!(qualifier_chain("SELECT a", false).is_empty());
     }
 
     #[test]

@@ -66,6 +66,8 @@ struct Tok {
     kind: SyntaxKind,
     start: usize,
     end: usize,
+    /// The keyword this word abbreviates in the dialect (`SEL`).
+    alias: Option<&'static str>,
 }
 
 pub struct P<'t> {
@@ -95,10 +97,16 @@ impl<'t> P<'t> {
         let mut at = 0;
         for lexeme in lexemes {
             if !lexeme.kind.is_trivia() {
+                let end = at + lexeme.len;
+                let alias = match lexeme.kind {
+                    IDENT => profile.grammar.keyword_alias(&text[at..end]),
+                    _ => None,
+                };
                 toks.push(Tok {
                     kind: lexeme.kind,
                     start: at,
-                    end: at + lexeme.len,
+                    end,
+                    alias,
                 });
             }
             at += lexeme.len;
@@ -195,9 +203,36 @@ impl<'t> P<'t> {
         }
     }
 
-    /// Whether the token `n` ahead is the keyword `kw` (a word, any case).
+    /// Whether the token `n` ahead is the keyword `kw` (a word, any case,
+    /// or the dialect's abbreviation of it).
     pub fn nth_kw(&self, n: usize, kw: &str) -> bool {
-        self.nth(n) == IDENT && self.nth_text(n).eq_ignore_ascii_case(kw)
+        self.nth(n) == IDENT
+            && (self.nth_text(n).eq_ignore_ascii_case(kw)
+                || self.toks[self.pos + n]
+                    .alias
+                    .is_some_and(|alias| alias.eq_ignore_ascii_case(kw)))
+    }
+
+    /// Whether the significant token `n` ahead is the first on its line
+    /// (the first of the text counts). Past the last token: whether the
+    /// text after it holds a line break, as where a new line was started
+    /// at the end of the text.
+    pub fn starts_line(&self, n: usize) -> bool {
+        let i = self.pos + n;
+        let from = match i.checked_sub(1).and_then(|before| self.toks.get(before)) {
+            Some(before) => before.end,
+            None => return true,
+        };
+        let to = self.toks.get(i).map_or(self.text.len(), |t| t.start);
+        self.text[from..to].contains('\n')
+    }
+
+    /// The text of the last significant token taken, or empty.
+    pub fn prev_text(&self) -> &'t str {
+        match self.pos.checked_sub(1).and_then(|before| self.toks.get(before)) {
+            Some(tok) => &self.text[tok.start..tok.end],
+            None => "",
+        }
     }
 
     /// Whether the next token is the keyword `kw`.

@@ -111,10 +111,18 @@ fn create_table(p: &mut P<'_>, m: Marker) {
         elements(p);
     }
     options(p);
-    if p.at_kw("AS") || starts_query(p, 0) {
+    // A query right after the table is its contents, unless the dialect
+    // starts a statement there (T-SQL has no `CREATE TABLE t SELECT`).
+    if p.at_kw("AS") || (starts_query(p, 0) && !p.profile.grammar.ends_statement(p)) {
         p.eat_kw("AS");
         if starts_query(p, 0) {
             query(p);
+        } else if matches!(p.current(), IDENT | SyntaxKind::QUOTED_NAME) && !p.profile.is_reserved(p.text()) {
+            // Teradata's copy of a table: `CREATE TABLE t2 AS t1 WITH NO
+            // DATA`.
+            let table = p.start();
+            object_path(p, Role::Table);
+            p.done(table, TABLE_REF);
         } else {
             p.error(format!("expected a query, found {}", p.describe()));
         }
@@ -153,7 +161,7 @@ fn query_as(p: &P<'_>) -> bool {
 }
 
 /// `( column, ..., constraint, ... )`
-fn elements(p: &mut P<'_>) {
+pub fn elements(p: &mut P<'_>) {
     let m = p.start();
     p.bump();
     if !p.enter() {
@@ -446,6 +454,10 @@ fn create_index(p: &mut P<'_>, m: Marker) {
     if !p.at_kw("ON") {
         object_path(p, Role::NewName);
     }
+    // Teradata names the columns first: `CREATE INDEX i (a, b) ON t`.
+    if p.at(L_PAREN) && p.nth(1) != R_PAREN {
+        column_list(p, Role::Column);
+    }
     if p.expect_kw("ON") {
         p.eat_kw("ONLY");
         let table = p.start();
@@ -475,7 +487,7 @@ fn create_index(p: &mut P<'_>, m: Marker) {
             p.done(elements, COLUMN_LIST);
         }
     }
-    while !p.at_end() {
+    while !p.at_end() && !p.profile.grammar.ends_statement(p) {
         if p.at_kw("WHERE") {
             let w = p.start();
             p.bump_kw();
@@ -518,13 +530,16 @@ pub fn alter(p: &mut P<'_>, m: Marker) {
         p.error(format!("expected a table, found {}", p.describe()));
     }
     p.done(table, TABLE_REF);
-    while !p.at_end() {
+    while !p.at_end() && !p.profile.grammar.ends_statement(p) {
         if p.at_kw("ADD") {
             p.bump_kw();
             let column = p.eat_kw("COLUMN");
             if_exists(p);
             if !column && starts_constraint(p) {
                 constraint(p);
+            } else if p.at(L_PAREN) && !column {
+                // Oracle's and HANA's `ADD (a INT, b VARCHAR(10))`.
+                elements(p);
             } else if !p.at_end() {
                 column_def(p);
             }

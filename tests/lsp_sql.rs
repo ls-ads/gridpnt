@@ -566,12 +566,31 @@ fn syntax_errors_are_reported_once_per_statement() {
     );
     // A statement the grammar does not know is the guard's to report.
     assert!(doc("generic", "MATCH (n) RETURN n", None).diagnostics().is_empty());
-    // Dialects without a profile of their own are not checked.
+    // A dialect's own syntax is not marked wrong.
     assert!(
         doc("tsql", "SELECT TOP 5 [name] FROM [dbo].[t]", None)
             .diagnostics()
             .is_empty()
     );
+    // Dialects without a profile of their own are not checked.
+    if let Some(id) = unchecked_dialect() {
+        assert!(
+            doc(id, "SELECT a b c FROM t WHERE", None).diagnostics().is_empty(),
+            "{id}"
+        );
+    }
+}
+
+/// A SQL dialect still read without a profile of its own, if any is left.
+fn unchecked_dialect() -> Option<&'static str> {
+    dialect::DIALECTS
+        .iter()
+        .find(|d| {
+            d.engine == dialect::Engine::Sql
+                && d.language == gridpnt::guard::QueryLanguage::Sql
+                && !gridpnt::lsp::sql::dialects::for_dialect(d).checked
+        })
+        .map(|d| d.id)
 }
 
 #[test]
@@ -716,8 +735,10 @@ fn formatting_leaves_what_it_does_not_know_alone() {
         None,
     );
     assert!(d.service().format(&d.q(), None).is_empty());
-    let d = doc("tsql", "select a from t", None);
-    assert!(d.service().format(&d.q(), None).is_empty());
+    if let Some(id) = unchecked_dialect() {
+        let d = doc(id, "select a from t", None);
+        assert!(d.service().format(&d.q(), None).is_empty(), "{id}");
+    }
     // Range formatting touches only the statements in the range.
     let d = doc("postgres", "select 1;\nselect  2;\nselect 3", None);
     let second = d.text().find("select  2").unwrap();
@@ -820,12 +841,15 @@ fn a_row_limit_is_added_and_converted_in_the_dialects_own_syntax() {
     let d = doc("mysql", "SELECT * FROM t‸ LIMIT 5", None);
     assert!(!action_titles(&d).iter().any(|t| t.starts_with("Write the limit")));
     // A dialect without a profile of its own gets no dialect-specific action.
-    let d = doc("tsql", "SELECT * FROM t‸", None);
-    assert!(
-        !action_titles(&d)
-            .iter()
-            .any(|t| t.starts_with("Limit") || t.starts_with("Quote"))
-    );
+    if let Some(id) = unchecked_dialect() {
+        let d = doc(id, "SELECT * FROM t‸", None);
+        assert!(
+            !action_titles(&d)
+                .iter()
+                .any(|t| t.starts_with("Limit") || t.starts_with("Quote")),
+            "{id}"
+        );
+    }
 }
 
 #[test]
@@ -911,7 +935,7 @@ fn semantic_tokens_tell_tables_columns_and_functions_apart() {
 }
 
 #[test]
-fn every_sql_dialect_is_served_and_only_l2_profiles_are_checked() {
+fn every_sql_dialect_is_served_and_only_those_with_their_own_profile_are_checked() {
     for dialect in dialect::DIALECTS {
         if dialect.engine != dialect::Engine::Sql {
             continue;
@@ -921,6 +945,8 @@ fn every_sql_dialect_is_served_and_only_l2_profiles_are_checked() {
         let own = matches!(
             dialect.id,
             "generic" | "postgres" | "mysql" | "sqlite" | "access" | "duckdb"
+            // and wave L3's
+            | "tsql" | "oracle" | "db2" | "hana" | "teradata" | "firebird"
             // and wave L5's
             | "druid" | "pinot" | "dremio" | "solr" | "opensearch" | "datafusion" | "questdb"
             | "tdengine" | "sqlpp" | "cosmos" | "cql" | "partiql" | "influxql" | "soql"

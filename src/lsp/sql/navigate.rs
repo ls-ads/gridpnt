@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use super::catalog::Lookup;
 use super::model::{self, ColumnUse, Model, Name, Resolved, Source};
-use super::profile::Profile;
+use super::profile::{Case, Profile};
 use super::service::{Stmt, statement_at, statements};
 use crate::lsp::service::{Edit, Highlight, Query};
 
@@ -469,6 +469,33 @@ pub fn as_written(profile: &Profile, name: &Name) -> String {
         quote(profile, &name.text)
     } else {
         quote_local(profile, &name.text)
+    }
+}
+
+/// A name the catalog stores, as the dialect must write it to name it:
+/// quoted where `quote_if_needed` quotes it, and in a dialect that folds
+/// unquoted names to one case (`Grammar::unquoted_case`), also where it
+/// has letters of the other.
+pub fn catalog_name(profile: &Profile, name: &str) -> String {
+    let other_case = match profile.grammar.unquoted_case() {
+        Some(Case::Upper) => name.chars().any(char::is_lowercase),
+        Some(Case::Lower) => name.chars().any(char::is_uppercase),
+        _ => false,
+    };
+    if other_case {
+        quote(profile, name)
+    } else {
+        quote_if_needed(profile, name)
+    }
+}
+
+/// `name`, written without quotes, in the dialect's quotes so that it
+/// still names the same thing: in the case the dialect folds it to.
+pub fn quote_as_read(profile: &Profile, name: &str) -> String {
+    match profile.grammar.unquoted_case() {
+        Some(Case::Upper) => quote(profile, &name.to_uppercase()),
+        Some(Case::Lower) => quote(profile, &name.to_lowercase()),
+        _ => quote(profile, name),
     }
 }
 

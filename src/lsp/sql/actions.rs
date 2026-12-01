@@ -16,15 +16,15 @@ use std::ops::Range;
 
 use super::catalog::Lookup;
 use super::model::{self, Model, Resolved};
-use super::navigate::{as_written, quote, quote_if_needed, quote_local};
+use super::navigate::{as_written, catalog_name, quote, quote_as_read, quote_local};
 use super::profile::{Profile, RowLimit};
 use super::service::{Stmt, statement_at};
 use super::syntax::*;
 use crate::lsp::service::{CodeAction, Edit, Query};
-use crate::lsp::syntax::{Bias, Element, Node};
+use crate::lsp::syntax::{Bias, Element, Node, SyntaxKind};
 
 /// The rows a query is cut to by "Add a row limit".
-const ROW_LIMIT: usize = 100;
+pub const ROW_LIMIT: usize = 100;
 
 pub fn code_actions(profile: &'static Profile, q: &Query<'_>, range: Range<usize>) -> Vec<CodeAction> {
     let Some(statement) = statement_at(q, range.start) else {
@@ -38,14 +38,14 @@ pub fn code_actions(profile: &'static Profile, q: &Query<'_>, range: Range<usize
     qualify(profile, &statement, &model, &lookup, rel, &mut out);
     if profile.checked {
         quote_name(profile, &statement, rel, &mut out);
-        add_limit(profile, &statement, &mut out);
-        convert_limit(profile, &statement, &mut out);
+        add_limit(profile, &statement, rel, &mut out);
+        convert_limit(profile, &statement, rel, &mut out);
         profile.grammar.code_actions(q, &statement, rel, &mut out);
     }
     out
 }
 
-fn action(title: String, edits: Vec<Edit>) -> CodeAction {
+pub fn action(title: String, edits: Vec<Edit>) -> CodeAction {
     CodeAction {
         title,
         kind: "refactor.rewrite",
@@ -87,10 +87,11 @@ fn expand_star(
                 let names = model.star_columns(s, &star_of(relation), lookup);
                 for column in names.list {
                     // A column the catalog lists is written as the dialect
-                    // reads its stored name (Snowflake quotes `total`); one
-                    // the statement names, as the statement writes it.
+                    // reads its stored name (Snowflake quotes `total`,
+                    // Oracle `"Created At"` and `"archive"`); one the
+                    // statement names, as the statement writes it.
                     let name = if column.def.is_none() {
-                        quote_if_needed(profile, &column.name)
+                        catalog_name(profile, &column.name)
                     } else {
                         quote_local(profile, &column.name)
                     };
@@ -199,29 +200,42 @@ fn quote_name(profile: &Profile, statement: &Stmt<'_>, rel: usize, out: &mut Vec
         format!("Quote `{text}`"),
         vec![Edit {
             range: statement.doc(cover.token_range()),
-            new_text: quote(profile, text),
+            new_text: quote_as_read(profile, text),
         }],
     ));
 }
 
-/// The statement's own query, if it is a query.
-fn top_query(tree: &Node) -> Option<(&Node, usize)> {
+/// The query of the statement the cursor at `rel` is in, and where it
+/// starts: the statement's own query, or in a batch or block the query
+/// holding the cursor (else the first one).
+pub fn query_at(tree: &Node, rel: usize) -> Option<(&Node, usize)> {
+    let mut first = None;
     let mut at = 0;
     for child in tree.children() {
-        if let Element::Node(node) = child
-            && node.kind == QUERY
-        {
-            return Some((node, at));
+        if let Element::Node(node) = child {
+            let holds = at <= rel && rel <= at + node.len();
+            match node.kind {
+                QUERY if holds => return Some((node, at)),
+                QUERY => {
+                    first.get_or_insert((&**node, at));
+                }
+                BLOCK | CONTROL_STMT if holds => {
+                    if let Some((inner, inner_at)) = query_at(node, rel - at) {
+                        return Some((inner, at + inner_at));
+                    }
+                }
+                _ => {}
+            }
         }
         at += child.len();
     }
-    None
+    first
 }
 
 /// `LIMIT 100` (or the dialect's way) at the end of a query that has no
 /// limit of its own.
-fn add_limit(profile: &Profile, statement: &Stmt<'_>, out: &mut Vec<CodeAction>) {
-    let Some((query, at)) = top_query(statement.tree) else {
+fn add_limit(profile: &Profile, statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
+    let Some((query, at)) = query_at(statement.tree, rel) else {
         return;
     };
     let limited = super::syntax::nodes(query).any(|n| matches!(n.kind, LIMIT_CLAUSE | FETCH_CLAUSE)) || has_top(query);
@@ -248,21 +262,25 @@ fn add_limit(profile: &Profile, statement: &Stmt<'_>, out: &mut Vec<CodeAction>)
     ));
 }
 
-fn has_top(query: &Node) -> bool {
+pub fn has_top(query: &Node) -> bool {
     query
         .tokens(0)
         .iter()
         .any(|t| t.item.kind == KEYWORD && t.item.text.eq_ignore_ascii_case("TOP"))
 }
 
-/// Where the first `SELECT` (and its `DISTINCT`) ends.
-fn select_keyword_end(query: &Node, start: usize) -> Option<usize> {
-    let tokens = query.tokens(start);
-    let select = tokens
-        .iter()
-        .position(|t| t.item.kind == KEYWORD && t.item.text.eq_ignore_ascii_case("SELECT"))?;
-    let mut end = tokens[select].start + tokens[select].item.len();
-    if let Some(next) = tokens[select + 1..].iter().find(|t| !t.item.kind.is_trivia())
+/// Where the `SELECT` (and its `DISTINCT`) of a query's first body ends,
+/// past its `WITH`; `None` when that body is not one `SELECT` (a `UNION`,
+/// whose rows a `TOP` would not cut as a whole).
+pub fn select_keyword_end(query: &Node, start: usize) -> Option<usize> {
+    let (core, core_at) = first_select(query, start)?;
+    let (clause, clause_at) = child_at(core, core_at, SELECT_CLAUSE)?;
+    let tokens = clause.tokens(clause_at);
+    let mut significant = tokens.iter().filter(|t| !t.item.kind.is_trivia());
+    // The clause's first token is its keyword: `SELECT`, or Teradata's `SEL`.
+    let select = significant.next()?;
+    let mut end = select.start + select.item.len();
+    if let Some(next) = significant.next()
         && next.item.kind == KEYWORD
         && (next.item.text.eq_ignore_ascii_case("DISTINCT") || next.item.text.eq_ignore_ascii_case("ALL"))
     {
@@ -271,14 +289,45 @@ fn select_keyword_end(query: &Node, start: usize) -> Option<usize> {
     Some(end)
 }
 
+/// The `SELECT_CORE` that is a query's first body, past its `WITH`.
+pub fn first_select(query: &Node, start: usize) -> Option<(&Node, usize)> {
+    let mut at = start;
+    for child in query.children() {
+        if let Element::Node(node) = child {
+            match node.kind {
+                WITH_CLAUSE => {}
+                SELECT_CORE => return Some((node, at)),
+                _ => return None,
+            }
+        }
+        at += child.len();
+    }
+    None
+}
+
+/// The first child of `node` (which starts at `start`) of `kind`, and
+/// where it starts.
+pub fn child_at(node: &Node, start: usize, kind: SyntaxKind) -> Option<(&Node, usize)> {
+    let mut at = start;
+    for child in node.children() {
+        if let Element::Node(inner) = child
+            && inner.kind == kind
+        {
+            return Some((inner, at));
+        }
+        at += child.len();
+    }
+    None
+}
+
 /// `LIMIT n` as `FETCH FIRST n ROWS ONLY` and back, where both are the
 /// dialect's.
-fn convert_limit(profile: &Profile, statement: &Stmt<'_>, out: &mut Vec<CodeAction>) {
+fn convert_limit(profile: &Profile, statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
     let forms = profile.style.limit_forms;
     if !(forms.contains(&RowLimit::Limit) && forms.contains(&RowLimit::Fetch)) {
         return;
     }
-    let Some((query, at)) = top_query(statement.tree) else {
+    let Some((query, at)) = query_at(statement.tree, rel) else {
         return;
     };
     let mut offset = at;
@@ -310,7 +359,7 @@ fn convert_limit(profile: &Profile, statement: &Stmt<'_>, out: &mut Vec<CodeActi
 
 /// The row count of `LIMIT n` or `FETCH FIRST n ROWS ONLY`, when that is
 /// all the clause says.
-fn clause_count(clause: &Node, start: usize, text: &str) -> Option<String> {
+pub fn clause_count(clause: &Node, start: usize, text: &str) -> Option<String> {
     let words: Vec<String> = clause
         .tokens(start)
         .iter()

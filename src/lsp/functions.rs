@@ -11,6 +11,7 @@
 
 mod analytic;
 mod builtin;
+mod readers;
 mod sql_like;
 
 use std::path::{Path, PathBuf};
@@ -133,8 +134,11 @@ pub fn built_in(dialect: &Dialect) -> FunctionList {
         return FunctionList::new(dialect.id, None, Origin::BuiltIn, Vec::new());
     }
     let mut functions = from_entries(builtin::extras(dialect.id));
+    let missing = builtin::missing(dialect.id);
     for standard in from_entries(builtin::standard(dialect.id)) {
-        if !functions.iter().any(|f| f.name.eq_ignore_ascii_case(&standard.name)) {
+        if !functions.iter().any(|f| f.name.eq_ignore_ascii_case(&standard.name))
+            && !missing.contains(&standard.name.as_str())
+        {
             functions.push(standard);
         }
     }
@@ -252,6 +256,11 @@ pub fn reader(dialect: &str) -> Option<&'static Reader> {
         "clickhouse" => Some(&CLICKHOUSE_READER),
         "mysql" => Some(&MYSQL_READER),
         "tsql" => Some(&TSQL_READER),
+        "oracle" => Some(&readers::ORACLE_READER),
+        "db2" => Some(&readers::DB2_READER),
+        "hana" => Some(&readers::HANA_READER),
+        "teradata" => Some(&readers::TERADATA_READER),
+        "firebird" => Some(&readers::FIREBIRD_READER),
         "snowflake" => Some(&analytic::SNOWFLAKE_READER),
         "spark" => Some(&analytic::SPARK_READER),
         "trino" => Some(&analytic::TRINO_READER),
@@ -690,6 +699,11 @@ mod tests {
             "clickhouse",
             "mysql",
             "tsql",
+            "oracle",
+            "db2",
+            "hana",
+            "teradata",
+            "firebird",
             "snowflake",
             "spark",
             "trino",

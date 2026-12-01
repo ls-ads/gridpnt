@@ -13,12 +13,14 @@ use std::cell::OnceCell;
 
 use super::catalog::{self, Lookup};
 use super::grammar::expr::is_unit;
-use super::model::{ColumnUse, Model, Name, Resolved, TableUse};
+use super::model::{ColumnUse, Model, Name, Resolved, TableUse, name_of};
 use super::profile::Profile;
 use super::service::{Stmt, statements};
+use super::syntax::{IDENT, VARIABLE};
 use crate::backend::NodeKind;
 use crate::lsp::catalog::{Fetch, View};
 use crate::lsp::service::{Diagnostic, Query, Severity};
+use crate::lsp::syntax::{Element, Node, SyntaxKind};
 
 /// Most containers walked to find whether the whole catalog is cached.
 const MAX_CONTAINERS: usize = 10_000;
@@ -43,12 +45,16 @@ pub fn diagnostics(profile: &'static Profile, q: &Query<'_>) -> Vec<Diagnostic> 
             lookup: Lookup::new(q.catalog, Fetch::Never),
             complete: OnceCell::new(),
             created: Vec::new(),
+            variables: Vec::new(),
         };
         let models: Vec<Model> = all.iter().map(Stmt::model).collect();
         for model in &models {
             for (name, _) in &model.created {
                 names.created.push(name.iter().map(|n| n.text.clone()).collect());
             }
+        }
+        for statement in &all {
+            declared(statement.tree, &mut names.variables);
         }
         for (statement, model) in all.iter().zip(&models) {
             if q.cancel.is_cancelled() {
@@ -68,6 +74,27 @@ struct Names<'a> {
     complete: OnceCell<bool>,
     /// Tables and views the document creates.
     created: Vec<Vec<String>>,
+    /// Variables and parameters the document's procedural code declares,
+    /// lower case: in PL/SQL and SQL PL they are named bare in queries.
+    variables: Vec<String>,
+}
+
+/// The names `node` declares (its `VARIABLE` nodes), lower case.
+fn declared(node: &Node, out: &mut Vec<String>) {
+    for child in node.children() {
+        if let Element::Node(inner) = child {
+            if inner.kind == VARIABLE {
+                for token in inner.tokens(0) {
+                    let quoted = token.item.kind == SyntaxKind::QUOTED_NAME;
+                    if quoted || token.item.kind == IDENT {
+                        out.push(name_of(&token.item.text, 0, quoted).text.to_lowercase());
+                    }
+                }
+            } else {
+                declared(inner, out);
+            }
+        }
+    }
 }
 
 impl Names<'_> {
@@ -99,11 +126,14 @@ impl Names<'_> {
         }
     }
 
+    /// Whether a part of `path` is one of the engine's own names; a
+    /// system name ending in `_`, `$` or `#` is a prefix (`pg_`, `v$`, a
+    /// T-SQL `#temp` table).
     fn is_system(&self, path: &[String]) -> bool {
         path.iter().any(|part| {
             let lower = part.to_lowercase();
             self.profile.system_names.iter().any(|system| {
-                if system.ends_with('_') {
+                if system.ends_with(['_', '$', '#']) {
                     lower.starts_with(system)
                 } else {
                     lower == *system
@@ -191,6 +221,12 @@ impl Names<'_> {
         {
             return None;
         }
+        // The engine's own columns, qualified too (`e.rowid`).
+        if let Some(last) = column.parts.last()
+            && self.profile.pseudo_columns.contains(&last.text.to_lowercase().as_str())
+        {
+            return None;
+        }
         match model.resolve(column.scope, &column.parts, &self.lookup) {
             Resolved::Unknown { complete: true } => {
                 let (name, qualifier) = column.parts.split_last()?;
@@ -207,11 +243,13 @@ impl Names<'_> {
     }
 
     /// Words that stand where a column would without being one: the
-    /// engine's own columns (`rowid`), date parts (`DAY` in `DATEDIFF`),
-    /// a table named as a whole row, and lambda parameters.
+    /// engine's own columns (`rowid`), variables the document declares,
+    /// date parts (`DAY` in `DATEDIFF`), a table named as a whole row, and
+    /// lambda parameters.
     fn is_free_word(&self, model: &Model, column: &ColumnUse, name: &Name) -> bool {
         let lower = name.text.to_lowercase();
         self.profile.pseudo_columns.contains(&lower.as_str())
+            || self.variables.contains(&lower)
             || (!name.quoted && (is_unit(&name.text) || self.profile.is_bare_function(&name.text)))
             || model.relation_named(column.scope, &name.text).is_some()
             || model.bound.iter().any(|(range, bound)| {
