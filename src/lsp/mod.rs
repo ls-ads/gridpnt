@@ -14,8 +14,8 @@
 //!   on each, and the syntax tree, reused across edits.
 //! - `syntax` (with `parser`), `basic`, `features`: the shared syntax
 //!   toolkit and what every language gets from it.
-//! - `service`, `sql`, `json`, `names`: the language services, one per
-//!   engine.
+//! - `service`, `sql`, `json`, `text`, `names`: the language services, one
+//!   per engine.
 //! - `catalog`, `functions`: the catalog index and function lists.
 //! - `diagnostics`, `commands`, `sniff`: guard warnings, commands, lenses.
 //!
@@ -55,6 +55,7 @@ pub mod sniff;
 pub mod sql;
 pub mod statements;
 pub mod syntax;
+pub mod text;
 pub mod uri;
 
 use std::collections::HashMap;

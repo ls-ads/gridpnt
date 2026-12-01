@@ -30,7 +30,7 @@ use super::features::{self, BASIC_KINDS, Fold, KindTable, SemanticToken, Symbol}
 use super::functions::{self, FunctionList};
 use super::syntax::Node;
 use super::syntax::parser::SyntaxError;
-use super::{basic, json, lexical, names, sql};
+use super::{basic, json, lexical, names, sql, text};
 use crate::guard::QueryLanguage;
 
 /// Set when the editor cancels a request; long loops check it.
@@ -330,16 +330,19 @@ pub fn for_dialect(dialect: &Dialect) -> &'static dyn LanguageService {
         // with the engine it is written for.
         (_, QueryLanguage::Solr) => &json::service::SolrService,
         (Engine::Json, _) => &json::service::JsonService,
+        (Engine::Text, language) => text::service(dialect.id, language).unwrap_or(&names::NamesService),
         _ => &names::NamesService,
     }
 }
 
 /// Every service, so the server can advertise what any of them answers.
-pub fn all() -> [&'static dyn LanguageService; 4] {
-    [
+pub fn all() -> Vec<&'static dyn LanguageService> {
+    let mut all: Vec<&'static dyn LanguageService> = vec![
         sql::service::any(),
         &names::NamesService,
         &json::service::JsonService,
         &json::service::SolrService,
-    ]
+    ];
+    all.extend(text::all());
+    all
 }

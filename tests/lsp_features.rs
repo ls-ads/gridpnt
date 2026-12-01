@@ -292,14 +292,23 @@ fn commands_choose_a_documents_connection_and_dialect_for_the_session() {
         "workspace/executeCommand",
         json!({ "command": "gridpnt.useDialect", "arguments": [uri, "cypher"] }),
     );
+    // Besides the note, only the Cypher parser speaks (it reads the SQL as
+    // Cypher): no guard warning, since the read is still a read.
     let found = s.diagnostics(uri);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0]["severity"], 3);
+    let note = found
+        .iter()
+        .find(|d| d["code"] == "context")
+        .unwrap_or_else(|| panic!("{found:?}"));
+    assert_eq!(note["severity"], 3);
     assert!(
-        found[0]["message"]
+        note["message"]
             .as_str()
             .unwrap()
             .contains("connection `work` runs PostgreSQL")
+    );
+    assert!(
+        found.iter().all(|d| d["code"] == "context" || d["code"] == "syntax"),
+        "{found:?}"
     );
     s.finish();
 }
@@ -493,11 +502,13 @@ fn every_document_gets_folding_selection_tokens_and_an_outline() {
 }
 
 #[test]
-fn methods_a_language_does_not_answer_yet_return_empty_results() {
+fn methods_with_nothing_to_answer_return_empty_results() {
     let mut s = Session::start(LspServer::without_target());
     s.initialize(json!({}));
+    // Every language answers these somewhere, but not at a number in a
+    // statement already laid out as its formatter would lay it out.
     let uri = "file:///q.cypher";
-    s.open(uri, "", "MATCH (n) RETURN n");
+    s.open(uri, "", "RETURN 1");
     let here = at(uri, json!({ "line": 0, "character": 7 }));
     let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 5 } });
     for (method, params, empty) in [
