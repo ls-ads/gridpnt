@@ -32,6 +32,12 @@ pub fn with_clause(p: &mut P<'_>) {
     p.bump_kw();
     p.eat_kw("RECURSIVE");
     loop {
+        if p.profile.grammar.with_item(p) {
+            if !p.eat(COMMA) {
+                break;
+            }
+            continue;
+        }
         let cte = p.start();
         if !p.name(Role::NewName) {
             p.error(format!(
@@ -264,7 +270,8 @@ fn ends_select_list(p: &P<'_>) -> bool {
         "WINDOW",
     ]
     .iter()
-    .any(|kw| p.nth_kw(0, kw))
+    // Spark's `window(ts, '5 minutes')` is a function.
+    .any(|kw| p.nth_kw(0, kw) && !(*kw == "WINDOW" && p.nth(1) == L_PAREN))
         || p.at(R_PAREN)
 }
 
@@ -295,7 +302,13 @@ fn select_item(p: &mut P<'_>) {
 /// DuckDB's `* EXCLUDE (a)`, `* REPLACE (x AS a)`, `* RENAME (a AS b)`,
 /// and the `* EXCEPT (a)` of others.
 pub fn star_modifiers(p: &mut P<'_>) {
-    while p.at_any_kw(&["EXCLUDE", "EXCEPT", "REPLACE", "RENAME"]) && !p.nth_kw(1, "SELECT") {
+    loop {
+        if p.profile.grammar.star_modifier(p) {
+            continue;
+        }
+        if !p.at_any_kw(&["EXCLUDE", "EXCEPT", "REPLACE", "RENAME"]) || p.nth_kw(1, "SELECT") {
+            break;
+        }
         let m = p.start();
         p.bump_kw();
         if p.at(L_PAREN) {
@@ -400,7 +413,8 @@ pub fn from_item(p: &mut P<'_>) {
 pub fn table_ref(p: &mut P<'_>) {
     let m = p.start();
     p.eat_kw("LATERAL");
-    if p.at(L_PAREN) {
+    if p.profile.grammar.table(p) {
+    } else if p.at(L_PAREN) {
         if starts_query(p, 1) {
             subquery(p);
         } else if p.enter() {
@@ -451,6 +465,11 @@ pub fn table_ref(p: &mut P<'_>) {
     p.profile.grammar.table_suffix(p);
     alias(p, true);
     loop {
+        // The dialect's own suffixes first: it may read `TABLESAMPLE` its
+        // own way.
+        if p.profile.grammar.table_suffix(p) {
+            continue;
+        }
         if p.at_kw("TABLESAMPLE") {
             // `TABLESAMPLE SYSTEM (10) REPEATABLE (1)`, DuckDB's
             // `TABLESAMPLE 10%` and `TABLESAMPLE 100 ROWS (reservoir)`.
@@ -471,7 +490,7 @@ pub fn table_ref(p: &mut P<'_>) {
                 super::expr::paren(p);
             }
             p.done(sample, OPTIONS);
-        } else if !p.profile.grammar.table_suffix(p) {
+        } else {
             break;
         }
     }
@@ -671,7 +690,7 @@ pub fn tail(p: &mut P<'_>) {
     }
     loop {
         // The dialect's own first, so its `FOR ...` (SOQL's `FOR VIEW`)
-        // is not read as a lock.
+        // is not read as a lock, nor ClickHouse's `LIMIT n BY` as a limit.
         if p.profile.grammar.clause(p, Site::QueryEnd) {
             continue;
         }

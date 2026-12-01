@@ -14,6 +14,15 @@ pub mod mysql;
 pub mod postgres;
 pub mod sqlite;
 
+// The analytic engines of wave L4, and what they share.
+pub mod analytic;
+pub mod clickhouse;
+pub mod googlesql;
+pub mod redshift;
+pub mod snowflake;
+pub mod spark;
+pub mod trino;
+
 // The SQL-like languages and the stores of wave L5, and what they share.
 pub mod calcite;
 pub mod cosmos;
@@ -58,6 +67,16 @@ pub fn profile(id: &str) -> &'static Profile {
         "sqlite" | "access" => &sqlite::SQLITE,
         // DuckDB, MotherDuck, DuckLake, Iceberg, Delta Sharing and files.
         "duckdb" => &duckdb::DUCKDB,
+        // Wave L4's analytic engines.
+        "snowflake" => &snowflake::SNOWFLAKE,
+        // BigQuery and Spanner's GoogleSQL databases.
+        "googlesql" => &googlesql::GOOGLESQL,
+        // Databricks, Spark's Thrift server, Hive and Impala.
+        "spark" => &spark::SPARK,
+        // Trino, Presto, Athena and Starburst.
+        "trino" => &trino::TRINO,
+        "redshift" => &redshift::REDSHIFT,
+        "clickhouse" => &clickhouse::CLICKHOUSE,
         "druid" => &druid::DRUID,
         "pinot" => &pinot::PINOT,
         "dremio" => &dremio::DREMIO,
@@ -105,7 +124,7 @@ pub fn service(id: &str) -> Option<&'static dyn LanguageService> {
 }
 
 /// Every profile, for tests and for checking their word lists.
-pub fn all() -> [&'static Profile; 20] {
+pub fn all() -> [&'static Profile; 26] {
     [
         &generic::GENERIC,
         &generic::UNCHECKED,
@@ -113,6 +132,12 @@ pub fn all() -> [&'static Profile; 20] {
         &mysql::MYSQL,
         &sqlite::SQLITE,
         &duckdb::DUCKDB,
+        &snowflake::SNOWFLAKE,
+        &googlesql::GOOGLESQL,
+        &spark::SPARK,
+        &trino::TRINO,
+        &redshift::REDSHIFT,
+        &clickhouse::CLICKHOUSE,
         &druid::DRUID,
         &pinot::PINOT,
         &dremio::DREMIO,
@@ -164,6 +189,8 @@ mod tests {
                 // and wave L5's
                 | "druid" | "pinot" | "dremio" | "solr" | "opensearch" | "datafusion" | "questdb"
                 | "tdengine" | "sqlpp" | "cosmos" | "cql" | "partiql" | "influxql" | "soql"
+                // and wave L4's
+                | "snowflake" | "googlesql" | "spark" | "trino" | "redshift" | "clickhouse"
             );
             assert_eq!(profile.checked, own, "{}", dialect.id);
         }

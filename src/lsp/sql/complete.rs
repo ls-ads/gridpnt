@@ -13,10 +13,10 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::catalog::{self, Lookup, name_candidate};
+use super::catalog::{self, Lookup, Write, name_candidate};
 use super::grammar;
 use super::model::{self, Model, Source};
-use super::navigate::quote_if_needed;
+use super::navigate::{as_written, quote_if_needed, quote_local};
 use super::parser::{Expected, Role};
 use super::profile::{Case, Profile};
 use super::service::{Stmt, statement_before};
@@ -75,7 +75,19 @@ pub fn completion(profile: &'static Profile, q: &Query<'_>, at: usize) -> Comple
     // The statement as typed up to the cursor (with the spaces after its
     // last token), and the text after it.
     let before = &q.text()[start..at];
-    let (prefix, word_start) = word_before(before);
+    // Inside a name begun with the dialect's quote (`"my c`), the name so
+    // far is what to match, and what is wanted is what was before the
+    // quote; only names are offered there.
+    let opened = range(profile, q, at)
+        .and_then(|quoted| quoted.start.checked_sub(start))
+        .filter(|&open| open < before.len());
+    let (prefix, word_start) = match opened {
+        Some(open) => {
+            let quote = before[open..].chars().next().map_or(0, char::len_utf8);
+            (before[open + quote..].to_string(), open)
+        }
+        None => word_before(before),
+    };
     let chain = qualifier_chain(&before[..word_start]);
     let expected = grammar::expected_at_end(&before[..word_start], profile);
     let model = statement.as_ref().map(Stmt::model).unwrap_or_default();
@@ -107,7 +119,7 @@ pub fn completion(profile: &'static Profile, q: &Query<'_>, at: usize) -> Comple
         }
         // Keywords wait for a letter where a name is wanted.
         let wants_name = roles.iter().any(|r| *r != Role::NewName);
-        if !wants_name || !prefix.is_empty() {
+        if opened.is_none() && (!wants_name || !prefix.is_empty()) {
             let shift = if wants_name { 3 } else { 0 };
             for e in &expected {
                 if let Expected::Keyword(phrase) = e {
@@ -150,7 +162,10 @@ impl Cx<'_> {
             Role::Function => self.functions(next_is_paren),
             Role::Type => {
                 for name in self.profile.types {
-                    let label = self.case(name);
+                    // A type written in mixed case (ClickHouse's `UInt64`)
+                    // must be written so.
+                    let mixed = name.chars().any(char::is_uppercase) && name.chars().any(char::is_lowercase);
+                    let label = if mixed { name.to_string() } else { self.case(name) };
                     self.push(candidate(
                         &label,
                         CompletionKind::Class,
@@ -176,20 +191,20 @@ impl Cx<'_> {
                 catalog::complete_root(&self.lookup, self.prefix, &write, &mut self.out)
             }
             Role::Window => {
-                let windows: Vec<String> = self
+                let windows: Vec<(String, String)> = self
                     .model
                     .chain(self.scope)
                     .iter()
-                    .flat_map(|&id| self.model.scopes[id].windows.iter().map(|w| w.text.clone()))
+                    .flat_map(|&id| self.model.scopes[id].windows.iter())
+                    .map(|w| (w.text.clone(), written(self.profile, w)))
                     .collect();
-                let write = writer(self.profile);
-                for window in windows {
+                for (window, window_written) in windows {
                     self.push(name_candidate(
                         &window,
                         CompletionKind::Variable,
                         "window".into(),
                         self.prefix,
-                        &write,
+                        &|_: &str| window_written.clone(),
                     ));
                 }
             }
@@ -227,30 +242,41 @@ impl Cx<'_> {
 
     /// Tables, views and CTEs for `FROM`, `JOIN`, `UPDATE`, `INTO`, ...
     fn tables(&mut self, word_start: usize) {
-        let ctes: Vec<String> = self
+        let ctes: Vec<(String, String)> = self
             .model
             .ctes
             .iter()
             .filter(|c| c.name.range.start < word_start)
-            .map(|c| c.name.text.clone())
+            .map(|c| (c.name.text.clone(), written(self.profile, &c.name)))
             .collect();
-        let write = writer(self.profile);
-        for cte in ctes {
+        for (cte, cte_written) in ctes {
             self.push(name_candidate(
                 &cte,
                 CompletionKind::Interface,
                 "CTE".into(),
                 self.prefix,
-                &write,
+                &|_: &str| cte_written.clone(),
             ));
         }
+        let write = writer(self.profile);
         self.incomplete |= catalog::complete_tables(&self.lookup, self.prefix, &write, &mut self.out);
+        // The engine's own tables and views (`svv_table_info`).
+        for (name, about) in self.profile.grammar.system_relations() {
+            self.push(candidate(
+                name,
+                CompletionKind::Interface,
+                about.to_string(),
+                None,
+                self.prefix,
+            ));
+        }
     }
 
     /// The columns of the tables in scope, qualified by their alias where
     /// two tables have a column of one name, and the aliases themselves.
     fn columns(&mut self) {
         let write = writer(self.profile);
+        let local = local_writer(self.profile);
         let chain = self.model.chain(self.scope);
         let mut found: Vec<(String, model::Column, String)> = Vec::new();
         let mut any_relation = false;
@@ -259,16 +285,24 @@ impl Cx<'_> {
                 any_relation = true;
                 let tag = relation_tag(relation);
                 if let Some(alias) = &relation.alias {
+                    let alias_written = written(self.profile, alias);
                     self.push(name_candidate(
                         &alias.text,
                         CompletionKind::Variable,
                         tag.clone(),
                         self.prefix,
-                        &write,
+                        &|_: &str| alias_written.clone(),
                     ));
                 }
                 let columns = self.model.relation_columns(id, index, &self.lookup);
-                let qualifier = relation.name().unwrap_or_default().to_string();
+                // What its columns are qualified with, as the statement
+                // writes it.
+                let qualifier = relation
+                    .alias
+                    .as_ref()
+                    .or(relation.table.last())
+                    .map(|name| written(self.profile, name))
+                    .unwrap_or_default();
                 let tag = match &relation.source {
                     Source::Cte(_) => format!("CTE column ({tag})"),
                     _ => tag,
@@ -287,8 +321,10 @@ impl Cx<'_> {
         }
         for (qualifier, column, tag) in &found {
             let shared = seen.get(&column.name.to_lowercase()).copied().unwrap_or(0) > 1;
+            // A column the catalog lists has no place in the statement.
+            let column_writer: Write<'_> = if column.def.is_none() { &write } else { &local };
             if shared && !qualifier.is_empty() {
-                let label = format!("{}.{}", write(qualifier), write(&column.name));
+                let label = format!("{qualifier}.{}", column_writer(&column.name));
                 if let Some(rank) = match_rank(&column.name, self.prefix) {
                     self.out.push(Completion {
                         label,
@@ -300,7 +336,7 @@ impl Cx<'_> {
                     });
                 }
             } else {
-                self.push(catalog::column_completion(column, tag, self.prefix, &write));
+                self.push(catalog::column_completion(column, tag, self.prefix, column_writer));
             }
         }
         // With no table in scope yet, offer the catalog's top level.
@@ -312,12 +348,14 @@ impl Cx<'_> {
     /// The columns of the table an `INSERT`, `UPDATE` or `MERGE` writes.
     fn target_columns(&mut self) {
         let write = writer(self.profile);
+        let local = local_writer(self.profile);
         for id in self.model.chain(self.scope) {
             if let Some(index) = self.model.scopes[id].relations.iter().position(|r| r.target) {
                 let relation = &self.model.scopes[id].relations[index];
                 let tag = relation_tag(relation);
                 for column in self.model.relation_columns(id, index, &self.lookup).list {
-                    self.push(catalog::column_completion(&column, &tag, self.prefix, &write));
+                    let column_writer: Write<'_> = if column.def.is_none() { &write } else { &local };
+                    self.push(catalog::column_completion(&column, &tag, self.prefix, column_writer));
                 }
                 return;
             }
@@ -326,13 +364,23 @@ impl Cx<'_> {
 
     fn functions(&mut self, next_is_paren: bool) {
         let functions = self.q.functions();
+        let from = self.out.len();
         complete_functions(&functions, self.prefix, next_is_paren, &mut self.out);
+        // `CURRENT_DATE` and its like go in without brackets: Trino and
+        // Redshift reject `current_date()`, and every engine that lists
+        // them as bare accepts the name alone.
+        for item in &mut self.out[from..] {
+            if self.profile.is_bare_function(&item.label) {
+                item.snippet = None;
+            }
+        }
     }
 
     /// After `name.`: the columns of a table, CTE or alias in scope, or
     /// the names under a catalog path.
     fn qualified(&mut self, chain: &[String], roles: &[Role]) {
         let write = writer(self.profile);
+        let local = local_writer(self.profile);
         let wants_columns = roles.is_empty()
             || roles
                 .iter()
@@ -355,7 +403,8 @@ impl Cx<'_> {
                 let columns = self.model.relation_columns(id, index, &self.lookup);
                 let before = self.out.len();
                 for column in columns.list {
-                    self.push(catalog::column_completion(&column, &tag, self.prefix, &write));
+                    let column_writer: Write<'_> = if column.def.is_none() { &write } else { &local };
+                    self.push(catalog::column_completion(&column, &tag, self.prefix, column_writer));
                 }
                 if self.out.len() > before || !matches!(relation.source, Source::Table(_)) {
                     return;
@@ -364,6 +413,23 @@ impl Cx<'_> {
         }
         // Otherwise walk the catalog (`catalog.schema.table`).
         self.incomplete |= catalog::complete_path(&self.lookup, chain, self.prefix, &write, &mut self.out);
+        // And the engine's own tables under that path (`system.` gives
+        // `query_log`).
+        if roles.contains(&Role::Table) {
+            let path = format!("{}.", chain.join(".")).to_lowercase();
+            for (name, about) in self.profile.grammar.system_relations() {
+                if let Some(rest) = name.to_lowercase().strip_prefix(&path) {
+                    let rest = &name[name.len() - rest.len()..];
+                    self.push(candidate(
+                        rest,
+                        CompletionKind::Interface,
+                        about.to_string(),
+                        None,
+                        self.prefix,
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -375,6 +441,29 @@ pub fn writer(profile: &'static Profile) -> impl Fn(&str) -> String {
     move |name: &str| {
         if profile.checked {
             quote_if_needed(profile, name)
+        } else {
+            name.to_string()
+        }
+    }
+}
+
+/// A name the statement gives, as it writes it, for a dialect whose quotes
+/// are known; as it is otherwise.
+fn written(profile: &'static Profile, name: &model::Name) -> String {
+    if profile.checked {
+        as_written(profile, name)
+    } else {
+        name.text.clone()
+    }
+}
+
+/// How a name the statement itself gives (a CTE, an alias, a window, a
+/// column it names) is written in completions: as the statement writes
+/// it (`quote_local`), where a catalog name may need quotes for its case.
+pub fn local_writer(profile: &'static Profile) -> impl Fn(&str) -> String {
+    move |name: &str| {
+        if profile.checked {
+            quote_local(profile, name)
         } else {
             name.to_string()
         }
@@ -451,6 +540,9 @@ pub fn parameter_name(parameter: &str) -> &str {
     // `VARIADIC x`, `IN x`, `OUT x`: the mode is not the name.
     match first.to_ascii_uppercase().as_str() {
         "IN" | "OUT" | "INOUT" | "VARIADIC" => parameter.split_whitespace().nth(1).unwrap_or(first),
+        // `INTERVAL n unit`, `TABLE t`, `MODEL m`: the argument is written
+        // with its keyword, so the whole of it is what to show.
+        _ if matches!(first, "INTERVAL" | "TABLE" | "MODEL") => parameter,
         _ => first,
     }
 }
@@ -590,5 +682,9 @@ mod tests {
         assert_eq!(snippet(&function(&["amount numeric"])), "substr(${1:amount})");
         assert_eq!(snippet(&function(&[])), "substr()");
         assert_eq!(snippet(&function(&["value, ..."])), "substr($1)");
+        assert_eq!(
+            snippet(&function(&["d", "INTERVAL n unit"])),
+            "substr(${1:d}, ${2:INTERVAL n unit})"
+        );
     }
 }

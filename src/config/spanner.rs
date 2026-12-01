@@ -8,7 +8,11 @@
 //! database = ledger
 //! pin = accounts, entries         ; optional table names
 //! ; host = localhost:9020 (or SPANNER_EMULATOR_HOST) for the emulator
+//! ; dialect = postgresql          ; a PostgreSQL-dialect database
 //! ```
+//!
+//! The backend finds a database's dialect itself; `dialect` tells the
+//! language server, which reads documents before any connection opens.
 //!
 //! Credentials never live here: a service-account or ADC file
 //! (`credentials_file`, `GOOGLE_APPLICATION_CREDENTIALS`), a token in
@@ -31,6 +35,9 @@ pub struct Spanner {
     pub trust_server_certificate: bool,
     /// Table names to list instead of all of them.
     pub pins: Vec<String>,
+    /// The database speaks Spanner's PostgreSQL dialect (`dialect =
+    /// postgresql`) rather than GoogleSQL.
+    pub postgres: bool,
 }
 
 pub(super) fn connection(section: &Section) -> Result<Kind, String> {
@@ -38,6 +45,15 @@ pub(super) fn connection(section: &Section) -> Result<Kind, String> {
     let setting = |key: &str| section.get(key).filter(|v| !v.is_empty()).map(str::to_string);
     refuse_secrets(section)?;
     let required = |key: &str| setting(key).ok_or_else(|| format!("connection [{name}] needs `{key} = ...`"));
+    let postgres = match setting("dialect").map(|v| v.to_ascii_lowercase()).as_deref() {
+        None | Some("googlesql" | "google_standard_sql") => false,
+        Some("postgresql" | "postgres" | "pg") => true,
+        Some(other) => {
+            return Err(format!(
+                "connection [{name}] has invalid `dialect` value `{other}` (use `googlesql` or `postgresql`)"
+            ));
+        }
+    };
     Ok(Kind::Spanner(Spanner {
         project: setting("project"),
         instance: required("instance")?,
@@ -47,6 +63,7 @@ pub(super) fn connection(section: &Section) -> Result<Kind, String> {
         sslmode: parse_sslmode(name, setting("sslmode"))?,
         trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
         pins: parse_pins(section.get("pin")),
+        postgres,
     }))
 }
 

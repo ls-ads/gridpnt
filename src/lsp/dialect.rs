@@ -199,6 +199,8 @@ pub fn for_connection(kind: &Kind) -> &'static Dialect {
         Kind::Databricks(_) | Kind::Hive(_) => "spark",
         Kind::Snowflake(_) => "snowflake",
         Kind::ClickHouse(_) => "clickhouse",
+        // A PostgreSQL-dialect Spanner database reads as PostgreSQL.
+        Kind::Spanner(spanner) if spanner.postgres => "postgres",
         Kind::BigQuery(_) | Kind::Spanner(_) => "googlesql",
         Kind::Trino(_) | Kind::Athena(_) => "trino",
         Kind::Redshift(_) => "redshift",

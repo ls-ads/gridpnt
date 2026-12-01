@@ -152,6 +152,11 @@ pub const OPTIONS: SyntaxKind = k(149);
 /// A bracketed run of words inside `OPTIONS` or an `OTHER_STMT`.
 pub const GROUP: SyntaxKind = k(150);
 
+// Kinds of wave L4's dialects, numbered from 200 so other waves' kinds do
+// not collide with them.
+/// ClickHouse's `WITH expr AS name`: a value named for the query.
+pub const WITH_VALUE: SyntaxKind = k(200);
+
 /// Whether `kind` is one of the statement kinds above.
 pub fn is_statement(kind: SyntaxKind) -> bool {
     (QUERY.0..=OTHER_STMT.0).contains(&kind.0)

@@ -211,6 +211,9 @@ fn peek_infix(p: &P<'_>) -> Option<(Infix, u8)> {
                 ":=" => ASSIGN,
                 // Never between two expressions.
                 "::" | ":" | "=>" | "!" => return None,
+                // A pipe between query steps (BigQuery, Spark), unless the
+                // dialect builds its own operators from any characters.
+                "|>" if !p.profile.lexing.free_operators => return None,
                 _ => OTHER,
             };
             Some((Infix::Binary(1), power))
@@ -242,6 +245,10 @@ fn peek_infix(p: &P<'_>) -> Option<(Infix, u8)> {
                     match upper.as_str() {
                         "GLOB" | "REGEXP" | "RLIKE" | "MATCH" | "SOUNDS" => (Infix::Like, power),
                         "MEMBER" => (Infix::Binary(2), power),
+                        // ClickHouse's `GLOBAL IN` and `GLOBAL NOT IN`.
+                        "GLOBAL" if p.nth_kw(1, "IN") => (Infix::Binary(2), power),
+                        "GLOBAL" if p.nth_kw(1, "NOT") && p.nth_kw(2, "IN") => (Infix::Binary(3), power),
+                        "GLOBAL" => return None,
                         _ => (Infix::Binary(1), power),
                     }
                 }
@@ -379,12 +386,21 @@ fn unary(p: &mut P<'_>, power: u8, keyword: bool) -> CompletedMarker {
 /// `::type`, `[i]`, `.field` and `.method()` after an expression, all in
 /// one flat node.
 fn postfix(p: &mut P<'_>, done: CompletedMarker) -> CompletedMarker {
-    if !at_suffix(p) {
+    let grammar = p.profile.grammar;
+    if !at_suffix(p) && !grammar.at_postfix(p) {
         return done;
     }
     let m = p.precede(done);
-    while at_suffix(p) {
-        if p.at_op("::") {
+    while at_suffix(p) || grammar.at_postfix(p) {
+        // The dialect's own suffixes first: ClickHouse's `t.1` starts with
+        // a dot too.
+        if grammar.at_postfix(p) {
+            let before = p.offset();
+            grammar.postfix(p);
+            if p.offset() == before {
+                break;
+            }
+        } else if p.at_op("::") {
             p.bump();
             super::types::expect_type(p);
         } else if p.at(L_BRACK) {
@@ -571,7 +587,8 @@ fn name_or_call(p: &mut P<'_>) -> CompletedMarker {
     }
     let path = p.start();
     p.bump_as(name_kind(p));
-    while p.at(DOT) {
+    // A dot before a number is the dialect's (ClickHouse's `t.1`).
+    while p.at(DOT) && p.nth(1) != SyntaxKind::NUMBER {
         if p.nth_op(1, "*") {
             p.bump();
             p.bump();
@@ -683,27 +700,33 @@ pub fn args(p: &mut P<'_>, name: &str) {
             commas += 1;
             continue;
         }
-        if p.at_kws(&["ORDER", "BY"]) {
-            super::query::order_by(p);
+        // What may follow the last argument, in any order:
+        // `ARRAY_AGG(x IGNORE NULLS ORDER BY y LIMIT 10)`.
+        loop {
+            if p.at_kws(&["ORDER", "BY"]) {
+                super::query::order_by(p);
+            } else if p.at_kw("COLUMNS") && p.nth(1) == L_PAREN {
+                // MySQL's `JSON_TABLE(doc, path COLUMNS (...))`.
+                p.bump_kw();
+                p.bump_balanced();
+            } else if p.at_kw("LIMIT") {
+                p.bump_kw();
+                expr(p);
+            } else if p.at_any_kw(&["IGNORE", "RESPECT"]) {
+                p.bump_kw();
+                p.expect_kw("NULLS");
+            } else {
+                break;
+            }
+        }
+        if p.at(R_PAREN) || p.at_end() {
             continue;
         }
-        if p.at_kw("COLUMNS") && p.nth(1) == L_PAREN {
-            // MySQL's `JSON_TABLE(doc, path COLUMNS (...))`.
-            p.bump_kw();
-            p.bump_balanced();
+        if p.eat(COMMA) {
+            commas += 1;
             continue;
         }
-        if p.at_kw("LIMIT") {
-            p.bump_kw();
-            expr(p);
-            continue;
-        }
-        if p.at_any_kw(&["IGNORE", "RESPECT"]) {
-            p.bump_kw();
-            p.expect_kw("NULLS");
-            continue;
-        }
-        if !p.at(R_PAREN) && !p.at_end() && !at_argument_keyword(p) {
+        if !at_argument_keyword(p) {
             p.recover(format!("expected `,` or `)`, found {}", p.describe()), |p| {
                 p.at(COMMA) || p.at(R_PAREN)
             });
@@ -749,7 +772,7 @@ fn argument(p: &mut P<'_>) {
 
 /// What may follow a call: `WITHIN GROUP`, `FILTER`, `IGNORE NULLS`,
 /// `OVER`.
-fn call_suffix(p: &mut P<'_>) {
+pub fn call_suffix(p: &mut P<'_>) {
     if p.at_kws(&["WITHIN", "GROUP"]) {
         let m = p.start();
         p.bump_kw();

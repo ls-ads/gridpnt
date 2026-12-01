@@ -26,6 +26,8 @@ pub fn type_name(p: &mut P<'_>) -> bool {
     if matches!(first.as_str(), "SIGNED" | "UNSIGNED") && (p.nth_kw(0, "INTEGER") || p.nth_kw(0, "INT")) {
         p.bump_as(TYPE_WORD);
     }
+    // The dialect's own: `ARRAY<INT64>`, `STRUCT<a STRING>`.
+    p.profile.grammar.type_suffix(p, &first);
     if first == "INTERVAL" {
         // `INTERVAL DAY TO SECOND`
         if p.at(IDENT) && super::expr::is_unit(p.text()) {

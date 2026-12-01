@@ -29,7 +29,8 @@ pub fn insert(p: &mut P<'_>, m: Marker) {
     p.bump_kw();
     if p.at_kw("OR") {
         p.bump_kw();
-        if p.at_any_kw(&["REPLACE", "IGNORE", "ABORT", "FAIL", "ROLLBACK"]) {
+        // Spanner's `INSERT OR UPDATE` beside SQLite's.
+        if p.at_any_kw(&["REPLACE", "IGNORE", "ABORT", "FAIL", "ROLLBACK", "UPDATE"]) {
             p.bump_kw();
         } else {
             p.error("expected `REPLACE`, `IGNORE`, `ABORT`, `FAIL` or `ROLLBACK`");
@@ -38,11 +39,27 @@ pub fn insert(p: &mut P<'_>, m: Marker) {
     while p.at_any_kw(&["IGNORE", "LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY", "OVERWRITE"]) {
         p.bump_kw();
     }
-    let into = p.eat_kw("INTO");
-    if !into {
-        p.eat_kw("TABLE");
+    p.eat_kw("INTO");
+    // `INSERT TABLE t`, and Hive's `INSERT INTO TABLE t`.
+    if p.nth_kw(0, "TABLE") && matches!(p.nth(1), IDENT | crate::lsp::syntax::SyntaxKind::QUOTED_NAME) {
+        p.bump_kw();
     }
     target(p, true);
+    // What a dialect allows after the table (`PARTITION (p = 1)`).
+    p.profile.grammar.table_suffix(p);
+    // Delta's selective overwrite: `INSERT INTO t REPLACE WHERE d = 1
+    // SELECT ...`, and `REPLACE USING (d)`.
+    if p.at_kw("REPLACE") && (p.nth_kw(1, "WHERE") || (p.nth_kw(1, "USING") && p.nth(2) == L_PAREN)) {
+        let c = p.start();
+        p.bump_kw();
+        if p.eat_kw("USING") {
+            column_list(p, Role::TargetColumn);
+        } else {
+            p.bump_kw();
+            expr(p);
+        }
+        p.done(c, OPTIONS);
+    }
     if p.at(L_PAREN) && !starts_query(p, 1) {
         column_list(p, Role::TargetColumn);
     }
@@ -181,11 +198,16 @@ fn assignments(p: &mut P<'_>) {
 
 /// `RETURNING expr [AS name], ...`
 fn returning(p: &mut P<'_>) {
-    if !p.at_kw("RETURNING") {
+    // Spanner's `THEN RETURN`.
+    let then_return = p.nth_kw(0, "THEN") && p.nth_kw(1, "RETURN");
+    if !then_return && !p.at_kw("RETURNING") {
         return;
     }
     let m = p.start();
     p.bump_kw();
+    if then_return {
+        p.bump_kw();
+    }
     loop {
         let item = p.start();
         if p.at_op("*") {

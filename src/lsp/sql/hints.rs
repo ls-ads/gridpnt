@@ -110,8 +110,11 @@ fn parameter_hints(functions: &FunctionList, call: &Node, start: usize, base: us
     let Some(signature) = signature else { return };
     for ((offset, text), parameter) in arguments.iter().zip(&signature.parameters) {
         let parameter = parameter_name(parameter);
+        // A parameter written with its keyword (`INTERVAL n unit`) is
+        // spelled out by the argument itself.
         let generic = parameter.is_empty()
             || parameter.contains("...")
+            || parameter.contains(' ')
             || (parameter.starts_with("arg") && parameter[3..].chars().all(|c| c.is_ascii_digit()));
         if generic || text.eq_ignore_ascii_case(parameter) {
             continue;

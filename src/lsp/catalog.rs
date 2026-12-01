@@ -37,6 +37,9 @@ const LOCAL_WAIT: Duration = Duration::from_secs(2);
 /// A cold listing from a quick server lands in the same answer, a slow one
 /// in the next; before M5 a request waited as long as the server took.
 const REMOTE_WAIT: Duration = Duration::from_millis(750);
+/// Most functions one session asks a connection to describe, for engines
+/// whose list gives names alone (Databricks, Spark, Hive).
+const MAX_DESCRIBED: usize = 32;
 
 type Listings = BTreeMap<Vec<String>, Arc<Vec<CatalogNode>>>;
 
@@ -212,8 +215,13 @@ pub enum Fetch {
 }
 
 enum Job {
-    Children { path: Vec<String>, require_relation: bool },
+    Children {
+        path: Vec<String>,
+        require_relation: bool,
+    },
     Functions,
+    /// Ask the connection to describe one function it listed by name.
+    Describe(String),
 }
 
 /// What the fetch thread starts from: a connection already open, or a
@@ -245,6 +253,15 @@ struct State {
     functions: Arc<FunctionList>,
     functions_asked: bool,
     functions_pending: bool,
+    /// The connection answered for its function list this session. Until
+    /// it has, nothing is described: a server that refused the list's
+    /// first statement (a stopped warehouse, which the next statement
+    /// would start) is asked nothing more.
+    functions_live: bool,
+    /// Functions asked to be described, in lower case, and those still
+    /// being described.
+    described: HashSet<String>,
+    describing: HashSet<String>,
 }
 
 /// A file's modification time and length, to notice it changed.
@@ -296,6 +313,9 @@ impl Source {
                 functions: Arc::new(functions),
                 functions_asked: false,
                 functions_pending: false,
+                functions_live: false,
+                described: HashSet::new(),
+                describing: HashSet::new(),
             }),
             changed: Condvar::new(),
         });
@@ -376,6 +396,31 @@ impl Source {
         Arc::clone(&state.functions)
     }
 
+    /// The function list once the connection has described `name`, for
+    /// engines whose list gives names alone (EDIT-008): each function is
+    /// asked about once a session, at most `MAX_DESCRIBED` of them, and a
+    /// request waits no longer than for a catalog listing; a slower answer
+    /// serves the next one.
+    pub fn describe_function(&self, name: &str) -> Arc<FunctionList> {
+        let key = name.to_lowercase();
+        let mut state = lock(&self.shared.state);
+        let ask = functions::describes(self.shared.dialect.id)
+            && self.can_fetch()
+            && state.functions_live
+            && !state.described.contains(&key)
+            && state.described.len() < MAX_DESCRIBED;
+        if ask {
+            state.described.insert(key.clone());
+            state.describing.insert(key.clone());
+            drop(state);
+            self.send(Job::Describe(name.to_string()));
+            state = lock(&self.shared.state);
+        }
+        let limit = if self.local { LOCAL_WAIT } else { REMOTE_WAIT };
+        state = wait_while(&self.shared, state, limit, |s| s.describing.contains(&key));
+        Arc::clone(&state.functions)
+    }
+
     /// Fetch the listing at `path` through the connection, waiting a
     /// bounded time for the answer.
     fn fetch(&self, path: &[String], require_relation: bool) -> Option<Arc<Vec<CatalogNode>>> {
@@ -428,6 +473,9 @@ fn settle_without_connection(shared: &Shared, job: Job) {
             state.failed.insert(path);
         }
         Job::Functions => state.functions_pending = false,
+        Job::Describe(name) => {
+            state.describing.remove(&name.to_lowercase());
+        }
     }
     shared.changed.notify_all();
 }
@@ -527,8 +575,24 @@ fn run_fetcher(shared: Arc<Shared>, connection: Connection, jobs: mpsc::Receiver
                 let mut state = lock(&shared.state);
                 if let Some(list) = list {
                     state.functions = Arc::new(list);
+                    state.functions_live = true;
                 }
                 state.functions_pending = false;
+                shared.changed.notify_all();
+            }
+            Job::Describe(name) => {
+                let known = Arc::clone(&lock(&shared.state).functions);
+                let list = backend
+                    .as_mut()
+                    .and_then(|backend| functions::describe_live(backend.as_mut(), &known, &name));
+                if let Some(list) = &list {
+                    functions::store(shared.file.as_deref(), list);
+                }
+                let mut state = lock(&shared.state);
+                if let Some(list) = list {
+                    state.functions = Arc::new(list);
+                }
+                state.describing.remove(&name.to_lowercase());
                 shared.changed.notify_all();
             }
         }

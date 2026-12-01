@@ -3,25 +3,32 @@
 //! SQL for every SQL dialect, plus a few of each engine's own for the
 //! engines whose lists are read live. (EDIT-008)
 //!
-//! The SQL-like languages and the stores with a SQL of their own keep
-//! their lists in a module each, below; the languages that are not SQL
-//! (CQL, PartiQL, InfluxQL, SOQL, Cosmos DB SQL, SQL++) take none of
-//! standard SQL's (`standard`).
+//! The SQL-like languages, the stores with a SQL of their own and the
+//! analytic warehouses (Snowflake, GoogleSQL, Spark SQL, Trino, Redshift,
+//! ClickHouse) keep their lists in a module each, below; the languages
+//! that are not SQL (CQL, PartiQL, InfluxQL, SOQL, Cosmos DB SQL, SQL++)
+//! take none of standard SQL's (`standard`).
 
+mod clickhouse;
 mod cosmos;
 mod cql;
 mod datafusion;
 mod dremio;
 mod druid;
+mod googlesql;
 mod influxql;
 mod opensearch;
 mod partiql;
 mod pinot;
 mod questdb;
+mod redshift;
+mod snowflake;
 mod solr;
 mod soql;
+mod spark;
 mod sqlpp;
 mod tdengine;
+mod trino;
 
 use super::FunctionKind;
 
@@ -491,54 +498,6 @@ pub(super) const DUCKDB: &[Entry] = &[
     ),
 ];
 
-pub(super) const CLICKHOUSE: &[Entry] = &[
-    ("toDate", Scalar, "expression", "Date", "`expression` as a date."),
-    (
-        "toStartOfDay",
-        Scalar,
-        "time",
-        "DateTime",
-        "The start of the day `time` falls in.",
-    ),
-    (
-        "uniq",
-        Aggregate,
-        "x, ...",
-        "UInt64",
-        "An approximate count of distinct values.",
-    ),
-    (
-        "uniqExact",
-        Aggregate,
-        "x, ...",
-        "UInt64",
-        "The exact count of distinct values.",
-    ),
-    (
-        "countIf",
-        Aggregate,
-        "condition",
-        "UInt64",
-        "The number of rows where `condition` holds.",
-    ),
-    (
-        "groupArray",
-        Aggregate,
-        "x",
-        "Array",
-        "The values gathered into an array.",
-    ),
-    ("arrayJoin", Scalar, "array", "", "A row for each element of `array`."),
-    (
-        "formatDateTime",
-        Scalar,
-        "time, format",
-        "String",
-        "A time formatted as text.",
-    ),
-    ("now", Scalar, "", "DateTime", "The current date and time."),
-];
-
 pub(super) fn extras(dialect: &str) -> &'static [Entry] {
     match dialect {
         "postgres" => POSTGRES,
@@ -546,7 +505,12 @@ pub(super) fn extras(dialect: &str) -> &'static [Entry] {
         "sqlite" => SQLITE,
         "tsql" => TSQL,
         "duckdb" => DUCKDB,
-        "clickhouse" => CLICKHOUSE,
+        "clickhouse" => clickhouse::FUNCTIONS,
+        "snowflake" => snowflake::FUNCTIONS,
+        "googlesql" => googlesql::FUNCTIONS,
+        "spark" => spark::FUNCTIONS,
+        "trino" => trino::FUNCTIONS,
+        "redshift" => redshift::FUNCTIONS,
         "druid" => druid::FUNCTIONS,
         "pinot" => pinot::FUNCTIONS,
         "dremio" => dremio::FUNCTIONS,

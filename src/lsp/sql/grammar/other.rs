@@ -49,7 +49,9 @@ pub fn words(p: &mut P<'_>, m: Marker, kind: SyntaxKind) {
 pub fn explain(p: &mut P<'_>, m: Marker) {
     p.bump_kw();
     loop {
-        if p.at_any_kw(&["ANALYZE", "ANALYSE", "VERBOSE", "EXTENDED", "PARTITIONS"]) {
+        // The dialect's own options first: it may read `(...)` its own way.
+        if p.profile.grammar.explain_option(p) {
+        } else if p.at_any_kw(&["ANALYZE", "ANALYSE", "VERBOSE", "EXTENDED", "PARTITIONS"]) {
             p.bump_kw();
         } else if p.at_kws(&["QUERY", "PLAN"]) {
             p.bump_kw();

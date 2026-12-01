@@ -50,7 +50,7 @@ pub fn place(cover: &Cover<'_>) -> Option<NamePlace> {
     })
 }
 
-pub fn hover(_profile: &'static Profile, q: &Query<'_>, at: usize) -> Option<Hover> {
+pub fn hover(profile: &'static Profile, q: &Query<'_>, at: usize) -> Option<Hover> {
     let statement = statement_at(q, at)?;
     let rel = at - statement.start;
     let cover = name_at(statement.tree, rel)?;
@@ -60,12 +60,14 @@ pub fn hover(_profile: &'static Profile, q: &Query<'_>, at: usize) -> Option<Hov
     let markdown = if cover.token.item.kind == FUNCTION_NAME {
         function_hover(q, &cover.token.item.text)
     } else {
-        name_hover(&model, &lookup, &cover, rel).or_else(|| {
-            // A name called as a function (`count(`) that is not a column.
-            let quoted = cover.token.item.kind == SyntaxKind::QUOTED_NAME;
-            function_hover(q, &model::name_of(&cover.token.item.text, 0, quoted).text)
-                .filter(|_| followed_by_paren(statement.text, cover.token_range().end))
-        })
+        name_hover(&model, &lookup, &cover, rel)
+            .or_else(|| {
+                // A name called as a function (`count(`) that is not a column.
+                let quoted = cover.token.item.kind == SyntaxKind::QUOTED_NAME;
+                function_hover(q, &model::name_of(&cover.token.item.text, 0, quoted).text)
+                    .filter(|_| followed_by_paren(statement.text, cover.token_range().end))
+            })
+            .or_else(|| system_hover(profile, &cover))
     }?;
     Some(Hover {
         markdown,
@@ -73,14 +75,56 @@ pub fn hover(_profile: &'static Profile, q: &Query<'_>, at: usize) -> Option<Hov
     })
 }
 
+/// The card of one of the engine's own tables or views, named where a
+/// table goes (`FROM svv_table_info`).
+fn system_hover(profile: &Profile, cover: &Cover<'_>) -> Option<String> {
+    let place = place(cover)?;
+    if place.holder != OBJECT_NAME || !matches!(place.parent, Some(TABLE_REF) | Some(DESCRIBE_STMT)) {
+        return None;
+    }
+    let written: Vec<String> = texts(&place.parts);
+    let full = written.join(".");
+    profile
+        .grammar
+        .system_relations()
+        .iter()
+        .find(|(name, _)| {
+            name.eq_ignore_ascii_case(&full)
+                || name
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|last| written.len() == 1 && last.eq_ignore_ascii_case(&full))
+        })
+        .map(|(name, about)| format!("**system view** `{name}`\n\n{about}"))
+}
+
 fn followed_by_paren(text: &str, end: usize) -> bool {
     text.get(end..).is_some_and(|rest| rest.trim_start().starts_with('('))
 }
 
 fn function_hover(q: &Query<'_>, name: &str) -> Option<String> {
-    let functions = q.functions();
+    let functions = described(q, name);
     let found = functions.find(name);
     (!found.is_empty()).then(|| function_card(&found))
+}
+
+/// The function list with `name` described by the connection first, when
+/// the list knows it by name alone (Databricks's `SHOW FUNCTIONS`); the
+/// connection is asked once, and briefly waited for. (EDIT-008)
+pub fn described(q: &Query<'_>, name: &str) -> std::sync::Arc<crate::lsp::functions::FunctionList> {
+    let functions = q.functions();
+    let bare = functions.find(name).iter().any(|f| {
+        f.description.is_empty() && !f.signatures.is_empty() && f.signatures.iter().all(|s| s.parameters == ["..."])
+    });
+    let own = q
+        .context
+        .connection
+        .as_ref()
+        .is_some_and(|connection| connection.dialect.id == q.context.dialect.id);
+    match q.catalog.source() {
+        Some(source) if bare && own => source.describe_function(name),
+        _ => functions,
+    }
 }
 
 fn name_hover(model: &Model, lookup: &Lookup<'_>, cover: &Cover<'_>, rel: usize) -> Option<String> {
@@ -322,7 +366,7 @@ pub fn call_at(tree: &Node, rel: usize) -> Option<(String, usize)> {
 pub fn signature_help(q: &Query<'_>, at: usize) -> Option<SignatureHelp> {
     let statement = statement_before(q, at)?;
     let (name, argument) = call_at(statement.tree, at - statement.start)?;
-    let functions = q.functions();
+    let functions = described(q, &name);
     let found = functions.find(&name);
     let signatures: Vec<SignatureInfo> = found
         .iter()

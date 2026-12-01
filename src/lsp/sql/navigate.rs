@@ -399,7 +399,7 @@ pub fn rename(profile: &Profile, q: &Query<'_>, at: usize, new_name: &str) -> Re
     let Some(binding) = here.binding_at(rel) else {
         return Err("only CTEs, aliases and the columns a statement defines can be renamed".into());
     };
-    let bare = quote_if_needed(profile, new_name);
+    let bare = renamed(profile, new_name);
     let quoted = quote(profile, new_name);
     Ok(here
         .occurrences(&binding)
@@ -431,6 +431,44 @@ pub fn quote_if_needed(profile: &Profile, name: &str) -> String {
         name.to_string()
     } else {
         quote(profile, name)
+    }
+}
+
+/// A name typed for a rename, as the dialect writes it: bare when it
+/// reads back as typed, quoted otherwise (CQL's `Ord`), but bare when
+/// typed in lower case where bare names read in upper case (Snowflake's
+/// `ord`), as its users write them.
+fn renamed(profile: &Profile, name: &str) -> String {
+    let written = quote_if_needed(profile, name);
+    let upper = name.to_uppercase();
+    if written != name && !name.chars().any(char::is_uppercase) && quote_if_needed(profile, &upper) == upper {
+        return name.to_string();
+    }
+    written
+}
+
+/// A name the statement itself gives (an alias, a CTE, a column it
+/// names) as the dialect may write it: bare when some case of it may
+/// stand bare. The user's own bare `total` means what it says even where
+/// a catalog name stored as `total` needs quotes (Snowflake's).
+pub fn quote_local(profile: &Profile, name: &str) -> String {
+    let bare = [name.to_string(), name.to_uppercase(), name.to_lowercase()]
+        .iter()
+        .any(|written| quote_if_needed(profile, written) == *written);
+    if bare {
+        name.to_string()
+    } else {
+        quote_if_needed(profile, name)
+    }
+}
+
+/// `name` as the statement writes it: quoted if it was, otherwise as
+/// `quote_local` would.
+pub fn as_written(profile: &Profile, name: &Name) -> String {
+    if name.quoted {
+        quote(profile, &name.text)
+    } else {
+        quote_local(profile, &name.text)
     }
 }
 

@@ -9,9 +9,12 @@
 //! where it needs to, implements `Grammar`; `dialects::for_dialect` lists
 //! them.
 
+use crate::lsp::service::{CodeAction, Query};
+use crate::lsp::syntax::SyntaxKind;
 use crate::lsp::syntax::parser::{CompletedMarker, Lexeme};
 
 use super::parser::P;
+use super::service::Stmt;
 
 pub struct Profile {
     /// The `dialect::DIALECTS` id this profile was written for.
@@ -213,6 +216,62 @@ pub trait Grammar: Sync {
     fn bare_name(&self, _name: &str) -> Option<bool> {
         None
     }
+
+    /// Tokens only this dialect has, at the start of `rest`, tried before
+    /// the shared lexer's at each place: pushed to `out`, returning true,
+    /// or nothing. `prev` is the kind of the token just before, whitespace
+    /// included, for forms that depend on what they touch (`raw:path`
+    /// against `= :param`).
+    fn lex_token(&self, _rest: &str, _prev: Option<SyntaxKind>, _out: &mut Vec<Lexeme>) -> bool {
+        false
+    }
+
+    /// What may stand in `FROM` beyond the shared forms (Spark's `VALUES`
+    /// without brackets).
+    fn table(&self, _p: &mut P<'_>) -> bool {
+        false
+    }
+
+    /// Whether a suffix only this dialect has follows an expression
+    /// (`raw:path`, ClickHouse's `t.1`). Checked before the shared ones.
+    fn at_postfix(&self, _p: &P<'_>) -> bool {
+        false
+    }
+
+    /// Read the suffix `at_postfix` found.
+    fn postfix(&self, _p: &mut P<'_>) {}
+
+    /// A modifier of `*` beyond `EXCLUDE`, `EXCEPT`, `REPLACE` and `RENAME`
+    /// (Snowflake's `ILIKE`, ClickHouse's `APPLY`).
+    fn star_modifier(&self, _p: &mut P<'_>) -> bool {
+        false
+    }
+
+    /// What may follow the first word of a type, given in upper case
+    /// (`ARRAY<INT64>`).
+    fn type_suffix(&self, _p: &mut P<'_>, _first: &str) -> bool {
+        false
+    }
+
+    /// A word or group between `EXPLAIN` and its statement.
+    fn explain_option(&self, _p: &mut P<'_>) -> bool {
+        false
+    }
+
+    /// One item of a `WITH` clause the shared grammar does not know
+    /// (ClickHouse's `WITH expr AS name`).
+    fn with_item(&self, _p: &mut P<'_>) -> bool {
+        false
+    }
+
+    /// Tables and views the engine itself provides, with a line about
+    /// each, offered where a table goes and shown on hover.
+    fn system_relations(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// Code actions only this dialect offers, for the statement at `rel`.
+    fn code_actions(&self, _q: &Query<'_>, _statement: &Stmt<'_>, _rel: usize, _out: &mut Vec<CodeAction>) {}
 }
 
 /// Where in a query a dialect clause may stand.
@@ -221,7 +280,8 @@ pub enum Site {
     /// After the `FROM` clause, before `WHERE`.
     AfterFrom,
     /// After the `WHERE` clause (or `FROM`, without one), before `GROUP
-    /// BY` (QuestDB's `SAMPLE BY`, TDengine's windows).
+    /// BY` (QuestDB's `SAMPLE BY`, TDengine's windows, Snowflake's
+    /// `CONNECT BY`).
     AfterWhere,
     /// After the `GROUP BY` items (`WITH ROLLUP`).
     AfterGroupBy,

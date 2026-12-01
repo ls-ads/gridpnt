@@ -142,8 +142,14 @@ fn options(p: &mut P<'_>) {
         return;
     }
     let m = p.start();
-    words_until(p, |p| p.nth_kw(0, "AS") || starts_query(p, 0));
+    words_until(p, |p| query_as(p) || starts_query(p, 0));
     p.done(m, OPTIONS);
+}
+
+/// Whether the `AS` here introduces the query, rather than being part of
+/// an option, as in Hive's `STORED AS PARQUET`.
+fn query_as(p: &P<'_>) -> bool {
+    p.nth_kw(0, "AS") && !(p.nth(1) == IDENT && !starts_query(p, 1))
 }
 
 /// `( column, ..., constraint, ... )`

@@ -5,7 +5,7 @@
 //! This lexer only shapes what the editor shows. The guard has its own,
 //! stricter lexer, and only the guard decides what may run.
 
-use super::profile::Lexing;
+use super::profile::{Grammar, Lexing};
 use super::syntax::{COMMA, DOT, IDENT, L_BRACE, L_BRACK, L_PAREN, OPERATOR, PARAMETER, R_BRACE, R_BRACK, R_PAREN};
 use crate::lsp::syntax::SyntaxKind;
 use crate::lsp::syntax::parser::Lexeme;
@@ -15,9 +15,32 @@ const OPERATOR_CHARS: &str = "+-*/<>=~!@#%^&|`?";
 
 /// Every token of `text`, whitespace and comments included.
 pub fn lex(text: &str, rules: &Lexing) -> Vec<Lexeme> {
-    let mut out = Vec::new();
+    lex_with(text, rules, &super::profile::Shared)
+}
+
+/// Every token of `text`, the dialect's own forms (`Grammar::lex_token`)
+/// tried before the shared ones.
+pub fn lex_with(text: &str, rules: &Lexing, grammar: &dyn Grammar) -> Vec<Lexeme> {
+    let mut out: Vec<Lexeme> = Vec::new();
     let mut at = 0;
     while at < text.len() {
+        let before = out.len();
+        let prev = out.last().map(|l| l.kind);
+        if grammar.lex_token(&text[at..], prev, &mut out) && out.len() > before {
+            // The dialect's tokens must cover whole characters and stay
+            // within the text, or the tree would not be lossless.
+            let mut end = at;
+            let mut fits = true;
+            for lexeme in &out[before..] {
+                end += lexeme.len;
+                fits &= lexeme.len > 0 && end <= text.len() && text.is_char_boundary(end);
+            }
+            if fits {
+                at = end;
+                continue;
+            }
+            out.truncate(before);
+        }
         let (kind, len) = token(&text[at..], rules);
         // Every token takes at least one whole character.
         let len = len.max(text[at..].chars().next().map_or(1, char::len_utf8));

@@ -117,6 +117,10 @@ impl Names<'_> {
         if written.iter().any(String::is_empty) || self.is_system(&written) {
             return None;
         }
+        // BigQuery's wildcard table (`events_*`) names every table it matches.
+        if written.last().is_some_and(|last| last.ends_with('*')) {
+            return None;
+        }
         if self
             .created
             .iter()

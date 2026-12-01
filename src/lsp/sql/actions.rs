@@ -16,7 +16,7 @@ use std::ops::Range;
 
 use super::catalog::Lookup;
 use super::model::{self, Model, Resolved};
-use super::navigate::{quote, quote_if_needed};
+use super::navigate::{as_written, quote, quote_if_needed, quote_local};
 use super::profile::{Profile, RowLimit};
 use super::service::{Stmt, statement_at};
 use super::syntax::*;
@@ -40,6 +40,7 @@ pub fn code_actions(profile: &'static Profile, q: &Query<'_>, range: Range<usize
         quote_name(profile, &statement, rel, &mut out);
         add_limit(profile, &statement, &mut out);
         convert_limit(profile, &statement, &mut out);
+        profile.grammar.code_actions(q, &statement, rel, &mut out);
     }
     out
 }
@@ -85,9 +86,16 @@ fn expand_star(
                 }
                 let names = model.star_columns(s, &star_of(relation), lookup);
                 for column in names.list {
-                    let name = quote_if_needed(profile, &column.name);
-                    match (several, relation.name()) {
-                        (true, Some(table)) => written.push(format!("{}.{name}", quote_if_needed(profile, table))),
+                    // A column the catalog lists is written as the dialect
+                    // reads its stored name (Snowflake quotes `total`); one
+                    // the statement names, as the statement writes it.
+                    let name = if column.def.is_none() {
+                        quote_if_needed(profile, &column.name)
+                    } else {
+                        quote_local(profile, &column.name)
+                    };
+                    match (several, qualifier_of(relation)) {
+                        (true, Some(table)) => written.push(format!("{}.{name}", as_written(profile, table))),
                         _ if !qualifier.is_empty() => {
                             // The qualifier as written: quoted if it was.
                             let shown: Vec<String> = qualifier
@@ -135,6 +143,12 @@ fn star_of(relation: &model::Relation) -> Vec<model::Name> {
         .unwrap_or_default()
 }
 
+/// What a column of `relation` is qualified with (its alias, or the last
+/// part of its table's name), as the statement writes it.
+fn qualifier_of(relation: &model::Relation) -> Option<&model::Name> {
+    relation.alias.as_ref().or(relation.table.last())
+}
+
 /// Prefix each unqualified column of the query at the cursor with its
 /// table's alias or name, when the query reads several tables.
 fn qualify(
@@ -159,11 +173,11 @@ fn qualify(
             scope: found, relation, ..
         } = model.resolve(column.scope, &column.parts, lookup)
             && found == scope
-            && let Some(name) = model.scopes[found].relations[relation].name()
+            && let Some(name) = qualifier_of(&model.scopes[found].relations[relation])
         {
             edits.push(Edit {
                 range: statement.doc(column.range.start..column.range.start),
-                new_text: format!("{}.", quote_if_needed(profile, name)),
+                new_text: format!("{}.", as_written(profile, name)),
             });
         }
     }

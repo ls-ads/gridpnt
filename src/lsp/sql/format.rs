@@ -86,6 +86,9 @@ struct Prev {
     text: String,
     /// A unary operator: nothing goes between it and its operand.
     unary: bool,
+    /// Part of a type name (`ARRAY<INT64>`), after which a literal's `[`
+    /// or `(` follows without a space.
+    in_type: bool,
 }
 
 struct Fmt {
@@ -207,6 +210,7 @@ impl Fmt {
             // A unary expression's own token is its operator; its operand
             // is a node.
             unary: parent == UNARY_EXPR && token.kind == OPERATOR,
+            in_type: parent == TYPE,
         };
     }
 
@@ -226,6 +230,7 @@ impl Fmt {
                 kind: Some(token.kind),
                 text: String::new(),
                 unary: false,
+                in_type: false,
             };
         }
     }
@@ -261,6 +266,17 @@ impl Fmt {
             return false;
         }
         if text == "::" || prev == "::" {
+            return false;
+        }
+        // A type's angle brackets: `ARRAY<STRUCT<a INT64>>`, `MAP<STRING, INT>`.
+        if parent == TYPE && matches!(text, "<" | ">" | ">>") {
+            return false;
+        }
+        if self.prev.in_type && matches!(prev, "<") {
+            return false;
+        }
+        // `ARRAY<INT64>[1, 2]` and `STRUCT<a INT64>(1)`.
+        if self.prev.in_type && matches!(prev, ">" | ">>") && matches!(token.kind, L_BRACK | L_PAREN) {
             return false;
         }
         if text == ":" || prev == ":" {

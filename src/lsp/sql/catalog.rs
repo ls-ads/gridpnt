@@ -77,16 +77,43 @@ impl<'a> Lookup<'a> {
         let Some(last) = written.last() else {
             return canonical;
         };
+        if let Some(stem) = last.strip_suffix('*') {
+            return self
+                .wildcard_path(&written[..written.len() - 1], stem)
+                .unwrap_or(canonical);
+        }
+        // A name may also say more than the catalog holds above it:
+        // BigQuery's project before the dataset, Redshift's database before
+        // the schema.
         let matching: Vec<Vec<String>> = self
             .view
             .relation_paths(last)
             .into_iter()
-            .filter(|path| ends_with(path, written))
+            .filter(|path| ends_with(path, written) || ends_with(written, path))
             .collect();
         match matching.as_slice() {
             [only] => only.clone(),
             _ => canonical,
         }
+    }
+
+    /// The first table BigQuery's wildcard `stem*` matches in `container`
+    /// (or in the part of it the catalog holds), whose columns stand for
+    /// every table it matches.
+    fn wildcard_path(&self, container: &[String], stem: &str) -> Option<Vec<String>> {
+        let stem = stem.to_lowercase();
+        (0..=container.len()).find_map(|skip| {
+            let parent = self.view.canonical(&container[skip..]);
+            let listing = self.view.cached(&parent)?;
+            let mut names: Vec<&CatalogNode> = listing
+                .iter()
+                .filter(|n| matches!(n.kind, NodeKind::Table | NodeKind::View))
+                .filter(|n| n.name.to_lowercase().starts_with(&stem))
+                .collect();
+            names.sort_by(|a, b| a.name.cmp(&b.name));
+            let first = names.first()?;
+            Some(parent.iter().cloned().chain([first.name.clone()]).collect())
+        })
     }
 
     /// The catalog's entries at `path`, fetched as this lookup allows.

@@ -924,6 +924,8 @@ fn every_sql_dialect_is_served_and_only_l2_profiles_are_checked() {
             // and wave L5's
             | "druid" | "pinot" | "dremio" | "solr" | "opensearch" | "datafusion" | "questdb"
             | "tdengine" | "sqlpp" | "cosmos" | "cql" | "partiql" | "influxql" | "soql"
+            // and wave L4's
+            | "snowflake" | "googlesql" | "spark" | "trino" | "redshift" | "clickhouse"
         );
         if dialect.language == gridpnt::guard::QueryLanguage::Sql
             || dialect.language == gridpnt::guard::QueryLanguage::Cql

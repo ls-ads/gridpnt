@@ -55,6 +55,10 @@ pub struct Relation {
     pub column_aliases: Vec<Name>,
     /// The table an `INSERT`, `UPDATE`, `DELETE` or `MERGE` writes.
     pub target: bool,
+    /// Its rows are reshaped after it is read (`PIVOT`, `UNPIVOT`,
+    /// `MATCH_RECOGNIZE`, ClickHouse's `ARRAY JOIN`): its columns are not
+    /// the table's alone, so none is reported missing.
+    pub reshaped: bool,
 }
 
 impl Relation {
@@ -287,9 +291,20 @@ pub fn name_of(text: &str, start: usize, quoted: bool) -> Name {
 
 /// A quoted name's text: `"a""b"` is `a"b`, `` `x` `` is `x`, `[x]` is `x`.
 pub fn unquote(text: &str) -> String {
-    let Some(open) = text.chars().next() else {
+    let Some(first) = text.chars().next() else {
         return String::new();
     };
+    // A piece of a quoted path may lack its opening or closing quote:
+    // BigQuery's `` `project.dataset.table` `` is read as three names.
+    let quote = if matches!(first, '"' | '`' | '[') {
+        Some(first)
+    } else {
+        text.chars().last().filter(|c| matches!(c, '"' | '`' | ']'))
+    };
+    let Some(quote) = quote else {
+        return text.to_string();
+    };
+    let open = if quote == ']' { '[' } else { quote };
     let close = if open == '[' { ']' } else { open };
     let inner = text.strip_prefix(open).unwrap_or(text);
     let inner = inner.strip_suffix(close).unwrap_or(inner);
@@ -391,7 +406,14 @@ impl Builder {
         };
         for (child, at) in child_nodes(node, start) {
             match child.kind {
-                WITH_CLAUSE => self.with_clause(child, at, &mut cx),
+                WITH_CLAUSE => {
+                    // ClickHouse's `WITH expr AS name` names a value for the
+                    // whole query, never a column of a table.
+                    let range = self.model.queries[id].range.clone();
+                    for name in self.with_clause(child, at, &mut cx) {
+                        self.model.bound.push((range.clone(), name));
+                    }
+                }
                 SELECT_CORE | SET_OP | SUBQUERY | VALUES_CLAUSE => self.body(child, at, &cx, id),
                 _ => {
                     // `ORDER BY` and `LIMIT` read the first body's columns.
@@ -407,12 +429,32 @@ impl Builder {
         id
     }
 
-    fn with_clause(&mut self, node: &Node, start: usize, cx: &mut Cx) {
+    /// The CTEs of a `WITH` clause, and the names its items give values
+    /// (ClickHouse's `WITH 1 AS x`), which are returned.
+    fn with_clause(&mut self, node: &Node, start: usize, cx: &mut Cx) -> Vec<Name> {
+        let mut values = Vec::new();
         let recursive = node
             .children()
             .iter()
             .any(|c| matches!(c, Element::Token(t) if t.text.eq_ignore_ascii_case("RECURSIVE")));
         for (cte, at) in child_nodes(node, start) {
+            if cte.kind == WITH_VALUE {
+                let inner = Cx {
+                    after_select: false,
+                    ..cx.clone()
+                };
+                for (part, part_at) in child_nodes(cte, at) {
+                    match part.kind {
+                        ALIAS => values.extend(
+                            child_nodes(part, part_at)
+                                .filter(|(n, _)| n.kind == NAME)
+                                .flat_map(|(n, n_at)| names(n, n_at)),
+                        ),
+                        _ => self.node(part, part_at, &inner),
+                    }
+                }
+                continue;
+            }
             if cte.kind != CTE {
                 continue;
             }
@@ -451,6 +493,7 @@ impl Builder {
                 cx.ctes.push(id);
             }
         }
+        values
     }
 
     /// The query inside a `SUBQUERY` node.
@@ -516,7 +559,8 @@ impl Builder {
             after_select: false,
             ..cx.clone()
         };
-        if let Some((from, at)) = child_nodes(node, start).find(|(c, _)| c.kind == FROM_CLAUSE) {
+        // Pipe syntax joins in later steps: every `FROM_CLAUSE` adds tables.
+        for (from, at) in child_nodes(node, start).filter(|(c, _)| c.kind == FROM_CLAUSE) {
             self.from(from, at, id, cx);
         }
         // `TABLE t` stands for `SELECT * FROM t`.
@@ -705,6 +749,7 @@ impl Builder {
             range: trimmed(node, start),
             column_aliases: Vec::new(),
             target: false,
+            reshaped: false,
         };
         let seeing = Cx {
             scope: if lateral { scope } else { cx.scope },
@@ -749,10 +794,24 @@ impl Builder {
                     for (part, part_at) in child_nodes(child, at) {
                         match part.kind {
                             NAME => relation.alias = names(part, part_at).into_iter().next(),
-                            COLUMN_LIST => relation.column_aliases = names(part, part_at),
+                            // Several column lists (BigQuery's `AS x WITH
+                            // OFFSET AS i`) add up.
+                            COLUMN_LIST => relation.column_aliases.extend(names(part, part_at)),
                             _ => {}
                         }
                     }
+                }
+                DIALECT_CLAUSE => {
+                    // A suffix that reshapes the rows (`PIVOT (...)`): its
+                    // names read the table's columns, in the scope whose
+                    // `FROM` holds it.
+                    relation.reshaped = true;
+                    let inside = Cx {
+                        scope: scope.or(cx.scope),
+                        after_select: false,
+                        ..cx.clone()
+                    };
+                    self.node(child, at, &inside);
                 }
                 _ => self.node(child, at, &seeing),
             }
@@ -781,7 +840,12 @@ impl Builder {
                 ..cx.clone()
             };
             match child.kind {
-                WITH_CLAUSE => self.with_clause(child, at, &mut cx),
+                WITH_CLAUSE => {
+                    let range = trimmed(node, start);
+                    for name in self.with_clause(child, at, &mut cx) {
+                        self.model.bound.push((range.clone(), name));
+                    }
+                }
                 TABLE_REF | JOIN_EXPR if node.kind != INSERT_STMT || first_table => {
                     let written = first_table;
                     first_table = false;
@@ -1061,7 +1125,10 @@ impl Model {
     fn relation_columns_at(&self, relation: &Relation, catalog: &dyn Catalog, depth: usize) -> Columns {
         let mut columns = match &relation.source {
             Source::Table(path) => match catalog.columns(path) {
-                Some(list) => Columns { list, complete: true },
+                Some(list) => Columns {
+                    list,
+                    complete: !relation.reshaped,
+                },
                 None => Columns::default(),
             },
             Source::Cte(id) => self.cte_columns_at(*id, catalog, depth + 1),

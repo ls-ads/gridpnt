@@ -5,7 +5,9 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::dialects::{self, duckdb, generic, mysql, postgres, sqlite};
+use super::dialects::{
+    self, clickhouse, duckdb, generic, googlesql, mysql, postgres, redshift, snowflake, spark, sqlite, trino,
+};
 use super::model::{self, Model};
 use super::profile::Profile;
 use super::syntax::*;
@@ -25,7 +27,7 @@ pub struct SqlService {
     pub profile: &'static Profile,
 }
 
-static SERVICES: [SqlService; 6] = [
+static SERVICES: [SqlService; 12] = [
     SqlService {
         profile: &generic::GENERIC,
     },
@@ -41,6 +43,20 @@ static SERVICES: [SqlService; 6] = [
     },
     SqlService {
         profile: &duckdb::DUCKDB,
+    },
+    SqlService {
+        profile: &snowflake::SNOWFLAKE,
+    },
+    SqlService {
+        profile: &googlesql::GOOGLESQL,
+    },
+    SqlService { profile: &spark::SPARK },
+    SqlService { profile: &trino::TRINO },
+    SqlService {
+        profile: &redshift::REDSHIFT,
+    },
+    SqlService {
+        profile: &clickhouse::CLICKHOUSE,
     },
 ];
 
@@ -165,8 +181,9 @@ impl LanguageService for SqlService {
     /// A function's signatures and description, or the card of a table,
     /// view, schema or catalog, from the cache alone.
     fn completion_documentation(&self, q: &Query<'_>, label: &str) -> Option<String> {
-        let functions = q.functions();
-        let found = functions.find(label.split('(').next().unwrap_or(label));
+        let name = label.split('(').next().unwrap_or(label);
+        let functions = info::described(q, name);
+        let found = functions.find(name);
         if !found.is_empty() {
             return Some(info::function_card(&found));
         }

@@ -81,6 +81,12 @@ const CASES: &[(&str, &str, &str, L)] = &[
         "googlesql",
         L::Sql,
     ),
+    (
+        "spanner",
+        "project = p\ninstance = i\ndatabase = d\ndialect = postgresql",
+        "postgres",
+        L::Sql,
+    ),
     ("firestore", "project = p", "firestore", L::Firestore),
     ("druid", "host = druid.example.com", "druid", L::Sql),
     ("pinot", "host = pinot.example.com", "pinot", L::Sql),

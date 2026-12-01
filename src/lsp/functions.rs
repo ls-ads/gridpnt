@@ -9,6 +9,7 @@
 //! MySQL and SQL Server list only user-defined functions, so theirs are
 //! added to the built-in list rather than replacing it.
 
+mod analytic;
 mod builtin;
 mod sql_like;
 
@@ -251,8 +252,45 @@ pub fn reader(dialect: &str) -> Option<&'static Reader> {
         "clickhouse" => Some(&CLICKHOUSE_READER),
         "mysql" => Some(&MYSQL_READER),
         "tsql" => Some(&TSQL_READER),
+        "snowflake" => Some(&analytic::SNOWFLAKE_READER),
+        "spark" => Some(&analytic::SPARK_READER),
+        "trino" => Some(&analytic::TRINO_READER),
+        "googlesql" => Some(&analytic::GOOGLESQL_READER),
+        "redshift" => Some(&analytic::REDSHIFT_READER),
         other => sql_like::reader(other),
     }
+}
+
+/// Whether the engine's list gives names alone, so a function is described
+/// when first needed (`describe_live`).
+pub fn describes(dialect: &str) -> bool {
+    dialect == "spark"
+}
+
+/// How long describing one function may take.
+const DESCRIBE_LIMITS: Limits = Limits {
+    row_cap: 200,
+    timeout: Duration::from_secs(10),
+};
+
+/// `known` with the function `name` described by the connection
+/// (`DESCRIBE FUNCTION`), when the list knew only its name. `None` when
+/// there was nothing to describe or the connection could not.
+pub fn describe_live(backend: &mut dyn Backend, known: &FunctionList, name: &str) -> Option<FunctionList> {
+    let at = known
+        .functions
+        .iter()
+        .position(|f| f.name.eq_ignore_ascii_case(name) && analytic::undescribed(f))?;
+    let statement = analytic::describe_statement(&known.functions[at]);
+    let result = exec::run_within(backend, &statement, &DESCRIBE_LIMITS).ok()?;
+    let (signatures, description) = analytic::parse_described(&result)?;
+    let mut list = known.clone();
+    let function = &mut list.functions[at];
+    function.signatures = signatures;
+    if function.description.is_empty() {
+        function.description = description;
+    }
+    Some(list)
 }
 
 /// The most rows of a function list, and how long reading it may take.
@@ -270,9 +308,14 @@ pub fn read_live(
     known: Option<&FunctionList>,
 ) -> Result<FunctionList, String> {
     let reader = reader(dialect.id).ok_or("this engine cannot list its functions")?;
-    let version = exec::run_within(backend, reader.version, &LIMITS)
-        .ok()
-        .and_then(|result| result.rows.first().and_then(|row| row.first()).map(text))
+    // A server that will not say its version is not asked for its
+    // functions either: Databricks and Snowflake refuse the first statement
+    // on a stopped warehouse, and would start it for the next one.
+    let version = exec::run_within(backend, reader.version, &LIMITS)?
+        .rows
+        .first()
+        .and_then(|row| row.first())
+        .map(text)
         .filter(|version| !version.is_empty());
     if let Some(known) = known
         && known.origin == Origin::Connection
@@ -499,9 +542,7 @@ fn parse_clickhouse(result: &ResultSet) -> Vec<Function> {
         let syntax = cell(row, 3);
         // A SQL user-defined function has no syntax line; its parameters
         // are in the lambda it was created with.
-        let parameters = syntax
-            .split_once('(')
-            .map(|(_, rest)| split_list(rest.trim_end_matches(')')))
+        let parameters = clickhouse_parameters(&syntax)
             .or_else(|| lambda_parameters(&cell(row, 7)))
             .unwrap_or_default();
         (
@@ -524,6 +565,23 @@ fn parse_clickhouse(result: &ResultSet) -> Vec<Function> {
         )
     });
     group(rows)
+}
+
+/// The parameters in ClickHouse's syntax line: `toStartOfDay(value[,
+/// timezone])` gives `value, timezone`; a parametric aggregate's
+/// `quantile(level)(expr)` gives `level, expr`.
+fn clickhouse_parameters(syntax: &str) -> Option<Vec<String>> {
+    let (_, rest) = syntax.split_once('(')?;
+    let mut parameters = Vec::new();
+    for group in rest.split(")(") {
+        let plain: String = group
+            .trim_end_matches(')')
+            .chars()
+            .filter(|c| !matches!(c, '[' | ']'))
+            .collect();
+        parameters.extend(split_list(&plain).into_iter().filter(|p| !p.is_empty()));
+    }
+    Some(parameters)
 }
 
 /// The parameters of `CREATE FUNCTION f AS (a, b) -> ...` (or `AS a ->`).
@@ -625,7 +683,19 @@ mod tests {
 
     #[test]
     fn every_fixed_statement_passes_the_guard() {
-        for id in ["postgres", "duckdb", "sqlite", "clickhouse", "mysql", "tsql"] {
+        for id in [
+            "postgres",
+            "duckdb",
+            "sqlite",
+            "clickhouse",
+            "mysql",
+            "tsql",
+            "snowflake",
+            "spark",
+            "trino",
+            "googlesql",
+            "redshift",
+        ] {
             let reader = reader(id).unwrap();
             for statement in std::iter::once(&reader.version).chain(reader.functions) {
                 let verdict = crate::guard::classify(statement);
@@ -739,6 +809,128 @@ mod tests {
         let upgraded = read_live(&mut backend, postgres, Some(&first)).unwrap();
         assert_eq!(backend.sent, 5);
         assert_eq!(upgraded.server_version.as_deref(), Some("PostgreSQL 18.0"));
+    }
+
+    #[test]
+    fn clickhouse_syntax_lines_give_optional_and_parametric_parameters() {
+        assert_eq!(
+            clickhouse_parameters("toStartOfDay(value[, timezone])").unwrap(),
+            ["value", "timezone"]
+        );
+        assert_eq!(
+            clickhouse_parameters("quantile(level)(expr)").unwrap(),
+            ["level", "expr"]
+        );
+        assert_eq!(clickhouse_parameters("now()").unwrap(), Vec::<String>::new());
+        assert!(clickhouse_parameters("").is_none());
+    }
+
+    /// A Databricks stand-in whose warehouse is stopped: it refuses the
+    /// first statement and would start the warehouse for the next one.
+    struct Stopped {
+        sent: usize,
+    }
+
+    impl Backend for Stopped {
+        fn label(&self) -> String {
+            "stopped".into()
+        }
+        fn children(&mut self, _: &[String]) -> crate::backend::Result<Vec<crate::backend::CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn relation_sql(&self, _: &[String]) -> Option<String> {
+            None
+        }
+        fn query(&mut self, _: &str, _: &Limits) -> crate::backend::Result<ResultSet> {
+            self.sent += 1;
+            if self.sent == 1 {
+                return Err("warehouse \"w\" is stopped. Run again to go ahead.".into());
+            }
+            Ok(ResultSet::default())
+        }
+        fn canceller(&self) -> crate::backend::Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    /// A Databricks stand-in answering `DESCRIBE FUNCTION` as Unity
+    /// Catalog does.
+    struct Describing {
+        asked: Vec<String>,
+    }
+
+    impl Backend for Describing {
+        fn label(&self) -> String {
+            "describing".into()
+        }
+        fn children(&mut self, _: &[String]) -> crate::backend::Result<Vec<crate::backend::CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn relation_sql(&self, _: &[String]) -> Option<String> {
+            None
+        }
+        fn query(&mut self, sql: &str, _: &Limits) -> crate::backend::Result<ResultSet> {
+            self.asked.push(sql.to_string());
+            Ok(ResultSet {
+                columns: vec!["function_desc".into()],
+                rows: [
+                    "Function:    main.default.tax",
+                    "Type:        SCALAR",
+                    "Input:       amount DOUBLE",
+                    "             rate   DOUBLE",
+                    "Returns:     DOUBLE",
+                    "Comment:     Adds VAT",
+                ]
+                .iter()
+                .map(|line| vec![Value::Text(line.to_string())])
+                .collect(),
+                ..ResultSet::default()
+            })
+        }
+        fn canceller(&self) -> crate::backend::Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    #[test]
+    fn a_function_listed_by_name_is_described_once_asked() {
+        let mut known = FunctionList::new(
+            "spark",
+            None,
+            Origin::Connection,
+            vec![Function {
+                name: "tax".into(),
+                schema: Some("main.default".into()),
+                kind: FunctionKind::Scalar,
+                signatures: vec![Signature {
+                    parameters: vec!["...".into()],
+                    returns: String::new(),
+                }],
+                description: String::new(),
+                user_defined: true,
+            }],
+        );
+        let mut backend = Describing { asked: Vec::new() };
+        let described = describe_live(&mut backend, &known, "TAX").unwrap();
+        assert_eq!(backend.asked, ["DESCRIBE FUNCTION `main`.`default`.`tax`"]);
+        let verdict = crate::guard::classify(&backend.asked[0]);
+        assert!(verdict.allowed_read_only(), "{verdict:?}");
+        let tax = &described.functions[0];
+        assert_eq!(tax.signatures[0].parameters, ["amount DOUBLE", "rate DOUBLE"]);
+        assert_eq!(tax.signatures[0].returns, "DOUBLE");
+        assert_eq!(tax.description, "Adds VAT");
+        // Once described, it is not asked about again.
+        known = described;
+        assert!(describe_live(&mut backend, &known, "tax").is_none());
+        assert_eq!(backend.asked.len(), 1);
+    }
+
+    #[test]
+    fn a_server_that_refuses_the_version_is_asked_nothing_more() {
+        let spark = dialect::by_name("databricks").unwrap();
+        let mut backend = Stopped { sent: 0 };
+        assert!(read_live(&mut backend, spark, None).is_err());
+        assert_eq!(backend.sent, 1, "the warehouse must not be started");
     }
 
     #[test]
