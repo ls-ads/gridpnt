@@ -233,31 +233,27 @@ fn allowed(cmd: &[u8], a: &[Vec<u8>]) -> bool {
                 )
         }
         b"TS.GET" => n == 1 || (n == 2 && a[1].eq_ignore_ascii_case(b"LATEST")),
-        b"TS.RANGE" => {
-            n >= 3
-                && options(
-                    &a[3..],
-                    &[
-                        (b"LATEST", 0),
-                        (b"COUNT", 1),
-                        (b"FILTER_BY_VALUE", 2),
-                        (b"AGGREGATION", 2),
-                    ],
-                )
-        }
-        b"FT.SEARCH" => {
-            n >= 2
-                && options(
-                    &a[2..],
-                    &[
-                        (b"LIMIT", 2),
-                        (b"NOCONTENT", 0),
-                        (b"WITHSCORES", 0),
-                        (b"VERBATIM", 0),
-                        (b"DIALECT", 1),
-                    ],
-                )
-        }
+        // Module and Redis 8 reads (DB-042). None of these has an option that
+        // writes, so only their arity is checked; the backend also asks the
+        // server whether it flags each one read-only.
+        b"TS.RANGE" | b"TS.REVRANGE" => n >= 3,
+        b"TS.MRANGE" | b"TS.MREVRANGE" => n >= 4,
+        b"TS.MGET" | b"FT.SEARCH" | b"FT.EXPLAIN" | b"JSON.MGET" | b"BF.MEXISTS" | b"CF.MEXISTS" | b"CMS.QUERY"
+        | b"TOPK.QUERY" | b"TDIGEST.QUANTILE" | b"TDIGEST.CDF" | b"TDIGEST.RANK" | b"TDIGEST.REVRANK"
+        | b"TDIGEST.BYRANK" | b"TDIGEST.BYREVRANK" => n >= 2,
+        // An aggregation cursor lives on the server until deleted.
+        b"FT.AGGREGATE" => n >= 2 && !a.iter().any(|arg| arg.eq_ignore_ascii_case(b"WITHCURSOR")),
+        b"TS.QUERYINDEX" => n >= 1,
+        b"TS.INFO" | b"BF.INFO" | b"JSON.OBJLEN" | b"TOPK.LIST" | b"VRANDMEMBER" => (1..=2).contains(&n),
+        b"FT.SYNDUMP" | b"BF.CARD" | b"CF.INFO" | b"CMS.INFO" | b"TOPK.INFO" | b"TDIGEST.MIN" | b"TDIGEST.MAX"
+        | b"TDIGEST.INFO" | b"VCARD" | b"VDIM" | b"VINFO" => n == 1,
+        b"FT.TAGVALS" | b"BF.EXISTS" | b"CF.EXISTS" | b"CF.COUNT" | b"VGETATTR" | b"VISMEMBER" => n == 2,
+        b"VEMB" | b"VLINKS" => (2..=3).contains(&n),
+        b"TDIGEST.TRIMMED_MEAN" => n == 3,
+        b"VSIM" => n >= 3,
+        b"FT._LIST" | b"GRAPH.LIST" => n == 0,
+        // FalkorDB refuses any write inside a read-only query.
+        b"GRAPH.RO_QUERY" => n >= 2,
         _ => false,
     }
 }

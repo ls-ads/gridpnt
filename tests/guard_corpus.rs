@@ -950,6 +950,54 @@ fn redis_reads_are_allowed() {
         "FT.INFO idx",
         "TS.RANGE series - +",
         "TS.GET series",
+        // Redis 8 and module reads. (DB-042)
+        "JSON.MGET a b $.name",
+        "JSON.OBJLEN doc",
+        "FT.SEARCH idx * RETURN 2 name price SORTBY price DESC LIMIT 0 10 DIALECT 2",
+        "FT.SEARCH idx \"@vec:[VECTOR_RANGE 0.2 $v]\" PARAMS 2 v blob",
+        "FT.AGGREGATE idx * GROUPBY 1 @brand REDUCE COUNT 0 AS n SORTBY 2 @n DESC",
+        "FT._LIST",
+        "FT.EXPLAIN idx \"red shoes\"",
+        "FT.TAGVALS idx colour",
+        "FT.SYNDUMP idx",
+        "TS.REVRANGE series - + COUNT 10",
+        "TS.MGET FILTER sensor=1",
+        "TS.MRANGE - + WITHLABELS FILTER sensor=1",
+        "TS.MREVRANGE - + FILTER area=north",
+        "TS.INFO series",
+        "TS.QUERYINDEX sensor=1",
+        "BF.EXISTS bf a",
+        "BF.MEXISTS bf a b",
+        "BF.INFO bf",
+        "BF.CARD bf",
+        "CF.EXISTS cf a",
+        "CF.MEXISTS cf a b",
+        "CF.COUNT cf a",
+        "CF.INFO cf",
+        "CMS.QUERY cms a b",
+        "CMS.INFO cms",
+        "TOPK.QUERY tk a",
+        "TOPK.LIST tk WITHCOUNT",
+        "TOPK.INFO tk",
+        "TDIGEST.QUANTILE td 0.5 0.9",
+        "TDIGEST.CDF td 10",
+        "TDIGEST.MIN td",
+        "TDIGEST.MAX td",
+        "TDIGEST.INFO td",
+        "TDIGEST.RANK td 3",
+        "TDIGEST.TRIMMED_MEAN td 0.1 0.9",
+        "VSIM vs ELE a COUNT 5 WITHSCORES",
+        "VCARD vs",
+        "VDIM vs",
+        "VEMB vs a",
+        "VGETATTR vs a",
+        "VINFO vs",
+        "VLINKS vs a WITHSCORES",
+        "VRANDMEMBER vs 3",
+        "VISMEMBER vs a",
+        // FalkorDB: the server refuses writes inside RO_QUERY.
+        "GRAPH.RO_QUERY social \"MATCH (p:Person) RETURN p.name LIMIT 5\"",
+        "GRAPH.LIST",
         "GET 'a; SET b 1'",
         r#"GET "k\x00\xFF\r\n""#,
         r#"ECHO 'it\'s SET'"#,
@@ -979,6 +1027,16 @@ fn redis_writes_scripts_admin_and_unbounded_commands_are_refused() {
         MODULE SHUTDOWN SAVE BGSAVE BGREWRITEAOF REPLICAOF SLAVEOF FAILOVER CLUSTER SELECT
         DUMP RESET QUIT HELLO AUTH INFO SYNC PSYNC REPLCONF READONLY READWRITE COMMAND
         JSON.SET JSON.DEL FT.CREATE FT.DROPINDEX FT.CURSOR TS.ADD TS.DEL UNKNOWN
+        JSON.MSET JSON.MERGE JSON.ARRAPPEND JSON.ARRINSERT JSON.ARRPOP JSON.ARRTRIM JSON.NUMINCRBY
+        JSON.NUMMULTBY JSON.STRAPPEND JSON.TOGGLE JSON.CLEAR JSON.FORGET JSON.DEBUG FT.CONFIG
+        FT.ALIASADD FT.ALIASDEL FT.ALIASUPDATE FT.ALTER FT.SUGADD FT.SUGDEL FT.DICTADD FT.DICTDEL
+        FT.SYNUPDATE FT.DROP FT.PROFILE FT.SPELLCHECK TS.CREATE TS.ALTER TS.MADD TS.INCRBY TS.DECRBY
+        TS.CREATERULE TS.DELETERULE BF.ADD BF.MADD BF.RESERVE BF.INSERT BF.LOADCHUNK BF.SCANDUMP
+        CF.ADD CF.ADDNX CF.INSERT CF.INSERTNX CF.DEL CF.RESERVE CF.COMPACT CF.LOADCHUNK CF.SCANDUMP
+        CMS.INITBYDIM CMS.INITBYPROB CMS.INCRBY CMS.MERGE TOPK.ADD TOPK.INCRBY TOPK.RESERVE
+        TDIGEST.ADD TDIGEST.CREATE TDIGEST.RESET TDIGEST.MERGE VADD VREM VSETATTR GRAPH.QUERY
+        GRAPH.DELETE GRAPH.COPY GRAPH.CONFIG GRAPH.CONSTRAINT GRAPH.BULK GRAPH.PROFILE GRAPH.SLOWLOG
+        GRAPH.EXPLAIN
     "
     .split_whitespace()
     {
@@ -992,6 +1050,11 @@ fn redis_writes_scripts_admin_and_unbounded_commands_are_refused() {
 #[test]
 fn redis_ambiguous_inputs_and_mutating_options_are_refused() {
     for text in [
+        // An aggregation cursor lives on the server until it is deleted.
+        "FT.AGGREGATE idx * WITHCURSOR COUNT 10",
+        "FT.AGGREGATE idx",
+        "GRAPH.RO_QUERY social",
+        "VSIM vs",
         "",
         " \t",
         "GET",

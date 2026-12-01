@@ -46,6 +46,11 @@ pub(super) fn read(r: &mut impl BufRead, args: &[Vec<u8>], cap: usize) -> Result
     };
     let mut remaining = BYTE_LIMIT;
     let mut cursor = None;
+    if cmd == b"GRAPH.RO_QUERY"
+        && let Head::Group(_, 3) = first
+    {
+        return graph(r, cap, &mut remaining);
+    }
     let (mut result, count, pairs) = match first {
         Head::Group(_, _) if matches!(cmd, b"SCAN" | b"SSCAN" | b"HSCAN" | b"ZSCAN") => {
             let (next, count) = scan_body(r, first)?;
@@ -137,6 +142,49 @@ fn append(grid: &mut ResultSet, row: Result<Vec<Value>>, cap: usize) -> Result<b
     }
 }
 
+/// FalkorDB's reply to a graph query: `[header, rows, statistics]`. The
+/// header's names (written in the query's RETURN) become the columns, and
+/// each row its cells; the statistics are read and dropped. (DB-042)
+fn graph(r: &mut impl BufRead, cap: usize, remaining: &mut usize) -> Result<ResultSet> {
+    let Head::Group(_, columns) = resp::head(r, *remaining)? else {
+        return Err(invalid("expected FalkorDB's column header"));
+    };
+    let mut names = Vec::with_capacity(columns);
+    for _ in 0..columns {
+        names.push(match read_cell(r, remaining)? {
+            Value::Text(name) => name,
+            _ => return Err(invalid("expected a FalkorDB column name")),
+        });
+    }
+    let mut result = ResultSet {
+        column_types: vec!["RESP".into(); names.len()],
+        columns: names,
+        ..ResultSet::default()
+    };
+    let Head::Group(_, rows) = resp::head(r, *remaining)? else {
+        return Err(invalid("expected FalkorDB's rows"));
+    };
+    for _ in 0..rows {
+        let row = (|| {
+            let Head::Group(_, cells) = resp::head(r, *remaining)? else {
+                return Err(invalid("expected a FalkorDB row"));
+            };
+            (0..cells).map(|_| read_cell(r, remaining)).collect()
+        })();
+        // The connection is dropped when the cap leaves the reply unread.
+        if !append(&mut result, row, cap)? {
+            return Ok(result);
+        }
+    }
+    let Head::Group(_, stats) = resp::head(r, *remaining)? else {
+        return Err(invalid("expected FalkorDB's statistics"));
+    };
+    for _ in 0..stats {
+        read_cell(r, remaining)?;
+    }
+    Ok(result)
+}
+
 fn charge(remaining: &mut usize, n: usize) -> Result<()> {
     *remaining = remaining.checked_sub(n).ok_or(Error::Limit)?;
     Ok(())
@@ -176,4 +224,33 @@ fn cell(reply: Reply, remaining: &mut usize) -> Result<Value> {
         },
     )?;
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read;
+    use crate::backend::Value;
+
+    #[test]
+    fn a_falkordb_reply_becomes_a_table_named_by_its_header() {
+        let reply = b"*3\r\n*2\r\n$6\r\np.name\r\n$5\r\np.age\r\n*2\r\n*2\r\n$3\r\nAda\r\n:36\r\n*2\r\n$5\r\nGrace\r\n:85\r\n*1\r\n$9\r\nstats: ok\r\n";
+        let args = [
+            b"GRAPH.RO_QUERY".to_vec(),
+            b"social".to_vec(),
+            b"MATCH (p) RETURN p".to_vec(),
+        ];
+        let table = read(&mut &reply[..], &args, 10).unwrap();
+        assert_eq!(table.columns, ["p.name", "p.age"]);
+        assert_eq!(
+            table.rows,
+            [
+                vec![Value::Text("Ada".into()), Value::Integer(36)],
+                vec![Value::Text("Grace".into()), Value::Integer(85)],
+            ]
+        );
+        assert!(!table.truncated);
+        let capped = read(&mut &reply[..], &args, 1).unwrap();
+        assert_eq!(capped.rows.len(), 1);
+        assert!(capped.truncated);
+    }
 }

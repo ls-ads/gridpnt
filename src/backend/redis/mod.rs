@@ -5,8 +5,10 @@ mod catalog;
 mod json;
 mod resp;
 mod rows;
+mod token;
 mod wire;
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use super::{Backend, Cancel, CatalogNode, Limits, QueryLanguage, Result, ResultSet};
@@ -22,6 +24,51 @@ pub struct Redis {
     // to another database can recover the type of one key with TYPE.
     types_db: u32,
     types: Types,
+    /// Module and vector-set commands the server has flagged read-only.
+    read_only_commands: HashSet<Vec<u8>>,
+}
+
+/// Vector-set commands (Redis 8), named without a module prefix.
+const VECTOR_SET_READS: &[&[u8]] = &[
+    b"VSIM",
+    b"VCARD",
+    b"VDIM",
+    b"VEMB",
+    b"VGETATTR",
+    b"VINFO",
+    b"VLINKS",
+    b"VRANDMEMBER",
+    b"VISMEMBER",
+];
+
+/// Whether the server must confirm a command reads: module commands
+/// (`JSON.`, `FT.`, `TS.`, `GRAPH.` ...) and vector sets. (DB-042)
+fn needs_server_flags(name: &[u8]) -> bool {
+    name.contains(&b'.') || VECTOR_SET_READS.contains(&name)
+}
+
+/// Whether `COMMAND INFO` flags the command `readonly` and not `write`;
+/// `None` when the server does not know it (it will refuse it itself).
+fn flagged_read_only(reply: &resp::Reply) -> Option<bool> {
+    use resp::Reply;
+    let Reply::Group(_, commands) = reply else {
+        return Some(false);
+    };
+    let Some(Reply::Group(_, info)) = commands.first() else {
+        return match commands.first() {
+            Some(Reply::Null) => None,
+            _ => Some(false),
+        };
+    };
+    let Some(Reply::Group(_, flags)) = info.get(2) else {
+        return Some(false);
+    };
+    let has = |flag: &[u8]| {
+        flags
+            .iter()
+            .any(|f| matches!(f, Reply::Bytes(b) if b.eq_ignore_ascii_case(flag)))
+    };
+    Some(has(b"readonly") && !has(b"write"))
 }
 
 impl Redis {
@@ -31,6 +78,7 @@ impl Redis {
             session: wire::Session::new(cfg),
             types_db: cfg.database,
             types: Types::new(),
+            read_only_commands: HashSet::new(),
         }
     }
 
@@ -40,8 +88,28 @@ impl Redis {
             return Err(format!("refused (read-only): {}", verdict.reason));
         }
         let args = guard::redis::arguments(text)?;
+        // The guard lists module commands that read; the server, which knows
+        // its own modules' versions, must agree before one runs.
+        if let Some(name) = args.first().filter(|name| needs_server_flags(name))
+            && !self.read_only_commands.contains(name)
+        {
+            let ask = [b"COMMAND".to_vec(), b"INFO".to_vec(), name.clone()];
+            let reply = self.session.run(database, limits.timeout, |conn| conn.command(&ask))?;
+            match flagged_read_only(&reply) {
+                Some(true) => {
+                    self.read_only_commands.insert(name.clone());
+                }
+                Some(false) => {
+                    return Err(format!(
+                        "refused (read-only): the server does not flag {} as read-only",
+                        String::from_utf8_lossy(name)
+                    ));
+                }
+                None => {}
+            }
+        }
         self.session
-            .run(database, limits.timeout, |conn| conn.query(&args, limits.row_cap))
+            .run_redirected(database, limits.timeout, |conn| conn.query(&args, limits.row_cap))
     }
 }
 
@@ -71,6 +139,25 @@ impl Backend for Redis {
                 let db = database(db)?;
                 let start = Instant::now();
                 let pins = self.session.cfg.pins.clone();
+                // A cluster spreads keys over its primaries: browse each one,
+                // asking every key's type of the node that holds it. (DB-042)
+                if let Some(primaries) = self.session.primaries(CATALOG_TIMEOUT)? {
+                    let mut nodes = Vec::new();
+                    let mut types = Types::new();
+                    for primary in primaries {
+                        let remaining = CATALOG_TIMEOUT.saturating_sub(start.elapsed());
+                        let (found, found_types) = wire::Session::new(&primary).run(0, remaining, |conn| {
+                            let keys = catalog::scan(conn, &pins)?;
+                            catalog::details(conn, keys)
+                        })?;
+                        nodes.extend(found);
+                        types.extend(found_types);
+                    }
+                    nodes.sort_by(|a, b| a.name.cmp(&b.name));
+                    self.types_db = db;
+                    self.types = types;
+                    return Ok(nodes);
+                }
                 let keys = self
                     .session
                     .run(db, CATALOG_TIMEOUT, |conn| catalog::scan(conn, &pins))?;
@@ -101,7 +188,7 @@ impl Backend for Redis {
             return Ok(());
         }
         let key = catalog::key_bytes(name).ok_or("not a Redis key")?;
-        let ty = self.session.run(db, CATALOG_TIMEOUT, |conn| {
+        let ty = self.session.run_redirected(db, CATALOG_TIMEOUT, |conn| {
             catalog::type_name(conn.command(&[b"TYPE", key.as_slice()])?)
         })?;
         if db != self.types_db {
@@ -143,5 +230,39 @@ impl Backend for Redis {
 
     fn canceller(&self) -> Cancel {
         self.session.canceller()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resp::{Group, Reply};
+    use super::{flagged_read_only, needs_server_flags};
+
+    fn info(flags: &[&str]) -> Reply {
+        let flags = flags.iter().map(|f| Reply::Bytes(f.as_bytes().to_vec())).collect();
+        Reply::Group(
+            Group::Array,
+            vec![Reply::Group(
+                Group::Array,
+                vec![
+                    Reply::Bytes(b"json.get".to_vec()),
+                    Reply::Int(-2),
+                    Reply::Group(Group::Set, flags),
+                ],
+            )],
+        )
+    }
+
+    #[test]
+    fn module_commands_run_only_when_the_server_flags_them_read_only() {
+        assert_eq!(flagged_read_only(&info(&["readonly", "fast"])), Some(true));
+        assert_eq!(flagged_read_only(&info(&["write", "denyoom"])), Some(false));
+        assert_eq!(flagged_read_only(&info(&["readonly", "write"])), Some(false));
+        assert_eq!(flagged_read_only(&info(&[])), Some(false));
+        // Unknown to the server, which then refuses the command itself.
+        assert_eq!(flagged_read_only(&Reply::Group(Group::Array, vec![Reply::Null])), None);
+        assert_eq!(flagged_read_only(&Reply::Bytes(b"OK".to_vec())), Some(false));
+        assert!(needs_server_flags(b"JSON.GET") && needs_server_flags(b"VSIM"));
+        assert!(!needs_server_flags(b"GET") && !needs_server_flags(b"HGETALL"));
     }
 }

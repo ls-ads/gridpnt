@@ -108,6 +108,11 @@ impl FakeRedis {
             trust_server_certificate: false,
             tls: Default::default(),
             pins: Vec::new(),
+            auth: Default::default(),
+            cache_name: None,
+            serverless: false,
+            region: None,
+            profile: None,
         }
     }
     pub fn open(&self) -> Redis {

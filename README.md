@@ -240,12 +240,14 @@ database = neo4j               ; optional (default neo4j)
 pin = Person, KNOWS            ; optional label or relationship type pins
 
 [cache]
-type = redis                   ; or valkey
+type = redis                   ; or valkey, dragonfly, garnet, kvrocks (port 6666); FalkorDB is `redis`
 host = rediss://cache.example.com
 port = 6379
 user = reader                  ; ACL user
 database = 0
 pin = user:*, order:*          ; optional SCAN MATCH patterns
+; auth = elasticache           ; or memorydb, google, azure: log in with a cloud token over TLS
+; cache_name = my-group        ; the ElastiCache or MemoryDB cache the IAM token is for
 
 [documents]
 type = mongodb                 ; or `documentdb` (Amazon DocumentDB: TLS unless sslmode = disable)
@@ -546,7 +548,19 @@ socket or loopback.
   other than zero also require the `SELECT` privilege. The guard refuses
   scripts, writes, administrative commands and `KEYS`.
   gridpnt requests `CLIENT NO-TOUCH ON` to preserve LRU/LFU state where the
-  server and ACL allow it.
+  server and ACL allow it. Redis 8 and module reads are accepted too (JSON,
+  the Query Engine's `FT.SEARCH`/`FT.AGGREGATE`, time series, Bloom, Cuckoo,
+  count-min, top-k and t-digest, vector sets), each only after the server's
+  own `COMMAND INFO` flags it read-only; `FT.AGGREGATE ... WITHCURSOR` is
+  refused, since its cursor stays on the server. FalkorDB graphs answer
+  `GRAPH.RO_QUERY` (the server refuses writes inside it), shown as a table
+  named by the query's `RETURN`. In a Redis Cluster, a query follows
+  `MOVED`/`ASK` redirects to the node that holds the key, and the catalog
+  scans every primary. Managed caches log in with a cloud token, only over
+  TLS: `auth = elasticache` or `memorydb` (an IAM token gridpnt signs itself;
+  `user`, `cache_name`, `region`, and `serverless = on` for ElastiCache
+  Serverless), `auth = google` (Memorystore; set `ssl_ca` to its CA) or
+  `auth = azure` (Azure Managed Redis; `user` is the identity's object ID).
   The catalog uses `INFO keyspace` for database discovery. If the ACL denies
   it, the configured database is still available. User-entered `INFO` is
   refused because it exposes server configuration. Opening a database scans

@@ -20,6 +20,14 @@ This project follows [Semantic Versioning](https://semver.org/).
   OceanBase's own catalogs stay hidden, Vitess lists its keyspaces rather
   than one tablet's databases, and FerretDB's catalog works without
   `authorizedDatabases`.
+- **Redis Cluster, Redis 8 modules, managed caches and FalkorDB** (DB-042):
+  queries follow `MOVED`/`ASK` redirects and the catalog scans every
+  primary; JSON, Query Engine, time-series, probabilistic and vector-set
+  reads run once the server's `COMMAND INFO` flags them read-only; IAM
+  tokens for ElastiCache and MemoryDB (SigV4 presigned here, checked against
+  AWS's published example), Google tokens for Memorystore and Entra tokens
+  for Azure Managed Redis, each only over TLS and only to its own cloud's
+  hosts; FalkorDB's `GRAPH.RO_QUERY` as a table.
 - **Cloud logins** (DB-041): Aurora DSQL (`type = dsql`, or `auth = dsql`,
   through `aws dsql`), Cloud SQL IAM for PostgreSQL and MySQL (`auth =
   gcloud`, through `gcloud sql generate-login-token`), and managed Prometheus

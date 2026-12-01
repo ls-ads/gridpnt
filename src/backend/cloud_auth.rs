@@ -177,6 +177,99 @@ pub fn sign_aws_v4_at(
     }
 }
 
+/// A SigV4 presigned `GET https://{host}/?{params}`, valid for `expires`
+/// seconds from `amz_date`, signing `host` and `headers` and the empty body's
+/// hash, as botocore's query signer does for services other than S3. Returns
+/// `host/?query` with no scheme: the form ElastiCache and MemoryDB take as an
+/// IAM login token. (DB-042)
+#[allow(clippy::too_many_arguments)]
+pub fn presign_aws_v4_at(
+    creds: &AwsCredentials,
+    region: &str,
+    service: &str,
+    host: &str,
+    params: &[(&str, &str)],
+    headers: &[(&str, &str)],
+    expires: u32,
+    amz_date: &str,
+) -> String {
+    let date_stamp = &amz_date[..8.min(amz_date.len())];
+    let credential_scope = format!("{date_stamp}/{region}/{service}/aws4_request");
+    let mut signed: BTreeMap<String, String> = headers
+        .iter()
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), collapse_header_ws(v)))
+        .collect();
+    signed.insert("host".into(), host.to_ascii_lowercase());
+    let signed_headers = signed.keys().cloned().collect::<Vec<_>>().join(";");
+    let mut query: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    query.extend([
+        ("X-Amz-Algorithm".to_string(), "AWS4-HMAC-SHA256".to_string()),
+        (
+            "X-Amz-Credential".to_string(),
+            format!("{}/{credential_scope}", creds.access_key_id),
+        ),
+        ("X-Amz-Date".to_string(), amz_date.to_string()),
+        ("X-Amz-Expires".to_string(), expires.to_string()),
+        ("X-Amz-SignedHeaders".to_string(), signed_headers.clone()),
+    ]);
+    if let Some(token) = &creds.session_token {
+        query.push(("X-Amz-Security-Token".to_string(), token.trim().to_string()));
+    }
+    let mut encoded: Vec<(String, String)> = query
+        .iter()
+        .map(|(k, v)| (aws_uri_encode(k, true), aws_uri_encode(v, true)))
+        .collect();
+    encoded.sort();
+    let canonical_query = encoded
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let canonical_headers: String = signed.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
+    let canonical_request = format!(
+        "GET\n/\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{}",
+        sha256_hex(b"")
+    );
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
+        sha256_hex(canonical_request.as_bytes())
+    );
+    let k_date = hmac_sha256(
+        format!("AWS4{}", creds.secret_access_key).as_bytes(),
+        date_stamp.as_bytes(),
+    );
+    let k_region = hmac_sha256(&k_date, region.as_bytes());
+    let k_service = hmac_sha256(&k_region, service.as_bytes());
+    let k_signing = hmac_sha256(&k_service, b"aws4_request");
+    let signature = hex_lower(&hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+    format!("{host}/?{canonical_query}&X-Amz-Signature={signature}")
+}
+
+/// `presign_aws_v4_at` now, signing only `host`.
+pub fn presign_aws_v4(
+    creds: &AwsCredentials,
+    region: &str,
+    service: &str,
+    host: &str,
+    params: &[(&str, &str)],
+    expires: u32,
+) -> Result<String> {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "system clock is before 1970")?
+        .as_secs();
+    Ok(presign_aws_v4_at(
+        creds,
+        region,
+        service,
+        host,
+        params,
+        &[],
+        expires,
+        &format_amz_date(secs),
+    ))
+}
+
 /// Resolve AWS credentials and region from environment variables,
 /// `~/.aws/credentials` + `~/.aws/config`, or `aws configure export-credentials`.
 pub fn resolve_aws_from_system(profile: Option<&str>, region: Option<&str>) -> Result<(AwsCredentials, String)> {
@@ -775,6 +868,32 @@ pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    /// AWS's published example of a query-string signature (IAM ListUsers,
+    /// 2015-08-30, signing content-type and host).
+    #[test]
+    fn a_presigned_url_matches_awss_published_example() {
+        let creds = super::AwsCredentials {
+            access_key_id: "AKIDEXAMPLE".into(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".into(),
+            session_token: None,
+        };
+        let url = super::presign_aws_v4_at(
+            &creds,
+            "us-east-1",
+            "iam",
+            "iam.amazonaws.com",
+            &[("Action", "ListUsers"), ("Version", "2010-05-08")],
+            &[("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")],
+            60,
+            "20150830T123600Z",
+        );
+        assert!(
+            url.ends_with("&X-Amz-Signature=37ac2f4fde00b0ac9bd9eadeb459b1bbee224158d66e7ae5fcadb70b2d181d02"),
+            "{url}"
+        );
+        assert!(url.starts_with("iam.amazonaws.com/?Action=ListUsers&Version=2010-05-08&X-Amz-Algorithm="));
+    }
+
     #[test]
     fn google_tokens_go_only_to_googleapis_over_https() {
         use super::is_google_api;

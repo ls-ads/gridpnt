@@ -26,6 +26,23 @@ impl RedisFlavor {
     }
 }
 
+/// How a connection logs in. (DB-042)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RedisAuth {
+    /// A password from the environment, or none.
+    #[default]
+    Password,
+    /// An IAM token for Amazon ElastiCache (SigV4 presigned, service
+    /// `elasticache`).
+    ElastiCache,
+    /// An IAM token for Amazon MemoryDB (service `memorydb`).
+    MemoryDb,
+    /// A Google access token for Memorystore.
+    Google,
+    /// An Entra token for Azure Managed Redis and Azure Cache for Redis.
+    Azure,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Redis {
     pub flavor: RedisFlavor,
@@ -37,6 +54,14 @@ pub struct Redis {
     pub trust_server_certificate: bool,
     pub tls: TlsTrust,
     pub pins: Vec<String>,
+    pub auth: RedisAuth,
+    /// The ElastiCache replication group or cache, or MemoryDB cluster, that
+    /// an IAM token names.
+    pub cache_name: Option<String>,
+    /// An ElastiCache Serverless cache.
+    pub serverless: bool,
+    pub region: Option<String>,
+    pub profile: Option<String>,
 }
 
 pub(super) fn connection(section: &Section, flavor: RedisFlavor, default_port: u16) -> Result<Kind, String> {
@@ -126,7 +151,36 @@ pub(super) fn connection(section: &Section, flavor: RedisFlavor, default_port: u
         }
         sslmode = Some(SslMode::Require);
     }
+    let setting = |key: &str| section.get(key).filter(|v| !v.is_empty()).map(str::to_string);
+    let auth = match setting("auth").map(|a| a.to_ascii_lowercase()).as_deref() {
+        None | Some("password" | "standard") => RedisAuth::Password,
+        Some("elasticache" | "aws") => RedisAuth::ElastiCache,
+        Some("memorydb") => RedisAuth::MemoryDb,
+        Some("google" | "gcp" | "memorystore") => RedisAuth::Google,
+        Some("azure" | "entra") => RedisAuth::Azure,
+        Some(other) => {
+            return Err(format!(
+                "connection [{name}] has invalid `auth` value `{other}` (use `password`, `elasticache`, `memorydb`, `google`, or `azure`)"
+            ));
+        }
+    };
+    let cache_name = setting("cache_name");
+    if matches!(auth, RedisAuth::ElastiCache | RedisAuth::MemoryDb) && cache_name.is_none() {
+        return Err(format!(
+            "connection [{name}] needs `cache_name = ...`: the cache or cluster name its IAM token is for"
+        ));
+    }
+    if matches!(auth, RedisAuth::ElastiCache | RedisAuth::MemoryDb | RedisAuth::Azure) && setting("user").is_none() {
+        return Err(format!(
+            "connection [{name}] needs `user = ...`: the IAM-enabled user (or, on Azure, the identity's object ID)"
+        ));
+    }
     Ok(Kind::Redis(Redis {
+        auth,
+        cache_name,
+        serverless: optional_bool(section, "serverless")?.unwrap_or(false),
+        region: setting("region"),
+        profile: setting("profile"),
         flavor,
         host: host.into(),
         port,

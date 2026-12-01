@@ -184,6 +184,8 @@ impl Connection {
             database: 0,
             discard: false,
         };
+        let token = super::token::login_token(cfg, use_tls).map_err(Error::Broken)?;
+        let password = token.as_deref().or(password);
         conn.login(cfg, password).map_err(|e| match e {
             // A TLS port closes a plain connection without replying.
             Error::Broken(message) if !use_tls && message.starts_with("Redis connection lost") => Error::Broken(
@@ -375,11 +377,135 @@ impl Session {
         }
         outcome.map_err(|e| e.to_string())
     }
+
+    /// `run`, following a cluster's `MOVED` and `ASK` redirects to the node
+    /// that owns the key (at most five hops). (DB-042)
+    pub fn run_redirected<T>(
+        &mut self,
+        db: u32,
+        timeout: Duration,
+        f: impl Fn(&mut Connection) -> Result<T>,
+    ) -> crate::backend::Result<T> {
+        let start = Instant::now();
+        let mut outcome = self.run(db, timeout, &f);
+        for _ in 0..5 {
+            let Some((ask, host, port)) = outcome.as_ref().err().and_then(|e| redirect(e)) else {
+                return outcome;
+            };
+            let mut node = self.cfg.clone();
+            node.host = host;
+            node.port = port;
+            let remaining = timeout.saturating_sub(start.elapsed());
+            outcome = Session::new(&node).run(db, remaining, |conn| {
+                if ask {
+                    conn.command(&["ASKING"])?;
+                }
+                f(conn)
+            });
+        }
+        outcome
+    }
+
+    /// The primaries of a Redis Cluster, or `None` when the server is not
+    /// one. (DB-042)
+    pub fn primaries(&mut self, timeout: Duration) -> crate::backend::Result<Option<Vec<Redis>>> {
+        let nodes = match self.run(0, timeout, |conn| conn.command(&["CLUSTER", "NODES"])) {
+            Ok(Reply::Bytes(text)) => String::from_utf8_lossy(&text).into_owned(),
+            Ok(_) => return Err("unexpected CLUSTER NODES reply".into()),
+            // Not a cluster, or not allowed to ask: browse this node alone.
+            Err(_) => return Ok(None),
+        };
+        Ok(Some(
+            cluster_primaries(&nodes)
+                .into_iter()
+                .map(|(host, port)| {
+                    let mut node = self.cfg.clone();
+                    node.host = host;
+                    node.port = port;
+                    node
+                })
+                .collect(),
+        ))
+    }
+}
+
+/// A `MOVED` or `ASK` error's target: whether it was `ASK`, then the node.
+fn redirect(error: &str) -> Option<(bool, String, u16)> {
+    let (ask, rest) = if let Some(rest) = error.strip_prefix("[Redis MOVED] ") {
+        (false, rest)
+    } else {
+        (true, error.strip_prefix("[Redis ASK] ")?)
+    };
+    let target = rest.split_whitespace().nth(1)?;
+    let (host, port) = target.rsplit_once(':')?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    Some((ask, host.to_string(), port.parse().ok()?))
+}
+
+/// `host`/`port` of each healthy primary in `CLUSTER NODES` output, using a
+/// node's announced host name when it has one.
+fn cluster_primaries(nodes: &str) -> Vec<(String, u16)> {
+    nodes
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let flags = fields.get(2)?;
+            let primary = flags.split(',').any(|f| f == "master");
+            let unhealthy = flags
+                .split(',')
+                .any(|f| matches!(f, "fail" | "fail?" | "noaddr" | "handshake"));
+            if !primary || unhealthy {
+                return None;
+            }
+            // `ip:port@cport` or `ip:port@cport,hostname`.
+            let (address, hostname) = fields
+                .get(1)?
+                .split_once(',')
+                .map_or((*fields.get(1)?, None), |(a, h)| (a, Some(h)));
+            let (ip_port, _) = address.split_once('@').unwrap_or((address, ""));
+            let (ip, port) = ip_port.rsplit_once(':')?;
+            let host = hostname.filter(|h| !h.is_empty()).unwrap_or(ip);
+            Some((
+                host.trim_start_matches('[').trim_end_matches(']').to_string(),
+                port.parse().ok()?,
+            ))
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cluster_redirects_and_primaries_are_read() {
+        assert_eq!(
+            redirect("[Redis MOVED] 3999 127.0.0.1:6381"),
+            Some((false, "127.0.0.1".into(), 6381))
+        );
+        assert_eq!(
+            redirect("[Redis ASK] 3999 node2.example.com:6379"),
+            Some((true, "node2.example.com".into(), 6379))
+        );
+        assert_eq!(redirect("[Redis ERR] wrong number of arguments"), None);
+        let nodes = "\
+07c3 127.0.0.1:30004@31004 slave e7d1 0 1426238317239 4 connected
+67ed 127.0.0.1:30002@31002 master - 0 1426238316232 2 connected 5461-10922
+292f 127.0.0.1:30003@31003 master - 0 1426238318243 3 connected 10923-16383
+e7d1 127.0.0.1:30001@31001 myself,master - 0 0 1 connected 0-5460
+aaaa 10.0.0.9:6379@16379,cache-0001.example.com master - 0 0 5 connected
+bbbb 10.0.0.8:6379@16379 master,fail - 0 0 6 disconnected
+";
+        assert_eq!(
+            cluster_primaries(nodes),
+            [
+                ("127.0.0.1".to_string(), 30002),
+                ("127.0.0.1".to_string(), 30003),
+                ("127.0.0.1".to_string(), 30001),
+                ("cache-0001.example.com".to_string(), 6379),
+            ]
+        );
+    }
 
     #[test]
     fn plaintext_requires_a_local_name_and_loopback_peer_or_explicit_disable() {

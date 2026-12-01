@@ -40,6 +40,7 @@ Common flags for `gridpnt config add NAME`:
   --collection NAME  vector database collection for queries that name none
   --tenant NAME      Chroma tenant, or the X-Scope-OrgID for a multi-tenant Prometheus
   --ssl-ca FILE      PEM file of CA certificates to trust instead of the OS store
+  --cache-name NAME  ElastiCache or MemoryDB cache whose IAM token to mint
   --tls-server-name NAME  name the server's certificate must carry, if not the host
   --bucket NAME      Couchbase bucket (with --bucket-scope: where names in queries resolve)
   --bucket-scope NAME  Couchbase scope in that bucket
@@ -481,6 +482,7 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "collection" => Some("collection"),
         "tenant" => Some("tenant"),
         "ssl-ca" | "ssl_ca" => Some("ssl_ca"),
+        "cache-name" | "cache_name" => Some("cache_name"),
         "sslrootcert" => Some("sslrootcert"),
         "tls-server-name" | "tls_server_name" => Some("tls_server_name"),
         "bucket-scope" | "bucket_scope" => Some("scope"),
@@ -1089,6 +1091,26 @@ fn interactive_add(
                 "trust_server_certificate",
                 prompt_optional(input, out, "Trust an unverified server certificate (on / off) [off]")?,
             );
+            // Managed clouds log in with a token instead of a password. (DB-042)
+            let login = prompt_optional(
+                input,
+                out,
+                "Login (password / elasticache / memorydb / google / azure) [password]",
+            )?;
+            if let Some(login) = login.filter(|l| !l.eq_ignore_ascii_case("password")) {
+                if matches!(login.to_ascii_lowercase().as_str(), "elasticache" | "memorydb") {
+                    entries.push((
+                        "cache_name".into(),
+                        prompt_required(input, out, "Cache or cluster name the IAM token is for")?,
+                    ));
+                    push_opt(
+                        &mut entries,
+                        "region",
+                        prompt_optional(input, out, "AWS region [from AWS config]")?,
+                    );
+                }
+                entries.push(("auth".into(), login));
+            }
             push_opt(
                 &mut entries,
                 "pin",

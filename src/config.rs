@@ -60,7 +60,7 @@ pub use neptune::Neptune;
 pub use pinot::Pinot;
 pub use prometheus::{PromAuth, PromFlavor, Prometheus};
 pub use questdb::QuestDb;
-pub use redis::{Redis, RedisFlavor};
+pub use redis::{Redis, RedisAuth, RedisFlavor};
 pub use search::{Search, SearchAuth, SearchEngine};
 pub use spanner::Spanner;
 pub use vector::{Vector, VectorEngine};

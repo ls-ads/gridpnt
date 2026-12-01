@@ -445,7 +445,8 @@ fn redis_and_valkey_wizard_numbers_settings_and_credentials() {
         let out = call(
             cfg.clone(),
             &["add", kind],
-            &format!("{n}\nrediss://cache.example.org\n6380\nreader\n3\nrequire\n\nuser:*\ndev\n\n"),
+            // ... TLS, trust, login, pins, label.
+            &format!("{n}\nrediss://cache.example.org\n6380\nreader\n3\nrequire\n\n\nuser:*\ndev\n\n"),
         )
         .unwrap();
         for expected in [
@@ -1307,4 +1308,25 @@ fn protocol_compatible_engines_and_managed_clouds_have_their_own_choices() {
         flags.contains("ssl_ca = /etc/ssl/rds-bundle.pem") && flags.contains("tls_server_name = db.internal"),
         "{flags}"
     );
+}
+
+#[test]
+fn managed_redis_logins_ask_for_the_cache_name() {
+    let dir = Dir::new("redis-iam-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg,
+        &["add", "cache"],
+        "22\nrediss://master.my-group.abc123.use1.cache.amazonaws.com\n\napp-user\n\n\n\nelasticache\nmy-group\nus-east-1\n\n\n\n",
+    )
+    .unwrap();
+    for expected in [
+        "auth = elasticache",
+        "cache_name = my-group",
+        "region = us-east-1",
+        "user = app-user",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
 }
