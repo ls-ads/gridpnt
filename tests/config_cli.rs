@@ -1207,3 +1207,52 @@ fn yugabytedb_and_documentdb_settings_default_to_their_ports_and_tls() {
     };
     assert_eq!(local.sslmode, Some(SslMode::Disable));
 }
+
+#[test]
+fn vector_database_choices_ask_for_a_url_and_never_offer_writes() {
+    let dir = Dir::new("vector-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "embeddings"],
+        "50\nhttp://localhost:6333\ndocs\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("50) qdrant") && out.contains("55) pinecone"), "{out}");
+    assert!(
+        out.contains("type = qdrant") && out.contains("collection = docs"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    assert!(out.contains("QDRANT_API_KEY"), "{out}");
+    let out = call(
+        cfg.clone(),
+        &["add", "chroma"],
+        "52\nhttp://localhost:8000\nproject\nacme\n\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("database = project") && out.contains("tenant = acme"),
+        "{out}"
+    );
+    let out = call(cfg.clone(), &["add", "pine"], "55\n\nindex-a\n\n\n\n\n").unwrap();
+    assert!(out.contains("type = pinecone") && !out.contains("host ="), "{out}");
+    assert!(out.contains("PINECONE_API_KEY"), "{out}");
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "w2",
+            "--type",
+            "weaviate",
+            "--host",
+            "https://w.example.com",
+            "--collection",
+            "Article",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(flags.contains("collection = Article"), "{flags}");
+}

@@ -84,3 +84,153 @@ pub fn setup(path: &Path, sql: &str) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// Whether the installed DuckDB has `extension` (installed beforehand with
+/// `INSTALL`). Tests that need one skip without it, unless
+/// GRIDPNT_REQUIRE_DUCKDB_EXTENSIONS=1.
+pub fn extension(name: &str) -> bool {
+    let loaded = Command::new("duckdb")
+        .args(["-init", NULL_DEVICE, ":memory:", "-c"])
+        .arg(format!("SET autoinstall_known_extensions = false; LOAD {name}"))
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !loaded {
+        let reason = format!("DuckDB's {name} extension is not installed");
+        assert!(
+            std::env::var("GRIDPNT_REQUIRE_DUCKDB_EXTENSIONS").as_deref() != Ok("1"),
+            "{reason}"
+        );
+        eprintln!("skipping: {reason}");
+    }
+    loaded
+}
+
+/// A cell in a test workbook.
+pub enum Cell {
+    Number(f64),
+    Text(&'static str),
+    Bool(bool),
+    Empty,
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// Write an `.xlsx` workbook with these sheets, as a ZIP archive whose
+/// members are stored, which every reader accepts.
+pub fn workbook(path: &Path, sheets: &[(&str, Vec<Vec<Cell>>)]) {
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    };
+    let column = |i: usize| char::from(b'A' + i as u8);
+    let mut members: Vec<(String, String)> = Vec::new();
+    let overrides: String = (1..=sheets.len())
+        .map(|i| format!("<Override PartName=\"/xl/worksheets/sheet{i}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"))
+        .collect();
+    members.push((
+        "[Content_Types].xml".into(),
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>{overrides}</Types>"),
+    ));
+    members.push((
+        "_rels/.rels".into(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>".into(),
+    ));
+    let listed: String = sheets
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| {
+            format!(
+                "<sheet name=\"{}\" sheetId=\"{}\" r:id=\"rId{}\"/>",
+                escape(name),
+                i + 1,
+                i + 1
+            )
+        })
+        .collect();
+    members.push((
+        "xl/workbook.xml".into(),
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>{listed}</sheets></workbook>"),
+    ));
+    let links: String = (1..=sheets.len())
+        .map(|i| format!("<Relationship Id=\"rId{i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet{i}.xml\"/>"))
+        .collect();
+    members.push((
+        "xl/_rels/workbook.xml.rels".into(),
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{links}</Relationships>"),
+    ));
+    for (i, (_, rows)) in sheets.iter().enumerate() {
+        let mut data = String::new();
+        for (r, row) in rows.iter().enumerate() {
+            data.push_str(&format!("<row r=\"{}\">", r + 1));
+            for (c, cell) in row.iter().enumerate() {
+                let at = format!("{}{}", column(c), r + 1);
+                match cell {
+                    Cell::Number(n) => data.push_str(&format!("<c r=\"{at}\"><v>{n}</v></c>")),
+                    Cell::Text(t) => data.push_str(&format!(
+                        "<c r=\"{at}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
+                        escape(t)
+                    )),
+                    Cell::Bool(b) => data.push_str(&format!("<c r=\"{at}\" t=\"b\"><v>{}</v></c>", u8::from(*b))),
+                    Cell::Empty => {}
+                }
+            }
+            data.push_str("</row>");
+        }
+        members.push((
+            format!("xl/worksheets/sheet{}.xml", i + 1),
+            format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>{data}</sheetData></worksheet>"),
+        ));
+    }
+    let mut archive = Vec::new();
+    let mut directory = Vec::new();
+    for (name, text) in &members {
+        let (data, offset) = (text.as_bytes(), archive.len() as u32);
+        let fixed = |signature: u32, central: bool| {
+            let mut head = signature.to_le_bytes().to_vec();
+            if central {
+                head.extend([20, 0]);
+            }
+            head.extend([20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+            head.extend(crc32(data).to_le_bytes());
+            head.extend((data.len() as u32).to_le_bytes());
+            head.extend((data.len() as u32).to_le_bytes());
+            head.extend((name.len() as u16).to_le_bytes());
+            head.extend([0, 0]);
+            head
+        };
+        archive.extend(fixed(0x0403_4b50, false));
+        archive.extend(name.as_bytes());
+        archive.extend(data);
+        directory.extend(fixed(0x0201_4b50, true));
+        directory.extend([0; 10]);
+        directory.extend(offset.to_le_bytes());
+        directory.extend(name.as_bytes());
+    }
+    let directory_at = archive.len() as u32;
+    let count = (members.len() as u16).to_le_bytes();
+    archive.extend(&directory);
+    archive.extend([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+    archive.extend(count);
+    archive.extend(count);
+    archive.extend((directory.len() as u32).to_le_bytes());
+    archive.extend(directory_at.to_le_bytes());
+    archive.extend([0, 0]);
+    std::fs::write(path, archive).unwrap();
+}

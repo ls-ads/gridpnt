@@ -609,6 +609,44 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // Vector database errors carry `[<store> <code>]`: an HTTP status
+    // (Qdrant, Weaviate), Chroma's error name, Milvus's numeric code, or
+    // Pinecone's error code (a name, or a gRPC status number).
+    if let Some((store, rest)) = [
+        "[Qdrant ",
+        "[Weaviate ",
+        "[Chroma ",
+        "[Milvus ",
+        "[Zilliz ",
+        "[Pinecone ",
+    ]
+    .iter()
+    .find_map(|prefix| raw.strip_prefix(prefix).map(|rest| (*prefix, rest)))
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        let not_found = "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)";
+        let invalid = "database error: INVALID_QUERY (details withheld in privacy mode)";
+        let login = "authentication failed (details withheld in privacy mode)";
+        let denied = "database error: PERMISSION_DENIED (details withheld in privacy mode)";
+        let limit = "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)";
+        return match (store, code) {
+            (_, "http_404" | "NotFoundError" | "NOT_FOUND") => not_found,
+            (_, "http_400" | "http_422" | "graphql" | "InvalidArgumentError" | "INVALID_ARGUMENT") => invalid,
+            (_, "http_401" | "AuthError" | "AuthenticationError" | "UNAUTHENTICATED") => login,
+            (_, "http_403" | "AuthorizationError" | "PERMISSION_DENIED") => denied,
+            (_, "http_429" | "RESOURCE_EXHAUSTED") => limit,
+            ("[Milvus " | "[Zilliz ", "100") => not_found,
+            ("[Milvus " | "[Zilliz ", "1100" | "1801") => invalid,
+            ("[Milvus " | "[Zilliz ", "1800") => login,
+            // gRPC status numbers.
+            ("[Pinecone ", "5") => not_found,
+            ("[Pinecone ", "3") => invalid,
+            ("[Pinecone ", "16") => login,
+            ("[Pinecone ", "7") => denied,
+            ("[Pinecone ", "8") => limit,
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // CouchDB errors carry `[CouchDB <error>]`: CouchDB's own error name.
     if let Some(rest) = raw.strip_prefix("[CouchDB ")
         && let Some((code, _)) = rest.split_once(']')

@@ -6,15 +6,20 @@ use crate::backend::{CatalogNode, NodeKind, Result};
 impl DuckDb {
     pub(super) fn catalog(&self, path: &[String]) -> Result<Vec<CatalogNode>> {
         let sql = match (&self.source, path) {
-            (Source::DataFile { view, .. }, []) => {
-                return Ok(vec![CatalogNode {
-                    name: view.clone(),
-                    kind: NodeKind::View,
-                    detail: String::new(),
-                    has_children: true,
-                }]);
+            (Source::DataFile { views, .. }, []) => {
+                return Ok(views
+                    .iter()
+                    .map(|(view, _)| CatalogNode {
+                        name: view.clone(),
+                        kind: NodeKind::View,
+                        detail: String::new(),
+                        has_children: true,
+                    })
+                    .collect());
             }
-            (Source::DataFile { view, .. }, [name]) if name == view => columns("main", name),
+            (Source::DataFile { views, .. }, [name]) if views.iter().any(|(view, _)| view == name) => {
+                columns("main", name)
+            }
             // DuckDB marks its default schema internal, even in a user database
             // where main is the home of ordinary tables and views. Qualify all
             // system table functions with `system.main.` so user macros cannot

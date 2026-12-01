@@ -53,6 +53,8 @@ mod search_mock;
 mod surrealdb_mock;
 #[path = "common/teradata_mock.rs"]
 mod teradata_mock;
+#[path = "common/vector_mock.rs"]
+mod vector_mock;
 
 use std::io::Cursor;
 
@@ -2293,4 +2295,74 @@ fn neptune_agent_sessions_are_shape_only() {
         neptune_mock::SERVER_SECRET,
         "neptune",
     );
+}
+
+#[test]
+fn vector_store_errors_depend_only_on_the_code() {
+    let not_found = "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)";
+    let invalid = "database error: INVALID_QUERY (details withheld in privacy mode)";
+    let login = "authentication failed (details withheld in privacy mode)";
+    let denied = "database error: PERMISSION_DENIED (details withheld in privacy mode)";
+    let limit = "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)";
+    let other = "database error (details withheld in privacy mode)";
+    for (prefix, expected) in [
+        ("[Qdrant http_404]", not_found),
+        ("[Qdrant http_400]", invalid),
+        ("[Qdrant http_401]", login),
+        ("[Qdrant http_403]", denied),
+        ("[Qdrant http_429]", limit),
+        ("[Qdrant http_500]", other),
+        ("[Weaviate http_404]", not_found),
+        ("[Weaviate http_422]", invalid),
+        ("[Weaviate graphql]", invalid),
+        ("[Weaviate http_401]", login),
+        ("[Chroma NotFoundError]", not_found),
+        ("[Chroma InvalidArgumentError]", invalid),
+        ("[Chroma AuthError]", login),
+        ("[Chroma http_403]", denied),
+        ("[Milvus 100]", not_found),
+        ("[Milvus 1100]", invalid),
+        ("[Milvus 1801]", invalid),
+        ("[Milvus 1800]", login),
+        ("[Milvus 65535]", other),
+        ("[Zilliz 100]", not_found),
+        ("[Pinecone NOT_FOUND]", not_found),
+        ("[Pinecone 5]", not_found),
+        ("[Pinecone 3]", invalid),
+        ("[Pinecone INVALID_ARGUMENT]", invalid),
+        ("[Pinecone UNAUTHENTICATED]", login),
+        ("[Pinecone 16]", login),
+        ("[Pinecone 7]", denied),
+        ("[Pinecone RESOURCE_EXHAUSTED]", limit),
+        ("[Pinecone 13]", other),
+    ] {
+        let raw = format!("{prefix} {CANARY_ERR} [Hive 42S02]");
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn vector_store_agent_sessions_are_shape_only() {
+    use gridpnt::backend::vector::{Credentials, VectorStore};
+    use gridpnt::config::VectorEngine;
+    for engine in [VectorEngine::Qdrant, VectorEngine::Chroma, VectorEngine::Pinecone] {
+        let server = vector_mock::FakeVector::start();
+        let creds = Credentials {
+            engine,
+            base_url: server.url(),
+            key: Some(vector_mock::KEY.into()),
+            database: None,
+            tenant: None,
+            collection: None,
+            trust_server_certificate: false,
+        };
+        let backend = Box::new(VectorStore::new("vectors".into(), creds, &[]));
+        let queries = [
+            r#"{"collection": "vault", "fields": ["secret"]}"#,
+            r#"{"collection": "nosuch"}"#,
+            r#"{"collection": "vault", "delete": true}"#,
+        ];
+        let name = format!("vector-{}", engine.name().to_lowercase());
+        assert_shape_only_queries(backend, &["vault"], queries, vector_mock::SERVER_SECRET, &name);
+    }
 }

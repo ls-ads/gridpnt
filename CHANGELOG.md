@@ -182,6 +182,18 @@ This project follows [Semantic Versioning](https://semver.org/).
 - **YugabyteDB and Amazon DocumentDB** (DB-036): `yugabytedb` (YSQL on port
   5433), `ycql`, and `documentdb` (MongoDB over TLS, with DocumentDB 4.0's
   `isMaster` and SCRAM-SHA-1 login) connection types.
+- **Vector databases** (DB-037): Qdrant, Weaviate, Chroma, Milvus (and Zilliz
+  Cloud) and Pinecone over HTTP(S), queried with one JSON vector query for
+  every store (nearest records, records by id, or a scan, with the store's
+  own filter), collections and fields in the catalog, vectors shown as
+  `<vector Nd>`, keys only from the environment, and every read asking for
+  at most one record past the cap.
+- **Excel workbooks, Delta Lake and Apache Iceberg tables** (DB-038) open in
+  DuckDB with its pre-installed `excel`, `delta` and `iceberg` extensions:
+  one view per sheet (the sheet names read from the workbook itself), and
+  one view per table directory, with DuckDB's safe mode limited to that
+  workbook or directory. A missing extension says how to install it;
+  gridpnt never installs extensions.
 - **Teradata Vantage** (DB-030) through the Teradata Query Service REST API:
   `row_limit` and `rowLimitExceeded` for the cap, `query_timeout`, cancel by
   client id, Teradata error codes in the error prefix, a `DBC` catalog with

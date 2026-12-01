@@ -642,6 +642,8 @@ fn each_language_is_checked_by_its_own_classifier() {
         (QueryLanguage::Aql, "{\"selector\": {}}"),
         (QueryLanguage::Mango, "SELECT * FROM people"),
         (QueryLanguage::Mango, "FOR doc IN people RETURN doc"),
+        (QueryLanguage::Vector, "SELECT * FROM people"),
+        (QueryLanguage::Vector, r#"{"selector": {}}"#),
     ] {
         assert!(
             !classify_in(language, text).allowed_read_only(),
@@ -2837,6 +2839,71 @@ fn mango_refuses_anything_but_one_find() {
         "{\"selector\": {}} // note",
     ] {
         let verdict = mango(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Vector databases (DB-037): one strict JSON object naming a collection and
+// at most one of a vector to search near or ids to fetch; anything else is
+// refused, so no write can be named.
+// ---------------------------------------------------------------------------
+
+fn vector(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Vector, text)
+}
+
+#[test]
+fn vector_reads_are_reads() {
+    for text in [
+        r#"{"collection": "docs"}"#,
+        "{}",
+        r#"  {"collection": "docs", "limit": 5, "fields": ["title", "year"], "include_vectors": true}  "#,
+        r#"{"collection": "docs", "vector": [0.1, -0.2, 3e-2, 1], "limit": 3}"#,
+        r#"{"vector": [1, 2]}"#,
+        r#"{"collection": "docs", "ids": ["a", 2, "c"]}"#,
+        r#"{"collection": "docs", "vector": [0.1], "filter": {"must": [{"key": "city", "match": {"value": "DELETE"}}]}}"#,
+        r#"{"collection": "docs", "filter": "age > 10 and city == \"x\""}"#,
+        r#"{"collection": "docs", "namespace": "eu", "using": "text", "vector": [0.5]}"#,
+    ] {
+        let verdict = vector(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn vector_refuses_anything_but_one_read() {
+    for text in [
+        "",
+        "[]",
+        r#""docs""#,
+        "SELECT * FROM docs",
+        r#"{"collection": "docs", "upsert": [{"id": 1}]}"#,
+        r#"{"collection": "docs", "delete": true}"#,
+        r#"{"collection": "docs", "points": [{"id": 1, "vector": [1]}]}"#,
+        r#"{"collection": "docs", "vector": [1], "ids": [1]}"#,
+        r#"{"collection": "docs", "vector": []}"#,
+        r#"{"collection": "docs", "vector": ["a"]}"#,
+        r#"{"collection": "docs", "vector": [1, null]}"#,
+        r#"{"collection": "docs", "ids": []}"#,
+        r#"{"collection": "docs", "ids": [1.5]}"#,
+        r#"{"collection": "docs", "ids": [{"x": 1}]}"#,
+        r#"{"collection": "docs", "limit": -1}"#,
+        r#"{"collection": "docs", "limit": 1.5}"#,
+        r#"{"collection": "docs", "limit": "10"}"#,
+        r#"{"collection": "docs", "fields": "title"}"#,
+        r#"{"collection": "docs", "fields": [1]}"#,
+        r#"{"collection": "docs", "include_vectors": "yes"}"#,
+        r#"{"collection": "docs", "filter": 1}"#,
+        r#"{"collection": "docs", "filter": [1]}"#,
+        r#"{"collection": ""}"#,
+        r#"{"collection": 5}"#,
+        r#"{"collection": "docs", "namespace": 5}"#,
+        r#"{"collection": "docs", "collection": "other"}"#,
+        r#"{"collection": "docs"} {"collection": "other"}"#,
+        r#"{"collection": "docs"} // note"#,
+    ] {
+        let verdict = vector(text);
         assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
     }
 }

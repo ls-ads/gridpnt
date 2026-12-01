@@ -613,3 +613,139 @@ fn fake_old_and_hanging_duckdb_binaries_are_rejected_cleanly() {
         assert!(stderr.contains(needle), "{name}: unexpected stderr: {stderr}");
     }
 }
+
+fn workbook_fixture(path: &Path) {
+    use cli::Cell::{Bool, Empty, Number, Text};
+    cli::workbook(
+        path,
+        &[
+            (
+                "People",
+                vec![
+                    vec![Text("id"), Text("name"), Text("score"), Text("active")],
+                    vec![Number(1.0), Text("Ada"), Number(9.5), Bool(true)],
+                    vec![Number(2.0), Text("Grace"), Empty, Bool(false)],
+                ],
+            ),
+            (
+                "Odd sheet's name",
+                vec![vec![Text("x")], vec![Number(1.0)], vec![Number(2.0)]],
+            ),
+            (
+                "Numbers",
+                std::iter::once(vec![Text("n")])
+                    .chain((1..=1200).map(|n| vec![Number(f64::from(n))]))
+                    .collect(),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn workbook_sheets_are_views_read_with_the_excel_extension() {
+    let Some(dir) = cli::workspace("xlsx") else { return };
+    if !cli::extension("excel") {
+        return;
+    }
+    let book = dir.0.join("book.xlsx");
+    workbook_fixture(&book);
+    assert!(recognizes(&book));
+    let mut backend = DuckDb::open(&book).unwrap();
+    let sheets = backend.children(&[]).unwrap();
+    let names: Vec<&str> = sheets.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["People", "Odd sheet's name", "Numbers"]);
+    assert!(sheets.iter().all(|s| s.kind == NodeKind::View && s.has_children));
+    let columns = backend.children(&["People".into()]).unwrap();
+    let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "name", "score", "active"]);
+    let rs = exec::run(&mut backend, "SELECT name FROM People WHERE active").unwrap();
+    assert_eq!(rs.rows, [[Value::Text("Ada".into())]]);
+    let preview = backend.preview_sql(&["Odd sheet's name".into()]).unwrap();
+    assert_eq!(exec::run(&mut backend, &preview).unwrap().rows.len(), 2);
+    let limits = Limits {
+        row_cap: 1000,
+        timeout: Duration::from_secs(30),
+    };
+    let capped = exec::run_within(&mut backend, "SELECT n FROM Numbers", &limits).unwrap();
+    assert_eq!((capped.rows.len(), capped.truncated), (1000, true));
+    // Safe mode reads the workbook and nothing else.
+    let other = dir.0.join("other.csv");
+    fs::write(&other, "a\n1\n").unwrap();
+    let error = exec::run(&mut backend, &format!("SELECT * FROM read_csv({})", literal(&other))).unwrap_err();
+    assert!(
+        error.to_lowercase().contains("permission") || error.contains("disabled"),
+        "{error}"
+    );
+    let error = exec::run(&mut backend, "COPY People TO 'out.csv'").unwrap_err();
+    assert!(error.starts_with("refused"), "{error}");
+}
+
+#[test]
+fn delta_tables_are_read_with_the_delta_extension() {
+    let Some(dir) = cli::workspace("delta") else { return };
+    if !cli::extension("delta") {
+        return;
+    }
+    let table = dir.0.join("orders");
+    fs::create_dir_all(table.join("_delta_log")).unwrap();
+    let part = table.join("part-00000.parquet");
+    cli::setup(
+        &dir.0.join("scratch.duckdb"),
+        &format!(
+            "COPY (SELECT * FROM (VALUES (1, 'Ada', 9.5), (2, 'Grace', NULL)) t(id, name, score)) TO {} (FORMAT parquet)",
+            literal(&part)
+        ),
+    );
+    let size = fs::metadata(&part).unwrap().len();
+    let schema = json!({"type": "struct", "fields": [
+        {"name": "id", "type": "integer", "nullable": true, "metadata": {}},
+        {"name": "name", "type": "string", "nullable": true, "metadata": {}},
+        {"name": "score", "type": "double", "nullable": true, "metadata": {}},
+    ]});
+    let log = [
+        json!({"protocol": {"minReaderVersion": 1, "minWriterVersion": 2}}),
+        json!({"metaData": {"id": "00000000-0000-4000-8000-000000000001", "format": {"provider": "parquet", "options": {}},
+            "schemaString": schema.to_string(), "partitionColumns": [], "configuration": {}, "createdTime": 0}}),
+        json!({"add": {"path": "part-00000.parquet", "partitionValues": {}, "size": size, "modificationTime": 0, "dataChange": true}}),
+    ];
+    let lines: Vec<String> = log.iter().map(Json::to_string).collect();
+    fs::write(
+        table.join("_delta_log/00000000000000000000.json"),
+        lines.join("\n") + "\n",
+    )
+    .unwrap();
+    assert!(recognizes(&table));
+    let mut backend = DuckDb::open(&table).unwrap();
+    assert_eq!(backend.label(), "orders");
+    let views = backend.children(&[]).unwrap();
+    assert_eq!((views[0].name.as_str(), views[0].kind), ("orders", NodeKind::View));
+    let columns = backend.children(&["orders".into()]).unwrap();
+    let details: Vec<(&str, &str)> = columns.iter().map(|c| (c.name.as_str(), c.detail.as_str())).collect();
+    assert_eq!(details, [("id", "integer"), ("name", "varchar"), ("score", "double")]);
+    let rs = exec::run(&mut backend, "SELECT name, score FROM orders ORDER BY id").unwrap();
+    assert_eq!(rs.rows[0], [Value::Text("Ada".into()), Value::Real(9.5)]);
+}
+
+/// An Iceberg table cannot be written without Avro, so this reads one named
+/// by GRIDPNT_ICEBERG_TABLE (such as DuckDB's `lineitem_iceberg` sample).
+#[test]
+fn iceberg_tables_are_read_with_the_iceberg_extension() {
+    let Ok(table) = std::env::var("GRIDPNT_ICEBERG_TABLE") else {
+        return;
+    };
+    let Some(_dir) = cli::workspace("iceberg") else { return };
+    if !cli::extension("iceberg") {
+        return;
+    }
+    let table = Path::new(&table);
+    assert!(recognizes(table));
+    let mut backend = DuckDb::open(table).unwrap();
+    let name = backend.children(&[]).unwrap().remove(0).name;
+    assert!(!backend.children(std::slice::from_ref(&name)).unwrap().is_empty());
+    let limits = Limits {
+        row_cap: 10,
+        timeout: Duration::from_secs(60),
+    };
+    let rs = exec::run_within(&mut backend, &format!("SELECT * FROM \"{name}\""), &limits).unwrap();
+    assert_eq!((rs.rows.len(), rs.truncated), (10, true));
+}

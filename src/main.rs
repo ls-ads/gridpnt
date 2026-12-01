@@ -36,6 +36,7 @@ use gridpnt::backend::snowflake::{self, Snowflake};
 use gridpnt::backend::spanner::Spanner;
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::trino::{self, Trino};
+use gridpnt::backend::vector::VectorStore;
 use gridpnt::backend::{Backend, db2, hana, oracle, teradata};
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::{self, AgentPolicy, Connection, Kind};
@@ -246,6 +247,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Documents(settings) => Box::new(DocStore::from_config(name.clone(), &settings)?),
         Kind::Couchbase(settings) => Box::new(Couchbase::from_config(name.clone(), &settings)?),
         Kind::Neptune(settings) => Box::new(Neptune::from_config(name.clone(), &settings)?),
+        Kind::Vector(settings) => Box::new(VectorStore::from_config(name.clone(), &settings)?),
         Kind::Search(settings) => {
             let credentials = search::Credentials::from_config(&settings)?;
             Box::new(Search::new(name.clone(), credentials, &settings.pins))

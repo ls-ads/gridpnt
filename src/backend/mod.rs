@@ -48,6 +48,7 @@ pub mod spanner;
 pub mod sqlite;
 pub mod teradata;
 pub mod trino;
+pub mod vector;
 
 use std::time::Duration;
 

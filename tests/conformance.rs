@@ -76,6 +76,8 @@ mod surrealdb_mock;
 mod teradata_mock;
 #[path = "common/trino_mock.rs"]
 mod trino_mock;
+#[path = "common/vector_mock.rs"]
+mod vector_mock;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -2616,5 +2618,40 @@ fn neptune_passes_conformance() {
         },
         // An IAM policy or a reader endpoint is Neptune's read-only layer.
         read_only_api: false,
+    });
+}
+
+#[test]
+fn vector_stores_pass_conformance() {
+    use gridpnt::backend::vector::{Credentials, VectorStore};
+    use gridpnt::config::VectorEngine;
+    let server = vector_mock::FakeVector::start();
+    let creds = Credentials {
+        engine: VectorEngine::Qdrant,
+        base_url: server.url(),
+        key: Some(vector_mock::KEY.into()),
+        database: None,
+        tenant: None,
+        collection: None,
+        trust_server_certificate: false,
+    };
+    let docs = VectorStore::new("vector-conf".into(), creds, &[]);
+    run_conformance(&mut DocStoreFixture {
+        _server: Box::new(server),
+        docs: Box::new(docs),
+        queries: DocQueries {
+            parent: &[],
+            typed: r#"{"collection": "typed"}"#,
+            many: r#"{"collection": "numbers"}"#,
+            exact_five: r#"{"collection": "numbers", "limit": 5}"#,
+            slow: r#"{"collection": "slow"}"#,
+            health: r#"{"collection": "people", "limit": 1}"#,
+            preview_prefix: "{\"collection\": ",
+            awkward: &["we\"ird"],
+            quoted_awkward: &["\"we\\\"ird\""],
+            people_columns: &["id", "name"],
+        },
+        // Only read endpoints are ever called.
+        read_only_api: true,
     });
 }

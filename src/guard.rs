@@ -39,6 +39,7 @@ mod partiql;
 pub mod promql;
 pub(crate) mod redis;
 pub(crate) mod surrealql;
+pub mod vector;
 
 /// What a piece of SQL would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +118,8 @@ pub enum QueryLanguage {
     Aql,
     /// CouchDB's Mango query (`_find`), as one JSON object. (DB-035)
     Mango,
+    /// A vector database read, as one JSON object. (DB-037)
+    Vector,
 }
 
 /// Classify `text` written in `language`. A language without a classifier
@@ -137,6 +140,7 @@ pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
         QueryLanguage::SurrealQl => surrealql::classify(text),
         QueryLanguage::Aql => aql::classify(text),
         QueryLanguage::Mango => mango::classify(text),
+        QueryLanguage::Vector => vector::classify(text),
     }
 }
 

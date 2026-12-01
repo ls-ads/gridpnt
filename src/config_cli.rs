@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -37,6 +37,8 @@ Common flags for `gridpnt config add NAME`:
   --port PORT        TCP port
   --database NAME    database name
   --namespace NAME   SurrealDB namespace
+  --collection NAME  vector database collection for queries that name none
+  --tenant NAME      Chroma tenant
   --bucket NAME      Couchbase bucket (with --bucket-scope: where names in queries resolve)
   --bucket-scope NAME  Couchbase scope in that bucket
   --auth-level LEVEL  root | namespace | database: where a SurrealDB user is defined
@@ -151,6 +153,12 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
     (47, "yugabytedb", "YugabyteDB YSQL (PostgreSQL protocol, port 5433)"),
     (48, "ycql", "YugabyteDB YCQL (CQL native protocol)"),
     (49, "documentdb", "Amazon DocumentDB (MongoDB protocol over TLS)"),
+    (50, "qdrant", "Qdrant (vector search over HTTP/HTTPS)"),
+    (51, "weaviate", "Weaviate (vector search over HTTP/HTTPS)"),
+    (52, "chroma", "Chroma (vector search over HTTP/HTTPS)"),
+    (53, "milvus", "Milvus (vector search over HTTP/HTTPS)"),
+    (54, "zilliz", "Zilliz Cloud (managed Milvus)"),
+    (55, "pinecone", "Pinecone (vector search over HTTPS)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -457,6 +465,8 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "database" => Some("database"),
         "namespace" => Some("namespace"),
         "bucket" => Some("bucket"),
+        "collection" => Some("collection"),
+        "tenant" => Some("tenant"),
         "bucket-scope" | "bucket_scope" => Some("scope"),
         "auth-level" | "auth_level" => Some("auth_level"),
         "container" => Some("container"),
@@ -1116,6 +1126,41 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
+        "qdrant" | "weaviate" | "chroma" | "milvus" | "zilliz" | "pinecone" => {
+            let url = match backend {
+                "qdrant" => "Qdrant URL (e.g. https://qdrant.example.com or http://localhost:6333)",
+                "weaviate" => "Weaviate URL (e.g. https://weaviate.example.com or http://localhost:8080)",
+                "chroma" => "Chroma URL (e.g. https://chroma.example.com or http://localhost:8000)",
+                "milvus" => "Milvus URL (e.g. https://milvus.example.com or http://localhost:19530)",
+                "zilliz" => "Zilliz Cloud endpoint (e.g. https://in03-xxx.api.gcp-us-west1.zillizcloud.com)",
+                _ => "Pinecone API URL [optional; https://api.pinecone.io]",
+            };
+            if backend == "pinecone" {
+                push_opt(&mut entries, "host", prompt_optional(input, out, url)?);
+            } else {
+                entries.push(("host".into(), prompt_required(input, out, url)?));
+            }
+            if matches!(backend, "milvus" | "zilliz" | "chroma") {
+                push_opt(
+                    &mut entries,
+                    "database",
+                    prompt_optional(input, out, "Database [optional]")?,
+                );
+            }
+            if backend == "chroma" {
+                push_opt(
+                    &mut entries,
+                    "tenant",
+                    prompt_optional(input, out, "Tenant [optional]")?,
+                );
+            }
+            for (key, question) in [
+                ("collection", "Collection for queries that name none [optional]"),
+                ("pin", "Collection pins [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
         "neptune" => {
             entries.push((
                 "host".into(),
@@ -1560,6 +1605,12 @@ fn interactive_add(
             | "couchdb"
             | "couchbase"
             | "neptune"
+            | "qdrant"
+            | "weaviate"
+            | "chroma"
+            | "milvus"
+            | "zilliz"
+            | "pinecone"
             | "kusto"
             | "cosmos"
             | "spanner"
@@ -1622,6 +1673,7 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "cb" | "n1ql" => Ok("couchbase"),
         "yugabyte" | "ysql" => Ok("yugabytedb"),
         "docdb" => Ok("documentdb"),
+        "chromadb" => Ok("chroma"),
         other => Err(format!(
             "unknown backend `{other}` (choose 1-{} from the menu or enter a backend name)",
             BACKEND_CHOICES.len()
@@ -1915,6 +1967,14 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::InfluxDb(_) => "influxdb",
         Kind::Couchbase(_) => "couchbase",
         Kind::Neptune(_) => "neptune",
+        Kind::Vector(v) => match v.engine {
+            config::VectorEngine::Qdrant => "qdrant",
+            config::VectorEngine::Weaviate => "weaviate",
+            config::VectorEngine::Chroma => "chroma",
+            config::VectorEngine::Milvus => "milvus",
+            config::VectorEngine::Zilliz => "zilliz",
+            config::VectorEngine::Pinecone => "pinecone",
+        },
         Kind::Documents(d) => match d.store {
             config::DocumentStore::SurrealDb => "surrealdb",
             config::DocumentStore::ArangoDb => "arangodb",
@@ -2044,6 +2104,16 @@ fn summary(kind: &Kind) -> String {
             Some(port) => format!("{}:{port}", q.host.trim_end_matches('/')),
             None => q.host.trim_end_matches('/').to_string(),
         },
+        Kind::Vector(v) => {
+            let host = match v.port {
+                Some(port) => format!("{}:{port}", v.host.trim_end_matches('/')),
+                None => v.host.trim_end_matches('/').to_string(),
+            };
+            match &v.collection {
+                Some(collection) => format!("{host}/{collection}"),
+                None => host,
+            }
+        }
         Kind::Neptune(n) => match n.port {
             Some(port) => format!("{}:{port}", n.host.trim_end_matches('/')),
             None => n.host.trim_end_matches('/').to_string(),
@@ -2229,6 +2299,18 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             "AWS credentials from the environment, ~/.aws or `aws sso login`; an IAM policy with only neptune-db:ReadDataViaQuery is safest",
         ),
         Kind::Neptune(_) => None,
+        Kind::Vector(v) => Some(match v.engine {
+            config::VectorEngine::Qdrant => {
+                "export QDRANT_API_KEY (a read-only key is safest; none needed without authentication)"
+            }
+            config::VectorEngine::Weaviate => "export WEAVIATE_API_KEY (none needed without authentication)",
+            config::VectorEngine::Chroma => "export CHROMA_TOKEN (none needed without authentication)",
+            config::VectorEngine::Milvus => {
+                "export MILVUS_TOKEN as user:password or an API key (none needed without authentication)"
+            }
+            config::VectorEngine::Zilliz => "export ZILLIZ_API_KEY",
+            config::VectorEngine::Pinecone => "export PINECONE_API_KEY (a read-only key is safest)",
+        }),
         Kind::Documents(d) => Some(match d.store {
             config::DocumentStore::SurrealDb => {
                 "export SURREALDB_PASSWORD with `user`, or SURREALDB_TOKEN (a read-only user is safest)"

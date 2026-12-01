@@ -19,8 +19,10 @@ Cloud), **Apache Hive**, **Spark Thrift Server**, **Apache Impala**,
 **Teradata Vantage**, **InfluxDB** (1.x, 2.x and 3), **QuestDB**,
 **Prometheus**, **VictoriaMetrics**, **Couchbase**, **SurrealDB**,
 **ArangoDB**, **Apache CouchDB**, **Amazon Neptune**, **YugabyteDB** (YSQL
-and YCQL), and **Amazon DocumentDB**. Every connection is read-only by
-default, with optional guarded write mode per connection.
+and YCQL), **Amazon DocumentDB**, and the vector databases **Qdrant**,
+**Weaviate**, **Chroma**, **Milvus** (and Zilliz Cloud), and **Pinecone**.
+Every connection is read-only by default, with optional guarded write mode
+per connection.
 
 ![gridpnt demo](docs/demo.gif)
 
@@ -50,7 +52,8 @@ cargo build --release --locked
 Install the DuckDB command-line program **1.2.0 or newer** (older releases do
 not allow disabling file read/write functions) and put `duckdb` on your `PATH`.
 You can open a DuckDB database directly, regardless of its filename, or query a
-single Parquet, CSV, TSV, JSON, JSONL, or NDJSON file. Extensions are
+single Parquet, CSV, TSV, JSON, JSONL, or NDJSON file, an Excel workbook
+(`.xlsx`), or a Delta Lake or Apache Iceberg table directory. Extensions are
 case-insensitive.
 
 ```sh
@@ -58,12 +61,18 @@ gridpnt analytics.duckdb
 gridpnt daily-sales.parquet
 gridpnt md:sample_data                     # MotherDuck (uses MOTHERDUCK_TOKEN)
 gridpnt s3://bucket/path/sales.parquet     # remote file (requires pre-installed httpfs)
+gridpnt budget.xlsx                        # one view per sheet (requires pre-installed excel)
+gridpnt lake/orders                        # a Delta Lake or Iceberg table (delta / iceberg)
 gridpnt mcp events.jsonl
 gridpnt lsp orders.csv
 ```
 
 A data file appears as a view named after its file stem. For example,
-`SELECT * FROM "daily-sales"` reads `daily-sales.parquet`. Use a literal
+`SELECT * FROM "daily-sales"` reads `daily-sales.parquet`. Each sheet of a
+workbook is a view named after the sheet (`SELECT * FROM "Q1 budget"`), and
+a Delta Lake or Iceberg table is a view named after its directory; these need
+the official `excel`, `delta` or `iceberg` extension installed first, and
+DuckDB may then read only that workbook or table directory. Use a literal
 path without DuckDB glob characters (`*`, `?`, `[`). For remote URLs
 (`https://`, `s3://`, `gs://`, `r2://`, `hf://`) and MotherDuck (`md:` /
 `motherduck:`), install the official `httpfs` or `motherduck` DuckDB extension
@@ -351,6 +360,12 @@ type = couchdb                 ; Mango queries (`_find`) over HTTP(S), port 5984
 host = https://couch.example.com
 database = people              ; optional: for finds that name no database
 user = reader                  ; password from COUCHDB_PASSWORD
+
+[embeddings]
+type = qdrant                  ; or weaviate, chroma, milvus, zilliz, pinecone
+host = https://qdrant.example.com   ; Pinecone needs none (https://api.pinecone.io)
+collection = docs              ; optional: for queries that name none
+; key from QDRANT_API_KEY (WEAVIATE_API_KEY, CHROMA_TOKEN, MILVUS_TOKEN, ZILLIZ_API_KEY, PINECONE_API_KEY)
 
 [neptune]
 type = neptune                 ; openCypher over HTTPS, port 8182, signed with AWS SigV4
@@ -693,6 +708,18 @@ are passed to those programs through stdin or an existing userstore key.
 - **Amazon DocumentDB** (`type = documentdb`) is MongoDB over TLS. Its
   certificates come from the Amazon RDS certificate authority, so your
   operating system must trust Amazon's `global-bundle.pem`.
+- **Vector databases** (Qdrant, Weaviate, Chroma, Milvus and Zilliz Cloud,
+  Pinecone) take one JSON object per query, the same for every store:
+  `{"collection": "docs", "vector": [0.1, 0.2, 0.3], "limit": 10}` finds the
+  nearest records, `"ids": [...]` fetches records, and with neither the
+  records are read in the store's order. `filter` is the store's own filter
+  (a Milvus expression such as `"year > 1900"`, otherwise an object),
+  `fields` picks payload fields, `namespace` names a Pinecone namespace or
+  Weaviate tenant, `using` names a vector field, and `include_vectors` adds
+  each vector, shown as `<vector 768d>`. Nothing else is accepted, so no
+  write can be named. Rows are the record's id, its score or distance, and
+  its payload. Use a read-only API key (Qdrant, Pinecone) or role (Milvus)
+  where the store has one.
 
 Note on SQL Server read-only defence in depth: gridpnt sets
 `ApplicationIntent=ReadOnly`, runs every query inside a rolled-back

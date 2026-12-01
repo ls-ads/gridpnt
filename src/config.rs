@@ -40,6 +40,7 @@ mod questdb;
 mod redis;
 mod search;
 mod spanner;
+mod vector;
 pub use cassandra::{Cassandra, CqlFlavor};
 pub use cosmos::{Cosmos, check_name as check_cosmos_name};
 pub use couchbase::Couchbase;
@@ -62,6 +63,7 @@ pub use questdb::QuestDb;
 pub use redis::{Redis, RedisFlavor};
 pub use search::{Search, SearchAuth, SearchEngine};
 pub use spanner::Spanner;
+pub use vector::{Vector, VectorEngine};
 
 use std::path::PathBuf;
 
@@ -174,6 +176,7 @@ pub enum Kind {
     Documents(Documents),
     Couchbase(Couchbase),
     Neptune(Neptune),
+    Vector(Vector),
     Postgres(Postgres),
     Mssql(Mssql),
     Mysql(Mysql),
@@ -717,6 +720,12 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "couchdb" | "couch" => documents::connection(section, DocumentStore::CouchDb)?,
         "couchbase" | "cb" => couchbase::connection(section)?,
         "neptune" => neptune::connection(section)?,
+        "qdrant" => vector::connection(section, VectorEngine::Qdrant)?,
+        "weaviate" => vector::connection(section, VectorEngine::Weaviate)?,
+        "chroma" | "chromadb" => vector::connection(section, VectorEngine::Chroma)?,
+        "milvus" => vector::connection(section, VectorEngine::Milvus)?,
+        "zilliz" => vector::connection(section, VectorEngine::Zilliz)?,
+        "pinecone" => vector::connection(section, VectorEngine::Pinecone)?,
         "victoriametrics" | "victoria-metrics" => prometheus::connection(section, PromFlavor::VictoriaMetrics)?,
         "cassandra" => cassandra::connection(section, CqlFlavor::Cassandra)?,
         "scylla" | "scylladb" => cassandra::connection(section, CqlFlavor::ScyllaDb)?,
@@ -946,6 +955,12 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     if write && matches!(kind, Kind::Neptune(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Neptune"));
+    }
+    if write && let Kind::Vector(v) = &kind {
+        return Err(format!(
+            "connection [{name}]: gridpnt only reads from {}",
+            v.engine.name()
+        ));
     }
     if write && matches!(kind, Kind::InfluxDb(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from InfluxDB"));
