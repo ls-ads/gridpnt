@@ -7,6 +7,17 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Every SQL dialect in the language server** (M5, waves L3, L4 and L5): each
+  of the 32 SQL profiles now has its own grammar, so syntax errors,
+  formatting, quoting, case folding and row-limit actions follow that
+  dialect. T-SQL, Oracle (with PL/SQL), Db2, SAP HANA, Teradata and Firebird
+  read their procedural code too; Snowflake, BigQuery and Spanner, Databricks
+  and Spark, Trino, Redshift and ClickHouse get their own clause words,
+  system views and function lists; the SQL-like languages (Druid, Pinot,
+  Dremio, Solr SQL, OpenSearch SQL, InfluxDB 3 SQL, QuestDB, TDengine,
+  Couchbase SQL++, Cosmos DB SQL, CQL, DynamoDB PartiQL, InfluxQL and SOQL)
+  get full features. Function lists are read from the engine where it can
+  list them, and never start a stopped Databricks or Snowflake warehouse.
 - **SPL, ES|QL, SPARQL, AQL, SurrealQL, Redis commands and A1 ranges in the
   language server** (M5, wave L8): a parser for each, completion from the
   catalog and from what the query has built so far (pipeline fields,
