@@ -31,8 +31,7 @@ type, it marks each statement the read-only check would refuse, completes
 names from the catalog gridpnt has already read, and outlines and folds
 your queries. For SQL and the JSON query languages, such as MongoDB's, it
 goes further, with completion that knows the clause or key you are in,
-hover, and, where it has the dialect's grammar, syntax errors and
-formatting. A Run lens above each statement sends it to the gridpnt
+hover, syntax errors and formatting. A Run lens above each statement sends it to the gridpnt
 beside your editor, and a comment on a file's first line can say which
 connection and dialect the file uses. See [Your editor](editor.md).
 

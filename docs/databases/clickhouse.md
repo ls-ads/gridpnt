@@ -92,6 +92,23 @@ and table functions that reach files or other servers, such as `file`,
 read with `readonly = 2`, which refuses writes and DDL on the server too.
 See [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads ClickHouse SQL: `PREWHERE`, `FINAL`, `SAMPLE`,
+`ARRAY JOIN`, `LIMIT n BY`, `WITH TOTALS`, `SETTINGS` and `FORMAT`,
+`{name:Type}` parameters, lambdas and parametric aggregates such as
+`quantile(0.9)(x)`. Most function names, and types such as `UInt64`, are
+case-sensitive: types complete in their own case, and a quick fix writes a
+function such as `todate` as `toDate`. A name that needs quotes goes in
+backticks. The `system` tables, such as `system.query_log` and
+`system.parts`, are offered with what each holds, and never flagged
+unknown.
+
+Code actions add `LIMIT 100` to a query with no limit, write it as
+`FETCH FIRST` and back, and write `x::type` as `CAST(x AS type)` and back.
+Functions are read from `system.functions`. See
+[Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Locked-down users.** If the user's profile already fixes

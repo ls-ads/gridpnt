@@ -99,6 +99,12 @@ changes, `USE` and a second statement are refused, and a query with
 `ALLOW FILTERING` gets a warning the first time, then runs when you send
 it again. See [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads ScyllaDB's CQL as for
+[Cassandra](cassandra.md#in-your-editor), ScyllaDB's `BYPASS CACHE`
+included.
+
 ## Notes
 
 - **Limits, consistency, cancel and values** are as on

@@ -178,6 +178,28 @@ recognise. It also refuses text that databases read differently, such as a
 statement it ran as a `SELECT`, or gridpnt refuses the result. See
 [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads T-SQL with SQL Server's grammar: names in brackets,
+`TOP`, `APPLY`, table hints, `OPTION`, `#temp` tables, `@variables` and
+`@@globals`, and procedural code (`DECLARE`, `IF`, `WHILE`,
+`BEGIN ... END`, `TRY ... CATCH`), whose statements need no `;` between
+them. `GO` on a line of its own ends a batch, and a `.tsql` file opens as
+T-SQL. A variable completes after `@` and where a value goes, shows its
+type on hover, and has definitions, references and rename within its
+batch; after `@@`, the globals complete.
+
+A name that needs quotes goes in brackets; its case never needs them. A
+code action adds `TOP 100` to a query with no limit, and writes `TOP n` as
+`OFFSET 0 ROWS FETCH NEXT n ROWS ONLY` in a query with an `ORDER BY`, or
+back. Temporary tables and SQL Server's own databases and schemas, such as
+`sys`, `master` and `tempdb`, are never flagged unknown. The functions
+users wrote are read from `sys.objects` and added to the built-in list.
+
+Run still sends one statement at a time, from one `;` to the next, and the
+read-only check refuses one that starts with `GO`, which only client tools
+understand. See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Rows stop on the server.** gridpnt sets `SET ROWCOUNT` to one row past

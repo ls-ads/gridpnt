@@ -102,6 +102,16 @@ not recognise, `EXPLAIN PLAN FOR` included. Dremio has no read-only
 session, so the user's privileges are the real limit. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads Dremio SQL with Calcite's grammar. Completion follows
+a path through sources, spaces and folders a part at a time, in double
+quotes where a part is not a plain name, as in
+`marketing."sales-2026".orders`, and offers `BRANCH`, `TAG`, `SNAPSHOT`
+and the like after a table's `AT`. Code actions add `LIMIT 100` to a query
+with no limit, and write it as `FETCH FIRST` and back. Functions come from
+a built-in list, `FLATTEN` included. See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** Results are read 500 rows a page, only up to the 10,000-row

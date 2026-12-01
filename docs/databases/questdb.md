@@ -94,6 +94,16 @@ anything it does not recognise, a second statement, and text that
 databases read differently. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads QuestDB SQL: after a table, completion offers
+`SAMPLE BY`, `LATEST ON` and the time joins (`ASOF`, `LT` and
+`SPLICE JOIN`), then `FILL(...)`'s choices and `ALIGN TO`. Durations such
+as `1h` read as numbers, and `DECLARE @x := value`, intervals written as
+strings and geohash literals read cleanly. A code action adds `LIMIT 100`
+to a query with no limit, and functions are read from `functions()`. See
+[Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** Each query asks QuestDB for one row past the 10,000-row cap

@@ -102,6 +102,11 @@ The read-only check lets through `SELECT`, `WITH`, `VALUES`, `SHOW`,
 coordinator's access control is the real limit. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads Presto's SQL with the Trino dialect, as for
+[Trino](trino.md#in-your-editor).
+
 ## Notes
 
 - **Limits.** A result keeps the first 10,000 rows or about 16 MiB, and the

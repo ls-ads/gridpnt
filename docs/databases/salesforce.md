@@ -158,6 +158,24 @@ SOQL later is refused too. SOQL has no comments, double quotes or `;`, so
 those are refused, as is any character SOQL does not use outside a
 string. See [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads SOQL, and completion follows relationships through the
+catalog's reference fields: after `Owner.` it offers the fields of the
+object that `OwnerId` points to, a field's name also offers the queried
+object's relationships, such as `Owner`, and a subquery such as
+`(SELECT ... FROM Contacts)` offers the fields of the child relationship's
+object. Hover on a relationship names the objects it leads to, and on a
+field read through one, its type and object.
+
+Date literals such as `LAST_N_DAYS:7` complete, and date-times and amounts
+written bare, such as `2024-01-01T00:00:00Z` and `USD5000`, read as
+values. A code action writes `FIELDS(ALL)`, `FIELDS(STANDARD)` or
+`FIELDS(CUSTOM)` out as the fields it stands for, and another adds
+`LIMIT 100`. SOQL cannot quote a name and writes an alias without `AS`, so
+a new alias must be a plain word, and `AS` is an error. Functions come
+from a built-in list. See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Rows.** gridpnt follows a query's result pages only until it has one

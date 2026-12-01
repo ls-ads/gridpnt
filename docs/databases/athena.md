@@ -103,6 +103,12 @@ recognise. Athena has no read-only session, so your IAM and Lake Formation
 permissions are the real limit. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads Athena's SQL with the Trino dialect, as for
+[Trino](trino.md#in-your-editor), and reads names in backticks too, as
+Athena's Hive DDL writes them.
+
 ## Notes
 
 - **Cost.** Athena bills by the data each query scans. A workgroup with a

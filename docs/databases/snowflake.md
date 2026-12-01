@@ -190,6 +190,25 @@ other than a few that only read, such as `SYSTEM$TYPEOF` and
 privileges are the real limit, so use a read-only role. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads Snowflake SQL: `QUALIFY`, `SAMPLE`, time travel with
+`AT` and `BEFORE`, `LATERAL FLATTEN`, `MATCH_RECOGNIZE`, `CONNECT BY`,
+`@stage` paths, and the `:path` of semi-structured values with `::` casts.
+Snowflake reads a bare name in upper case, so a catalog name with
+lower-case letters completes in double quotes. The `INFORMATION_SCHEMA`
+and `SNOWFLAKE.ACCOUNT_USAGE` views are offered with what each holds, and
+never flagged unknown. Code actions add `LIMIT 100` to a query with no
+limit, write a limit as `TOP` or `FETCH FIRST` and back, and write
+`x::type` as `CAST(x AS type)` and back. Functions are read with
+`SHOW FUNCTIONS`.
+
+The language server never resumes a suspended warehouse. The first
+statement it sends asks for the server's version; when the warehouse is
+suspended, gridpnt refuses it, and the language server reads no functions
+for the rest of the session. Its catalog needs no warehouse. See
+[Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Browsing is free.** Catalog commands are sent without a warehouse, so

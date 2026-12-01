@@ -8,7 +8,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **Every SQL dialect in the language server** (M5, waves L3, L4 and L5): each
-  of the 32 SQL profiles now has its own grammar, so syntax errors,
+  SQL dialect now has its own grammar, so syntax errors,
   formatting, quoting, case folding and row-limit actions follow that
   dialect. T-SQL, Oracle (with PL/SQL), Db2, SAP HANA, Teradata and Firebird
   read their procedural code too; Snowflake, BigQuery and Spanner, Databricks

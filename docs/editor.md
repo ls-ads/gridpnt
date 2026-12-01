@@ -5,8 +5,8 @@ sends SQL from the editor to a running gridpnt. `gridpnt lsp` is a
 language server for every query language gridpnt connects to: it marks
 the statements gridpnt would refuse, completes names from your catalog,
 and sends the statement you choose to the gridpnt beside your editor. For
-every language but PartiQL, InfluxQL and SOQL it does more, from SQL and
-MongoDB's queries to Cypher, KQL and Redis commands: see
+each language it does more, from SQL and MongoDB's queries to Cypher, KQL
+and Redis commands: see
 [What each language gets](#what-each-language-gets). In Neovim, a small
 [plugin](#the-neovim-plugin) adds the rest: a key that runs a statement,
 lists to choose a document's connection and dialect, and catalog search.
@@ -418,18 +418,14 @@ gridpnt connects to 27 query languages. Every one of them gets:
   and columns in the cached catalogs of every connection, up to 200 at a
   time.
 
-All but three of them also have an engine of their own, which reads each
-statement as you type, even half written, and knows what may come next
-and what each name refers to. What a language gets on top of the list
-above depends on its group:
+Each of them also has an engine of its own, which reads each statement as
+you type, even half written, and knows what may come next and what each
+name refers to. What a language gets on top of the list above depends on
+its group:
 
-- **SQL with its own grammar**: the `generic`, `postgres`, `mysql`,
-  `sqlite` and `duckdb` dialects, and `access`, whose queries run in
-  SQLite. These cover PostgreSQL, MySQL, SQLite and DuckDB and the
-  databases that speak their dialects, such as CockroachDB, MariaDB,
-  libSQL and MotherDuck.
-- **Other SQL**: every other SQL dialect, and CQL, read with the generic
-  grammar until they have grammars of their own.
+- **SQL**: every SQL dialect in the [Dialects](#dialects) table, Solr's
+  SQL, and CQL, PartiQL, InfluxQL and SOQL, which read like SQL. Each
+  dialect is read by a grammar of its own; see [SQL](#sql).
 - **JSON**: MongoDB's query language, CouchDB Mango, Firestore queries,
   vector search, Solr's JSON requests, etcd, Azure Table, Meilisearch and
   the Firebase Realtime Database.
@@ -437,22 +433,20 @@ above depends on its group:
   Logs Insights, SPL, ES|QL, SPARQL, AQL, SurrealQL, Redis commands and
   A1 ranges, each read by an engine of its own; see
   [The text languages](#the-text-languages).
-- **Other languages**: PartiQL, InfluxQL and SOQL, which get only the
-  list above.
 
-| Feature | SQL with its own grammar | Other SQL | JSON | Other languages |
-|---|---|---|---|---|
-| Completion | By clause, with snippets | By clause, with snippets | What the check accepts, by place | Catalog names |
-| Hover | Names and functions | Names and functions | Keys, operators, catalog names | Directive line only |
-| Signature help | Functions | Functions | MongoDB shell form | No |
-| Syntax errors | Yes | No | Yes | No |
-| Unknown names | Tables and columns | No | Collections, tables, indexes | No |
-| Definition, references, rename | CTEs, aliases, derived columns | CTEs, aliases, derived columns | MongoDB aggregations | No |
-| Formatting | Yes | No | Yes | No |
-| Code actions of its own | Expand `*`, qualify, quote, limit rows | Expand `*`, qualify | Add a key, quote, make a list | No |
-| Inlay hints | Argument names, `*` columns | Argument names, `*` columns | MongoDB shell form | No |
-| Outline | Statements, CTEs, created tables | Statements, CTEs, created tables | Statements, keys, pipeline stages | Statements |
-| Semantic highlighting | Names by what they name | Names by what they name | Keys, operators, filters | Comments, strings, numbers |
+| Feature | SQL | JSON |
+|---|---|---|
+| Completion | By clause, with snippets | What the check accepts, by place |
+| Hover | Names and functions | Keys, operators, catalog names |
+| Signature help | Functions | MongoDB shell form |
+| Syntax errors | Yes | Yes |
+| Unknown names | Tables and columns | Collections, tables, indexes |
+| Definition, references, rename | CTEs, aliases, derived columns, variables | MongoDB aggregations |
+| Formatting | Yes | Yes |
+| Code actions of its own | Expand `*`, qualify, quote, limit rows, and each dialect's own | Add a key, quote, make a list |
+| Inlay hints | Argument names, `*` columns | MongoDB shell form |
+| Outline | Statements, CTEs, created tables, variables | Statements, keys, pipeline stages |
+| Semantic highlighting | Names by what they name | Keys, operators, filters |
 
 The text languages' engines differ from one another, so each has a row
 of its own. Each of them also highlights names by what they name, such
@@ -474,41 +468,48 @@ as labels, tables, fields, variables and functions.
 | Redis commands | Read commands, options, keys | Commands, options, keys | Commands | Syntax, wrong arguments | No | One space between arguments | Use a command that reads, fix a name | Parameter names before numbers |
 | A1 ranges | Sheets, columns | Sheets, ranges | No | Unknown sheets, ranges past the grid | No | No | Quote, fix or reorder | No |
 
-Engines for the other languages, and grammars for more SQL dialects, are
-being added. A Solr document can hold both SQL and JSON requests; each
-statement is read by the engine it is written for.
+A Solr document can hold both SQL and JSON requests; each statement is
+read by the engine it is written for.
 
 #### SQL
 
 The SQL engine parses each statement with a grammar of SQL's clauses that
 carries on past mistakes, so the statement you are typing still has a
-shape. It works out what each name refers to: the tables in scope and
-their aliases, common table expressions (CTEs), subqueries, and the
-columns each of them makes. A dialect with its own grammar reads its own
-syntax, such as PostgreSQL's dollar-quoted strings and `$1` parameters,
-MySQL's backticks and `#` comments, SQLite's `[name]` quoting, and
-DuckDB's `FROM`-first queries and `[1, 2]` lists. So a comma just before
-`FROM` is fine in DuckDB and an error in PostgreSQL.
+shape. Each dialect adds a grammar of its own, with its own clauses,
+reserved words, quotes, literals, types and functions: PostgreSQL's
+dollar-quoted strings, MySQL's backticks and `#` comments, T-SQL's `TOP`
+and `[bracketed]` names, Oracle's `CONNECT BY`, Snowflake's `QUALIFY`,
+BigQuery's pipe syntax, ClickHouse's `PREWHERE`, CQL's `ALLOW FILTERING`,
+and so on. So a comma just before `FROM` is fine in DuckDB and an error in
+PostgreSQL. The engine works out what each name refers to: the tables in
+scope and their aliases, common table expressions (CTEs), subqueries, the
+columns each of them makes, and the variables procedural code declares.
 
-- **Completion** follows the clause you are in. After `FROM` or `JOIN`
-  it offers schemas, tables, views and the statement's CTEs. In the
-  select list or `WHERE`, it offers the columns of the tables in scope (a
-  column two tables share comes qualified, as `o.id`), their aliases, and
+- **Completion** follows the clause you are in. After `FROM` or `JOIN` it
+  offers schemas, tables, views and the statement's CTEs, and in the
+  dialects that have them, the engine's own system views, each with a line
+  on what it holds. In the select list or `WHERE`, it offers the columns
+  of the tables in scope (a column two tables share comes qualified, as
+  `o.id`), their aliases, the variables declared before the cursor, and
   functions once you type a letter. After `INSERT INTO t (` or
   `UPDATE t SET` it offers that table's columns; after `::`, `CAST(x AS`
   or in a column definition, types; after `SET`, `SHOW` or `PRAGMA`, the
   dialect's settings; after `OVER`, the query's named windows. It offers
-  the keywords that may come next, in the case you are typing, but where
-  a name is wanted they wait for your first letter, so `FROM ` lists only
-  tables. Table names come from anywhere in the catalog, so `from ord`
-  can complete to `main.sales.orders`. A function is inserted with its
-  brackets and its parameters as placeholders, in editors that take
-  snippets. A `.`, a backtick or a double quote asks for completion
-  straight away.
+  the keywords that may come next, the dialect's own clauses among them,
+  in the case you are typing, but where a name is wanted they wait for
+  your first letter, so `FROM ` lists only tables. Table names come from
+  anywhere in the catalog, so `from ord` can complete to
+  `main.sales.orders`. A name that needs quotes comes in the dialect's
+  quotes, and one you start with an opening quote completes inside it. A
+  function is inserted with its brackets and its parameters as
+  placeholders, in editors that take snippets; one used without brackets,
+  such as `CURRENT_DATE`, goes in bare. A `.`, a backtick or a double
+  quote asks for completion straight away.
 - **Hover** shows what a name stands for: a column's type and table; a
-  table's or view's description and columns; the table an alias names; a
-  CTE's columns; a schema's description and how much of it is cached;
-  and a function's signatures and what it does.
+  table's or view's description and columns, or what a system view holds;
+  the table an alias names; a CTE's columns; a schema's description and
+  how much of it is cached; a variable's type and the line that declares
+  it; and a function's signatures and what it does.
 - **Signature help** shows a function's parameters while you type its
   arguments, and which one you are on.
 - **Syntax errors** as you type: the first problem in each statement,
@@ -518,76 +519,196 @@ DuckDB's `FROM`-first queries and `[1, 2]` lists. So a comma just before
 - **Unknown tables and columns**, as warnings, in a document with a
   connection. A name is checked only when the cached catalog lists
   everything it could be: the schema a qualified table is in, every
-  catalog and schema for an unqualified one, or, for a column, the
-  columns of every table in scope. The check never asks the database, so
-  it starts once that part of the catalog has been read, in the grid or
-  by completion. On a connection with `pin`, which lists only what its
-  pins name, no table is called unknown, though columns still are. Never
-  flagged are tables the document creates (with
-  `CREATE TABLE`, `CREATE VIEW` or `SELECT ... INTO`), CTEs, aliases, the
+  catalog and schema for an unqualified one, or, for a column, the columns
+  of every table in scope. The check never asks the database, so it starts
+  once that part of the catalog has been read, in the grid or by
+  completion. On a connection with `pin`, which lists only what its pins
+  name, no table is called unknown, though columns still are. Never
+  flagged are tables the document creates (with `CREATE TABLE`,
+  `CREATE VIEW` or `SELECT ... INTO`), CTEs, aliases, variables, the
   engine's own columns such as `rowid` and `ctid`, date parts such as
   `year` in `extract(year FROM d)`, lambda parameters, and the engine's
-  own tables, in the table below.
+  own tables, in the table below. The catalog only samples the fields of
+  Couchbase, Cosmos DB and DynamoDB documents, so a field missing from the
+  sample is never flagged either, nor, in Cosmos DB, the `c` of `FROM c`,
+  which names no table.
 - **Definition, references, highlights and rename** for the names a
   statement makes: CTEs, table aliases, the columns of CTEs and
   subqueries, select-list aliases used again in `ORDER BY` and the like,
-  and named windows. Definition also finds the `CREATE TABLE`,
-  `CREATE VIEW` or `SELECT ... INTO` that makes a table elsewhere in the
-  document. Tables and columns from the catalog are not renamed. A new
-  name that needs quotes gets the dialect's, and renaming a column that a
-  CTE or subquery takes without an alias adds one (`id AS order_id`), so
-  it still reads the same column.
+  named windows, and the variables of procedural code. Definition also
+  finds the `CREATE TABLE`, `CREATE VIEW` or `SELECT ... INTO` that makes
+  a table elsewhere in the document. Tables and columns from the catalog
+  are not renamed. A new name that needs quotes gets the dialect's, and
+  renaming a column that a CTE or subquery takes without an alias adds one
+  (`id AS order_id`), so it still reads the same column. Cosmos DB SQL and
+  SOQL cannot quote a name, so there a new name must be a plain word.
 - **Formatting** of the document, or of the statements a selection
   touches, in one style: keywords in upper case, and names, functions,
   types and literals as you wrote them; each clause on a line of its own
   (`SELECT`, `FROM`, each join, `WHERE`, `GROUP BY`, `ORDER BY`, `LIMIT`
-  and so on); a list on its clause's line when it fits in 100 columns,
-  else one item a line, indented four spaces; a long `WHERE` broken
-  before its `AND`s and `OR`s; a CTE's query indented under `name AS (`,
-  and a subquery kept on one line when it fits; a `CREATE TABLE` with one
-  column a line. Comments stay where they were. Only whitespace and the
-  case of keywords change, and formatting twice changes nothing more. A
-  statement with a syntax error, or one the formatter has no layout for,
-  such as `GRANT`, is left as written.
+  and so on, and the dialect's own, such as `QUALIFY`, `SAMPLE BY` or a
+  pipe step); a list on its clause's line when it fits in 100 columns,
+  else one item a line, indented four spaces; a long `WHERE` broken before
+  its `AND`s and `OR`s; a CTE's query indented under `name AS (`, and a
+  subquery kept on one line when it fits; a `CREATE TABLE` with one column
+  a line. Comments stay where they were. Only whitespace and the case of
+  keywords change, and formatting twice changes nothing more. A statement
+  with a syntax error, or one the formatter has no layout for, such as
+  `GRANT`, is left as written, and so is a block of procedural code that
+  `;`s cut into pieces (below).
 - **Code actions** on the statement at the cursor: expand `*` (or `t.*`)
   into the columns it stands for, once they are known, qualified when the
   query reads several tables; qualify the column names of a query that
-  reads several tables with their table's alias or name; quote the name
-  at the cursor in the dialect's quotes; add `LIMIT 100` to a query with
-  no limit; and in `generic` and `postgres`, which take both, write a
-  query's `LIMIT n` as `FETCH FIRST n ROWS ONLY`, or back.
+  reads several tables with their table's alias or name; quote the name at
+  the cursor in the dialect's quotes, in upper case in Oracle, Db2, HANA
+  and Firebird, which read it so bare; limit a query that has no limit to
+  100 rows, in the dialect's way; write a query's limit in another way the
+  dialect has, such as `LIMIT n` as `FETCH FIRST n ROWS ONLY`; and the
+  dialect's own, below.
 - **Inlay hints**: before each argument of a call with two or more, its
   parameter's name, as in `power(base: 2, exponent: 10)`, where the
   function list names it and the argument is not already that name; and
   after a `*`, the columns it stands for, up to eight, when the cache
   knows them all.
-- **The outline** lists each statement with the CTEs it defines and the
-  table or view it creates, each with its columns. CTEs, subqueries and
-  `CASE` expressions fold too.
+- **The outline** lists each statement with the CTEs it defines, the table
+  or view it creates, each with its columns, and the variables it
+  declares. CTEs, subqueries and `CASE` expressions fold too.
 - **Semantic highlighting** tells tables, schemas, columns, aliases,
   functions, types, parameters, keywords and operators apart.
 
-A name is the engine's own when any part of it, in any case, is one of
-these, so every table in `information_schema` or `pg_catalog` is never
-flagged:
+**Procedural code.** T-SQL, Oracle's PL/SQL, Db2's SQL PL, HANA's
+SQLScript, Teradata's macros and stored procedures, and Firebird's PSQL
+are read for their blocks, conditions, loops, declarations and handlers. A
+document is still cut into statements at each `;`, and that is what Run
+sends, so a block whose statements end in `;` reaches the engine in
+pieces, such as `BEGIN SELECT ...;`, `END IF;` and `END;`; each piece
+reads without an error. T-SQL needs no `;`: its statements may run
+together, and `GO` on a line of its own ends a batch. A script's own lines
+are read too: SQL\*Plus's `/` and commands such as `SET SERVEROUTPUT ON`,
+Db2's `@` terminator, Firebird's `SET TERM`, and Teradata's BTEQ commands,
+such as `.LOGON`. A variable, such as T-SQL's `@total`, a PL/SQL variable,
+a routine's parameter or a cursor, belongs to its batch: the statements
+between two separators. The formatter lays out a whole T-SQL
+`BEGIN ... END`, `IF` or `WHILE`, its statements indented four spaces, and
+leaves a block that `;`s cut into pieces as written, from its `BEGIN` to
+its `END`. The read-only check still judges each statement on its own, and
+refuses most procedural code.
 
-| Dialect | The engine's own tables and schemas |
-|---|---|
-| `generic` | `information_schema`, `mysql`, `performance_schema`, `sys`, `dual`, and names starting `pg_`, `sqlite_` or `duckdb_` |
-| `postgres` | `information_schema`, and names starting `pg_` |
-| `mysql` | `information_schema`, `mysql`, `performance_schema`, `sys` and `dual` |
-| `sqlite`, `access` | Names starting `sqlite_` or `pragma_` |
-| `duckdb` | `information_schema`, and names starting `duckdb_`, `pg_` or `sqlite_` |
+**PostgreSQL, MySQL, SQLite and DuckDB.** `postgres`, `mysql`, `sqlite`
+and `duckdb` serve these four and the databases that speak their dialects,
+such as CockroachDB, MariaDB, libSQL and MotherDuck; `access` reads Access
+queries as SQLite, which runs them. `generic`, for a `.sql` file with
+nothing else to go on, accepts what those four accept where they do not
+conflict.
 
-Every other SQL dialect, and CQL, is read with the generic grammar, which
-accepts what the dialects above accept where they do not conflict. That
-is enough for completion, hover, signature help, definitions, references
-and rename, inlay hints, the outline and highlighting, and for the code
-actions that do not depend on how the dialect writes things: expanding
-`*` and qualifying column names. It is not enough to say that a statement
-is wrong, or how it should be laid out, so these dialects get no syntax
-errors, no warnings about unknown names and no formatting until they have
-a grammar of their own.
+**T-SQL, Oracle, Db2, HANA, Teradata and Firebird.** Besides procedural
+code, these read T-SQL's `APPLY`, table hints, `OPTION` and `#temp`
+tables, for SQL Server, Azure SQL, Fabric, Synapse and Dataverse; Oracle's
+hierarchical queries, `(+)` joins, `q'[...]'` strings and database links;
+Db2's special registers and labelled durations; HANA's `DUMMY` and
+`WITH HINT`; Teradata's `SEL` and other short keywords, `SAMPLE` and
+`LOCKING`; and Firebird's `FIRST`, `SKIP` and `ROWS`. Oracle, Db2, HANA
+and Firebird read a bare name in upper case. Code actions of their own add
+`WITH UR` to a Db2 query, so it reads without waiting for locks, and write
+Teradata's short keywords in full, as the read-only check wants them.
+
+**Snowflake, GoogleSQL, Spark SQL, Trino, Redshift and ClickHouse.** These
+serve Snowflake; BigQuery and Spanner; Databricks, Spark, Hive and Impala;
+Trino, Presto, Athena and Starburst; Redshift; and ClickHouse. They read
+`QUALIFY`, `PIVOT`, `MATCH_RECOGNIZE`, lambdas such as `x -> x + 1`, types
+such as `ARRAY<STRUCT<a INT64>>` and the `:path` of semi-structured
+values, BigQuery's backtick paths as their parts, and the pipe syntax of
+BigQuery and Databricks (`FROM t |> WHERE ...`), where a row limit is
+added as a step, `|> LIMIT 100`. Where a table goes, each offers the
+engine's own system views, such as
+`SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY`, `system.query.history` or
+`svv_table_info`, each with a line on what it holds. In Snowflake, Spark
+SQL, Redshift and ClickHouse, a code action writes `x::type` as
+`CAST(x AS type)` or back; in ClickHouse, whose function names are
+case-sensitive, a quick fix writes `todate` as `toDate`. A Spanner
+database in the PostgreSQL dialect reads as `postgres` when its connection
+says `dialect = postgresql`.
+
+**Druid, Pinot, Dremio, Solr, OpenSearch, DataFusion, QuestDB and
+TDengine.** Druid, Pinot, Dremio and Solr's SQL handler parse with Apache
+Calcite, which reserves most of standard SQL's words, so a column called
+`user`, `value` or `timestamp` completes in quotes. Each reads its store's
+own forms: Druid's `__time` and ingestion clauses, Pinot's `OPTION(...)`,
+Dremio's folder paths and `AT BRANCH`, OpenSearch's relevance functions,
+the `date_bin` of DataFusion, which InfluxDB 3 runs, QuestDB's
+`SAMPLE BY`, `LATEST ON` and `ASOF JOIN`, and TDengine's windows and
+pseudo-columns, such as `_wstart` and `tbname`. For a Druid query of a
+datasource that does not name `__time`, a code action adds a filter on the
+last day, so Druid reads only that day's segments.
+
+**SQL++, Cosmos DB SQL, CQL, PartiQL, InfluxQL and SOQL.** These read like
+SQL, with rules of their own. Couchbase's SQL++ binds variables with
+`ANY ... SATISFIES`, `ARRAY ... FOR` and `LET`. Cosmos DB SQL reads a
+container's properties through the name `FROM c` gives it, and completes
+them from the container a statement's `-- container:` line names. CQL
+completes each column with its place in the key, and a quick fix adds
+`ALLOW FILTERING` to a query that filters on a column outside the key.
+DynamoDB's PartiQL has no `LIMIT`, so none is added, but it completes a
+table's indexes, and a code action reads through one whose key the query
+filters on. InfluxQL completes measurements as `db..m`, and wants a
+keyword used as a name in double quotes. SOQL completes fields through
+relationships, as in `Owner.Name`, and in a child relationship's subquery,
+and a code action writes `FIELDS(STANDARD)` out as the fields it stands
+for.
+
+For the last four groups, the database pages say more; see
+[Databases](databases/README.md).
+
+Each dialect quotes a name its own way: in brackets in T-SQL, in backticks
+in MySQL, GoogleSQL, Spark SQL, ClickHouse, Solr, OpenSearch, TDengine and
+SQL++, and in double quotes in the rest, but for Cosmos DB SQL and SOQL,
+which cannot quote a name at all. A name needs quotes when it holds
+characters the dialect does not allow bare, or is one of its reserved
+words, and, where the dialect reads a bare name in one case, when a
+catalog name has letters of the other: Snowflake reads a bare `total` as
+`TOTAL`, so a column stored as `total` completes as `"total"`.
+
+In the table, the row limit is what a code action adds to a query with no
+limit, then how a limit may be rewritten. Where an engine gives only the
+functions its users wrote, they are added to the built-in list (see
+[The catalog and function lists](#the-catalog-and-function-lists)). A name
+is never flagged when any part of it, in any case, is one in the last
+column, or starts with one of its prefixes; so in PostgreSQL every table
+in `information_schema` or `pg_catalog` is never flagged.
+
+| Dialect | Quotes | Quoted for its case | Row limit | Functions read from the engine | Never flagged |
+|---|---|---|---|---|---|
+| `generic` | Double quotes | No | `LIMIT 100`; as `FETCH FIRST` and back | None | `information_schema`, `mysql`, `performance_schema`, `sys`, `dual`; names starting `pg_`, `sqlite_` or `duckdb_` |
+| `postgres` | Double quotes | No | `LIMIT 100`; as `FETCH FIRST` and back | All, from `pg_proc` | `information_schema`; names starting `pg_` |
+| `mysql` | Backticks | No | `LIMIT 100` | User-defined, from `information_schema.ROUTINES` | `information_schema`, `mysql`, `performance_schema`, `sys`, `dual` |
+| `sqlite`, `access` | Double quotes | No | `LIMIT 100` | All, from `pragma_function_list()`; none in `access` | Names starting `sqlite_` or `pragma_` |
+| `duckdb` | Double quotes | No | `LIMIT 100` | All, from `duckdb_functions()` | `information_schema`; names starting `duckdb_`, `pg_` or `sqlite_` |
+| `tsql` | Brackets | No | `TOP 100`; as `OFFSET ... FETCH` and back | User-defined, from `sys.objects` | `information_schema`, `master`, `model`, `msdb`, `sys`, `tempdb`; temporary tables (`#t`) |
+| `oracle` | Double quotes | With lower-case letters | `FETCH FIRST 100 ROWS ONLY`; with `ROWNUM` and back | User-defined, from `ALL_PROCEDURES` | `dual`, `sys`, `system`; names starting `all_`, `cdb_`, `dba_`, `dbms_`, `gv$`, `user_`, `utl_` or `v$` |
+| `db2` | Double quotes | With lower-case letters | `FETCH FIRST 100 ROWS ONLY`; as `LIMIT` and back | All, from `SYSCAT.ROUTINES` | `session`, `sysfun`, `sysibm`, `sysibmadm`, `syscat`, `sysproc`, `sysstat`, `systools` |
+| `hana` | Double quotes | With lower-case letters | `TOP 100`; as `LIMIT` and back | User-defined, from `SYS.FUNCTIONS` | `dummy`, `public`, `sys`; names starting `_sys_` or `m_` |
+| `teradata` | Double quotes | No | `TOP 100`; as `QUALIFY` or `SAMPLE` | All, from `DBC.FunctionsV` | `dbc`, `sys_calendar`, `sysbar`, `syslib`, `sysspatial`, `sysudtlib`, `td_analytics_db`, `td_sysfnlib`, `td_sysxml`, `tdstats` |
+| `firebird` | Double quotes | With lower-case letters | `FETCH FIRST 100 ROWS ONLY`; as `FIRST` and back, and `ROWS` as `FETCH FIRST` | User-defined, from `RDB$FUNCTIONS` | Names starting `rdb$`, `mon$` or `sec$` |
+| `snowflake` | Double quotes | With lower-case letters | `LIMIT 100`; as `TOP` or `FETCH FIRST`, and back | All, from `SHOW FUNCTIONS` | `information_schema`, `snowflake` |
+| `googlesql` | Backticks | No | `LIMIT 100`, as a step in pipe syntax | User-defined, from `INFORMATION_SCHEMA.ROUTINES`, in BigQuery | `information_schema`, `spanner_sys`; wildcard tables (`events_*`) |
+| `spark` | Backticks | No | `LIMIT 100`, as a step in pipe syntax | All, from `SHOW FUNCTIONS`, each described by `DESCRIBE FUNCTION` when first needed | `global_temp`, `information_schema`, `system` |
+| `trino` | Double quotes | No | `LIMIT 100`; as `FETCH FIRST` and back | All, from `SHOW FUNCTIONS` | `information_schema`, `system` |
+| `redshift` | Double quotes | With capitals | `LIMIT 100`; as `TOP` and back | User-defined, from `svv_redshift_functions` or `pg_proc` | `information_schema`; names starting `pg_`, `stl_`, `stv_`, `svcs_`, `svl_`, `svv_` or `sys_` |
+| `clickhouse` | Backticks | No | `LIMIT 100`; as `FETCH FIRST` and back | All, from `system.functions` | `information_schema`, `system` |
+| `druid` | Double quotes | No | `LIMIT 100` | All, from `INFORMATION_SCHEMA.ROUTINES` | `information_schema`, `sys` |
+| `pinot` | Double quotes | No | `LIMIT 100` | None | None |
+| `dremio` | Double quotes | No | `LIMIT 100`; as `FETCH FIRST` and back | None | `information_schema`, `sys` |
+| `solr` | Backticks | No | `LIMIT 100` | None | None |
+| `opensearch` | Backticks | No | `LIMIT 100` | None | None |
+| `datafusion` | Double quotes | No | `LIMIT 100` | All, from `SHOW FUNCTIONS` | `information_schema` |
+| `questdb` | Double quotes | No | `LIMIT 100` | All, from `functions()` | `information_schema`, `telemetry`; names starting `pg_` |
+| `tdengine` | Backticks | No | `LIMIT 100` | User-defined, from `information_schema.ins_functions` | `information_schema`, `performance_schema` |
+| `sqlpp` | Backticks | No | `LIMIT 100` | User-defined, from `system:functions` | `system` |
+| `cosmos` | None | No | `TOP 100`; as `OFFSET 0 LIMIT` and back | None | Every name: none is flagged |
+| `cql` | Double quotes | With capitals | `LIMIT 100` | User-defined, from `system_schema.functions` | `system`; names starting `system_` |
+| `partiql` | Double quotes | No | None: DynamoDB has no `LIMIT` | None | None |
+| `influxql` | Double quotes | No | `LIMIT 100` | None | `_internal` |
+| `soql` | None | No | `LIMIT 100` | None | None |
 
 #### The JSON languages
 
@@ -1199,8 +1320,8 @@ can show and filter on:
 | `write`, `ddl` | Warning; information on a connection with `write = on` | All | A statement that changes data or structure, on its first line |
 | `session`, `multiple`, `unknown` | Warning | All | A session command, more than one statement, or a statement the check does not recognise, on its first line |
 | `context` | Warning, or information | All | A mistake in the directive, or a dialect in another language than the connection's |
-| `syntax` | Error | SQL with its own grammar, JSON, the text languages but A1 ranges | Where a statement does not parse: the first place in a SQL statement, every place in the others; in Redis commands, only on a line the check accepts |
-| `unknown-table`, `unknown-column` | Warning | SQL with its own grammar | A table, view or column the cached catalog does not have |
+| `syntax` | Error | SQL, JSON, the text languages but A1 ranges | Where a statement does not parse: the first place in a SQL statement, every place in the others; in Redis commands, only on a line the check accepts |
+| `unknown-table`, `unknown-column` | Warning | SQL | A table, view or column the cached catalog does not have |
 | `guard` | Warning | JSON | The read-only check's reason, on the part of the statement it is about |
 | `schema` | Warning | JSON | An operator the database does not have, a value of the wrong kind, a key that does not belong there, or a required key left out |
 | `filter` | Error | Meilisearch | A filter Meilisearch would refuse, though the check lets it through |
@@ -1288,18 +1409,30 @@ directive is never opened: the language server answers from its catalog
 cache alone. Browse it in the grid to fill the cache, or choose it with
 the command.
 
-For functions, gridpnt reads the engine's own list on a connection in the
-`postgres`, `duckdb`, `sqlite` or `clickhouse` dialect. On one in the
-`mysql` or `tsql` dialect it reads the user-defined functions, and adds
-them to its built-in list. It reads only through a connection it may
-open, with fixed queries that pass the same read-only check as any other.
-It keeps the list beside the connection's catalog cache, as
-`functions-NAME.json`; in later sessions it asks only for the server's
-version, and reads the list again when that has changed. Until a list
-arrives, and in every other SQL dialect, a built-in list answers:
-standard SQL functions, and some of those six engines' own. The text
+For functions, gridpnt reads the engine's own list where the engine gives
+one: the table under [SQL](#sql) says what each dialect reads, and from
+where. Where an engine gives only the functions its users wrote, they are
+added to the built-in list. Databricks, Spark and Hive name their
+functions without describing them, so the language server asks
+`DESCRIBE FUNCTION` about one the first time it needs it, for hover,
+completion or signature help, up to 32 a session. It reads only through a
+connection it may open, with fixed queries that pass the same read-only
+check as any other. It keeps the list beside the connection's catalog
+cache, as `functions-NAME.json`; in later sessions it asks only for the
+server's version, and reads the list again when that has changed. BigQuery
+gives no version, so the date stands in, and its list is read at most once
+a day. Until a list arrives, and where the engine gives none, a built-in
+list answers: the dialect's own functions, with their signatures and
+descriptions, and standard SQL's where the dialect has them. The text
 languages' lists of functions, commands and operators are built into
 gridpnt.
+
+The language server never starts a stopped Databricks warehouse or resumes
+a suspended Snowflake one. On either, the first statement it sends asks
+for the server's version; when the warehouse is not running, gridpnt
+refuses that statement, as it refuses any first query that would start
+one, and the language server then reads and describes no functions for the
+rest of the session. It browses the catalog of both without a warehouse.
 
 Apart from those catalog and function reads, the language server never
 sends anything to a database.

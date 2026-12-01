@@ -109,6 +109,11 @@ reads every partition; run it again to go ahead. YCQL has no read-only
 session, so a role that may only read (`GRANT SELECT ON KEYSPACE shop TO
 reader`) is the real limit. See [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads a YSQL connection's documents as PostgreSQL, and a
+YCQL connection's as CQL, as for [Cassandra](cassandra.md#in-your-editor).
+
 ## Notes
 
 - **YSQL** limits, cancel and value display work as on PostgreSQL.

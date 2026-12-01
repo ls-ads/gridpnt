@@ -104,6 +104,13 @@ The read-only check lets through `SELECT`, `WITH`, `VALUES`, `SHOW`,
 `INVALIDATE METADATA`, `REFRESH`, `COMPUTE STATS` and anything else it does
 not recognise. See [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads Impala's SQL with the Spark SQL dialect, as for
+[Databricks](databricks.md#in-your-editor), join hints such as
+`JOIN [SHUFFLE]` included. Impala's built-in functions are read with their
+signatures by `SHOW FUNCTIONS IN _impala_builtins`.
+
 ## Notes
 
 - **Limits.** Results are fetched 1,000 rows at a time, up to the 10,000-row

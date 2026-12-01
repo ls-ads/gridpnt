@@ -134,6 +134,27 @@ hints are kept), and a line break inside a quoted value is refused. A read
 must start with `SELECT`, `WITH` or `VALUES`; `DESCRIBE`, `SHOW` and
 `EXPLAIN` are refused.
 
+## In your editor
+
+`gridpnt lsp` reads Oracle SQL with PL/SQL and SQL\*Plus: hierarchical
+queries, `(+)` joins, `q'[...]'` strings, database links
+(`orders@remote`), and blocks, routines and packages, which read without
+errors though each `;` cuts them into pieces. A `/` or a SQL\*Plus command
+such as `SET SERVEROUTPUT ON` on a line of its own ends a statement, and a
+`.plsql` file opens as Oracle. Variables have definitions, references,
+rename and hover within their batch.
+
+Oracle reads a bare name in upper case, so a catalog name with lower-case
+letters completes in double quotes, and the Quote action writes a name in
+upper case. A code action adds `FETCH FIRST 100 ROWS ONLY` to a query with
+no limit, and another writes `FETCH FIRST n ROWS ONLY` with `ROWNUM`, for
+servers before 12c, or back; an ordered query goes in a subquery first,
+since `ROWNUM` counts rows before they are sorted. `DUAL`, the `V$` and
+`GV$` views, the `ALL_`, `DBA_`, `USER_` and `CDB_` views and Oracle's own
+packages are never flagged unknown. The functions users wrote are read
+from `ALL_PROCEDURES` and added to the built-in list. See
+[Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Rows.** ORDS is asked for one row past the row cap; results also stop

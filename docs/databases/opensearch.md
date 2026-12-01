@@ -185,6 +185,17 @@ SQL plugin can run where the cluster enables it, a second statement, and
 text that databases read differently, such as `#` or `//` comments. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads OpenSearch SQL: an index or field whose name SQL does
+not allow bare, such as `logs-2024` or `@timestamp`, completes in
+backticks, and the relevance functions in `WHERE`, such as `match_phrase`
+and `multi_match`, take lists of fields and `name = value` options, which
+are never flagged as columns. `_id`, `_index`, `_routing` and `_score` are
+known on every index. A code action adds `LIMIT 100` to a query with no
+limit, and functions come from a built-in list. See
+[Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** OpenSearch returns at most 10,000 rows by itself, so a

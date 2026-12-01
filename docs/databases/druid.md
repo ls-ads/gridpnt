@@ -93,6 +93,21 @@ form. Druid's SQL query API cannot write in any case: ingestion (`INSERT`
 and `REPLACE`) goes through a separate task API that gridpnt never calls.
 See [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads Druid SQL with Calcite's grammar, which reserves most
+of standard SQL's words, so a column called `user`, `value` or `timestamp`
+completes in double quotes. It reads `__time` and the functions on it,
+such as `TIME_FLOOR`, and SQL-based ingestion (`PARTITIONED BY`,
+`CLUSTERED BY`), which it formats though gridpnt never runs it.
+
+For a query of a datasource that does not name `__time`, a code action
+adds `__time >= CURRENT_TIMESTAMP - INTERVAL '1' DAY` to its `WHERE`, so
+Druid reads only the last day's segments. The `INFORMATION_SCHEMA` and
+`sys` schemas are never flagged unknown, and functions are read from
+`INFORMATION_SCHEMA.ROUTINES`, on Druid 27 and later. See
+[Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** Druid is asked to stop one row past the 10,000-row cap

@@ -104,6 +104,17 @@ array of strings in brackets, as in `USE KEYS ["a", "b"]` or
 dialects: write one key per `USE KEYS`, or `x = "a" OR x = "b"`. See
 [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads SQL++: completion offers a collection by its whole
+path, bucket, scope and collection, with any part that needs it in
+backticks, and after an alias and a `.`, the collection's sampled fields.
+The variables that `ANY ... SATISFIES`, `ARRAY ... FOR` and `LET` bind are
+known, and since the catalog only samples documents, a field missing from
+the sample is never flagged unknown. A `.n1ql` or `.sqlpp` file opens as
+SQL++. The functions users created are read from `system:functions` and
+added to the built-in list. See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** Results are read as they arrive, and reading stops one row

@@ -112,6 +112,22 @@ differently is refused, such as nested block comments. See
 A query with `ALLOW FILTERING` makes every node read every partition. It
 is refused once with a warning; send it again unchanged to run it.
 
+## In your editor
+
+`gridpnt lsp` reads CQL: completion offers keyspaces, after `USE` too,
+then tables and columns, each column with its place in the key, such as
+`partition key`, `clustering desc` or `static`, which hover shows too.
+When a query's `WHERE` filters on a column outside the key, a quick fix
+adds `ALLOW FILTERING`, which gridpnt still warns about once when you run
+it.
+
+CQL reads a bare name in lower case, so a name with a capital letter
+completes in double quotes. CQL has no table aliases, so one is an error.
+Durations such as `1h30m`, UUIDs and `//` comments read as such. The
+functions users created are read from `system_schema.functions` and added
+to the built-in list. ScyllaDB and YugabyteDB's YCQL are read the same
+way. See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** Results are read page by page (5,000 rows a page, fewer near

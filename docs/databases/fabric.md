@@ -94,6 +94,12 @@ statement at a time, with writes, DDL, `SELECT ... INTO`, `EXEC`, `SET` and
 `USE` refused, and the server must report each statement as a `SELECT`.
 See [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads Fabric's T-SQL as for
+[SQL Server](sqlserver.md#in-your-editor): names in brackets, `GO`
+batches, `@variables` and `TOP` row limits.
+
 ## Notes
 
 - Rows stop on the server one past the row cap, `Ctrl-c` and the timeout

@@ -93,6 +93,16 @@ everything else, `EXPLAIN PLAN FOR` included, and a `SET` of query options
 before the query, since that makes two statements. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads Pinot SQL with Calcite's grammar, which reserves most
+of standard SQL's words, so a column called `timestamp` or `value`
+completes in double quotes. It reads `LIMIT offset, count` and query
+options after a query, as `OPTION(timeoutMs = 10000)`, which completion
+offers. Pinot returns only 10 rows from a query with no `LIMIT`, so a code
+action adds `LIMIT 100`. Functions come from a built-in list, Pinot's own
+such as `DISTINCTCOUNTHLL` included. See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** The reply is read as it arrives and dropped one row past the

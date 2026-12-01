@@ -106,6 +106,14 @@ The read-only check lets through `SELECT`, `WITH`, `VALUES`, `SHOW`,
 `REFRESH`, `ADD JAR` and anything else it does not recognise. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads Spark SQL as for
+[Databricks](databricks.md#in-your-editor): `LATERAL VIEW`,
+`DISTRIBUTE BY`, `SORT BY` and `CLUSTER BY`, names in backticks, and
+functions read with `SHOW FUNCTIONS`, each described with
+`DESCRIBE FUNCTION` when first needed.
+
 ## Notes
 
 - **Limits.** Results are fetched 1,000 rows at a time, up to the 10,000-row

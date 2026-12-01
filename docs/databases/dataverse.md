@@ -92,6 +92,12 @@ one read statement at a time, with writes, DDL, `SELECT ... INTO`, `EXEC`,
 `SET` and `USE` refused. Dataverse refuses writes on its own as well. See
 [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads Dataverse's T-SQL as for
+[SQL Server](sqlserver.md#in-your-editor): names in brackets and `TOP` row
+limits.
+
 ## Notes
 
 - Rows stop on the server one past the row cap, `Ctrl-c` and the timeout

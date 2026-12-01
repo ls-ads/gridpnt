@@ -152,6 +152,21 @@ outside quotes (double-quote such names). A regex may not hold quotes,
 `\x27` or `\x22` for a quote. SQL on version 3 gets the check SQL databases
 share. See [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads InfluxQL with a grammar of its own, and SQL on
+InfluxDB 3 with that of DataFusion, the engine InfluxDB 3 runs. In
+InfluxQL, completion offers each database's measurements as `db..m`, and
+after `db..` or `db.rp.` that database's; it offers `fill(...)`'s choices
+and the forms of `SHOW`, and reads regular expressions (`=~ /^web/`) and
+durations (`now() - 1h`) as such. A keyword used as a name, such as
+`name`, is an error until it is written in double quotes.
+
+In SQL, `date_bin`, `date_bin_gapfill` and the `selector_` functions
+complete with their signatures, and functions are read with
+`SHOW FUNCTIONS`. InfluxQL's come from a built-in list. See
+[Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** InfluxQL replies are read chunk by chunk (`chunked=true`)

@@ -108,6 +108,14 @@ The read-only check lets through `SELECT`, `WITH`, `SHOW`, `DESCRIBE` and
 read-only session, so the user's privileges are the real limit: grant only
 `SELECT`. See [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads HiveQL with the Spark SQL dialect, as for
+[Databricks](databricks.md#in-your-editor), and a `.hql` file opens in it.
+`${var}` substitutions read as parameters, and a name such as `2024_sales`
+completes without quotes. Functions are read with `SHOW FUNCTIONS`, each
+described with `DESCRIBE FUNCTION` when first needed.
+
 ## Notes
 
 - **Limits.** Results are fetched 1,000 rows at a time, up to the 10,000-row

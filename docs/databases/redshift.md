@@ -167,6 +167,23 @@ The read-only check is PostgreSQL's ([Safety](../safety.md)). The Data API
 has no read-only session, so a database user that may only read is the
 real limit there.
 
+## In your editor
+
+`gridpnt lsp` reads Redshift's own SQL: PostgreSQL 8's, with `TOP`,
+`QUALIFY`, `PIVOT`, `SUPER` navigation such as `c.orders[0].id`,
+`APPROXIMATE COUNT(DISTINCT ...)`, and `DISTKEY`, `SORTKEY` and `ENCODE`.
+Redshift reads a bare name in lower case, so a catalog name with capitals
+completes in double quotes. Its system views, such as `stl_query`,
+`svv_table_info` and `sys_query_history`, are offered with what each
+holds, and names starting `stl_`, `stv_`, `svl_`, `svcs_`, `svv_`, `sys_`
+or `pg_` are never flagged unknown.
+
+Code actions add `LIMIT 100` to a query with no limit, write it as `TOP`
+and back, and write `x::type` as `CAST(x AS type)` and back. The functions
+users wrote are read from `svv_redshift_functions`, or from `pg_proc`
+where that view is missing, and added to the built-in list. See
+[Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Data API limits.** Each query runs as a Data API statement. gridpnt

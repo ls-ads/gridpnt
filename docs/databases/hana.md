@@ -130,6 +130,18 @@ not recognise; see [Safety](../safety.md). `hdbsql` takes a statement as
 one line: comments are dropped, a line break inside a quoted value is
 refused, and a read must start with `SELECT`, `WITH` or `VALUES`.
 
+## In your editor
+
+`gridpnt lsp` reads SAP HANA SQL with SQLScript: `TOP`, `WITH HINT`,
+`DUMMY`, `DO BEGIN ... END` blocks, `v := value`, `:v` binds and
+`::ROWCOUNT`. HANA reads a bare name in upper case, so a catalog name with
+lower-case letters completes in double quotes, and the Quote action writes
+a name in upper case. A code action adds `TOP 100` to a query with no
+limit, and writes `TOP n` as `LIMIT n`, or back. `DUMMY`, the `SYS`,
+`PUBLIC` and `_SYS_` schemas and the `M_` monitoring views are never
+flagged unknown. The functions users wrote are read from `SYS.FUNCTIONS`
+and added to the built-in list. See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **`hdbsql` starts for every query**, catalog reads included, with

@@ -90,6 +90,22 @@ right: connect as one granted `SELECT` on what it reads, with no
 `EXECUTE` on procedures or functions and no `USAGE` on sequences. See
 [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads Firebird SQL with PSQL: `FIRST` and `SKIP`, `ROWS`,
+`PLAN`, `EXECUTE BLOCK`, routines, `DECLARE VARIABLE` and isql's
+`SET TERM`, so a block between `SET TERM` lines reads without errors.
+Firebird reads a bare name in upper case, so a catalog name with
+lower-case letters completes in double quotes, and the Quote action writes
+a name in upper case; a name with a `$`, such as `RDB$RELATIONS`,
+completes whole.
+
+A code action adds `FETCH FIRST 100 ROWS ONLY` to a query with no limit,
+and writes `FIRST n` as `FETCH FIRST n ROWS ONLY`, or back, and `ROWS n`
+as `FETCH FIRST`. The `RDB$`, `MON$` and `SEC$` tables are never flagged
+unknown. The functions users wrote are read from `RDB$FUNCTIONS` and added
+to the built-in list. See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Rows** are fetched in batches until one past the row cap or about

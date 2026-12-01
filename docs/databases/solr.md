@@ -164,9 +164,11 @@ what every JSON language gets, with completion inside its strings too:
 after `{!` in a query, the query parsers above, then local parameters;
 elsewhere in a query, fields, as `field:`; in `sort`, fields and
 `score`, then `asc` or `desc`; and after `[` in `fields`, the result
-transformers above. SQL is read with the generic SQL grammar, so it gets
-completion, hover and rename, but no syntax errors or formatting, and
-its names are not highlighted by what they name.
+transformers above. SQL is read with a grammar of Solr's own, on
+Calcite's: a name that needs quotes goes in backticks, a column called
+`value` or `timestamp` among them, as Calcite reserves those words, and
+`score` is never flagged unknown. It gets everything
+[SQL](../editor.md#sql) gets, syntax errors and formatting included.
 
 ## Notes
 

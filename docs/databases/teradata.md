@@ -108,6 +108,22 @@ modifier out. The Query Service cannot back the check up with a read-only
 session, so the user's own grants are the real limit. See
 [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads Teradata SQL: `SEL`, `INS`, `UPD` and `DEL`, `EQ` and
+the other comparison words, `TOP`, `SAMPLE`, `QUALIFY`, `LOCKING`,
+attributes such as `(FORMAT 'YYYY-MM-DD')`, macros, stored procedures and
+BTEQ's commands, such as `.LOGON`. Since the read-only check refuses
+`SEL`, a code action writes the short keywords in full.
+
+A code action adds `TOP 100` to a query with no limit, and others write a
+query's `TOP n` as `SAMPLE n`, which takes rows at random, or, with an
+`ORDER BY`, as `QUALIFY ROW_NUMBER() OVER (ORDER BY ...) <= n`, which
+keeps the order. Names compare in any case, so only their characters call
+for quotes. `DBC` and Teradata's other system databases are never flagged
+unknown, and functions are read from `DBC.FunctionsV`. See
+[Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Rows stop on the server.** Each query carries `row_limit`, so the

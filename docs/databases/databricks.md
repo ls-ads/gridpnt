@@ -211,6 +211,26 @@ read-only session to back this up, so the token's own permissions are the
 real limit: use one that can read only what you mean to read. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads Databricks SQL: three-part Unity Catalog names,
+completed a part at a time, `LATERAL VIEW`, `QUALIFY`, `PIVOT`, lambdas,
+the `:path` of JSON values with `::` casts, `:param` markers, and pipe
+syntax (`FROM t |> WHERE ...`), where a row limit is added as the step
+`|> LIMIT 100`. A name that needs quotes goes in backticks. The `system`
+tables, such as `system.query.history` and `system.billing.usage`, are
+offered with what each holds, and never flagged unknown. A code action
+writes `x::type` as `CAST(x AS type)` and back.
+
+Functions are read with `SHOW FUNCTIONS`, which gives their names alone;
+each is described with `DESCRIBE FUNCTION` the first time you hover over
+it, complete it or type its arguments, up to 32 a session. The language
+server never starts a stopped warehouse. The first statement it sends asks
+for the server's version; when the warehouse is not running, gridpnt
+refuses it, and the language server then reads and describes no functions
+for the rest of the session. Its catalog comes from Unity Catalog, which
+needs no warehouse. See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Browsing is free.** The catalog comes from Unity Catalog, not from a

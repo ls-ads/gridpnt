@@ -122,6 +122,19 @@ makes DynamoDB read the whole table, page by page and using read
 capacity, to find matching items. It is refused once with a warning; send
 it again unchanged to run it.
 
+## In your editor
+
+In `gridpnt lsp`, completion after a table and a `.`, as in
+`FROM "orders".`, offers the table's indexes, and hover on one shows its
+keys. When a query's `WHERE` names a key of one of the table's indexes but
+not the table's partition key, a code action reads through that index
+instead, as in `FROM "orders"."by_status"`. DynamoDB has no `LIMIT`, so
+none is offered, and one written is an error; so is a table alias.
+Attributes are only sampled, so one missing from the catalog is never
+flagged unknown. Functions come from a built-in list: `begins_with`,
+`contains`, `attribute_type`, `size` and `exists`. See
+[Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** Each page asks DynamoDB to evaluate only the rows still

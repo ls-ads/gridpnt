@@ -133,6 +133,23 @@ DML, DDL and scripting (`BEGIN`, `DECLARE`, `EXECUTE IMMEDIATE`, `CALL`,
 `SET`). BigQuery has no read-only session, so the account's roles are the
 real limit. See [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads GoogleSQL. A path in one pair of backticks, such as
+`my-project.analytics.people`, reads as its three names, so completion,
+hover and the unknown-name check all find the table; a wildcard table such
+as `analytics.events_*` is never flagged, and `_TABLE_SUFFIX` is known. It
+reads `STRUCT` and `ARRAY` types, `UNNEST ... WITH OFFSET`, `QUALIFY`,
+`* EXCEPT`, `@params` and pipe syntax (`FROM t |> WHERE ...`), where a row
+limit is added as the step `|> LIMIT 100`. A name that needs quotes goes
+in backticks, and the `INFORMATION_SCHEMA` views are offered with what
+each holds.
+
+The functions users wrote are read from `INFORMATION_SCHEMA.ROUTINES` of
+the `region-us` multi-region, or of `region-eu` when that fails, at most
+once a day, and added to the built-in list. See
+[Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Cost check.** Before each query, a free dry run asks BigQuery how many

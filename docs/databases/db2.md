@@ -146,6 +146,23 @@ not recognise; see [Safety](../safety.md). The command-line clients take a
 statement as one line: comments are dropped, a line break inside a quoted
 value is refused, and a read must start with `SELECT`, `WITH` or `VALUES`.
 
+## In your editor
+
+`gridpnt lsp` reads Db2 SQL with SQL PL: special registers such as
+`CURRENT DATE`, labelled durations such as `- 30 DAYS`, isolation clauses,
+`FINAL TABLE`, compound statements and handlers, and scripts whose
+statements end in `@` (`--#SET TERMINATOR @`). Variables and parameters
+have definitions, references, rename and hover within their batch.
+
+Db2 reads a bare name in upper case, so a catalog name with lower-case
+letters completes in double quotes, and the Quote action writes a name in
+upper case. Code actions add `FETCH FIRST 100 ROWS ONLY` to a query with
+no limit, write it as `LIMIT` or back, and add `WITH UR`, so a query reads
+without waiting for locks. The `SYSIBM`, `SYSCAT`, `SYSFUN`, `SYSPROC`,
+`SYSSTAT`, `SYSTOOLS`, `SYSIBMADM` and `SESSION` schemas are never flagged
+unknown. Functions, built-in and user-defined, are read from
+`SYSCAT.ROUTINES`. See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **REST jobs.** A query runs as a job that gridpnt polls; `Ctrl-c` and the

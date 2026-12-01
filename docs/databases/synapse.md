@@ -106,6 +106,12 @@ as a `SELECT`. `OPENROWSET` is refused even though serverless SQL pools use
 it to read files, so query those files through views or external tables
 that someone has made. See [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads Synapse's T-SQL as for
+[SQL Server](sqlserver.md#in-your-editor): names in brackets, `GO`
+batches, `@variables` and `TOP` row limits.
+
 ## Notes
 
 - Rows stop on the server one past the row cap, `Ctrl-c` and the timeout

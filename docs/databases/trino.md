@@ -101,6 +101,18 @@ The read-only check lets through `SELECT`, `WITH`, `VALUES`, `SHOW`,
 access control is the real limit. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads Trino SQL: `UNNEST ... WITH ORDINALITY`, whose columns
+complete, `MATCH_RECOGNIZE`, lambdas, `ROW`, `MAP` and `ARRAY` types,
+`FOR VERSION AS OF`, every form of `SHOW` and `DESCRIBE`, and
+`EXPLAIN (TYPE ...)`. The `information_schema` views and the
+`system.runtime` and `system.metadata` tables are offered with what each
+holds, and never flagged unknown. Code actions add `LIMIT 100` to a query
+with no limit, and write it as `FETCH FIRST` and back. Functions are read
+with `SHOW FUNCTIONS`. Presto, Athena and Starburst are read the same way.
+See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** A result keeps the first 10,000 rows or about 16 MiB, and the

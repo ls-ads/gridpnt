@@ -133,6 +133,22 @@ aggregates, `DISTINCT` or `GROUP BY` across partitions. Such a query gets
 an error that says so, rather than being run once per partition: filter
 on the partition key (`WHERE c.<key> = ...`) to run it in one partition.
 
+## In your editor
+
+In `gridpnt lsp`, a statement's container line tells the editor which
+container's properties to offer. After `c.`, completion lists the
+properties sampled from that container, hover shows a property's type, and
+Expand `*` writes them out as `c.id, c.total`, with a name that needs it
+written `c["first-name"]`. With no container line, no properties are
+offered, even with `container` set. `FROM c` names no table and properties
+are only sampled, so no name is ever flagged unknown.
+
+A code action adds `TOP 100` to a query with no limit, and writes `TOP n`
+as `OFFSET 0 LIMIT n`, or back. Cosmos DB SQL cannot quote a name, so a
+new alias must be a plain word, and no Quote action is offered. Functions
+come from a built-in list of Cosmos DB's own, such as `ARRAY_CONTAINS`.
+See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** Results arrive in pages of up to 1,000 items and are read as

@@ -100,6 +100,18 @@ TSMAs, `ALTER`, `KILL`, `COMPACT`, `TRIM`, `FLUSH`, the vgroup moves
 and the like, and a second statement. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads TDengine SQL: after a table, completion offers
+`PARTITION BY` and the windows (`INTERVAL`, `SESSION`, `STATE_WINDOW`,
+`EVENT_WINDOW` and `COUNT_WINDOW`), with `SLIDING` and `FILL`; durations
+such as `10m` and `NOW - 1h` read cleanly; and pseudo-columns such as
+`tbname`, `_wstart` and `_wend` are never flagged unknown. A name that
+needs quotes, such as a column called `match`, completes in backticks, and
+the outline lists a super table's columns and tags. The functions users
+created are read from `information_schema.ins_functions` and added to the
+built-in list. See [Your editor](../editor.md#sql).
+
 ## Notes
 
 - **Limits.** A `SELECT` with no `LIMIT` of its own gets `LIMIT` one row

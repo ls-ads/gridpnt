@@ -105,6 +105,7 @@ else `GCLOUD_PROJECT`.
 | `sslmode` | `require` (also `verify-full`), `prefer` or `disable` for `host` | HTTPS, or plain HTTP for this machine |
 | `trust_server_certificate` | `on` skips certificate checks for `host`, never for Google's token endpoint | `off` |
 | `pin` | Comma-separated table names, as the catalog shows them: the only ones gridpnt lists | every table |
+| `dialect` | The dialect `gridpnt lsp` reads the connection's documents in: `googlesql` (also `google_standard_sql`), or `postgresql` (also `postgres` or `pg`) for a database in Spanner's PostgreSQL dialect ([In your editor](#in-your-editor)). Anything else is refused. gridpnt itself finds a database's dialect when it connects | `googlesql` |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from Spanner | `off` |
 | `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
@@ -136,6 +137,16 @@ The read-only check lets through `SELECT` and `WITH` queries, and refuses
 DML, DDL and everything else. Spanner refuses DML in a read-only
 transaction anyway, and DDL cannot be sent through this API at all. See
 [the read-only check](../safety.md#the-read-only-check).
+
+## In your editor
+
+`gridpnt lsp` reads a Spanner database's documents as GoogleSQL, with
+Spanner's hints (`@{FORCE_INDEX=...}`), `THEN RETURN` and
+`INSERT OR UPDATE`. It reads documents before it opens any connection, so
+it cannot ask a database which dialect it speaks: set
+`dialect = postgresql` on a connection to a PostgreSQL-dialect database,
+and its documents are read as PostgreSQL. See
+[Your editor](../editor.md#sql).
 
 ## Notes
 
