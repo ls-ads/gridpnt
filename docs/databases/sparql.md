@@ -31,7 +31,8 @@ is ever stored in `connections.ini`
 ([Credentials](../connections.md#credentials)).
 
 `gridpnt config add` with no flags starts the wizard; choose `sparql` and
-it asks for the endpoint's URL and an optional user.
+it asks for the endpoint's URL, an optional user, and whether to sign
+with AWS IAM (`auth`, for Amazon Neptune only).
 
 ### Presets
 
@@ -51,8 +52,9 @@ dataset, repository or database where the store has several:
 
 A bare host name gets the port, and HTTPS unless it is this machine; a URL
 in `host` keeps its own scheme and port. Any preset also takes `endpoint`
-in place of `host`, for an endpoint at another path. The interactive
-wizard offers only `sparql`, so add a preset with flags, such as
+in place of `host`, for an endpoint at another path. The wizard offers
+each preset by its type: it asks for the host, then the dataset,
+repository or database when the store needs one. With flags:
 `gridpnt config add kg --type fuseki --host localhost --dataset people`.
 
 ## Sign-in methods

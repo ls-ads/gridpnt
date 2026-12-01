@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use gridpnt::audit::AuditLog;
 use gridpnt::backend::mssql::Mssql;
-use gridpnt::backend::{Backend, Limits, NodeKind, Value};
+use gridpnt::backend::{Backend, Limits, NodeKind, RowLimit, Value};
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::{AgentPolicy, Mssql as MssqlConfig, MssqlAuth, SslMode};
 use gridpnt::privacy::AgentSession;
-use gridpnt::{exec, mcp};
+use gridpnt::{exec, guard, mcp, worker};
 use mssql_mock::FakeMssql;
 use serde_json::{Value as Json, json};
 
@@ -68,6 +68,22 @@ fn sslmode_require_and_disable_enforce_tls_policy() {
         .err()
         .expect("sslmode = disable must reject TLS-required server");
     assert!(err.contains("requires TLS"), "{err}");
+}
+
+/// T-SQL has `TOP`, not `LIMIT`: the `Y` key's query reads the first rows
+/// with it, for SQL Server and its family alike, and passes the read-only
+/// check.
+#[test]
+fn the_y_key_skeleton_reads_the_first_rows_with_top() {
+    let server = FakeMssql::start("pw");
+    let mut ms = connect_mock(server.port, "pw", Some(SslMode::Disable), Vec::new()).unwrap();
+    assert_eq!(ms.row_limit(), RowLimit::Top);
+    let sql = worker::select_skeleton(&mut ms, None, &["dbo".into(), "people".into()]).unwrap();
+    assert_eq!(
+        sql,
+        "SELECT TOP 100\n    id,\n    name,\n    score,\n    payload,\n    notes\nFROM \"dbo\".\"people\""
+    );
+    assert!(guard::classify(&sql).allowed_read_only(), "{sql}");
 }
 
 #[test]

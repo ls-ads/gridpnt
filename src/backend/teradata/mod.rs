@@ -23,7 +23,7 @@ use ureq::Agent;
 use super::enterprise::http::{self, Job};
 use super::enterprise::rows::{Rows, affected};
 use super::enterprise::{Catalog, Credentials, EnterpriseBackend, Operation, Sql};
-use super::{Result, ResultSet, cloud_auth, endpoint};
+use super::{Result, ResultSet, RowLimit, cloud_auth, endpoint};
 use crate::config::{Enterprise, Teradata};
 
 /// The Query Service answers only this media type.
@@ -320,6 +320,7 @@ static CATALOG: Catalog = Catalog {
         )
     },
     non_comparable: &["CLOB", "BLOB", "JSON", "XML", "UDT", "ARRAY", "PERIOD", "ST_GEOMETRY"],
+    row_limit: RowLimit::Top,
 };
 
 #[cfg(test)]

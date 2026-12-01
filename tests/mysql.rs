@@ -1,12 +1,18 @@
 //! MySQL / MariaDB wire protocol v10 backend tests against an in-process
 //! loopback server (no external database required for CI). (DB-006, D-028)
 
+#[path = "common/dir.rs"]
+mod dir;
 #[path = "common/mysql_mock.rs"]
 mod mysql_mock;
 
+use std::fs;
 use std::io::Cursor;
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
+
+use dir::Dir;
 
 use gridpnt::audit::AuditLog;
 use gridpnt::backend::mysql::Mysql;
@@ -376,4 +382,35 @@ fn vitess_lists_its_keyspaces_not_a_tablets_databases() {
     let mut db = connect_mock(server.port, Some("pw"), Some(SslMode::Disable), Vec::new(), false).unwrap();
     let names: Vec<String> = db.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
     assert_eq!(names, ["app"]);
+}
+
+/// Without the `aws` program, an RDS IAM login says where a token can go
+/// instead: MySQL's own MYSQL_PWD, not PostgreSQL's PGPASSWORD.
+#[test]
+fn an_rds_login_without_the_aws_program_names_mysql_pwd() {
+    let dir = Dir::new("rds-login");
+    let config_dir = dir.0.join("gridpnt");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("connections.ini"),
+        "[rds]\ntype = mysql\nhost = 127.0.0.1\nuser = app\nauth = aws\n",
+    )
+    .unwrap();
+    // A PATH with nothing on it, so no `aws` program is found.
+    let nothing = dir.0.join("empty");
+    fs::create_dir_all(&nothing).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        .args(["mcp", "rds"])
+        .env("XDG_CONFIG_HOME", &dir.0)
+        .env("APPDATA", &dir.0)
+        .env("PATH", &nothing)
+        .env_remove("MYSQL_PWD")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("pass a token via MYSQL_PWD") && !stderr.contains("PGPASSWORD"),
+        "{stderr}"
+    );
 }

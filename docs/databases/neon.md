@@ -11,7 +11,7 @@ page covers what differs.
 | Default port | 5432 |
 | Read-only on the server | Yes: every query runs in a `READ ONLY` transaction, and the session starts read-only when the pooler allows it |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type neon --host HOST --database DB` (flags only: the interactive list does not offer it) |
+| Wizard | `gridpnt config add`, then choose `neon`; or `gridpnt config add NAME --type neon --host HOST --database DB` |
 
 ## Quick start
 

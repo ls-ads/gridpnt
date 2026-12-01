@@ -12,7 +12,7 @@ page gives the preset's defaults.
 | Default port | 7001 |
 | Read-only on the server | Only while gridpnt lacks QLever's access token. gridpnt sends only queries, and QLever changes nothing without that token, so never give it to gridpnt |
 | Write mode | Not available: gridpnt only sends SPARQL queries, never updates |
-| Wizard | `gridpnt config add NAME --type qlever --host HOST` (the interactive wizard offers only `sparql`, with the whole endpoint URL) |
+| Wizard | `gridpnt config add`, then choose `qlever`; or `gridpnt config add NAME --type qlever --host HOST` |
 
 ## Quick start
 

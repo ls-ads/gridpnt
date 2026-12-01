@@ -320,7 +320,8 @@
       "category": "relational",
       "types": [
         "postgres",
-        "postgresql"
+        "postgresql",
+        "pg"
       ],
       "language": "SQL",
       "dialect": null,
@@ -1277,7 +1278,8 @@
       "category": "document",
       "types": [
         "couchbase",
-        "cb"
+        "cb",
+        "n1ql"
       ],
       "language": "SQL++",
       "dialect": null,

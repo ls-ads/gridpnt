@@ -98,10 +98,13 @@ pin = main.sales, main.finance
 `gridpnt config add` with no settings runs the wizard. It asks for:
 
 1. a name for the connection;
-2. its type, as a number from the menu or a name such as `postgres`;
-   short names such as `pg`, `bq` and `es` work too;
-3. the settings that type needs, with defaults in brackets. Press `Enter`
-   to leave an optional one out;
+2. which database. Type its name, such as `postgres`, `cockroachdb` or
+   `fuseki`, or choose a kind of database by number and then one of the
+   databases listed under it; `Enter` there goes back to the kinds. Every
+   name `type =` takes works, short ones such as `pg`, `bq` and `es`
+   included, and the wizard saves the name you type;
+3. the settings that database needs, with defaults in brackets. Press
+   `Enter` to leave an optional one out;
 4. an environment label, write mode (only for databases that can write),
    and privacy mode for agents.
 
@@ -115,14 +118,12 @@ You can give the settings as flags instead, and skip the questions:
 gridpnt config add shop --type postgres --host db.example.com --database shop --user reader --env dev
 ```
 
-Most settings have a flag of the same name, with hyphens for underscores
-(`--host`, `--database`, `--tls-server-name`). `--host=x` works as well as
-`--host x`, and `--force` replaces a connection that already exists. The
-menu shows each database under its main name, but `--type` takes every
-name the database pages list. [Command line](cli.md#options-for-gridpnt-config-add)
-lists every flag and the databases that read it. A few settings have no
-flag, such as `workspace` for Azure Monitor and `version` for InfluxDB;
-add those with `gridpnt config edit`.
+Every setting has a flag, nearly always of the same name with hyphens for
+underscores (`--host`, `--database`, `--tls-server-name`). `--host=x`
+works as well as `--host x`, and `--force` replaces a connection that
+already exists. `--type` takes every name the database pages list, as the
+wizard does. [Command line](cli.md#options-for-gridpnt-config-add) lists
+every flag and the databases that read it.
 
 Either way, gridpnt checks the new connection before it saves anything, as
 `gridpnt config check` would. It keeps the rest of the file as it was,

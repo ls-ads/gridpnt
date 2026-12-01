@@ -11,7 +11,7 @@ with InfluxQL, and InfluxDB 3 with SQL or InfluxQL, over its HTTP API:
 | Default port | 8086 for versions 1 and 2, 8181 for version 3 |
 | Read-only on the server | No: InfluxDB 1.x runs some writes even through its query endpoint, so use a user or token that can only read |
 | Write mode | Not available: gridpnt only reads from InfluxDB |
-| Wizard | `gridpnt config add`, then choose `influxdb`; it asks for the version. `gridpnt config add NAME --type influxdb --host HOST` makes a version 1 connection, since no flag sets `version` |
+| Wizard | `gridpnt config add`, then choose `influxdb`; it asks for the version. Or `gridpnt config add NAME --type influxdb --host HOST --version 2`; without `--version` it is version 1 |
 
 ## Quick start
 
@@ -45,8 +45,13 @@ export INFLUX_PASSWORD='your-password'
 gridpnt metrics
 ```
 
-To change `version` or `language` on a connection the wizard made, use
-`gridpnt config edit`.
+The wizard asks for the version, and for version 3 the query language and
+the database. With flags, `--version` and `--language` set them:
+
+```sh
+gridpnt config add telemetry --type influxdb --version 3 \
+  --host https://influx.example.com --database telegraf
+```
 
 ## Sign-in methods
 

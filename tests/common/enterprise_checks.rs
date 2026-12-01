@@ -1,12 +1,12 @@
 use super::enterprise_mock::{Server, configured};
 use gridpnt::audit::AuditLog;
-use gridpnt::backend::{Backend, NodeKind, Value};
+use gridpnt::backend::{Backend, NodeKind, RowLimit, Value};
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::AgentPolicy;
-use gridpnt::exec;
 use gridpnt::lsp::{self, LspServer};
 use gridpnt::mcp;
 use gridpnt::privacy::AgentSession;
+use gridpnt::{exec, guard, worker};
 use serde_json::{Value as Json, json};
 use std::io::Cursor;
 
@@ -71,6 +71,19 @@ pub fn catalog(kind: &str, server: &Server, bad_types: &[&str]) {
             .rows[0][0],
         Value::Integer(4)
     );
+}
+
+/// The `Y` key's starting query for `APP.people`, built from the catalog
+/// as the grid builds it: it reads only the first rows its dialect's own
+/// way, `limit`, and passes the read-only check.
+pub fn skeleton(kind: &str, server: &Server, limit: RowLimit) {
+    let mut backend = configured(kind, server, "");
+    assert_eq!(backend.row_limit(), limit, "{kind}");
+    let sql = worker::select_skeleton(&mut backend, None, &["APP".into(), "people".into()]).unwrap();
+    // Lower-case names are quoted, so they keep their case.
+    let columns = ["\"id\"", "\"org_id\"", "\"payload\""].map(String::from);
+    assert_eq!(sql, limit.select("\"APP\".\"people\"", &columns, 100), "{kind}");
+    assert!(guard::classify(&sql).allowed_read_only(), "{kind}: {sql}");
 }
 
 pub fn mcp_lsp(kind: &str, server: &Server) {

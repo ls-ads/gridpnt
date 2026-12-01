@@ -12,7 +12,7 @@ what differs.
 | Default port | 3306 |
 | Read-only on the server | Yes: the session is read-only and every query runs in a `READ ONLY` transaction |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then type `mariadb` (saved as `type = mysql`); or `gridpnt config add NAME --type mariadb --host HOST` |
+| Wizard | `gridpnt config add`, then choose `mariadb`; or `gridpnt config add NAME --type mariadb --host HOST` |
 
 ## Quick start
 

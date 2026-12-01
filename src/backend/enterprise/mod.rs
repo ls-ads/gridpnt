@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, RowLimit, Value};
 use crate::guard;
 
 /// Borrowed at connection open and never serialized or printed.
@@ -95,6 +95,9 @@ pub(super) struct Catalog {
     /// Returns name, type, nullable, PK flag, and optional FK schema/table/column.
     pub columns: fn(&str, &str) -> String,
     pub non_comparable: &'static [&'static str],
+    /// How the database's SQL reads only the first rows: Oracle and Db2
+    /// have no `LIMIT`, and Teradata has `TOP` instead.
+    pub row_limit: RowLimit,
 }
 
 pub struct EnterpriseBackend {
@@ -284,6 +287,9 @@ impl Backend for EnterpriseBackend {
     fn relation_sql(&self, path: &[String]) -> Option<String> {
         let [schema, table] = path else { return None };
         Some(format!("{}.{}", self.quote_ident(schema), self.quote_ident(table)))
+    }
+    fn row_limit(&self) -> RowLimit {
+        self.catalog.row_limit
     }
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
         let verdict = guard::classify(sql);

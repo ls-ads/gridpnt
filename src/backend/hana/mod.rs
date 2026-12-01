@@ -9,7 +9,7 @@ use super::enterprise::cli::{Cli, Client};
 use super::enterprise::http::{self, Http, Job};
 use super::enterprise::rows::{Rows, affected, number, text};
 use super::enterprise::{Catalog, Credentials, EnterpriseBackend, Operation, Sql};
-use super::{Result, ResultSet};
+use super::{Result, ResultSet, RowLimit};
 use crate::config::{Enterprise, Hana};
 
 pub fn credentials() -> Credentials {
@@ -183,4 +183,5 @@ static CATALOG: Catalog = Catalog {
         "REAL_VECTOR",
         "HALF_VECTOR",
     ],
+    row_limit: RowLimit::Limit,
 };

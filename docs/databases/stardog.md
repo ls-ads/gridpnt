@@ -12,7 +12,7 @@ defaults.
 | Default port | 5820 |
 | Read-only on the server | Only with a read-only user. gridpnt sends only queries, but Stardog decides what the user may do: give it read permission on the database and nothing more |
 | Write mode | Not available: gridpnt only sends SPARQL queries, never updates |
-| Wizard | `gridpnt config add NAME --type stardog --host HOST --database NAME` (the interactive wizard offers only `sparql`, with the whole endpoint URL) |
+| Wizard | `gridpnt config add`, then choose `stardog`; or `gridpnt config add NAME --type stardog --host HOST --database NAME` |
 
 ## Quick start
 

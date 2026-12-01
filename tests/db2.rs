@@ -12,8 +12,8 @@ mod dir;
 mod enterprise_mock;
 
 use enterprise_mock::{backend, configured};
-use gridpnt::backend::Backend;
 use gridpnt::backend::enterprise::Credentials;
+use gridpnt::backend::{Backend, RowLimit};
 use gridpnt::exec;
 
 #[test]
@@ -29,6 +29,13 @@ fn catalog_keys_pins_guarded_writes_and_types() {
 #[test]
 fn mcp_profiles_and_scrubs_errors_and_lsp_completes() {
     checks::mcp_lsp("db2", &db2_mock::start());
+}
+
+/// Db2 reads the first rows with the SQL standard's `FETCH FIRST`, which
+/// every Db2 accepts.
+#[test]
+fn the_y_key_skeleton_fetches_the_first_rows() {
+    checks::skeleton("db2", &db2_mock::start(), RowLimit::FetchFirst);
 }
 
 #[cfg(unix)]

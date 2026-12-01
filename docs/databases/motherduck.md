@@ -10,7 +10,7 @@ extension, which you install beforehand.
 | Query language | SQL (DuckDB dialect) |
 | Read-only on the server | Yes: gridpnt attaches the database with `READ_ONLY`, and DuckDB refuses every write to it |
 | Write mode | Not available: `write = on` is refused |
-| Wizard | `gridpnt config add NAME --type motherduck --path md:DATABASE` |
+| Wizard | `gridpnt config add`, then choose `motherduck` and give the database's name; or `gridpnt config add NAME --type motherduck --path md:DATABASE` |
 
 ## Quick start
 

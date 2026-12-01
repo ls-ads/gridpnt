@@ -11,7 +11,7 @@ reaches it with its MySQL client on TiDB's own port, 4000, so the
 | Default port | 4000 |
 | Read-only on the server | No: TiDB refuses MySQL's read-only session switch, so use a user that may only read |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type tidb --host HOST` (flags only: the interactive list does not offer it) |
+| Wizard | `gridpnt config add`, then choose `tidb`; or `gridpnt config add NAME --type tidb --host HOST` |
 
 ## Quick start
 

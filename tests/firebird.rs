@@ -9,7 +9,7 @@ use std::time::Duration;
 use firebird_mock::{FakeFirebird, Options, PASSWORD, SERVER_SECRET, USER, dpb_item};
 use gridpnt::backend::firebird::Firebird;
 use gridpnt::backend::firebird::srp::Plugin;
-use gridpnt::backend::{Backend, Limits, NodeKind, Value};
+use gridpnt::backend::{Backend, Limits, NodeKind, RowLimit, Value};
 use gridpnt::config;
 use gridpnt::exec;
 
@@ -69,10 +69,15 @@ fn catalog_lists_relations_columns_and_keys() {
     );
     assert_eq!(fb.relation_sql(&["we\"ird".into()]).unwrap(), "\"we\"\"ird\"");
     assert_eq!(fb.preview_sql(&["PEOPLE".into()]).unwrap(), "SELECT * FROM \"PEOPLE\"");
-    assert!(
-        fb.select_skeleton("\"PEOPLE\"", &[])
-            .ends_with("FETCH FIRST 100 ROWS ONLY")
+    // Firebird has no `LIMIT`: the `Y` key's query fetches the first rows,
+    // and passes the read-only check.
+    assert_eq!(fb.row_limit(), RowLimit::FetchFirst);
+    let skeleton = fb.select_skeleton("\"PEOPLE\"", &["ID".into(), "NAME".into()]);
+    assert_eq!(
+        skeleton,
+        "SELECT\n    ID,\n    NAME\nFROM \"PEOPLE\"\nFETCH FIRST 100 ROWS ONLY"
     );
+    assert!(gridpnt::guard::classify(&skeleton).allowed_read_only(), "{skeleton}");
     // Names upper case and not reserved read as themselves.
     assert!(!fb.ident_needs_quoting("PRICE"));
     assert!(fb.ident_needs_quoting("Mixed") && fb.ident_needs_quoting("VALUE"));

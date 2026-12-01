@@ -97,6 +97,12 @@ cache_name = my-group
 region = eu-west-1
 ```
 
+The wizard asks for these when you answer its login question with
+`elasticache` or `memorydb`: the user if you gave none, the cache, whether
+it is serverless (ElastiCache only), the region and the profile. With
+flags they are `--user`, `--cache-name`, `--serverless on`, `--region` and
+`--profile`.
+
 ### Google Cloud Memorystore
 
 `auth = google` (or `gcp`, `memorystore`) signs in with a Google access

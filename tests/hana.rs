@@ -12,8 +12,8 @@ mod enterprise_mock;
 mod hana_mock;
 
 use enterprise_mock::{backend, configured};
-use gridpnt::backend::Backend;
 use gridpnt::backend::enterprise::Credentials;
+use gridpnt::backend::{Backend, RowLimit};
 use gridpnt::exec;
 
 #[test]
@@ -39,6 +39,12 @@ fn catalog_keys_pins_guarded_writes_and_types() {
 #[test]
 fn mcp_profiles_and_scrubs_errors_and_lsp_completes() {
     checks::mcp_lsp("hana", &hana_mock::start());
+}
+
+/// SAP HANA takes `LIMIT`, unlike the other enterprise databases.
+#[test]
+fn the_y_key_skeleton_keeps_limit() {
+    checks::skeleton("hana", &hana_mock::start(), RowLimit::Limit);
 }
 
 #[cfg(unix)]

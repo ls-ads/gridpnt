@@ -77,7 +77,7 @@ impl Mysql {
             },
             MysqlAuth::Aws => match std::env::var("MYSQL_PWD").ok().filter(|v| !v.is_empty()) {
                 Some(tok) => Some(tok),
-                None => Some(auth_ext::aws_rds_auth_token(&cfg.host, cfg.port, &user)?),
+                None => Some(auth_ext::aws_rds_auth_token(&cfg.host, cfg.port, &user, "MYSQL_PWD")?),
             },
             MysqlAuth::Gcloud => match std::env::var("MYSQL_PWD").ok().filter(|v| !v.is_empty()) {
                 Some(tok) => Some(tok),

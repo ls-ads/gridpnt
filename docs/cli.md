@@ -59,9 +59,12 @@ connections. Its commands below never store a password or token.
 `gridpnt config add [NAME] [OPTIONS]` adds a connection, or replaces one.
 
 Without options, it runs the wizard: it asks for `NAME` (unless given),
-the type, then only what that type needs, an environment label, write mode
-and privacy mode. With options, `NAME` must come first, nothing is asked,
-and an existing connection is replaced only with `--force`.
+the database, then only what that database needs, an environment label,
+write mode and privacy mode. Type the database's name, any name `--type`
+takes, or choose a kind of database by number and then one of its
+databases. The wizard saves the name you type. With options, `NAME` must
+come first, nothing is asked, and an existing connection is replaced only
+with `--force`.
 
 Either way, it checks the connection as `gridpnt config check` would,
 saves it without touching the rest of the file, and prints the
@@ -207,6 +210,8 @@ read each setting; each database's page in the
 | `--replica-set NAME` | MongoDB, DocumentDB, FerretDB: the replica set. |
 | `--db-host HOST` | Db2 through its REST service: the database host the service reaches. |
 | `--db-port PORT` | Db2 through its REST service: the database port the service reaches. |
+| `--workspace ID` | Azure Monitor: a Log Analytics workspace, Microsoft Sentinel's included. |
+| `--app ID` | Azure Monitor: an Application Insights app, by its application ID, instead of a workspace. |
 
 **What to read**
 
@@ -227,6 +232,7 @@ read each setting; each database's page in the
 | `--repository NAME` | A SPARQL store's repository, such as GraphDB's or AllegroGraph's. |
 | `--log-groups LIST` | CloudWatch Logs Insights: the log groups for queries that name none, separated by commas. |
 | `--tenant NAME` | A Chroma tenant, the `X-Scope-OrgID` for Prometheus, Mimir or Loki, or `AccountID[:ProjectID]` for VictoriaLogs. |
+| `--name NAME` | DuckLake, Iceberg: the name queries use for the lake or the catalog. It is not the connection's name. |
 
 **Signing in**
 
@@ -237,6 +243,8 @@ read each setting; each database's page in the
 | `--profile NAME` | A Databricks profile in `~/.databrickscfg`, a Snowflake connection in `~/.snowflake/connections.toml`, an AWS profile, or a Delta Sharing profile file. |
 | `--role ROLE` | A Snowflake, Trino or Firebird role. |
 | `--client-id ID` | An OAuth client: a Databricks service principal, or an Iceberg catalog's client. Its secret comes from the environment. |
+| `--oauth2-server-uri URL` | Iceberg: the OAuth2 token endpoint, when it is not the catalog's own. |
+| `--oauth2-scope SCOPE` | Iceberg: the scope the OAuth2 token is asked for. |
 | `--private-key-file FILE` | Snowflake: a PKCS#8 PEM private key for key-pair sign-in. |
 | `--private-key-path FILE` | The same as `--private-key-file`. |
 | `--oauth-resource URI` | The Entra ID scope or resource URI, for Snowflake's `auth = azure` and Azure Data Explorer. |
@@ -250,7 +258,8 @@ read each setting; each database's page in the
 | `--spn SPN` | PostgreSQL, SQL Server: the Kerberos or SSPI service principal name. |
 | `--service NAME` | OpenSearch with `--auth aws`: the signing service, `es` or `aoss`. |
 | `--cache-name NAME` | The Redis family on ElastiCache or MemoryDB: the cache whose IAM token to make. |
-| `--log-mech MECH` | Teradata: the logon mechanism, `DEFAULT`, `TD2`, `LDAP`, `KRB5` or `JWT`. |
+| `--serverless on\|off` | The Redis family on ElastiCache: whether the cache is an ElastiCache Serverless cache. Off unless set. |
+| `--log-mech MECH` | Teradata: the logon mechanism, `DEFAULT`, `TD1`, `TD2`, `LDAP`, `KRB5` or `JWT`. |
 
 **TLS**
 
@@ -280,6 +289,9 @@ read each setting; each database's page in the
 | `--http-path PATH` | Hive, Spark, Impala: the HiveServer2 HTTP path (`cliservice` unless set). |
 | `--sasl on\|off` | Hive, Spark, Impala: SASL PLAIN sign-in on the binary transport. |
 | `--api-version N` | Salesforce: the REST API version, such as `62.0`. |
+| `--version N` | InfluxDB: the server's version, `1`, `2` or `3`. `1` unless set. |
+| `--protocol NAME` | Trino: `presto` sends Presto's headers, as `--type presto` does. |
+| `--mdbtools DIR` | Access: the folder holding the mdbtools programs, when they are not on your `PATH`. |
 
 **Query behaviour**
 
@@ -291,12 +303,8 @@ read each setting; each database's page in the
 | `--multi-stage on\|off` | The same as `--multistage`. |
 | `--max-bytes-billed N` | BigQuery: the most bytes a query may bill; a hard cap. |
 | `--output-location URL` | Athena: where query results are written, such as `s3://bucket/prefix/`. |
-
-A few settings have no option: `workspace`, `app` and `timespan` (Azure
-Monitor), `version` and `language` (InfluxDB), `serverless` (ElastiCache
-Serverless), `mdbtools` (Access), `name` (DuckLake, Iceberg),
-`oauth2_server_uri` and `oauth2_scope` (Iceberg), and `protocol` (Trino).
-Add them with `gridpnt config edit`.
+| `--language NAME` | InfluxDB 3: `sql` (the default) or `influxql`. |
+| `--timespan SPAN` | Azure Monitor: the ISO 8601 duration every query covers, such as `P1D`. |
 
 ## Files
 

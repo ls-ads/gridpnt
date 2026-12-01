@@ -40,6 +40,12 @@ the entries that are listed; in the result, every cell, row by row.
 | `Y` | Copy a `SELECT` for the table or view |
 | `R` | Re-read this part of the catalog from the database |
 
+The `SELECT` that `Y` copies lists the columns and, on most SQL databases,
+asks for the first 100 rows the database's own way: `LIMIT 100`, or
+`TOP 100` on SQL Server and its family and on Teradata, or
+`FETCH FIRST 100 ROWS ONLY` on Oracle, Db2 and Firebird. A database with a
+query language of its own gets a starting query in that language.
+
 Columns show their type and marks such as `pk`, `not null` and
 `fk -> other_table`. When the entry under the cursor has a comment, the
 status line shows it; `g<` shows the whole of it.

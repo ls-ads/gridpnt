@@ -13,7 +13,7 @@ PlanetScale Postgres database is a PostgreSQL connection instead
 | Default port | 3306 |
 | Read-only on the server | Not checked: gridpnt asks for a read-only session and transaction as on MySQL, but does not check that PlanetScale enforces them. Use a password with a read-only role |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type planetscale --host HOST --database DB` (flags only: the interactive list does not offer it) |
+| Wizard | `gridpnt config add`, then choose `planetscale`; or `gridpnt config add NAME --type planetscale --host HOST --database DB` |
 
 ## Quick start
 

@@ -12,7 +12,7 @@ defaults and what gridpnt does differently for Virtuoso.
 | Default port | 8890 |
 | Read-only on the server | Only with a read-only user. Virtuoso will run an update sent to its query endpoint by a user allowed to make one, so gridpnt refuses updates itself; make sure the endpoint's user may not update |
 | Write mode | Not available: gridpnt only sends SPARQL queries, never updates |
-| Wizard | `gridpnt config add NAME --type virtuoso --host HOST` (the interactive wizard offers only `sparql`, with the whole endpoint URL) |
+| Wizard | `gridpnt config add`, then choose `virtuoso`; or `gridpnt config add NAME --type virtuoso --host HOST` |
 
 ## Quick start
 

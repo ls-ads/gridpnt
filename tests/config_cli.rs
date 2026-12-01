@@ -6,7 +6,7 @@ mod dir;
 
 use std::fs;
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use dir::Dir;
@@ -153,12 +153,12 @@ fn interactive_wizard_creates_snowflake_keypair_and_postgres_connections() {
     let cfg = dir.0.join("connections.ini");
 
     // Interactive Snowflake key-pair setup:
-    // name -> type (2 = snowflake) -> profile (empty) -> account -> user -> warehouse ->
+    // name -> type (by name) -> profile (empty) -> account -> user -> warehouse ->
     // role (empty) -> database (empty) -> schema (empty) -> auth (keypair) ->
     // private_key_file -> pin -> env -> write (off) -> agent_privacy (on)
     let answers = concat!(
         "sf_kp\n",
-        "2\n",
+        "snowflake\n",
         "\n",
         "myorg-free\n",
         "andrew\n",
@@ -278,17 +278,13 @@ fn enterprise_choices_flags_and_secret_refusal_reach_the_connections_file() {
     let dir = Dir::new("enterprise");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
-    for (choice, kind, input) in [
-        ("14", "oracle", "https://db.example\napp\n\nreader\nAPP.people\n"),
-        (
-            "15",
-            "db2",
-            "https://db.example\nSAMPLE\ndb.internal\n50001\n\nreader\nAPP\n",
-        ),
-        ("16", "hana", "\n\nREPORTING\n\nAPP\n"),
+    for (kind, input) in [
+        ("oracle", "https://db.example\napp\n\nreader\nAPP.people\n"),
+        ("db2", "https://db.example\nSAMPLE\ndb.internal\n50001\n\nreader\nAPP\n"),
+        ("hana", "\n\nREPORTING\n\nAPP\n"),
     ] {
-        let out = call(cfg.clone(), &["add", kind], &format!("{choice}\n{input}")).unwrap();
-        assert!(out.contains("14) oracle") && out.contains("15) db2") && out.contains("16) hana"));
+        let out = call(cfg.clone(), &["add", kind], &format!("{kind}\n{input}")).unwrap();
+        assert!(out.contains("1) Relational databases"), "{out}");
         assert!(out.contains(&format!("type = {kind}")));
     }
     call(
@@ -349,11 +345,11 @@ fn search_choices_never_offer_writes_and_keep_aws_settings() {
     let out = call(
         cfg.clone(),
         &["add", "logs"],
-        "17\nhttps://search.example.com\n\nreader\n\n\nlogs-*\nprod\n\n",
+        "9\n1\nhttps://search.example.com\n\nreader\n\n\nlogs-*\nprod\n\n",
     )
     .unwrap();
     assert!(
-        out.contains("17) elasticsearch") && out.contains("18) opensearch"),
+        out.contains("9) Search engines") && out.contains("1) elasticsearch") && out.contains("3) opensearch"),
         "{out}"
     );
     assert!(
@@ -370,7 +366,7 @@ fn search_choices_never_offer_writes_and_keep_aws_settings() {
     let out = call(
         cfg.clone(),
         &["add", "aws"],
-        "18\nhttps://x.eu-west-1.es.amazonaws.com\n\n\naws\neu-west-1\n\naoss\n\n\n\n\n",
+        "opensearch\nhttps://x.eu-west-1.es.amazonaws.com\n\n\naws\neu-west-1\n\naoss\n\n\n\n\n",
     )
     .unwrap();
     assert!(
@@ -456,10 +452,10 @@ fn cql_choices_keep_the_keyspace_and_never_offer_writes() {
     let out = call(
         cfg.clone(),
         &["add", "shop"],
-        "19\n10.0.0.5\n\nreader\nshop\n\nshop\n\n\n",
+        "7\n1\n10.0.0.5\n\nreader\nshop\n\nshop\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("19) cassandra") && out.contains("20) scylladb"), "{out}");
+    assert!(out.contains("1) cassandra") && out.contains("2) scylladb"), "{out}");
     assert!(
         out.contains("type = cassandra") && out.contains("keyspace = shop"),
         "{out}"
@@ -492,17 +488,15 @@ fn redis_and_valkey_wizard_numbers_settings_and_credentials() {
     let dir = Dir::new("redis-cli-settings");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
-    for (n, kind, env) in [(22, "redis", "REDIS_PASSWORD"), (23, "valkey", "VALKEY_PASSWORD")] {
+    for (kind, env) in [("redis", "REDIS_PASSWORD"), ("valkey", "VALKEY_PASSWORD")] {
         let out = call(
             cfg.clone(),
             &["add", kind],
             // ... TLS, trust, login, pins, label.
-            &format!("{n}\nrediss://cache.example.org\n6380\nreader\n3\nrequire\n\n\nuser:*\ndev\n\n"),
+            &format!("{kind}\nrediss://cache.example.org\n6380\nreader\n3\nrequire\n\n\nuser:*\ndev\n\n"),
         )
         .unwrap();
         for expected in [
-            "22) redis",
-            "23) valkey",
             &format!("type = {kind}"),
             "port = 6380",
             "user = reader",
@@ -557,10 +551,9 @@ fn neo4j_choice_asks_for_a_database_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "graph"],
-        "21\nlocalhost\n\nreader\nmovies\n\nPerson\n\n\n",
+        "neo4j\nlocalhost\n\nreader\nmovies\n\nPerson\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("21) neo4j"), "{out}");
     assert!(
         out.contains("type = neo4j") && out.contains("database = movies") && out.contains("pin = Person"),
         "{out}"
@@ -577,18 +570,18 @@ fn neo4j_choice_asks_for_a_database_and_never_offers_writes() {
 }
 
 #[test]
-fn mongodb_choice_24_and_flags_write_the_same_settings() {
+fn mongodb_choice_and_flags_write_the_same_settings() {
     let dir = Dir::new("mongo-config");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
     let out = call(
         cfg.clone(),
         &["add", "docs"],
-        "24\nlocalhost:27018,localhost:27019\n\nreader\naccounts\nshop\nrs0\nrequire\noff\nshop.people\nprod\n\n",
+        "mongodb\nlocalhost:27018,localhost:27019\n\nreader\naccounts\nshop\nrs0\nrequire\noff\nshop.people\nprod\n\n",
     )
     .unwrap();
     assert!(
-        out.contains("24) mongodb") && out.contains("MONGODB_PASSWORD") && !out.contains("Guarded write mode"),
+        out.contains("type = mongodb") && out.contains("MONGODB_PASSWORD") && !out.contains("Guarded write mode"),
         "{out}"
     );
     let out = call(
@@ -659,10 +652,9 @@ fn dynamodb_choice_asks_for_aws_settings_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "orders"],
-        "25\neu-west-1\nreader\n\norders\n\n\n\n",
+        "dynamodb\neu-west-1\nreader\n\norders\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("25) dynamodb"), "{out}");
     assert!(
         out.contains("type = dynamodb") && out.contains("region = eu-west-1") && out.contains("pin = orders"),
         "{out}"
@@ -692,8 +684,7 @@ fn d1_choice_asks_for_account_and_database_ids_and_never_offers_writes() {
     let dir = Dir::new("d1-cli");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
-    let out = call(cfg.clone(), &["add", "edge"], "30\nacct123\n0000-db\nusers\n\n\n\n").unwrap();
-    assert!(out.contains("30) d1"), "{out}");
+    let out = call(cfg.clone(), &["add", "edge"], "d1\nacct123\n0000-db\nusers\n\n\n\n").unwrap();
     assert!(
         out.contains("type = d1") && out.contains("account_id = acct123") && out.contains("database_id = 0000-db"),
         "{out}"
@@ -728,10 +719,9 @@ fn kusto_choice_asks_for_a_database_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "adx"],
-        "27\nhttps://help.kusto.windows.net\nSamples\n\nSamples\n\n\n\n",
+        "kusto\nhttps://help.kusto.windows.net\nSamples\n\nSamples\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("27) kusto"), "{out}");
     assert!(
         out.contains("type = kusto") && out.contains("database = Samples") && out.contains("help.kusto.windows.net"),
         "{out}"
@@ -766,10 +756,9 @@ fn cosmos_choice_asks_for_the_container_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "docs"],
-        "26\nhttps://acct.documents.azure.com:443/\n\nshop\npeople\n\n\n\n\n\n\n",
+        "cosmos\nhttps://acct.documents.azure.com:443/\n\nshop\npeople\n\n\n\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("26) cosmos"), "{out}");
     assert!(
         out.contains("type = cosmos") && out.contains("database = shop") && out.contains("container = people"),
         "{out}"
@@ -793,10 +782,9 @@ fn spanner_and_firestore_choices_ask_for_google_settings_and_never_offer_writes(
     let out = call(
         cfg.clone(),
         &["add", "ledger"],
-        "28\nmy-project\nmain\nledger\n\n\naccounts\n\n\n\n",
+        "spanner\nmy-project\nmain\nledger\n\n\naccounts\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("28) spanner") && out.contains("29) firestore"), "{out}");
     assert!(
         out.contains("type = spanner") && out.contains("instance = main") && out.contains("database = ledger"),
         "{out}"
@@ -806,7 +794,7 @@ fn spanner_and_firestore_choices_ask_for_google_settings_and_never_offer_writes(
     let out = call(
         cfg.clone(),
         &["add", "app"],
-        "29\nmy-project\n\n\nlocalhost:8080\nusers\n\n\n\n",
+        "firestore\nmy-project\n\n\nlocalhost:8080\nusers\n\n\n\n",
     )
     .unwrap();
     assert!(
@@ -830,10 +818,9 @@ fn druid_choice_asks_for_a_router_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "events"],
-        "31\nhttp://localhost:8888\nanalyst\ndruid\n\n\n\n",
+        "druid\nhttp://localhost:8888\nanalyst\ndruid\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("31) druid"), "{out}");
     assert!(
         out.contains("type = druid") && out.contains("host = http://localhost:8888") && out.contains("user = analyst"),
         "{out}"
@@ -857,10 +844,9 @@ fn pinot_choice_asks_for_a_broker_and_a_controller() {
     let out = call(
         cfg.clone(),
         &["add", "metrics"],
-        "32\nhttp://localhost:8099\nhttp://localhost:9000\n\non\n\n\n\n\n",
+        "pinot\nhttp://localhost:8099\nhttp://localhost:9000\n\non\n\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("32) pinot"), "{out}");
     assert!(
         out.contains("type = pinot")
             && out.contains("controller = http://localhost:9000")
@@ -897,10 +883,9 @@ fn dremio_choice_asks_for_a_url_and_an_optional_cloud_project() {
     let out = call(
         cfg.clone(),
         &["add", "lake"],
-        "33\nhttps://dremio.example.com:9047\nanalyst\n\nlake\n\n\n\n",
+        "dremio\nhttps://dremio.example.com:9047\nanalyst\n\nlake\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("33) dremio"), "{out}");
     assert!(
         out.contains("type = dremio") && out.contains("user = analyst") && out.contains("pin = lake"),
         "{out}"
@@ -933,10 +918,9 @@ fn teradata_choice_asks_for_the_query_service_and_a_system() {
     let out = call(
         cfg.clone(),
         &["add", "td"],
-        "37\nhttps://qs.example.com:1443\ntdprod\ndbc\n\nsales\n\n\n\n",
+        "teradata\nhttps://qs.example.com:1443\ntdprod\ndbc\n\nsales\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("37) teradata"), "{out}");
     assert!(
         out.contains("type = teradata") && out.contains("system = tdprod") && out.contains("user = dbc"),
         "{out}"
@@ -965,18 +949,17 @@ fn hiveserver2_choices_ask_for_a_host_and_never_offer_writes() {
     let dir = Dir::new("hive-cli");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
-    for (choice, name, ty, port) in [
-        ("34", "w1", "hive", "10000"),
-        ("35", "w2", "spark", "10000"),
-        ("36", "w3", "impala", "21050"),
+    for (name, ty, port) in [
+        ("w1", "hive", "10000"),
+        ("w2", "spark", "10000"),
+        ("w3", "impala", "21050"),
     ] {
         let out = call(
             cfg.clone(),
             &["add", name],
-            &format!("{choice}\nwarehouse.example.com\n\nanalyst\nsales\n\n\n\n"),
+            &format!("{ty}\nwarehouse.example.com\n\nanalyst\nsales\n\n\n\n"),
         )
         .unwrap();
-        assert!(out.contains(&format!("{choice}) {ty}")), "{out}");
         assert!(
             out.contains(&format!("type = {ty}")) && out.contains("database = sales"),
             "{out}"
@@ -1013,19 +996,18 @@ fn prometheus_and_victoriametrics_choices_never_offer_writes() {
     let dir = Dir::new("prometheus-cli");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
-    for (choice, name, ty, answers) in [
+    for (name, ty, answers) in [
         // user, managed auth, tenant, then pins.
-        ("40", "m1", "prometheus", "\n\n\nhttp_"),
+        ("m1", "prometheus", "\n\n\nhttp_"),
         // VictoriaMetrics is never a managed service: user, tenant, pins.
-        ("41", "m2", "victoriametrics", "\n\nhttp_"),
+        ("m2", "victoriametrics", "\n\nhttp_"),
     ] {
         let out = call(
             cfg.clone(),
             &["add", name],
-            &format!("{choice}\nhttp://localhost:9090\n{answers}\n\n\n\n"),
+            &format!("{ty}\nhttp://localhost:9090\n{answers}\n\n\n\n"),
         )
         .unwrap();
-        assert!(out.contains(&format!("{choice}) {ty}")), "{out}");
         assert!(
             out.contains(&format!("type = {ty}")) && out.contains("pin = http_"),
             "{out}"
@@ -1044,11 +1026,11 @@ fn log_store_choices_ask_for_their_settings_and_never_offer_writes() {
     let out = call(
         cfg.clone(),
         &["add", "l1"],
-        "68\nhttp://localhost:3100\n\nteam-a\nservice_name\n\n\n",
+        "11\n4\nhttp://localhost:3100\n\nteam-a\nservice_name\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("68) loki") && out.contains("70) cloudwatchlogs"), "{out}");
-    assert!(out.contains("Type (1-88 or name)"), "{out}");
+    assert!(out.contains("4) loki") && out.contains("3) cloudwatchlogs"), "{out}");
+    assert!(out.contains("Database name or kind (1-13)"), "{out}");
     assert!(
         out.contains("type = loki") && out.contains("tenant = team-a") && out.contains("pin = service_name"),
         "{out}"
@@ -1060,7 +1042,7 @@ fn log_store_choices_ask_for_their_settings_and_never_offer_writes() {
     let out = call(
         cfg.clone(),
         &["add", "v1"],
-        "69\nhttp://localhost:9428\n\n12:34\n\n\n\n",
+        "victorialogs\nhttp://localhost:9428\n\n12:34\n\n\n\n",
     )
     .unwrap();
     assert!(
@@ -1075,8 +1057,9 @@ fn log_store_choices_ask_for_their_settings_and_never_offer_writes() {
         "cloudwatch\nus-east-1\n\n/aws/lambda/api, /ecs/web\n/aws/\n\n\n",
     )
     .unwrap();
+    // An alias is saved as typed: `type =` takes it too.
     assert!(
-        out.contains("type = cloudwatchlogs") && out.contains("log_groups = /aws/lambda/api, /ecs/web"),
+        out.contains("type = cloudwatch\n") && out.contains("log_groups = /aws/lambda/api, /ecs/web"),
         "{out}"
     );
     assert!(!out.contains("Guarded write mode") && out.contains("billed"), "{out}");
@@ -1107,10 +1090,9 @@ fn splunk_choice_asks_for_the_management_url_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "s1"],
-        "71\nhttps://localhost:8089\nanalyst\non\nmain, web\n\n\n",
+        "splunk\nhttps://localhost:8089\nanalyst\non\nmain, web\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("71) splunk"), "{out}");
     assert!(
         out.contains("type = splunk")
             && out.contains("host = https://localhost:8089")
@@ -1160,10 +1142,10 @@ fn solr_choice_asks_for_a_url_and_a_collection_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "s1"],
-        "72\nhttp://localhost:8983\nproducts\nreader\n\n\n\n",
+        "solr\nhttp://localhost:8983\nproducts\nreader\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("72) solr") && out.contains("type = solr"), "{out}");
+    assert!(out.contains("type = solr"), "{out}");
     assert!(
         out.contains("collection = products") && out.contains("user = reader"),
         "{out}"
@@ -1202,10 +1184,10 @@ fn lakehouse_choices_ask_for_their_catalogs_and_never_offer_writes() {
     let out = call(
         cfg.clone(),
         &["add", "ice"],
-        "73\nhttps://catalog.example.com/api/catalog\nanalytics\nreader\ns3://bucket/wh/\nsales\n\n\n",
+        "3\n4\nhttps://catalog.example.com/api/catalog\nanalytics\nreader\ns3://bucket/wh/\nsales\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("73) iceberg") && out.contains("75) deltasharing"), "{out}");
+    assert!(out.contains("4) iceberg") && out.contains("1) deltasharing"), "{out}");
     for line in [
         "type = iceberg",
         "uri = https://catalog.example.com/api/catalog",
@@ -1224,20 +1206,30 @@ fn lakehouse_choices_ask_for_their_catalogs_and_never_offer_writes() {
     let out = call(
         cfg.clone(),
         &["add", "glue"],
-        "73\n\nglue\nus-east-1\n123456789012\n\n\n\n\n\n",
+        "iceberg\n\nglue\nus-east-1\n123456789012\n\n\n\n\n\n",
     )
     .unwrap();
     assert!(
         out.contains("endpoint_type = glue") && out.contains("region = us-east-1"),
         "{out}"
     );
-    let out = call(cfg.clone(), &["add", "lake"], "74\n/data/lake/meta.ducklake\n\n\n\n").unwrap();
+    let out = call(
+        cfg.clone(),
+        &["add", "lake"],
+        "ducklake\n/data/lake/meta.ducklake\n\n\n\n",
+    )
+    .unwrap();
     assert!(
         out.contains("type = ducklake") && out.contains("catalog = /data/lake/meta.ducklake"),
         "{out}"
     );
     assert!(!out.contains("Guarded write mode"), "{out}");
-    let out = call(cfg.clone(), &["add", "share"], "75\n/home/x/sales.share\nsales\n\n\n").unwrap();
+    let out = call(
+        cfg.clone(),
+        &["add", "share"],
+        "deltasharing\n/home/x/sales.share\nsales\n\n\n",
+    )
+    .unwrap();
     assert!(
         out.contains("type = deltasharing")
             && out.contains("profile = /home/x/sales.share")
@@ -1271,11 +1263,8 @@ fn dataverse_choice_asks_for_the_environment_and_never_offers_writes() {
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
     // host, pins, then env and privacy.
-    let out = call(cfg, &["add", "crm"], "80\ncontoso.crm.dynamics.com\n\n\n\n").unwrap();
-    assert!(
-        out.contains("80) dataverse") && out.contains("type = dataverse"),
-        "{out}"
-    );
+    let out = call(cfg, &["add", "crm"], "dataverse\ncontoso.crm.dynamics.com\n\n\n\n").unwrap();
+    assert!(out.contains("type = dataverse"), "{out}");
     assert!(out.contains("host = contoso.crm.dynamics.com"), "{out}");
     assert!(
         !out.contains("Guarded write mode") && out.contains("DATAVERSE_TOKEN"),
@@ -1289,8 +1278,8 @@ fn access_choice_asks_for_the_file_and_never_offers_writes() {
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
     // path, mdbtools directory, then env and privacy.
-    let out = call(cfg, &["add", "shop"], "81\n/data/shop.accdb\n\n\n\n").unwrap();
-    assert!(out.contains("81) access") && out.contains("type = access"), "{out}");
+    let out = call(cfg, &["add", "shop"], "access\n/data/shop.accdb\n\n\n\n").unwrap();
+    assert!(out.contains("type = access"), "{out}");
     assert!(out.contains("path = /data/shop.accdb"), "{out}");
     assert!(!out.contains("Guarded write mode"), "{out}");
 }
@@ -1300,14 +1289,14 @@ fn sparql_choice_asks_for_the_endpoint_and_never_offers_writes() {
     let dir = Dir::new("sparql-cli");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
-    // endpoint, user, then env and privacy.
+    // endpoint, user, auth, then env and privacy.
     let out = call(
         cfg.clone(),
         &["add", "kg"],
-        "87\nhttp://localhost:3030/ds/sparql\nreader\n\n\n",
+        "sparql\nhttp://localhost:3030/ds/sparql\nreader\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("87) sparql") && out.contains("type = sparql"), "{out}");
+    assert!(out.contains("type = sparql") && !out.contains("auth ="), "{out}");
     assert!(
         out.contains("endpoint = http://localhost:3030/ds/sparql") && out.contains("user = reader"),
         "{out}"
@@ -1345,10 +1334,9 @@ fn questdb_choice_asks_for_a_url_and_never_offers_writes() {
     let out = call(
         cfg,
         &["add", "ticks"],
-        "39\nhttp://localhost:9000\nadmin\ntrades\n\n\n\n",
+        "questdb\nhttp://localhost:9000\nadmin\ntrades\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("39) questdb"), "{out}");
     assert!(out.contains("type = questdb") && out.contains("user = admin"), "{out}");
     assert!(!out.contains("Guarded write mode"), "{out}");
     assert!(out.contains("QUESTDB_PASSWORD"), "{out}");
@@ -1362,10 +1350,15 @@ fn influxdb_choice_asks_for_a_version_and_never_offers_writes() {
     let out = call(
         cfg,
         &["add", "metrics"],
-        "38\nhttp://localhost:8181\n3\ntelegraf\n\n\n\n\n",
+        "influxdb\nhttp://localhost:8181\n3\n\ntelegraf\n\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("38) influxdb"), "{out}");
+    assert!(out.contains("Query language (sql / influxql) [sql]"), "{out}");
+    // `user` works on every version, so the question names none.
+    assert!(
+        out.contains("User [optional; password from INFLUX_PASSWORD]") && !out.contains("(version 1)"),
+        "{out}"
+    );
     assert!(
         out.contains("type = influxdb") && out.contains("version = 3") && out.contains("database = telegraf"),
         "{out}"
@@ -1382,10 +1375,9 @@ fn document_store_choices_ask_for_their_databases_and_never_offer_writes() {
     let out = call(
         cfg.clone(),
         &["add", "graph"],
-        "42\nhttp://localhost:8000\napp\nmain\nreader\ndatabase\n\n\n\n\n",
+        "surrealdb\nhttp://localhost:8000\napp\nmain\nreader\ndatabase\n\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("42) surrealdb"), "{out}");
     for line in [
         "type = surrealdb",
         "namespace = app",
@@ -1404,14 +1396,14 @@ fn document_store_choices_ask_for_their_databases_and_never_offer_writes() {
         "arango\nhttp://localhost:8529\n\nroot\n\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("type = arangodb") && out.contains("user = root"), "{out}");
+    assert!(out.contains("type = arango\n") && out.contains("user = root"), "{out}");
     assert!(!out.contains("database ="), "the default _system is not written: {out}");
     assert!(out.contains("ARANGO_PASSWORD"), "{out}");
 
     let out = call(
         cfg.clone(),
         &["add", "couch"],
-        "44\nhttp://localhost:5984\npeople\n\n\n\n\n\n",
+        "couchdb\nhttp://localhost:5984\npeople\n\n\n\n\n\n",
     )
     .unwrap();
     assert!(
@@ -1454,10 +1446,9 @@ fn couchbase_choice_asks_for_a_bucket_and_scope_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "travel"],
-        "45\ncb.example.com\ntravel-sample\ninventory\nreader\n\n\n\n\n",
+        "couchbase\ncb.example.com\ntravel-sample\ninventory\nreader\n\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("45) couchbase"), "{out}");
     for line in [
         "type = couchbase",
         "bucket = travel-sample",
@@ -1499,10 +1490,9 @@ fn neptune_choice_asks_for_an_endpoint_and_never_offers_writes() {
     let out = call(
         cfg,
         &["add", "graph"],
-        "46\ndb.cluster-ro-x.us-east-1.neptune.amazonaws.com\nus-east-1\n\n\n\n\n\n",
+        "neptune\ndb.cluster-ro-x.us-east-1.neptune.amazonaws.com\nus-east-1\n\n\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("46) neptune"), "{out}");
     assert!(
         out.contains("type = neptune") && out.contains("region = us-east-1"),
         "{out}"
@@ -1519,15 +1509,15 @@ fn yugabytedb_and_documentdb_choices_reuse_their_wire_protocols() {
     let out = call(
         cfg.clone(),
         &["add", "yb"],
-        "47\nyb.example.com\n\nyugabyte\nreader\n\n\n\n\n\n",
+        "yugabytedb\nyb.example.com\n\nyugabyte\nreader\n\n\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("47) yugabytedb") && out.contains("Port [5433]"), "{out}");
+    assert!(out.contains("Port [5433]"), "{out}");
     assert!(
         out.contains("type = yugabytedb") && out.contains("database = yugabyte"),
         "{out}"
     );
-    let out = call(cfg.clone(), &["add", "ycql"], "48\nyb.example.com\n\n\n\n\n\n\n\n").unwrap();
+    let out = call(cfg.clone(), &["add", "ycql"], "ycql\nyb.example.com\n\n\n\n\n\n\n\n").unwrap();
     assert!(
         out.contains("type = ycql") && !out.contains("Guarded write mode"),
         "{out}"
@@ -1536,7 +1526,7 @@ fn yugabytedb_and_documentdb_choices_reuse_their_wire_protocols() {
     let out = call(
         cfg,
         &["add", "docs"],
-        "49\ndocdb.example.com\n\nreader\n\n\n\n\n\n\n\n\n",
+        "documentdb\ndocdb.example.com\n\nreader\n\n\n\n\n\n\n\n\n",
     )
     .unwrap();
     assert!(
@@ -1576,10 +1566,9 @@ fn vector_database_choices_ask_for_a_url_and_never_offer_writes() {
     let out = call(
         cfg.clone(),
         &["add", "embeddings"],
-        "50\nhttp://localhost:6333\ndocs\n\n\n\n\n",
+        "qdrant\nhttp://localhost:6333\ndocs\n\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("50) qdrant") && out.contains("55) pinecone"), "{out}");
     assert!(
         out.contains("type = qdrant") && out.contains("collection = docs"),
         "{out}"
@@ -1589,14 +1578,14 @@ fn vector_database_choices_ask_for_a_url_and_never_offer_writes() {
     let out = call(
         cfg.clone(),
         &["add", "chroma"],
-        "52\nhttp://localhost:8000\nproject\nacme\n\n\n\n\n\n",
+        "chroma\nhttp://localhost:8000\nproject\nacme\n\n\n\n\n\n",
     )
     .unwrap();
     assert!(
         out.contains("database = project") && out.contains("tenant = acme"),
         "{out}"
     );
-    let out = call(cfg.clone(), &["add", "pine"], "55\n\nindex-a\n\n\n\n\n").unwrap();
+    let out = call(cfg.clone(), &["add", "pine"], "pinecone\n\nindex-a\n\n\n\n\n").unwrap();
     assert!(out.contains("type = pinecone") && !out.contains("host ="), "{out}");
     assert!(out.contains("PINECONE_API_KEY"), "{out}");
     let flags = call(
@@ -1625,10 +1614,9 @@ fn protocol_compatible_engines_and_managed_clouds_have_their_own_choices() {
     let out = call(
         cfg.clone(),
         &["add", "mz"],
-        "56\nlocalhost\n\nmaterialize\nmaterialize\n\n\n\n\n\n\n",
+        "materialize\nlocalhost\n\nmaterialize\nmaterialize\n\n\n\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("56) materialize") && out.contains("66) kvrocks"), "{out}");
     assert!(
         out.contains("type = materialize") && out.contains("Port [6875]"),
         "{out}"
@@ -1636,11 +1624,11 @@ fn protocol_compatible_engines_and_managed_clouds_have_their_own_choices() {
     let out = call(
         cfg.clone(),
         &["add", "dsql"],
-        "59\nabc123.dsql.us-east-1.on.aws\n\n\n\n",
+        "dsql\nabc123.dsql.us-east-1.on.aws\n\n\n\n",
     )
     .unwrap();
     assert!(out.contains("type = dsql") && !out.contains("user ="), "{out}");
-    let out = call(cfg.clone(), &["add", "kv"], "66\nlocalhost\n\n\n\n\n\n\n\n\n").unwrap();
+    let out = call(cfg.clone(), &["add", "kv"], "kvrocks\nlocalhost\n\n\n\n\n\n\n\n\n").unwrap();
     assert!(out.contains("type = kvrocks") && out.contains("Port [6666]"), "{out}");
     assert!(!out.contains("Guarded write mode"), "{out}");
     let flags = call(
@@ -1676,13 +1664,15 @@ fn managed_redis_logins_ask_for_the_cache_name() {
     let out = call(
         cfg,
         &["add", "cache"],
-        "22\nrediss://master.my-group.abc123.use1.cache.amazonaws.com\n\napp-user\n\n\n\nelasticache\nmy-group\nus-east-1\n\n\n\n",
+        "redis\nrediss://master.my-group.abc123.use1.cache.amazonaws.com\n\napp-user\n\n\n\nelasticache\nmy-group\non\nus-east-1\nprod\n\n\n\n",
     )
     .unwrap();
     for expected in [
         "auth = elasticache",
         "cache_name = my-group",
+        "serverless = on",
         "region = us-east-1",
+        "profile = prod",
         "user = app-user",
     ] {
         assert!(out.contains(expected), "{expected}: {out}");
@@ -1697,13 +1687,10 @@ fn azure_monitor_choice_takes_a_workspace_or_an_app() {
     let out = call(
         cfg.clone(),
         &["add", "logs"],
-        "67\n00000000-1111-2222-3333-444444444444\nP1D\n\n\n\n",
+        "azuremonitor\n00000000-1111-2222-3333-444444444444\nP1D\n\n\n\n",
     )
     .unwrap();
-    assert!(
-        out.contains("67) azuremonitor") && out.contains("type = azuremonitor"),
-        "{out}"
-    );
+    assert!(out.contains("type = azuremonitor"), "{out}");
     assert!(
         out.contains("workspace = 00000000-1111-2222-3333-444444444444") && out.contains("timespan = P1D"),
         "{out}"
@@ -1712,11 +1699,19 @@ fn azure_monitor_choice_takes_a_workspace_or_an_app() {
         !out.contains("Guarded write mode") && out.contains("AZURE_MONITOR_TOKEN"),
         "{out}"
     );
-    let out = call(cfg, &["add", "web"], "67\napp:abc-123\n\n\n\n\n").unwrap();
+    let out = call(cfg.clone(), &["add", "web"], "azuremonitor\napp:abc-123\n\n\n\n\n").unwrap();
     assert!(out.contains("app = abc-123"), "{out}");
+    // Application Insights asks for the application ID itself.
+    let out = call(cfg, &["add", "web2"], "appinsights\nabc-456\n\n\n\n\n").unwrap();
+    assert!(
+        out.contains("Application Insights application ID")
+            && out.contains("type = appinsights")
+            && out.contains("app = abc-456"),
+        "{out}"
+    );
 }
 
-// Small REST stores (DB-052): choices 82 to 86, each read-only.
+// Small REST stores (DB-052), each read-only.
 
 #[test]
 fn etcd_choice_asks_for_a_url_a_user_and_prefixes_and_never_offers_writes() {
@@ -1727,10 +1722,9 @@ fn etcd_choice_asks_for_a_url_a_user_and_prefixes_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "e1"],
-        "82\nhttps://etcd.example.com:2379\nreader\n/app/, /config/\n\n\n",
+        "etcd\nhttps://etcd.example.com:2379\nreader\n/app/, /config/\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("82) etcd"), "{out}");
     for line in [
         "type = etcd",
         "host = https://etcd.example.com:2379",
@@ -1760,8 +1754,7 @@ fn azure_table_choice_takes_an_account_or_an_endpoint_and_never_offers_writes() 
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
     // Account, table, pins, then env and privacy.
-    let out = call(cfg.clone(), &["add", "t1"], "83\nmystorage\npeople\n\n\n\n").unwrap();
-    assert!(out.contains("83) azuretable"), "{out}");
+    let out = call(cfg.clone(), &["add", "t1"], "azuretable\nmystorage\npeople\n\n\n\n").unwrap();
     assert!(
         out.contains("type = azuretable") && out.contains("account = mystorage") && out.contains("table = people"),
         "{out}"
@@ -1774,7 +1767,7 @@ fn azure_table_choice_takes_an_account_or_an_endpoint_and_never_offers_writes() 
     let out = call(
         cfg.clone(),
         &["add", "t2"],
-        "83\n\nhttp://127.0.0.1:10002/devstoreaccount1\n\npeople\n\n\n",
+        "azuretable\n\nhttp://127.0.0.1:10002/devstoreaccount1\n\npeople\n\n\n",
     )
     .unwrap();
     assert!(
@@ -1824,10 +1817,9 @@ fn tdengine_choice_asks_for_a_url_user_and_database_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "iot"],
-        "84\nhttp://localhost:6041\nreader\npower\n\n\n\n",
+        "tdengine\nhttp://localhost:6041\nreader\npower\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("84) tdengine"), "{out}");
     for line in [
         "type = tdengine",
         "host = http://localhost:6041",
@@ -1850,7 +1842,7 @@ fn tdengine_choice_asks_for_a_url_user_and_database_and_never_offers_writes() {
 }
 
 #[test]
-fn firebird_choice_88_asks_for_host_database_and_user_and_never_offers_writes() {
+fn firebird_choice_asks_for_host_database_and_user_and_never_offers_writes() {
     let dir = Dir::new("firebird-cli");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
@@ -1858,10 +1850,9 @@ fn firebird_choice_88_asks_for_host_database_and_user_and_never_offers_writes() 
     let out = call(
         cfg.clone(),
         &["add", "shop"],
-        "88\ndb.example.com\n\n/data/shop.fdb\nreader\nREPORTING\nPEOPLE, ORDERS\n\n\n",
+        "firebird\ndb.example.com\n\n/data/shop.fdb\nreader\nREPORTING\nPEOPLE, ORDERS\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("88) firebird"), "{out}");
     for line in [
         "type = firebird",
         "host = db.example.com",
@@ -1948,10 +1939,9 @@ fn rqlite_choice_asks_for_a_url_user_and_level_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "r1"],
-        "85\nhttp://localhost:4001\nreader\nweak\n\n\n\n",
+        "rqlite\nhttp://localhost:4001\nreader\nweak\n\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("85) rqlite"), "{out}");
     for line in [
         "type = rqlite",
         "host = http://localhost:4001",
@@ -1998,10 +1988,9 @@ fn meilisearch_choice_asks_for_a_url_and_an_index_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "m1"],
-        "86\nhttp://localhost:7700\nmovies\nmovies, books\n\n\n",
+        "meilisearch\nhttp://localhost:7700\nmovies\nmovies, books\n\n\n",
     )
     .unwrap();
-    assert!(out.contains("86) meilisearch"), "{out}");
     for line in [
         "type = meilisearch",
         "host = http://localhost:7700",
@@ -2038,13 +2027,18 @@ fn meilisearch_choice_asks_for_a_url_and_an_index_and_never_offers_writes() {
 }
 
 #[test]
-fn sheets_choice_76_asks_for_a_spreadsheet_and_never_offers_writes() {
+fn sheets_choice_asks_for_a_spreadsheet_and_never_offers_writes() {
     let dir = Dir::new("sheets-cli");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
     // spreadsheet, header, credentials file, pins, then env and privacy.
-    let out = call(cfg.clone(), &["add", "budget"], "76\nabc_DEF-1\noff\n\nBudget\n\n\n").unwrap();
-    assert!(out.contains("76) sheets") && out.contains("type = sheets"), "{out}");
+    let out = call(
+        cfg.clone(),
+        &["add", "budget"],
+        "sheets\nabc_DEF-1\noff\n\nBudget\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("type = sheets"), "{out}");
     assert!(
         out.contains("spreadsheet = abc_DEF-1") && out.contains("header = off") && out.contains("pin = Budget"),
         "{out}"
@@ -2063,8 +2057,9 @@ fn sheets_choice_76_asks_for_a_spreadsheet_and_never_offers_writes() {
         flags.contains("spreadsheet = s1") && flags.contains("header = on"),
         "{flags}"
     );
+    // An alias is saved as typed: `type =` takes it too.
     let alias = call(cfg.clone(), &["add", "b3"], "gsheets\ns2\n\n\n\n\n\n").unwrap();
-    assert!(alias.contains("type = sheets"), "{alias}");
+    assert!(alias.contains("type = gsheets"), "{alias}");
     let list = call(cfg, &["list"], "").unwrap();
     assert!(list.contains("spreadsheet abc_DEF-1"), "{list}");
     let refused = call(
@@ -2077,16 +2072,18 @@ fn sheets_choice_76_asks_for_a_spreadsheet_and_never_offers_writes() {
 }
 
 #[test]
-fn excel_online_choice_77_names_one_workbook_and_never_offers_writes() {
+fn excel_online_choice_names_one_workbook_and_never_offers_writes() {
     let dir = Dir::new("excelonline-cli");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
     // A OneDrive path, then header, pins, env and privacy.
-    let out = call(cfg.clone(), &["add", "q1"], "77\n/Reports/Q1.xlsx\n\nSummary\n\n\n").unwrap();
-    assert!(
-        out.contains("77) excelonline") && out.contains("type = excelonline"),
-        "{out}"
-    );
+    let out = call(
+        cfg.clone(),
+        &["add", "q1"],
+        "excelonline\n/Reports/Q1.xlsx\n\nSummary\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("type = excelonline"), "{out}");
     assert!(
         out.contains("path = /Reports/Q1.xlsx") && out.contains("pin = Summary"),
         "{out}"
@@ -2099,7 +2096,7 @@ fn excel_online_choice_77_names_one_workbook_and_never_offers_writes() {
     let out = call(
         cfg.clone(),
         &["add", "q2"],
-        "77\n\ncontoso.sharepoint.com,1,2\n/Shared/Q2.xlsx\n\n\n\n\n",
+        "excelonline\n\ncontoso.sharepoint.com,1,2\n/Shared/Q2.xlsx\n\n\n\n\n",
     )
     .unwrap();
     assert!(
@@ -2107,7 +2104,12 @@ fn excel_online_choice_77_names_one_workbook_and_never_offers_writes() {
         "{out}"
     );
     // Neither: a drive and an item.
-    let out = call(cfg.clone(), &["add", "q3"], "77\n\n\nb!drive\n01ITEM\noff\n\n\n\n").unwrap();
+    let out = call(
+        cfg.clone(),
+        &["add", "q3"],
+        "excelonline\n\n\nb!drive\n01ITEM\noff\n\n\n\n",
+    )
+    .unwrap();
     assert!(
         out.contains("drive = b!drive") && out.contains("item = 01ITEM") && out.contains("header = off"),
         "{out}"
@@ -2136,16 +2138,18 @@ fn excel_online_choice_77_names_one_workbook_and_never_offers_writes() {
 }
 
 #[test]
-fn salesforce_choice_78_takes_a_cli_org_or_an_instance_and_never_offers_writes() {
+fn salesforce_choice_takes_a_cli_org_or_an_instance_and_never_offers_writes() {
     let dir = Dir::new("salesforce-cli");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
     // A CLI org, the API version, pins, then env and privacy.
-    let out = call(cfg.clone(), &["add", "crm"], "78\nmy-org\n\nAccount, Contact\n\n\n").unwrap();
-    assert!(
-        out.contains("78) salesforce") && out.contains("type = salesforce"),
-        "{out}"
-    );
+    let out = call(
+        cfg.clone(),
+        &["add", "crm"],
+        "salesforce\nmy-org\n\nAccount, Contact\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("type = salesforce"), "{out}");
     assert!(
         out.contains("org = my-org") && out.contains("pin = Account, Contact"),
         "{out}"
@@ -2158,7 +2162,7 @@ fn salesforce_choice_78_takes_a_cli_org_or_an_instance_and_never_offers_writes()
     let out = call(
         cfg.clone(),
         &["add", "crm2"],
-        "78\n\nhttps://acme.my.salesforce.com\n62.0\n\n\n\n",
+        "salesforce\n\nhttps://acme.my.salesforce.com\n62.0\n\n\n\n",
     )
     .unwrap();
     assert!(
@@ -2198,13 +2202,18 @@ fn salesforce_choice_78_takes_a_cli_org_or_an_instance_and_never_offers_writes()
 }
 
 #[test]
-fn firebase_choice_79_asks_for_a_database_and_never_offers_writes() {
+fn firebase_choice_asks_for_a_database_and_never_offers_writes() {
     let dir = Dir::new("firebase-cli");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
     // database, region, credentials file, emulator, pins, then env and privacy.
-    let out = call(cfg.clone(), &["add", "app"], "79\nmy-db\neurope-west1\n\n\nusers\n\n\n").unwrap();
-    assert!(out.contains("79) firebase") && out.contains("type = firebase"), "{out}");
+    let out = call(
+        cfg.clone(),
+        &["add", "app"],
+        "firebase\nmy-db\neurope-west1\n\n\nusers\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("type = firebase"), "{out}");
     assert!(
         out.contains("database = my-db") && out.contains("region = europe-west1") && out.contains("pin = users"),
         "{out}"
@@ -2241,4 +2250,409 @@ fn firebase_choice_79_asks_for_a_database_and_never_offers_writes() {
     );
     let list = call(cfg, &["list"], "").unwrap();
     assert!(list.contains("my-db (europe-west1)"), "{list}");
+}
+
+/// The connection saved as `name`, read back by the real parser.
+fn saved(cfg: &Path, name: &str) -> gridpnt::config::Kind {
+    let text = fs::read_to_string(cfg).unwrap();
+    let connections = gridpnt::config::connections(&gridpnt::config::parse_ini(&text)).unwrap();
+    connections.into_iter().find(|c| c.name == name).unwrap().kind
+}
+
+/// Every product the old list left out is offered by its own name, as are
+/// the aliases it refused, and each is saved as the `type` typed, so the
+/// connection behaves as that product: Presto keeps Presto's headers,
+/// CockroachDB its port, a SPARQL store its endpoint's path.
+#[test]
+fn every_product_is_offered_by_name_and_saved_as_its_own_type() {
+    use gridpnt::config::{InfluxVersion, Kind, MssqlAuth, PromFlavor, RedisFlavor, SparqlFlavor};
+    let dir = Dir::new("cfg-cli-products");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // PostgreSQL: host, port, database, user, auth, TLS and pins, then the
+    // label, write mode and privacy mode. MySQL adds the certificate.
+    let postgres = "db.example.com\n\nshop\n\n\n\n\n\n\n\n";
+    let mysql = "db.example.com\n\nshop\n\n\n\n\n\n\n\n\n";
+    // Azure SQL and Synapse: Entra ID unless told otherwise, so no user.
+    let azure = "srv.example.net\n\nshop\n\n\n\n\n\n\n\n";
+    // A SPARQL store: host, its dataset or repository if it has one, user
+    // and auth, then the label and privacy mode.
+    let store = "localhost\nkg\n\n\n\n\n";
+    let plain_store = "localhost\n\n\n\n\n";
+    // What the saved connection must be, as read back by the parser.
+    type Expected = fn(&Kind) -> bool;
+    let cases: &[(&str, &str, Expected)] = &[
+        (
+            "cockroachdb",
+            postgres,
+            |k| matches!(k, Kind::Postgres(p) if p.port == 26257),
+        ),
+        (
+            "timescaledb",
+            postgres,
+            |k| matches!(k, Kind::Postgres(p) if p.port == 5432),
+        ),
+        (
+            "supabase",
+            postgres,
+            |k| matches!(k, Kind::Postgres(p) if p.port == 5432),
+        ),
+        ("neon", postgres, |k| matches!(k, Kind::Postgres(p) if p.port == 5432)),
+        (
+            "alloydb",
+            postgres,
+            |k| matches!(k, Kind::Postgres(p) if p.port == 5432),
+        ),
+        (
+            "greenplum",
+            postgres,
+            |k| matches!(k, Kind::Postgres(p) if p.port == 5432),
+        ),
+        (
+            "paradedb",
+            postgres,
+            |k| matches!(k, Kind::Postgres(p) if p.port == 5432),
+        ),
+        ("pg", postgres, |k| matches!(k, Kind::Postgres(p) if p.port == 5432)),
+        ("tidb", mysql, |k| matches!(k, Kind::Mysql(m) if m.port == 4000)),
+        ("starrocks", mysql, |k| matches!(k, Kind::Mysql(m) if m.port == 9030)),
+        ("doris", mysql, |k| matches!(k, Kind::Mysql(m) if m.port == 9030)),
+        ("singlestore", mysql, |k| matches!(k, Kind::Mysql(m) if m.port == 3306)),
+        ("planetscale", mysql, |k| matches!(k, Kind::Mysql(m) if m.port == 3306)),
+        (
+            "azuresql",
+            azure,
+            |k| matches!(k, Kind::Mssql(m) if m.auth == MssqlAuth::Entra),
+        ),
+        (
+            "synapse",
+            azure,
+            |k| matches!(k, Kind::Mssql(m) if m.auth == MssqlAuth::Entra),
+        ),
+        // Fabric takes Entra ID only, so it is not even asked.
+        (
+            "fabric",
+            "x.datawarehouse.fabric.microsoft.com\n\nshop\n\n\n\n\n\n\n",
+            |k| matches!(k, Kind::Mssql(m) if m.auth == MssqlAuth::Entra),
+        ),
+        // A bare name is a MotherDuck database, not a local file.
+        (
+            "motherduck",
+            "sample_data\n\n\n",
+            |k| matches!(k, Kind::DuckDb { path } if path.as_os_str() == "md:sample_data"),
+        ),
+        (
+            "keydb",
+            "localhost\n\n\n\n\n\n\n\n\n\n",
+            |k| matches!(k, Kind::Redis(r) if r.flavor == RedisFlavor::Redis && r.port == 6379),
+        ),
+        (
+            "fuseki",
+            store,
+            |k| matches!(k, Kind::Sparql(s) if s.flavor == SparqlFlavor::Fuseki && s.endpoint.ends_with("/kg/sparql")),
+        ),
+        (
+            "jena",
+            store,
+            |k| matches!(k, Kind::Sparql(s) if s.flavor == SparqlFlavor::Fuseki),
+        ),
+        (
+            "graphdb",
+            store,
+            |k| matches!(k, Kind::Sparql(s) if s.flavor == SparqlFlavor::GraphDb && s.endpoint.ends_with("/repositories/kg")),
+        ),
+        (
+            "stardog",
+            store,
+            |k| matches!(k, Kind::Sparql(s) if s.flavor == SparqlFlavor::Stardog && s.endpoint.ends_with("/kg/query")),
+        ),
+        (
+            "allegrograph",
+            store,
+            |k| matches!(k, Kind::Sparql(s) if s.flavor == SparqlFlavor::AllegroGraph && s.port == Some(10035)),
+        ),
+        (
+            "virtuoso",
+            plain_store,
+            |k| matches!(k, Kind::Sparql(s) if s.flavor == SparqlFlavor::Virtuoso && s.port == Some(8890)),
+        ),
+        (
+            "qlever",
+            plain_store,
+            |k| matches!(k, Kind::Sparql(s) if s.flavor == SparqlFlavor::QLever),
+        ),
+        (
+            "oxigraph",
+            plain_store,
+            |k| matches!(k, Kind::Sparql(s) if s.flavor == SparqlFlavor::Oxigraph),
+        ),
+        // Neptune signs with IAM unless told not to, so it asks for AWS's region.
+        (
+            "neptune-sparql",
+            "db.cluster-x.us-east-1.neptune.amazonaws.com\n\n\nus-east-1\n\n\n\n",
+            |k| matches!(k, Kind::Sparql(s) if s.flavor == SparqlFlavor::Neptune && s.iam && s.region.as_deref() == Some("us-east-1")),
+        ),
+        // Presto keeps Presto's headers.
+        (
+            "presto",
+            "https://presto.example.com\n\n\n\n\n\n\n\n\n",
+            |k| matches!(k, Kind::Trino(t) if t.presto_headers),
+        ),
+        (
+            "trino",
+            "https://trino.example.com\n\n\n\n\n\n\n\n\n",
+            |k| matches!(k, Kind::Trino(t) if !t.presto_headers),
+        ),
+        (
+            "influx",
+            "http://localhost:8086\n2\n\n\n\n\n\n",
+            |k| matches!(k, Kind::InfluxDb(i) if i.version == InfluxVersion::V2),
+        ),
+        (
+            "victoria-metrics",
+            "http://localhost:8428\n\n\n\n\n\n",
+            |k| matches!(k, Kind::Prometheus(p) if p.flavor == PromFlavor::VictoriaMetrics),
+        ),
+        ("n1ql", "cb.example.com\n\n\n\n\n\n\n", |k| {
+            matches!(k, Kind::Couchbase(_))
+        }),
+    ];
+    for (n, (typed, answers, expected)) in cases.iter().enumerate() {
+        let name = format!("c{n}");
+        let out = call(cfg.clone(), &["add", &name], &format!("{typed}\n{answers}"))
+            .unwrap_or_else(|error| panic!("{typed}: {error}"));
+        assert!(out.contains(&format!("type = {typed}\n")), "{typed}: {out}");
+        let kind = saved(&cfg, &name);
+        assert!(expected(&kind), "{typed}: {kind:?}");
+    }
+}
+
+/// `--type` takes the aliases the wizard takes, `n1ql` and `pg` among them.
+#[test]
+fn type_flags_take_the_wizards_aliases() {
+    let dir = Dir::new("cfg-cli-aliases");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    for (name, args) in [
+        ("cb", &["--type", "n1ql", "--host", "cb.example.com"][..]),
+        (
+            "pg",
+            &["--type", "pg", "--host", "db.example.com", "--database", "shop"][..],
+        ),
+    ] {
+        let mut argv = vec!["add", name];
+        argv.extend_from_slice(args);
+        call(cfg.clone(), &argv, "").unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    assert!(matches!(saved(&cfg, "cb"), gridpnt::config::Kind::Couchbase(_)));
+    assert!(matches!(saved(&cfg, "pg"), gridpnt::config::Kind::Postgres(_)));
+}
+
+/// Every setting has a `config add` flag, and what it writes is read back
+/// as the database's own setting.
+#[test]
+fn every_setting_has_a_config_add_flag() {
+    use gridpnt::config::{IcebergAuth, InfluxVersion, Kind, MonitorTarget};
+    let dir = Dir::new("cfg-cli-new-flags");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let add = |name: &str, flags: &[&str]| {
+        let mut argv = vec!["add", name];
+        argv.extend_from_slice(flags);
+        call(cfg.clone(), &argv, "").unwrap_or_else(|error| panic!("{name}: {error}"));
+        saved(&cfg, name)
+    };
+
+    let Kind::AzureMonitor(logs) = add(
+        "logs",
+        &[
+            "--type",
+            "azuremonitor",
+            "--workspace",
+            "0000-1111",
+            "--timespan",
+            "P1D",
+        ],
+    ) else {
+        panic!("not Azure Monitor")
+    };
+    assert_eq!(logs.target, MonitorTarget::Workspace("0000-1111".into()));
+    assert_eq!(logs.timespan.as_deref(), Some("P1D"));
+    let Kind::AzureMonitor(web) = add("web", &["--type", "appinsights", "--app", "abc-123"]) else {
+        panic!("not Application Insights")
+    };
+    assert_eq!(web.target, MonitorTarget::App("abc-123".into()));
+
+    let Kind::Iceberg(ice) = add(
+        "ice",
+        &[
+            "--type",
+            "iceberg",
+            "--uri",
+            "https://catalog.example.com/api/catalog",
+            "--warehouse",
+            "analytics",
+            "--client-id",
+            "reader",
+            "--oauth2-server-uri",
+            "https://login.example.com/token",
+            // Underscores work as well as hyphens.
+            "--oauth2_scope",
+            "PRINCIPAL_ROLE:reader",
+            "--name",
+            "lake",
+        ],
+    ) else {
+        panic!("not Iceberg")
+    };
+    assert_eq!(ice.name.as_deref(), Some("lake"));
+    let IcebergAuth::OAuth2 { server_uri, scope, .. } = ice.auth else {
+        panic!("not OAuth2")
+    };
+    assert_eq!(server_uri.as_deref(), Some("https://login.example.com/token"));
+    assert_eq!(scope.as_deref(), Some("PRINCIPAL_ROLE:reader"));
+
+    let Kind::DuckLake(lake) = add(
+        "lake",
+        &[
+            "--type",
+            "ducklake",
+            "--catalog",
+            "/data/meta.ducklake",
+            "--name",
+            "sales",
+        ],
+    ) else {
+        panic!("not DuckLake")
+    };
+    assert_eq!(lake.name.as_deref(), Some("sales"));
+
+    let Kind::Trino(trino) = add(
+        "gateway",
+        &[
+            "--type",
+            "trino",
+            "--host",
+            "https://presto.example.com",
+            "--protocol",
+            "presto",
+        ],
+    ) else {
+        panic!("not Trino")
+    };
+    assert!(trino.presto_headers);
+
+    // `--type influxdb` alone is version 1; `--version` says otherwise.
+    let Kind::InfluxDb(v1) = add("m1", &["--type", "influxdb", "--host", "localhost"]) else {
+        panic!("not InfluxDB")
+    };
+    assert_eq!((v1.version, v1.sql), (InfluxVersion::V1, false));
+    let Kind::InfluxDb(v3) = add(
+        "m3",
+        &[
+            "--type",
+            "influxdb",
+            "--host",
+            "localhost",
+            "--version",
+            "3",
+            "--database",
+            "telegraf",
+            "--language",
+            "influxql",
+        ],
+    ) else {
+        panic!("not InfluxDB")
+    };
+    assert_eq!((v3.version, v3.sql), (InfluxVersion::V3, false));
+
+    let Kind::Redis(cache) = add(
+        "cache",
+        &[
+            "--type",
+            "redis",
+            "--host",
+            "rediss://my-cache.serverless.use1.cache.amazonaws.com",
+            "--user",
+            "app",
+            "--auth",
+            "elasticache",
+            "--cache-name",
+            "my-cache",
+            "--serverless",
+            "on",
+        ],
+    ) else {
+        panic!("not Redis")
+    };
+    assert!(cache.serverless);
+
+    let Kind::Access { tools, .. } = add(
+        "shop",
+        &[
+            "--type",
+            "access",
+            "--path",
+            "/data/shop.accdb",
+            "--mdbtools",
+            "/opt/mdbtools/bin",
+        ],
+    ) else {
+        panic!("not Access")
+    };
+    assert_eq!(tools, Some(PathBuf::from("/opt/mdbtools/bin")));
+
+    // Nothing is left to `gridpnt config edit` alone.
+    let help = call(cfg, &["--help"], "").unwrap();
+    assert!(!help.contains("no flag"), "{help}");
+}
+
+/// The hints printed after saving name every way a database takes a
+/// credential: API keys and tokens, and each cloud login.
+#[test]
+fn auth_hints_name_every_credential() {
+    let dir = Dir::new("cfg-cli-hints");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let hint = |name: &str, flags: &[&str]| {
+        let mut argv = vec!["add", name];
+        argv.extend_from_slice(flags);
+        let out = call(cfg.clone(), &argv, "").unwrap_or_else(|error| panic!("{name}: {error}"));
+        out.lines()
+            .find_map(|line| line.strip_prefix("Auth hint: "))
+            .unwrap_or_else(|| panic!("{name}: no hint in {out}"))
+            .to_string()
+    };
+    let search = hint("search", &["--type", "opensearch", "--host", "search.example.com"]);
+    assert!(search.contains("OPENSEARCH_API_KEY"), "{search}");
+    let couch = hint("couch", &["--type", "couchdb", "--host", "couch.example.com"]);
+    assert!(couch.contains("COUCHDB_TOKEN"), "{couch}");
+    let couchbase = hint("travel", &["--type", "couchbase", "--host", "cb.example.com"]);
+    assert!(couchbase.contains("COUCHBASE_TOKEN"), "{couchbase}");
+    let pg = hint(
+        "pg",
+        &["--type", "postgres", "--host", "db.example.com", "--database", "app"],
+    );
+    assert!(
+        pg.contains("PGPASSWORD") && pg.contains("gcloud") && pg.contains("dsql"),
+        "{pg}"
+    );
+    let dsql = hint("dsql", &["--type", "dsql", "--host", "abc.dsql.us-east-1.on.aws"]);
+    assert!(dsql.contains("aws dsql") && dsql.contains("PGPASSWORD"), "{dsql}");
+    let mysql = hint("my", &["--type", "mysql", "--host", "db.example.com"]);
+    assert!(mysql.contains("MYSQL_PWD") && mysql.contains("gcloud"), "{mysql}");
+    let rds = hint(
+        "rds",
+        &[
+            "--type",
+            "mysql",
+            "--host",
+            "db.example.com",
+            "--user",
+            "app",
+            "--auth",
+            "aws",
+        ],
+    );
+    assert!(rds.contains("MYSQL_PWD") && !rds.contains("PGPASSWORD"), "{rds}");
 }

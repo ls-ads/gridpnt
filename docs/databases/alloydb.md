@@ -12,7 +12,7 @@ through the AlloyDB Auth Proxy on your machine, so the
 | Default port | 5432 |
 | Read-only on the server | Yes: the session starts read-only and every query runs in a `READ ONLY` transaction |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type alloydb --host HOST --database DB` (flags only: the interactive list does not offer it) |
+| Wizard | `gridpnt config add`, then choose `alloydb`; or `gridpnt config add NAME --type alloydb --host HOST --database DB` |
 
 ## Quick start
 

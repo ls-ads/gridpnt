@@ -264,12 +264,12 @@ pub(super) fn connection(s: &Section, kind: &str) -> Result<Kind, String> {
             if !system.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)) {
                 return Err("invalid Teradata system name".into());
             }
+            // The message lists the same names the check accepts.
+            const LOG_MECHS: [&str; 6] = ["DEFAULT", "TD1", "TD2", "LDAP", "KRB5", "JWT"];
             let log_mech = s.setting("log_mech").map(str::to_ascii_uppercase);
-            if log_mech
-                .as_deref()
-                .is_some_and(|m| !["DEFAULT", "TD1", "TD2", "KRB5", "LDAP", "JWT"].contains(&m))
-            {
-                return Err("Teradata log_mech must be DEFAULT, TD2, LDAP, KRB5 or JWT".into());
+            if log_mech.as_deref().is_some_and(|m| !LOG_MECHS.contains(&m)) {
+                let [first @ .., last] = LOG_MECHS;
+                return Err(format!("Teradata log_mech must be {} or {last}", first.join(", ")));
             }
             let transport = Teradata::QueryService {
                 url,

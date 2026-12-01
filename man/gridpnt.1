@@ -88,8 +88,13 @@ Its commands below never store a password or token.
 Add a connection, or replace one.
 Without options, run the wizard: it asks for
 .I name
-(unless given), the type, then only what that type needs, an environment
-label, write mode and privacy mode.
+(unless given), the database, then only what that database needs, an
+environment label, write mode and privacy mode.
+Type the database's name, any name
+.B \-\-type
+takes, or choose a kind of database by number and then one of its
+databases.
+The wizard saves the name you type.
 With options,
 .I name
 must come first, nothing is asked, and an existing connection is replaced
@@ -383,6 +388,13 @@ Db2 through its REST service: the database host the service reaches.
 .TP
 \fB\-\-db\-port\fR \fIport\fR
 Db2 through its REST service: the database port the service reaches.
+.TP
+\fB\-\-workspace\fR \fIid\fR
+Azure Monitor: a Log Analytics workspace, Microsoft Sentinel's included.
+.TP
+\fB\-\-app\fR \fIid\fR
+Azure Monitor: an Application Insights app, by its application ID, instead
+of a workspace.
 .PP
 .B What to read
 .TP
@@ -436,6 +448,10 @@ separated by commas.
 \fB\-\-tenant\fR \fIname\fR
 A Chroma tenant, the \fBX\-Scope\-OrgID\fR for Prometheus, Mimir or Loki,
 or \fBAccountID[:ProjectID]\fR for VictoriaLogs.
+.TP
+\fB\-\-name\fR \fIname\fR
+DuckLake, Iceberg: the name queries use for the lake or the catalog. It is
+not the connection's name.
 .PP
 .B Signing in
 .TP
@@ -458,6 +474,12 @@ A Snowflake, Trino or Firebird role.
 \fB\-\-client\-id\fR \fIid\fR
 An OAuth client: a Databricks service principal, or an Iceberg catalog's
 client. Its secret comes from the environment.
+.TP
+\fB\-\-oauth2\-server\-uri\fR \fIurl\fR
+Iceberg: the OAuth2 token endpoint, when it is not the catalog's own.
+.TP
+\fB\-\-oauth2\-scope\fR \fIscope\fR
+Iceberg: the scope the OAuth2 token is asked for.
 .TP
 \fB\-\-private\-key\-file\fR \fIfile\fR
 Snowflake: a PKCS#8 PEM private key for key-pair sign-in.
@@ -505,9 +527,13 @@ OpenSearch with \fB\-\-auth aws\fR: the signing service, \fBes\fR or
 The Redis family on ElastiCache or MemoryDB: the cache whose IAM token to
 make.
 .TP
+\fB\-\-serverless\fR \fBon\fR|\fBoff\fR
+The Redis family on ElastiCache: whether the cache is an ElastiCache
+Serverless cache. Off unless set.
+.TP
 \fB\-\-log\-mech\fR \fImech\fR
-Teradata: the logon mechanism, \fBDEFAULT\fR, \fBTD2\fR, \fBLDAP\fR,
-\fBKRB5\fR or \fBJWT\fR.
+Teradata: the logon mechanism, \fBDEFAULT\fR, \fBTD1\fR, \fBTD2\fR,
+\fBLDAP\fR, \fBKRB5\fR or \fBJWT\fR.
 .PP
 .B TLS
 .TP
@@ -576,6 +602,17 @@ Hive, Spark, Impala: SASL PLAIN sign-in on the binary transport.
 .TP
 \fB\-\-api\-version\fR \fIn\fR
 Salesforce: the REST API version, such as \fB62.0\fR.
+.TP
+\fB\-\-version\fR \fIn\fR
+InfluxDB: the server's version, \fB1\fR, \fB2\fR or \fB3\fR.
+\fB1\fR unless set.
+.TP
+\fB\-\-protocol\fR \fIname\fR
+Trino: \fBpresto\fR sends Presto's headers, as \fB\-\-type presto\fR does.
+.TP
+\fB\-\-mdbtools\fR \fIdir\fR
+Access: the folder holding the mdbtools programs, when they are not on
+your \fBPATH\fR.
 .PP
 .B Query behaviour
 .TP
@@ -599,13 +636,13 @@ BigQuery: the most bytes a query may bill; a hard cap.
 \fB\-\-output\-location\fR \fIurl\fR
 Athena: where query results are written, such as
 \fBs3://bucket/prefix/\fR.
-.PP
-A few settings have no option: \fBworkspace\fR, \fBapp\fR and
-\fBtimespan\fR (Azure Monitor), \fBversion\fR and \fBlanguage\fR
-(InfluxDB), \fBserverless\fR (ElastiCache Serverless), \fBmdbtools\fR
-(Access), \fBname\fR (DuckLake, Iceberg), \fBoauth2_server_uri\fR and
-\fBoauth2_scope\fR (Iceberg), and \fBprotocol\fR (Trino). Add them with
-\fBgridpnt config edit\fR.
+.TP
+\fB\-\-language\fR \fIname\fR
+InfluxDB 3: \fBsql\fR (the default) or \fBinfluxql\fR.
+.TP
+\fB\-\-timespan\fR \fIspan\fR
+Azure Monitor: the ISO 8601 duration every query covers, such as
+\fBP1D\fR.
 .SH FILES
 On Linux and macOS,
 .B gridpnt

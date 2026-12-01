@@ -10,7 +10,7 @@ use super::enterprise::cli::{Cli, Client};
 use super::enterprise::http::{self, Http, Job, Reply};
 use super::enterprise::rows::{Rows, affected, number, text};
 use super::enterprise::{Catalog, Credentials, EnterpriseBackend, Operation, Sql};
-use super::{Result, ResultSet};
+use super::{Result, ResultSet, RowLimit};
 use crate::config::{Db2, Enterprise};
 
 pub fn credentials() -> Credentials {
@@ -236,4 +236,5 @@ static CATALOG: Catalog = Catalog {
         WHERE c.TABSCHEMA={s} AND c.TABNAME={t} ORDER BY c.COLNO, f.REFTABSCHEMA, f.REFTABNAME, f.TARGET_COLUMN")
     },
     non_comparable: &["CLOB", "DBCLOB", "BLOB", "XML", "LONG VARCHAR", "LONG VARGRAPHIC"],
+    row_limit: RowLimit::FetchFirst,
 };

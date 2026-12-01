@@ -6,7 +6,7 @@ use super::enterprise::cli::{self, Cli, Client};
 use super::enterprise::http::{self, Http};
 use super::enterprise::rows::{Rows, affected, number};
 use super::enterprise::{Catalog, Credentials, EnterpriseBackend, Operation, Sql};
-use super::{Result, ResultSet};
+use super::{Result, ResultSet, RowLimit};
 use crate::config::{Enterprise, Oracle};
 
 pub fn credentials() -> Credentials {
@@ -139,4 +139,5 @@ static CATALOG: Catalog = Catalog {
         "SDO_GEOMETRY",
         "JSON",
     ],
+    row_limit: RowLimit::FetchFirst,
 };

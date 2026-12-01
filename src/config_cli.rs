@@ -10,6 +10,9 @@ use crate::backend::snowflake::auth as sf_auth;
 use crate::config::{self, Kind, SnowflakeAuth};
 use crate::tui::theme;
 
+mod menu;
+use menu::Form;
+
 /// The start of `gridpnt config --help`, up to `--type`; `config_usage`
 /// adds the type names and the rest of the flags.
 const CONFIG_USAGE: &str = "\
@@ -79,6 +82,8 @@ Where the database is:
   --replica-set NAME MongoDB, DocumentDB, FerretDB: replica set name
   --db-host HOST     Db2 REST: database host the service reaches
   --db-port PORT     Db2 REST: database port the service reaches
+  --workspace ID     Azure Monitor: Log Analytics workspace ID (Sentinel's included)
+  --app ID           Azure Monitor: Application Insights application ID, instead of --workspace
 
 What to read:
   --database NAME    database (most databases)
@@ -99,6 +104,8 @@ What to read:
   --log-groups LIST  CloudWatch Logs Insights: log groups for queries that name none (comma-separated)
   --tenant NAME      Chroma tenant; X-Scope-OrgID for Prometheus, Mimir or Loki;
                      AccountID[:ProjectID] for VictoriaLogs
+  --name NAME        DuckLake, Iceberg: the name queries use for the lake or catalog
+                     (not the connection's name)
 
 Signing in:
   --user USER        user name (most databases)
@@ -108,6 +115,8 @@ Signing in:
                      (~/.snowflake/connections.toml), AWS profile, or Delta Sharing profile file
   --role ROLE        Snowflake, Trino or Firebird role
   --client-id ID     OAuth client id: Databricks service principal, or Iceberg catalog
+  --oauth2-server-uri URL  Iceberg: OAuth2 token endpoint, if not the catalog's own
+  --oauth2-scope SCOPE  Iceberg: the scope the OAuth2 token is asked for
   --private-key-file FILE  Snowflake: PKCS#8 PEM private key for key-pair sign-in
   --private-key-path FILE  same as --private-key-file
   --oauth-resource URI  Entra ID scope or resource URI: Snowflake (auth = azure),
@@ -123,7 +132,8 @@ Signing in:
   --spn SPN          PostgreSQL, SQL Server: Kerberos / SSPI service principal name
   --service NAME     OpenSearch with --auth aws: signing service, es | aoss
   --cache-name NAME  Redis family with ElastiCache or MemoryDB: the cache whose IAM token to mint
-  --log-mech MECH    Teradata logon mechanism: DEFAULT, TD2, LDAP, KRB5 or JWT
+  --serverless on|off  Redis family with ElastiCache: the cache is serverless (default off)
+  --log-mech MECH    Teradata logon mechanism: DEFAULT, TD1, TD2, LDAP, KRB5 or JWT
 
 TLS:
   --sslmode MODE     require | prefer | disable (most network databases)
@@ -150,6 +160,9 @@ Transport and client programs:
   --http-path PATH   Hive, Spark, Impala: HiveServer2 HTTP path (default cliservice)
   --sasl on|off      Hive, Spark, Impala: SASL PLAIN login on the binary transport
   --api-version N    Salesforce REST API version (e.g. 62.0)
+  --version N        InfluxDB version: 1 (default), 2 or 3
+  --protocol NAME    Trino: presto sends Presto's headers, as --type presto does
+  --mdbtools DIR     Access: the folder holding the mdbtools programs (default: on PATH)
 
 Query behaviour:
   --header on|off    Sheets, Excel Online: the first row names the columns (default on)
@@ -158,10 +171,8 @@ Query behaviour:
   --multi-stage on|off  same as --multistage
   --max-bytes-billed N  BigQuery: hard cap on the bytes a query may bill
   --output-location URL  Athena: S3 location for query results
-
-Settings with no flag, for `gridpnt config edit`: workspace, app and timespan (Azure Monitor),
-version and language (InfluxDB), serverless (ElastiCache Serverless), mdbtools (Access),
-name (DuckLake, Iceberg), oauth2_server_uri and oauth2_scope (Iceberg), protocol (Trino).";
+  --language NAME    InfluxDB 3: sql (default) or influxql
+  --timespan SPAN    Azure Monitor: the ISO 8601 duration every query covers (e.g. P1D)";
 
 /// The text of `gridpnt config --help`. The type names come from the parser
 /// itself, so the list is always complete.
@@ -203,145 +214,6 @@ const STARTER_INI: &str = "\
 # env = prod
 # pin = main.sales
 ";
-
-const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
-    (1, "databricks", "Databricks SQL warehouse + Unity Catalog"),
-    (2, "snowflake", "Snowflake SQL REST API v2"),
-    (3, "postgres", "PostgreSQL (TCP or Unix socket)"),
-    (4, "mssql", "SQL Server / Azure SQL"),
-    (5, "mysql", "MySQL / MariaDB (TCP or Unix socket)"),
-    (6, "duckdb", "DuckDB database or Parquet/CSV/TSV/JSON file"),
-    (7, "sqlite", "SQLite database file"),
-    (8, "clickhouse", "ClickHouse HTTP/HTTPS interface"),
-    (9, "bigquery", "Google BigQuery REST API v2"),
-    (10, "trino", "Trino / Presto SQL REST API (/v1/statement)"),
-    (11, "athena", "Amazon Athena (AWS SigV4 HTTPS + Glue catalog)"),
-    (12, "libsql", "libSQL / Turso (Hrana HTTPS /v2/pipeline)"),
-    (13, "redshift", "Amazon Redshift Data API (Serverless & Provisioned)"),
-    (14, "oracle", "Oracle Database (ORDS or SQLcl)"),
-    (15, "db2", "IBM Db2 (REST service, db2 or CLPPlus)"),
-    (16, "hana", "SAP HANA (SQL REST or hdbsql)"),
-    (17, "elasticsearch", "Elasticsearch 8.11+ (ES|QL over HTTPS)"),
-    (
-        18,
-        "opensearch",
-        "OpenSearch (SQL plugin over HTTPS, incl. Amazon OpenSearch)",
-    ),
-    (19, "cassandra", "Apache Cassandra (CQL native protocol)"),
-    (20, "scylladb", "ScyllaDB (CQL native protocol)"),
-    (21, "neo4j", "Neo4j 4.4+ and Aura (Cypher over HTTPS)"),
-    (22, "redis", "Redis (RESP over TCP or TLS)"),
-    (23, "valkey", "Valkey (RESP over TCP or TLS)"),
-    (24, "mongodb", "MongoDB (MQL over OP_MSG)"),
-    (25, "dynamodb", "Amazon DynamoDB (PartiQL over HTTPS, AWS SigV4)"),
-    (26, "cosmos", "Azure Cosmos DB for NoSQL (SQL over HTTPS)"),
-    (27, "kusto", "Azure Data Explorer / Fabric Eventhouse (KQL over HTTPS)"),
-    (28, "spanner", "Google Cloud Spanner (SQL over HTTPS)"),
-    (
-        29,
-        "firestore",
-        "Google Cloud Firestore (structured queries over HTTPS)",
-    ),
-    (30, "d1", "Cloudflare D1 (SQLite over the Cloudflare API)"),
-    (31, "druid", "Apache Druid (SQL over HTTP/HTTPS)"),
-    (
-        32,
-        "pinot",
-        "Apache Pinot (SQL on a Broker, tables from the Controller)",
-    ),
-    (33, "dremio", "Dremio Software or Dremio Cloud (SQL jobs over HTTPS)"),
-    (34, "hive", "Apache Hive (HiveServer2 over TCP or HTTP)"),
-    (35, "spark", "Apache Spark Thrift Server (HiveServer2 protocol)"),
-    (36, "impala", "Apache Impala (HiveServer2 protocol)"),
-    (37, "teradata", "Teradata Vantage (Query Service REST API)"),
-    (38, "influxdb", "InfluxDB 1.x / 2.x (InfluxQL) or 3 (SQL)"),
-    (39, "questdb", "QuestDB (SQL over its HTTP API)"),
-    (40, "prometheus", "Prometheus (PromQL over HTTP/HTTPS)"),
-    (41, "victoriametrics", "VictoriaMetrics (PromQL over HTTP/HTTPS)"),
-    (42, "surrealdb", "SurrealDB (SurrealQL over HTTP/HTTPS)"),
-    (43, "arangodb", "ArangoDB (AQL over HTTP/HTTPS)"),
-    (44, "couchdb", "Apache CouchDB (Mango queries over HTTP/HTTPS)"),
-    (45, "couchbase", "Couchbase (SQL++ on the query service)"),
-    (46, "neptune", "Amazon Neptune (openCypher over HTTPS, AWS SigV4)"),
-    (47, "yugabytedb", "YugabyteDB YSQL (PostgreSQL protocol, port 5433)"),
-    (48, "ycql", "YugabyteDB YCQL (CQL native protocol)"),
-    (49, "documentdb", "Amazon DocumentDB (MongoDB protocol over TLS)"),
-    (50, "qdrant", "Qdrant (vector search over HTTP/HTTPS)"),
-    (51, "weaviate", "Weaviate (vector search over HTTP/HTTPS)"),
-    (52, "chroma", "Chroma (vector search over HTTP/HTTPS)"),
-    (53, "milvus", "Milvus (vector search over HTTP/HTTPS)"),
-    (54, "zilliz", "Zilliz Cloud (managed Milvus)"),
-    (55, "pinecone", "Pinecone (vector search over HTTPS)"),
-    (56, "materialize", "Materialize (PostgreSQL protocol, port 6875)"),
-    (57, "risingwave", "RisingWave (PostgreSQL protocol, port 4566)"),
-    (58, "cratedb", "CrateDB (PostgreSQL protocol)"),
-    (59, "dsql", "Amazon Aurora DSQL (PostgreSQL protocol, IAM token)"),
-    (60, "dolt", "Dolt (MySQL protocol)"),
-    (61, "oceanbase", "OceanBase, MySQL mode (port 2881)"),
-    (62, "vitess", "Vitess (MySQL protocol)"),
-    (63, "ferretdb", "FerretDB (MongoDB protocol)"),
-    (64, "dragonfly", "Dragonfly (RESP)"),
-    (65, "garnet", "Microsoft Garnet (RESP)"),
-    (66, "kvrocks", "Apache Kvrocks (RESP, port 6666)"),
-    (
-        67,
-        "azuremonitor",
-        "Azure Monitor Logs: Log Analytics, Sentinel, App Insights (KQL)",
-    ),
-    (68, "loki", "Grafana Loki (LogQL over HTTP/HTTPS)"),
-    (69, "victorialogs", "VictoriaLogs (LogsQL over HTTP/HTTPS)"),
-    (
-        70,
-        "cloudwatchlogs",
-        "Amazon CloudWatch Logs Insights (HTTPS, AWS SigV4)",
-    ),
-    (
-        71,
-        "splunk",
-        "Splunk Enterprise or Splunk Cloud (SPL search jobs over the REST API)",
-    ),
-    (72, "solr", "Apache Solr (JSON queries; SQL on SolrCloud)"),
-    (
-        73,
-        "iceberg",
-        "Apache Iceberg REST catalog, AWS Glue or S3 Tables (read through DuckDB)",
-    ),
-    (74, "ducklake", "DuckLake (read through DuckDB)"),
-    (
-        75,
-        "deltasharing",
-        "Delta Sharing share (its files read through DuckDB)",
-    ),
-    (76, "sheets", "Google Sheets spreadsheet (A1 ranges, Sheets API)"),
-    (
-        77,
-        "excelonline",
-        "Excel workbook in OneDrive or SharePoint (A1 ranges, Microsoft Graph)",
-    ),
-    (78, "salesforce", "Salesforce (SOQL over the REST API)"),
-    (79, "firebase", "Firebase Realtime Database (REST, reads only)"),
-    (
-        80,
-        "dataverse",
-        "Microsoft Dataverse (its read-only TDS endpoint, Entra ID)",
-    ),
-    (81, "access", "Microsoft Access file (.mdb/.accdb, via mdbtools)"),
-    (82, "etcd", "etcd v3 (key ranges through its JSON gateway)"),
-    (
-        83,
-        "azuretable",
-        "Azure Table Storage or Cosmos DB for Table (OData over HTTPS)",
-    ),
-    (84, "tdengine", "TDengine (SQL over its REST interface)"),
-    (85, "rqlite", "rqlite (SQLite over HTTP, query endpoint only)"),
-    (86, "meilisearch", "Meilisearch (search requests over HTTP/HTTPS)"),
-    (
-        87,
-        "sparql",
-        "SPARQL endpoint: Fuseki, GraphDB, Stardog, Virtuoso, AllegroGraph, QLever, Oxigraph, Neptune",
-    ),
-    (88, "firebird", "Firebird 3, 4 and 5 (its own wire protocol, encrypted)"),
-];
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let stdin = io::stdin();
@@ -666,6 +538,10 @@ pub fn add_flags() -> &'static [(&'static str, &'static str)] {
         ("sslkey", "sslkey"), ("spn", "spn"), ("trust-server-certificate", "trust_server_certificate"),
         ("pin", "pin"), ("env", "env"), ("write", "write"), ("agent-privacy", "agent_privacy"),
         ("agent-comments", "agent_comments"), ("agent-queries", "agent_queries"),
+        ("workspace", "workspace"), ("app", "app"), ("timespan", "timespan"),
+        ("oauth2-server-uri", "oauth2_server_uri"), ("oauth2-scope", "oauth2_scope"), ("name", "name"),
+        ("protocol", "protocol"), ("version", "version"), ("language", "language"),
+        ("serverless", "serverless"), ("mdbtools", "mdbtools"),
     ]
 }
 
@@ -713,19 +589,15 @@ fn interactive_add(
         }
     }
 
-    writeln!(out, "\nBackend type:").map_err(|e| e.to_string())?;
-    for (number, kind, desc) in BACKEND_CHOICES {
-        writeln!(out, "  {number}) {kind:<11} {desc}").map_err(|e| e.to_string())?;
-    }
-    // The highest number, since the list may skip one.
-    let last = BACKEND_CHOICES.iter().map(|(number, ..)| *number).max().unwrap_or(1);
-    let raw_type = prompt_required(input, out, &format!("Type (1-{last} or name)"))?;
-    let backend = parse_backend_choice(&raw_type)?;
+    let choice = menu::ask(input, out)?;
+    // The product's own name, whichever of its names was typed: the
+    // questions differ by product, not by spelling.
+    let backend = choice.product.name;
+    let form = choice.product.form;
+    let mut entries = vec![("type".to_string(), choice.ty)];
 
-    let mut entries = vec![("type".to_string(), backend.to_string())];
-
-    match backend {
-        "databricks" => {
+    match form {
+        Form::Databricks => {
             let found = discover_databricks_profiles();
             let profile_prompt = if found.is_empty() {
                 "Profile in ~/.databrickscfg [optional]".into()
@@ -755,7 +627,7 @@ fn interactive_add(
             push_opt(&mut entries, "client_id", client_id);
             push_opt(&mut entries, "pin", pin);
         }
-        "snowflake" => {
+        Form::Snowflake => {
             let found = discover_snowflake_profiles();
             let profile_prompt = if found.is_empty() {
                 "Profile in ~/.snowflake/connections.toml [optional]".into()
@@ -825,19 +697,20 @@ fn interactive_add(
                 )?,
             );
         }
-        "dsql" => {
+        Form::Dsql => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Cluster endpoint (e.g. abc123.dsql.us-east-1.on.aws)")?,
             ));
             push_opt(&mut entries, "user", prompt_optional(input, out, "Role [admin]")?);
         }
-        "postgres" | "yugabytedb" | "materialize" | "risingwave" | "cratedb" => {
+        Form::Postgres => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host (or Unix socket directory)")?,
             ));
             let port = match backend {
+                "cockroachdb" => "Port [26257]",
                 "yugabytedb" => "Port [5433]",
                 "materialize" => "Port [6875]",
                 "risingwave" => "Port [4566]",
@@ -846,7 +719,7 @@ fn interactive_add(
             push_opt(&mut entries, "port", prompt_optional(input, out, port)?);
             entries.push(("database".into(), prompt_required(input, out, "Database")?));
             push_opt(&mut entries, "user", prompt_optional(input, out, "User [optional]")?);
-            let auth = prompt_optional(input, out, "Auth (standard / azure / aws / gcloud) [standard]")?;
+            let auth = prompt_optional(input, out, "Auth (standard / azure / aws / dsql / gcloud) [standard]")?;
             if let Some(a) = auth
                 && !a.eq_ignore_ascii_case("standard")
             {
@@ -863,26 +736,68 @@ fn interactive_add(
                 prompt_optional(input, out, "Schema pins (e.g. public, analytics) [optional]")?,
             );
         }
-        "sparql" => {
-            entries.push((
-                "endpoint".into(),
-                prompt_required(
-                    input,
-                    out,
-                    "SPARQL query endpoint (e.g. http://localhost:3030/ds/sparql)",
-                )?,
-            ));
+        Form::Sparql => {
+            if backend == "sparql" {
+                entries.push((
+                    "endpoint".into(),
+                    prompt_required(
+                        input,
+                        out,
+                        "SPARQL query endpoint (e.g. http://localhost:3030/ds/sparql)",
+                    )?,
+                ));
+            } else {
+                // A store's preset adds its port and path to the host.
+                entries.push((
+                    "host".into(),
+                    prompt_required(
+                        input,
+                        out,
+                        "Host or URL (e.g. localhost; the store's port and path are added)",
+                    )?,
+                ));
+                let store = match backend {
+                    "fuseki" => Some(("dataset", "Dataset")),
+                    "graphdb" | "allegrograph" => Some(("repository", "Repository")),
+                    "stardog" => Some(("database", "Database")),
+                    _ => None,
+                };
+                if let Some((key, question)) = store {
+                    entries.push((key.into(), prompt_required(input, out, question)?));
+                }
+            }
             push_opt(
                 &mut entries,
                 "user",
                 prompt_optional(
                     input,
                     out,
-                    "User for HTTP Basic auth [optional; password from SPARQL_PASSWORD]",
+                    "User for HTTP Basic auth [optional; password from SPARQL_PASSWORD, or set SPARQL_TOKEN]",
                 )?,
             );
+            // Neptune signs with AWS IAM unless told not to; the other
+            // stores only when asked, and only for Neptune's hosts.
+            let neptune = backend == "neptune-sparql";
+            let question = if neptune {
+                "Auth (iam / none) [iam]"
+            } else {
+                "Auth (none / iam, for Amazon Neptune) [none]"
+            };
+            let auth = prompt_optional(input, out, question)?;
+            let iam = auth
+                .as_deref()
+                .map_or(neptune, |a| matches!(a.to_ascii_lowercase().as_str(), "iam" | "aws"));
+            push_opt(&mut entries, "auth", auth);
+            if iam {
+                for (key, question) in [
+                    ("region", "AWS region [from AWS config]"),
+                    ("profile", "AWS profile [optional]"),
+                ] {
+                    push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+                }
+            }
         }
-        "access" => {
+        Form::Access => {
             entries.push((
                 "path".into(),
                 prompt_required(input, out, "Access file (.mdb or .accdb)")?,
@@ -897,7 +812,7 @@ fn interactive_add(
                 )?,
             );
         }
-        "dataverse" => {
+        Form::Dataverse => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Dataverse environment (e.g. contoso.crm.dynamics.com)")?,
@@ -908,7 +823,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Schema or schema.table pins [optional]")?,
             );
         }
-        "mssql" => {
+        Form::Mssql => {
             let host = prompt_required(input, out, "Host (or server\\INSTANCE)")?;
             let default_port = if host.contains('\\') { "0 (SQL Browser)" } else { "1433" };
             entries.push(("host".into(), host));
@@ -918,13 +833,24 @@ fn interactive_add(
                 prompt_optional(input, out, &format!("Port [{default_port}]"))?,
             );
             entries.push(("database".into(), prompt_required(input, out, "Database")?));
-            let auth = prompt_optional(input, out, "Auth (sql / windows / ntlm / entra) [sql]")?;
-            if let Some(a) = auth
-                && !a.eq_ignore_ascii_case("sql")
-            {
-                entries.push(("auth".into(), a));
+            // Fabric signs in with Entra ID only, and Azure SQL and Synapse
+            // usually do; SQL Server itself defaults to a SQL login.
+            let auth = match backend {
+                "fabric" => "entra".to_string(),
+                "azuresql" | "synapse" => {
+                    prompt_optional(input, out, "Auth (entra / sql) [entra]")?.unwrap_or_else(|| "entra".into())
+                }
+                _ => prompt_optional(input, out, "Auth (sql / windows / ntlm / entra) [sql]")?
+                    .unwrap_or_else(|| "sql".into()),
+            };
+            let entra = matches!(auth.to_ascii_lowercase().as_str(), "entra" | "azure" | "aad");
+            if !auth.eq_ignore_ascii_case("sql") {
+                entries.push(("auth".into(), auth));
             }
-            push_opt(&mut entries, "user", prompt_optional(input, out, "User [optional]")?);
+            // An Entra token names its own user.
+            if !entra {
+                push_opt(&mut entries, "user", prompt_optional(input, out, "User [optional]")?);
+            }
             push_opt(
                 &mut entries,
                 "sslmode",
@@ -943,15 +869,16 @@ fn interactive_add(
                 prompt_optional(input, out, "Schema pins (e.g. dbo, sales) [optional]")?,
             );
         }
-        "mysql" | "dolt" | "oceanbase" | "vitess" => {
+        Form::Mysql => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host (or Unix socket path)")?,
             ));
-            let port = if backend == "oceanbase" {
-                "Port [2881]"
-            } else {
-                "Port [3306]"
+            let port = match backend {
+                "oceanbase" => "Port [2881]",
+                "tidb" => "Port [4000]",
+                "starrocks" | "doris" => "Port [9030]",
+                _ => "Port [3306]",
             };
             push_opt(&mut entries, "port", prompt_optional(input, out, port)?);
             push_opt(
@@ -984,23 +911,35 @@ fn interactive_add(
                 prompt_optional(input, out, "Schema pins (e.g. app, billing) [optional]")?,
             );
         }
-        "duckdb" => {
-            entries.push((
-                "path".into(),
+        Form::DuckDb => {
+            let path = if backend == "motherduck" {
+                let database = prompt_required(
+                    input,
+                    out,
+                    "MotherDuck database (e.g. md:sample_data; token from MOTHERDUCK_TOKEN)",
+                )?;
+                // A bare name means a MotherDuck database, never a local file.
+                if database.starts_with("md:") || database.starts_with("motherduck:") {
+                    database
+                } else {
+                    format!("md:{database}")
+                }
+            } else {
                 prompt_required(
                     input,
                     out,
                     "Path or URI (DuckDB file, .parquet/.csv/.tsv/.json, md:<db>, or https:///s3:// URL)",
-                )?,
-            ));
+                )?
+            };
+            entries.push(("path".into(), path));
         }
-        "sqlite" => {
+        Form::Sqlite => {
             entries.push((
                 "path".into(),
                 prompt_required(input, out, "Path to SQLite database file")?,
             ));
         }
-        "clickhouse" => {
+        Form::ClickHouse => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1022,7 +961,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Database/table pins (e.g. analytics) [optional]")?,
             );
         }
-        "bigquery" => {
+        Form::BigQuery => {
             push_opt(
                 &mut entries,
                 "project",
@@ -1049,7 +988,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Dataset/table pins (e.g. analytics) [optional]")?,
             );
         }
-        "trino" => {
+        Form::Trino => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Coordinator host or URL (e.g. https://trino.internal:8443)")?,
@@ -1072,7 +1011,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Catalog/schema pins (e.g. iceberg.sales) [optional]")?,
             );
         }
-        "athena" => {
+        Form::Athena => {
             push_opt(
                 &mut entries,
                 "region",
@@ -1113,7 +1052,7 @@ fn interactive_add(
                 )?,
             );
         }
-        "libsql" => {
+        Form::LibSql => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host or URL (e.g. libsql://mydb-org.turso.io or 127.0.0.1)")?,
@@ -1125,7 +1064,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Table pins (e.g. users, orders) [optional]")?,
             );
         }
-        "redshift" => {
+        Form::Redshift => {
             entries.push(("database".into(), prompt_required(input, out, "Database (e.g. dev)")?));
             let wg = prompt_optional(
                 input,
@@ -1170,7 +1109,7 @@ fn interactive_add(
                 )?,
             );
         }
-        "oracle" | "db2" | "hana" => {
+        Form::Enterprise => {
             let fields: &[(&str, &str)] = match backend {
                 "oracle" => &[
                     ("host", "ORDS URL (blank for SQLcl)"),
@@ -1200,7 +1139,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, label)?);
             }
         }
-        "elasticsearch" | "opensearch" => {
+        Form::Search => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host or URL (e.g. https://search.example.com or 127.0.0.1)")?,
@@ -1252,7 +1191,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Index, alias or data stream pins (e.g. logs-*) [optional]")?,
             );
         }
-        "redis" | "valkey" | "dragonfly" | "garnet" | "kvrocks" => {
+        Form::Redis => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host (e.g. localhost or rediss://cache.example.com)")?,
@@ -1290,16 +1229,39 @@ fn interactive_add(
                 "Login (password / elasticache / memorydb / google / azure) [password]",
             )?;
             if let Some(login) = login.filter(|l| !l.eq_ignore_ascii_case("password")) {
-                if matches!(login.to_ascii_lowercase().as_str(), "elasticache" | "memorydb") {
+                let lower = login.to_ascii_lowercase();
+                let aws = matches!(lower.as_str(), "elasticache" | "aws" | "memorydb");
+                // An IAM or Entra token signs in as a user the login names.
+                if (aws || matches!(lower.as_str(), "azure" | "entra")) && !entries.iter().any(|(key, _)| key == "user")
+                {
+                    entries.push((
+                        "user".into(),
+                        prompt_required(
+                            input,
+                            out,
+                            "User the token signs in as (the IAM-enabled user, or on Azure the identity's object ID)",
+                        )?,
+                    ));
+                }
+                if aws {
                     entries.push((
                         "cache_name".into(),
                         prompt_required(input, out, "Cache or cluster name the IAM token is for")?,
                     ));
-                    push_opt(
-                        &mut entries,
-                        "region",
-                        prompt_optional(input, out, "AWS region [from AWS config]")?,
-                    );
+                    // Only ElastiCache has serverless caches.
+                    if lower != "memorydb" {
+                        push_opt(
+                            &mut entries,
+                            "serverless",
+                            prompt_optional(input, out, "ElastiCache Serverless cache (on / off) [off]")?,
+                        );
+                    }
+                    for (key, question) in [
+                        ("region", "AWS region [from AWS config]"),
+                        ("profile", "AWS profile [optional]"),
+                    ] {
+                        push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+                    }
                 }
                 entries.push(("auth".into(), login));
             }
@@ -1309,7 +1271,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Key patterns (e.g. user:*,order:*) [optional]")?,
             );
         }
-        "druid" => {
+        Form::Druid => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1333,7 +1295,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Schema or schema.table pins (e.g. druid) [optional]")?,
             );
         }
-        "hive" | "spark" | "impala" => {
+        Form::Hive => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1356,7 +1318,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "influxdb" => {
+        Form::InfluxDb => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1365,16 +1327,33 @@ fn interactive_add(
                     "InfluxDB URL (e.g. https://influx.example.com or http://localhost:8086)",
                 )?,
             ));
+            let version = prompt_optional(input, out, "InfluxDB version (1 / 2 / 3) [1]")?;
+            let v3 = version.as_deref() == Some("3");
+            push_opt(&mut entries, "version", version);
+            // Version 3 speaks SQL, or InfluxQL when asked, and always
+            // queries one database.
+            if v3 {
+                push_opt(
+                    &mut entries,
+                    "language",
+                    prompt_optional(input, out, "Query language (sql / influxql) [sql]")?,
+                );
+                entries.push(("database".into(), prompt_required(input, out, "Database")?));
+            } else {
+                push_opt(
+                    &mut entries,
+                    "database",
+                    prompt_optional(input, out, "Default database [optional]")?,
+                );
+            }
             for (key, question) in [
-                ("version", "InfluxDB version (1 / 2 / 3) [1]"),
-                ("database", "Default database [optional; required for version 3]"),
-                ("user", "User (version 1) [optional; password from INFLUX_PASSWORD]"),
+                ("user", "User [optional; password from INFLUX_PASSWORD]"),
                 ("pin", "Database or database.measurement pins [optional]"),
             ] {
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "qdrant" | "weaviate" | "chroma" | "milvus" | "zilliz" | "pinecone" => {
+        Form::Vector => {
             let url = match backend {
                 "qdrant" => "Qdrant URL (e.g. https://qdrant.example.com or http://localhost:6333)",
                 "weaviate" => "Weaviate URL (e.g. https://weaviate.example.com or http://localhost:8080)",
@@ -1409,7 +1388,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "neptune" => {
+        Form::Neptune => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1427,7 +1406,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "couchbase" => {
+        Form::Couchbase => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1445,7 +1424,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "surrealdb" | "arangodb" | "couchdb" => {
+        Form::Documents => {
             let (url, user, database) = match backend {
                 "surrealdb" => (
                     "SurrealDB URL (e.g. https://surreal.example.com or http://localhost:8000)",
@@ -1482,7 +1461,7 @@ fn interactive_add(
             }
             push_opt(&mut entries, "pin", prompt_optional(input, out, pins)?);
         }
-        "questdb" => {
+        Form::QuestDb => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1501,7 +1480,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "prometheus" | "victoriametrics" => {
+        Form::Prometheus => {
             let example = if backend == "prometheus" {
                 "Prometheus URL (e.g. https://prometheus.example.com or http://localhost:9090)"
             } else {
@@ -1525,7 +1504,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "loki" => {
+        Form::Loki => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1545,7 +1524,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "iceberg" => {
+        Form::Iceberg => {
             match prompt_optional(
                 input,
                 out,
@@ -1585,7 +1564,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "deltasharing" => {
+        Form::DeltaSharing => {
             match prompt_optional(
                 input,
                 out,
@@ -1599,7 +1578,7 @@ fn interactive_add(
             }
             entries.push(("share".into(), prompt_required(input, out, "Share name")?));
         }
-        "ducklake" => {
+        Form::DuckLake => {
             entries.push((
                 "catalog".into(),
                 prompt_required(
@@ -1618,7 +1597,7 @@ fn interactive_add(
                 )?,
             );
         }
-        "solr" => {
+        Form::Solr => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1638,7 +1617,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "etcd" => {
+        Form::Etcd => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1654,7 +1633,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "azuretable" => {
+        Form::AzureTable => {
             match prompt_optional(
                 input,
                 out,
@@ -1677,7 +1656,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "tdengine" => {
+        Form::Tdengine => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1694,7 +1673,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "rqlite" => {
+        Form::Rqlite => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1714,7 +1693,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "meilisearch" => {
+        Form::Meilisearch => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1730,7 +1709,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "sheets" => {
+        Form::Sheets => {
             entries.push((
                 "spreadsheet".into(),
                 prompt_required(
@@ -1750,7 +1729,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "excelonline" => {
+        Form::ExcelOnline => {
             let path = prompt_optional(
                 input,
                 out,
@@ -1782,7 +1761,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "salesforce" => {
+        Form::Salesforce => {
             match prompt_optional(
                 input,
                 out,
@@ -1805,7 +1784,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "firebird" => {
+        Form::Firebird => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host (e.g. db.example.com or 127.0.0.1)")?,
@@ -1830,7 +1809,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "firebase" => {
+        Form::Firebase => {
             entries.push((
                 "database".into(),
                 prompt_required(input, out, "Database name (e.g. my-project-default-rtdb)")?,
@@ -1847,7 +1826,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "victorialogs" => {
+        Form::VictoriaLogs => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1867,7 +1846,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "cloudwatchlogs" => {
+        Form::CloudWatchLogs => {
             for (key, question) in [
                 (
                     "region",
@@ -1883,7 +1862,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "splunk" => {
+        Form::Splunk => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1906,7 +1885,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "teradata" => {
+        Form::Teradata => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Query Service URL (e.g. https://qs.example.com:1443)")?,
@@ -1917,13 +1896,16 @@ fn interactive_add(
             ));
             for (key, question) in [
                 ("user", "Database user [optional; password from TERADATA_PASSWORD]"),
-                ("log_mech", "Logon mechanism (TD2 / LDAP / KRB5 / JWT) [optional]"),
+                (
+                    "log_mech",
+                    "Logon mechanism (DEFAULT / TD1 / TD2 / LDAP / KRB5 / JWT) [optional]",
+                ),
                 ("pin", "Database or database.table pins [optional]"),
             ] {
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "dremio" => {
+        Form::Dremio => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1943,7 +1925,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "pinot" => {
+        Form::Pinot => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -1970,7 +1952,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "d1" => {
+        Form::D1 => {
             entries.push((
                 "account_id".into(),
                 prompt_required(input, out, "Cloudflare account ID")?,
@@ -1985,7 +1967,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Table pins (e.g. users, orders) [optional]")?,
             );
         }
-        "dynamodb" => {
+        Form::DynamoDb => {
             push_opt(
                 &mut entries,
                 "region",
@@ -2011,7 +1993,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Table pins (e.g. orders, customers) [optional]")?,
             );
         }
-        "spanner" | "firestore" => {
+        Form::Spanner | Form::Firestore => {
             let spanner = backend == "spanner";
             push_opt(
                 &mut entries,
@@ -2056,7 +2038,7 @@ fn interactive_add(
                 )?,
             );
         }
-        "mongodb" | "documentdb" | "ferretdb" => {
+        Form::MongoDb => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host or comma-separated host:port seeds")?,
@@ -2082,7 +2064,7 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        "cassandra" | "scylladb" | "ycql" => {
+        Form::Cql => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host (e.g. 10.0.0.5 or 127.0.0.1)")?,
@@ -2109,7 +2091,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Keyspace or keyspace.table pins [optional]")?,
             );
         }
-        "neo4j" => {
+        Form::Neo4j => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -2152,15 +2134,22 @@ fn interactive_add(
                 )?,
             );
         }
-        "azuremonitor" => {
-            let target = prompt_required(
-                input,
-                out,
-                "Log Analytics workspace ID (or `app:<id>` for Application Insights)",
-            )?;
-            match target.strip_prefix("app:") {
-                Some(app) => entries.push(("app".into(), app.trim().to_string())),
-                None => entries.push(("workspace".into(), target)),
+        Form::AzureMonitor => {
+            if backend == "appinsights" {
+                entries.push((
+                    "app".into(),
+                    prompt_required(input, out, "Application Insights application ID")?,
+                ));
+            } else {
+                let target = prompt_required(
+                    input,
+                    out,
+                    "Log Analytics workspace ID (or `app:<id>` for Application Insights)",
+                )?;
+                match target.strip_prefix("app:") {
+                    Some(app) => entries.push(("app".into(), app.trim().to_string())),
+                    None => entries.push(("workspace".into(), target)),
+                }
             }
             push_opt(
                 &mut entries,
@@ -2177,7 +2166,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Table pins [optional]")?,
             );
         }
-        "kusto" => {
+        Form::Kusto => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -2198,7 +2187,7 @@ fn interactive_add(
                 prompt_optional(input, out, "Database or database.table pins [optional]")?,
             );
         }
-        "cosmos" => {
+        Form::Cosmos => {
             entries.push((
                 "host".into(),
                 prompt_required(
@@ -2227,7 +2216,6 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
-        _ => unreachable!(),
     }
 
     push_opt(
@@ -2235,74 +2223,8 @@ fn interactive_add(
         "env",
         prompt_optional(input, out, "Environment label (e.g. prod, dev) [optional]")?,
     );
-    // gridpnt only reads from these.
-    if !matches!(
-        backend,
-        "duckdb"
-            | "elasticsearch"
-            | "opensearch"
-            | "cassandra"
-            | "scylladb"
-            | "ycql"
-            | "neo4j"
-            | "redis"
-            | "valkey"
-            | "dragonfly"
-            | "garnet"
-            | "kvrocks"
-            | "ferretdb"
-            | "mongodb"
-            | "documentdb"
-            | "dynamodb"
-            | "d1"
-            | "druid"
-            | "pinot"
-            | "dremio"
-            | "hive"
-            | "spark"
-            | "impala"
-            | "influxdb"
-            | "questdb"
-            | "prometheus"
-            | "victoriametrics"
-            | "loki"
-            | "victorialogs"
-            | "cloudwatchlogs"
-            | "splunk"
-            | "solr"
-            | "sheets"
-            | "excelonline"
-            | "salesforce"
-            | "firebase"
-            | "firebird"
-            | "iceberg"
-            | "ducklake"
-            | "deltasharing"
-            | "etcd"
-            | "azuretable"
-            | "tdengine"
-            | "rqlite"
-            | "meilisearch"
-            | "dataverse"
-            | "access"
-            | "sparql"
-            | "surrealdb"
-            | "arangodb"
-            | "couchdb"
-            | "couchbase"
-            | "neptune"
-            | "qdrant"
-            | "weaviate"
-            | "chroma"
-            | "milvus"
-            | "zilliz"
-            | "pinecone"
-            | "azuremonitor"
-            | "kusto"
-            | "cosmos"
-            | "spanner"
-            | "firestore"
-    ) {
+    // gridpnt only reads from the rest.
+    if form.writes() {
         let write = prompt_optional(input, out, "Guarded write mode in TUI (on / off) [off]")?;
         if write
             .as_deref()
@@ -2327,58 +2249,6 @@ fn push_opt(entries: &mut Vec<(String, String)>, key: &str, value: Option<String
         && !val.is_empty()
     {
         entries.push((key.to_string(), val));
-    }
-}
-
-fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
-    let choice = raw.trim().to_ascii_lowercase();
-    let number = choice.parse::<u8>().ok();
-    if let Some((_, kind, _)) = BACKEND_CHOICES
-        .iter()
-        .find(|(id, kind, _)| Some(*id) == number || *kind == choice)
-    {
-        return Ok(kind);
-    }
-    match choice.as_str() {
-        "dbx" => Ok("databricks"),
-        "sf" => Ok("snowflake"),
-        "postgresql" | "pg" => Ok("postgres"),
-        "sqlserver" => Ok("mssql"),
-        "mariadb" => Ok("mysql"),
-        "ch" => Ok("clickhouse"),
-        "bq" => Ok("bigquery"),
-        "presto" => Ok("trino"),
-        "turso" => Ok("libsql"),
-        "saphana" => Ok("hana"),
-        "elastic" | "es" => Ok("elasticsearch"),
-        "scylla" => Ok("scylladb"),
-        "adx" | "eventhouse" => Ok("kusto"),
-        "loganalytics" | "log-analytics" | "sentinel" | "appinsights" | "applicationinsights" | "azure-monitor" => {
-            Ok("azuremonitor")
-        }
-        "cosmosdb" => Ok("cosmos"),
-        "surreal" => Ok("surrealdb"),
-        "arango" => Ok("arangodb"),
-        "couch" => Ok("couchdb"),
-        "cb" | "n1ql" => Ok("couchbase"),
-        "yugabyte" | "ysql" => Ok("yugabytedb"),
-        "docdb" => Ok("documentdb"),
-        "crate" => Ok("cratedb"),
-        "aurora-dsql" => Ok("dsql"),
-        "dragonflydb" => Ok("dragonfly"),
-        "chromadb" => Ok("chroma"),
-        "cloudwatch" | "logs-insights" => Ok("cloudwatchlogs"),
-        "azure-table" | "azuretables" => Ok("azuretable"),
-        "taos" => Ok("tdengine"),
-        "meili" => Ok("meilisearch"),
-        "googlesheets" | "google-sheets" | "gsheets" => Ok("sheets"),
-        "excel-online" => Ok("excelonline"),
-        "sfdc" => Ok("salesforce"),
-        "rtdb" | "firebase-rtdb" => Ok("firebase"),
-        other => Err(format!(
-            "unknown backend `{other}` (choose 1-{} from the menu or enter a backend name)",
-            BACKEND_CHOICES.iter().map(|(number, ..)| *number).max().unwrap_or(1)
-        )),
     }
 }
 
@@ -3083,7 +2953,21 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
                 "export SNOWFLAKE_TOKEN (PAT), set `private_key_file`, or add a profile to ~/.snowflake/connections.toml"
             }
         }),
-        Kind::Postgres(_) => Some("set PGPASSWORD or ~/.pgpass (0600), or run `az login` / `aws` for IAM auth"),
+        Kind::Postgres(p) => Some(match p.auth {
+            config::PostgresAuth::Standard => {
+                "set PGPASSWORD or ~/.pgpass (0600); for a cloud login set `auth` to azure (`az login`), aws or dsql (AWS credentials and the `aws` CLI) or gcloud (`gcloud auth login`)"
+            }
+            config::PostgresAuth::Azure => "run `az login` (or export an Entra token as PGPASSWORD)",
+            config::PostgresAuth::Aws => {
+                "AWS credentials from the environment, ~/.aws or `aws sso login`, for `aws rds generate-db-auth-token` (or export a token as PGPASSWORD)"
+            }
+            config::PostgresAuth::Dsql => {
+                "AWS credentials from the environment, ~/.aws or `aws sso login`, for `aws dsql` (or export an Aurora DSQL token as PGPASSWORD)"
+            }
+            config::PostgresAuth::Gcloud => {
+                "run `gcloud auth login`, for `gcloud sql generate-login-token` (or export a token as PGPASSWORD)"
+            }
+        }),
         Kind::ClickHouse(_) => {
             Some("set CLICKHOUSE_PASSWORD or CLICKHOUSE_API_KEY (or use passwordless local default)")
         }
@@ -3110,7 +2994,7 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
                 "export ELASTIC_API_KEY, ELASTIC_TOKEN, or ELASTIC_PASSWORD (none needed when security is off)"
             }
             config::SearchEngine::OpenSearch => {
-                "export OPENSEARCH_PASSWORD or OPENSEARCH_TOKEN (none needed when security is off)"
+                "export OPENSEARCH_API_KEY, OPENSEARCH_TOKEN, or OPENSEARCH_PASSWORD (none needed when security is off)"
             }
         }),
         Kind::Redis(r) => Some(match r.flavor {
@@ -3138,7 +3022,7 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         Kind::InfluxDb(_) => {
             Some("export INFLUX_TOKEN, or INFLUX_PASSWORD with `user` (none needed without authentication)")
         }
-        Kind::Couchbase(_) => Some("export COUCHBASE_PASSWORD with `user`"),
+        Kind::Couchbase(_) => Some("export COUCHBASE_PASSWORD with `user`, or COUCHBASE_TOKEN"),
         Kind::Neptune(n) if n.iam => Some(
             "AWS credentials from the environment, ~/.aws or `aws sso login`; an IAM policy with only neptune-db:ReadDataViaQuery is safest",
         ),
@@ -3163,7 +3047,7 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
                 "export ARANGO_PASSWORD with `user`, or ARANGO_TOKEN (a read-only user is safest)"
             }
             config::DocumentStore::CouchDb => {
-                "export COUCHDB_PASSWORD with `user` (none needed for a database open to all readers)"
+                "export COUCHDB_PASSWORD with `user`, or COUCHDB_TOKEN (none needed for a database open to all readers)"
             }
         }),
         Kind::Prometheus(p) => Some(match p.flavor {
@@ -3243,8 +3127,20 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             Some("export COSMOS_KEY (best: one of the account's read-only keys), or run `az login` for Entra ID")
         }
         Kind::Mssql(m) if m.entra_resource.is_some() => Some("run `az login`, or export DATAVERSE_TOKEN"),
+        Kind::Mssql(m) if m.auth == config::MssqlAuth::Entra => Some("run `az login`, or export AZURE_SQL_TOKEN"),
         Kind::Mssql(_) => Some("set MSSQL_PASSWORD / SQLCMDPASSWORD, use Windows SSPI, or run `az login` for Entra"),
-        Kind::Mysql(_) => Some("set MYSQL_PWD or ~/.my.cnf [client] (0600), or run `az login` / `aws` for IAM auth"),
+        Kind::Mysql(m) => Some(match m.auth {
+            config::MysqlAuth::Standard => {
+                "set MYSQL_PWD or ~/.my.cnf [client] (0600); for a cloud login set `auth` to azure (`az login`), aws (AWS credentials and the `aws` CLI) or gcloud (`gcloud auth login`)"
+            }
+            config::MysqlAuth::Azure => "run `az login` (or export an Entra token as MYSQL_PWD)",
+            config::MysqlAuth::Aws => {
+                "AWS credentials from the environment, ~/.aws or `aws sso login`, for `aws rds generate-db-auth-token` (or export a token as MYSQL_PWD)"
+            }
+            config::MysqlAuth::Gcloud => {
+                "run `gcloud auth login`, for `gcloud sql generate-login-token` (or export a token as MYSQL_PWD)"
+            }
+        }),
     }
 }
 

@@ -11,7 +11,7 @@ Server's protocol, so gridpnt reaches them with its own SQL Server client
 | Default port | 1433 |
 | Read-only on the server | No: there is no read-only session. Each query runs in a transaction that gridpnt always rolls back, but use a read-only user as well |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type synapse --host HOST --database DB --auth entra` |
+| Wizard | `gridpnt config add`, then choose `synapse`; or `gridpnt config add NAME --type synapse --host HOST --database DB --auth entra` |
 
 ## Quick start
 
@@ -33,8 +33,9 @@ az login
 gridpnt synapse
 ```
 
-The interactive wizard (`gridpnt config add` with no flags) lists this
-client as `mssql`, which behaves the same.
+The wizard (`gridpnt config add` with no flags) offers it as `synapse`; it
+asks how to sign in, with `entra` the answer it takes when you press
+`Enter`.
 
 ## Sign-in methods
 

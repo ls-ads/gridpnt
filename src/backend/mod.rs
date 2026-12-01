@@ -135,6 +135,37 @@ pub struct Limits {
 /// The query language a backend speaks; it picks the guard's classifier. (D-032)
 pub use crate::guard::QueryLanguage;
 
+/// How a SQL dialect asks for only the first rows of a `SELECT`, which the
+/// starting query the `Y` key copies uses. (EDIT-004)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowLimit {
+    /// `... LIMIT n`: PostgreSQL, MySQL, SQLite and most others.
+    Limit,
+    /// `SELECT TOP n ...`: SQL Server and its family, and Teradata, which
+    /// have no `LIMIT`.
+    Top,
+    /// `... FETCH FIRST n ROWS ONLY`, the SQL standard's: Oracle, Db2 and
+    /// Firebird, which have no `LIMIT` either.
+    FetchFirst,
+}
+
+impl RowLimit {
+    /// A `SELECT` of `columns` (every column when the list is empty) from
+    /// `relation`, that stops after `rows` rows.
+    pub fn select(self, relation: &str, columns: &[String], rows: usize) -> String {
+        let list = if columns.is_empty() {
+            " *".to_string()
+        } else {
+            format!("\n    {}", columns.join(",\n    "))
+        };
+        match self {
+            RowLimit::Limit => format!("SELECT{list}\nFROM {relation}\nLIMIT {rows}"),
+            RowLimit::Top => format!("SELECT TOP {rows}{list}\nFROM {relation}"),
+            RowLimit::FetchFirst => format!("SELECT{list}\nFROM {relation}\nFETCH FIRST {rows} ROWS ONLY"),
+        }
+    }
+}
+
 /// Stops whatever the backend is currently running. Safe to call from any
 /// thread, and harmless when nothing is running.
 pub type Cancel = Box<dyn Fn() + Send + Sync>;
@@ -190,14 +221,16 @@ pub trait Backend: Send {
         self.relation_sql(path).map(|rel| format!("SELECT * FROM {rel}"))
     }
 
+    /// How this database's SQL asks for only the first rows of a query.
+    fn row_limit(&self) -> RowLimit {
+        RowLimit::Limit
+    }
+
     /// A runnable starting query that names `columns` of `relation` (every
-    /// column when the list is empty), in this database's language. (EDIT-004)
+    /// column when the list is empty), in this database's language, and
+    /// reads at most 100 rows. (EDIT-004)
     fn select_skeleton(&self, relation: &str, columns: &[String]) -> String {
-        if columns.is_empty() {
-            format!("SELECT *\nFROM {relation}\nLIMIT 100")
-        } else {
-            format!("SELECT\n    {}\nFROM {relation}\nLIMIT 100", columns.join(",\n    "))
-        }
+        self.row_limit().select(relation, columns, 100)
     }
 
     /// Run one read-only statement within `limits`.
@@ -262,4 +295,82 @@ pub trait Backend: Send {
 
     /// A handle that cancels a running `query` from another thread.
     fn canceller(&self) -> Cancel;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{QueryLanguage, RowLimit};
+    use crate::guard;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn each_row_limit_is_written_where_its_dialect_puts_it() {
+        let columns = names(&["id", "name"]);
+        for (limit, every, listed) in [
+            (
+                RowLimit::Limit,
+                "SELECT *\nFROM t\nLIMIT 100",
+                "SELECT\n    id,\n    name\nFROM t\nLIMIT 100",
+            ),
+            (
+                RowLimit::Top,
+                "SELECT TOP 100 *\nFROM t",
+                "SELECT TOP 100\n    id,\n    name\nFROM t",
+            ),
+            (
+                RowLimit::FetchFirst,
+                "SELECT *\nFROM t\nFETCH FIRST 100 ROWS ONLY",
+                "SELECT\n    id,\n    name\nFROM t\nFETCH FIRST 100 ROWS ONLY",
+            ),
+        ] {
+            assert_eq!(limit.select("t", &[], 100), every);
+            assert_eq!(limit.select("t", &columns, 100), listed);
+        }
+    }
+
+    /// Every SQL dialect family's starting query, with its own row limit
+    /// and quoting, passes the read-only guard of the language it is sent
+    /// in. (Cosmos DB, DynamoDB, Salesforce and Solr write their own.)
+    #[test]
+    fn every_sql_familys_skeleton_passes_the_guard() {
+        use QueryLanguage::{Cql, InfluxQl, Sql};
+        use RowLimit::{FetchFirst, Limit, Top};
+        for (family, limit, language, relation, column) in [
+            ("PostgreSQL", Limit, Sql, "\"public\".\"orders\"", "\"select\""),
+            ("MySQL", Limit, Sql, "`shop`.`orders`", "`delete`"),
+            ("SQLite", Limit, Sql, "\"orders\"", "\"first name\""),
+            ("T-SQL", Top, Sql, "\"dbo\".\"orders\"", "\"update\""),
+            ("Oracle", FetchFirst, Sql, "\"APP\".\"ORDERS\"", "\"order\""),
+            ("Db2", FetchFirst, Sql, "\"APP\".\"ORDERS\"", "\"insert\""),
+            ("SAP HANA", Limit, Sql, "\"APP\".\"ORDERS\"", "\"merge\""),
+            ("Teradata", Top, Sql, "\"sales\".\"orders\"", "\"drop\""),
+            ("Firebird", FetchFirst, Sql, "\"ORDERS\"", "\"grant\""),
+            ("Snowflake", Limit, Sql, "\"DB\".\"PUBLIC\".\"ORDERS\"", "\"lower\""),
+            ("GoogleSQL", Limit, Sql, "`project`.`sales`.`orders`", "`set`"),
+            ("Spark SQL", Limit, Sql, "`main`.`sales`.`orders`", "`use`"),
+            ("Trino", Limit, Sql, "\"hive\".\"sales\".\"orders\"", "\"call\""),
+            ("Redshift", Limit, Sql, "\"public\".\"orders\"", "\"copy\""),
+            ("ClickHouse", Limit, Sql, "`default`.`orders`", "`alter`"),
+            ("DuckDB", Limit, Sql, "\"main\".\"orders\"", "\"attach\""),
+            ("Druid", Limit, Sql, "\"druid\".\"orders\"", "\"__time\""),
+            ("Pinot", Limit, Sql, "\"orders\"", "\"create\""),
+            ("Dremio", Limit, Sql, "\"space\".\"orders\"", "\"truncate\""),
+            ("QuestDB", Limit, Sql, "\"orders\"", "\"ts\""),
+            ("TDengine", Limit, Sql, "`power`.`meters`", "`ts`"),
+            ("SQL++", Limit, Sql, "`travel-sample`.`inventory`.`airline`", "`into`"),
+            ("Access", Limit, Sql, "\"orders\"", "\"exec\""),
+            ("InfluxDB 3 SQL", Limit, Sql, "\"cpu\"", "\"time\""),
+            ("CQL", Limit, Cql, "\"shop\".\"orders\"", "\"batch\""),
+            ("InfluxQL", Limit, InfluxQl, "\"cpu\"", "\"usage_idle\""),
+        ] {
+            for columns in [names(&[]), names(&["id", column])] {
+                let statement = limit.select(relation, &columns, 100);
+                let verdict = guard::classify_in(language, &statement);
+                assert!(verdict.allowed_read_only(), "{family}: {statement}\n{}", verdict.reason);
+            }
+        }
+    }
 }

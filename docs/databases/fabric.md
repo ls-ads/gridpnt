@@ -11,7 +11,7 @@ client (TDS 7.4 over TLS), signed in with Microsoft Entra ID.
 | Default port | 1433 |
 | Read-only on the server | A lakehouse's SQL analytics endpoint is read-only itself; a warehouse is not, so use an identity that may only read it. Each query also runs in a transaction that gridpnt always rolls back |
 | Write mode | Supported with `write = on`, for a warehouse; a SQL analytics endpoint takes no writes |
-| Wizard | `gridpnt config add NAME --type fabric --host HOST --database DB --auth entra` |
+| Wizard | `gridpnt config add`, then choose `fabric`; or `gridpnt config add NAME --type fabric --host HOST --database DB --auth entra` |
 
 ## Quick start
 
@@ -33,9 +33,9 @@ gridpnt fabric
 ```
 
 Keep `auth = entra`: without it gridpnt tries a SQL login, the default for
-this client, which Fabric refuses. The interactive wizard (`gridpnt config
-add` with no flags) lists this client as `mssql`; answer `entra` when it
-asks how to sign in.
+this client, which Fabric refuses. The wizard (`gridpnt config add` with no
+flags) writes it for you when you choose `fabric`, and does not ask how to
+sign in.
 
 ## Sign-in methods
 

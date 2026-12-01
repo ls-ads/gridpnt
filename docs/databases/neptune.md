@@ -14,7 +14,7 @@ cluster's RDF endpoint instead, signed the same way. See
 | Default port | 8182 |
 | Read-only on the server | No: use an IAM policy that allows only `neptune-db:ReadDataViaQuery`, or the cluster's reader endpoint. SPARQL connections only ever send queries, never updates |
 | Write mode | Not available: gridpnt only reads from Neptune |
-| Wizard | `gridpnt config add`, then choose `neptune`; or `gridpnt config add NAME --type neptune --host ENDPOINT --region REGION`. For SPARQL: `gridpnt config add NAME --type neptune-sparql --host ENDPOINT --region REGION` |
+| Wizard | `gridpnt config add`, then choose `neptune`; or `gridpnt config add NAME --type neptune --host ENDPOINT --region REGION`. For SPARQL, choose `neptune-sparql`, or `gridpnt config add NAME --type neptune-sparql --host ENDPOINT --region REGION` |
 
 ## Quick start
 

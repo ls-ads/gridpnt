@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, RowLimit, Value};
 use crate::config;
 use crate::guard;
 use reserved::RESERVED;
@@ -500,15 +500,10 @@ impl Backend for Firebird {
         Some(self.quote_ident(relation))
     }
 
-    fn select_skeleton(&self, relation: &str, columns: &[String]) -> String {
-        if columns.is_empty() {
-            format!("SELECT *\nFROM {relation}\nFETCH FIRST 100 ROWS ONLY")
-        } else {
-            format!(
-                "SELECT\n    {}\nFROM {relation}\nFETCH FIRST 100 ROWS ONLY",
-                columns.join(",\n    ")
-            )
-        }
+    /// Firebird has no `LIMIT`; `FETCH FIRST` works from Firebird 3, the
+    /// oldest gridpnt reads.
+    fn row_limit(&self) -> RowLimit {
+        RowLimit::FetchFirst
     }
 
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {

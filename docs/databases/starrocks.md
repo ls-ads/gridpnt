@@ -12,7 +12,7 @@ covers what differs.
 | Default port | 9030 |
 | Read-only on the server | No: StarRocks refuses MySQL's read-only session switch, so use a user that may only read |
 | Write mode | Supported with `write = on`, where the server accepts `START TRANSACTION` |
-| Wizard | `gridpnt config add NAME --type starrocks --host HOST` (flags only: the interactive list does not offer it) |
+| Wizard | `gridpnt config add`, then choose `starrocks`; or `gridpnt config add NAME --type starrocks --host HOST` |
 
 ## Quick start
 

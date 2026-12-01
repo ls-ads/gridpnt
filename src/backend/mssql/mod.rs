@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::backend::auth_ext;
-use crate::backend::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use crate::backend::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, RowLimit, Value};
 use crate::config::{self, MssqlAuth, SslMode};
 use wire::{Client, ConnectConfig, MssqlWireAuth};
 
@@ -371,6 +371,12 @@ impl Backend for Mssql {
             [schema, table] => Some(format!("{}.{}", self.quote_ident(schema), self.quote_ident(table))),
             _ => None,
         }
+    }
+
+    /// T-SQL has `TOP`, not `LIMIT`: SQL Server, Azure SQL, Synapse, Fabric
+    /// and Dataverse alike.
+    fn row_limit(&self) -> RowLimit {
+        RowLimit::Top
     }
 
     fn is_comparable_type(&self, col_detail: &str) -> bool {

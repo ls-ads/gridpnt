@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use gridpnt::backend::enterprise::EnterpriseBackend;
 use gridpnt::backend::teradata::QueryService;
-use gridpnt::backend::{Backend, Limits, NodeKind, Value};
+use gridpnt::backend::{Backend, Limits, NodeKind, RowLimit, Value};
 use gridpnt::config;
-use gridpnt::exec;
+use gridpnt::{exec, guard, worker};
 use teradata_mock::{ACCEPT, AUTH, FakeTeradata, SYSTEM};
 
 fn open_with(server: &FakeTeradata, pins: &[&str], write: bool) -> EnterpriseBackend {
@@ -51,6 +51,21 @@ fn the_catalog_comes_from_the_dbc_views() {
             ("team_id", "integer fk -> sales.teams.id")
         ]
     );
+}
+
+/// Teradata has no `LIMIT`: the `Y` key's query reads the first rows with
+/// `TOP`, and passes the read-only check.
+#[test]
+fn the_y_key_skeleton_reads_the_first_rows_with_top() {
+    let server = FakeTeradata::start();
+    let mut td = open(&server);
+    assert_eq!(td.row_limit(), RowLimit::Top);
+    let sql = worker::select_skeleton(&mut td, None, &["sales".into(), "people".into()]).unwrap();
+    assert_eq!(
+        sql,
+        "SELECT TOP 100\n    \"id\",\n    \"name\",\n    \"team_id\"\nFROM \"sales\".\"people\""
+    );
+    assert!(guard::classify(&sql).allowed_read_only(), "{sql}");
 }
 
 #[test]
@@ -149,11 +164,13 @@ fn connections_parse_with_a_system_and_refuse_secrets() {
             .unwrap_err()
             .contains("system")
     );
+    // The refusal lists every mechanism accepted, TD1 among them.
+    let refused = parse("[x]\ntype = teradata\nhost = h\nsystem = s\nlog_mech = magic\n").unwrap_err();
     assert!(
-        parse("[x]\ntype = teradata\nhost = h\nsystem = s\nlog_mech = magic\n")
-            .unwrap_err()
-            .contains("log_mech")
+        refused.contains("log_mech must be DEFAULT, TD1, TD2, LDAP, KRB5 or JWT"),
+        "{refused}"
     );
+    assert!(parse("[x]\ntype = teradata\nhost = h\nsystem = s\nlog_mech = td1\n").is_ok());
     assert!(parse("[x]\ntype = teradata\nhost = h\nsystem = s\npassword = p\n").is_err());
     assert!(parse("[x]\ntype = teradata\nhost = http://qs.example.com\nsystem = s\n").is_err());
 }

@@ -12,7 +12,7 @@ the preset's defaults.
 | Default port | 10035 |
 | Read-only on the server | Only with a read-only user. gridpnt sends only SPARQL queries, but AllegroGraph decides what the user may do: give it read access to the repository and nothing more |
 | Write mode | Not available: gridpnt only sends SPARQL queries, never updates |
-| Wizard | `gridpnt config add NAME --type allegrograph --host HOST --repository NAME` (the interactive wizard offers only `sparql`, with the whole endpoint URL) |
+| Wizard | `gridpnt config add`, then choose `allegrograph`; or `gridpnt config add NAME --type allegrograph --host HOST --repository NAME` |
 
 ## Quick start
 

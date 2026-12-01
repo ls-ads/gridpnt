@@ -11,7 +11,7 @@ over TLS), signed in with Microsoft Entra ID or a SQL login.
 | Default port | 1433 (a Managed Instance's public endpoint listens on 3342: set `port`) |
 | Read-only on the server | No: there is no read-only session. Each query runs in a transaction that gridpnt always rolls back, but use a read-only user as well |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type azuresql --host HOST --database DB --auth entra` |
+| Wizard | `gridpnt config add`, then choose `azuresql`; or `gridpnt config add NAME --type azuresql --host HOST --database DB --auth entra` |
 
 ## Quick start
 
@@ -32,9 +32,9 @@ gridpnt azure
 
 gridpnt asks the Azure CLI for a fresh token each time it connects. A
 Managed Instance's host looks like
-`myinstance.0123456789ab.database.windows.net`. The interactive wizard
-(`gridpnt config add` with no flags) lists this client as `mssql`, which
-behaves the same.
+`myinstance.0123456789ab.database.windows.net`. The wizard (`gridpnt
+config add` with no flags) offers it as `azuresql`; it asks how to sign in,
+with `entra` the answer it takes when you press `Enter`.
 
 ## Sign-in methods
 

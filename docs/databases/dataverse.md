@@ -32,8 +32,8 @@ gridpnt crm
 The database defaults to the environment's name, the first part of the
 host (`contoso` here). The TDS endpoint must be turned on for the
 environment, which an administrator does in the Power Platform admin
-center. The interactive wizard (`gridpnt config add` with no flags) offers
-`dataverse` and asks for the host.
+center. The wizard (`gridpnt config add` with no flags) offers `dataverse`
+and asks for the host.
 
 ## Sign-in methods
 

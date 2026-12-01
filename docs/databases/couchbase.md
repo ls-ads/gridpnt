@@ -6,7 +6,7 @@ service to run every request read-only.
 
 | | |
 |---|---|
-| Connection type | `couchbase` (also `cb`) |
+| Connection type | `couchbase` (also `cb` and `n1ql`) |
 | Query language | SQL++ (N1QL) |
 | Default port | 8093, or 18093 over TLS |
 | Read-only on the server | Yes: every request carries `readonly: true`, so the query service refuses writes |

@@ -13,7 +13,7 @@ defaults.
 | Default port | 7878 |
 | Read-only on the server | Only if you start it read-only. gridpnt sends only queries, to `/query`; for a server nobody can change, start Oxigraph with `oxigraph serve-read-only` |
 | Write mode | Not available: gridpnt only sends SPARQL queries, never updates |
-| Wizard | `gridpnt config add NAME --type oxigraph --host HOST` (the interactive wizard offers only `sparql`, with the whole endpoint URL) |
+| Wizard | `gridpnt config add`, then choose `oxigraph`; or `gridpnt config add NAME --type oxigraph --host HOST` |
 
 ## Quick start
 

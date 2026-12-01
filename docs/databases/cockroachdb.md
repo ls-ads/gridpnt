@@ -12,7 +12,7 @@ covers what differs.
 | Default port | 26257 |
 | Read-only on the server | Yes: the session starts read-only and every query runs in a `READ ONLY` transaction |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type cockroachdb --host HOST --database DB` (flags only: the interactive list does not offer it) |
+| Wizard | `gridpnt config add`, then choose `cockroachdb`; or `gridpnt config add NAME --type cockroachdb --host HOST --database DB` |
 
 ## Quick start
 

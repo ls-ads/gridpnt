@@ -502,38 +502,23 @@ pub fn az_access_token(extra_args: &[&str]) -> Result<String, String> {
     Ok(parsed.access_token)
 }
 
-/// Borrow a short-lived AWS RDS IAM auth token via `aws rds generate-db-auth-token`.
-pub fn aws_rds_auth_token(host: &str, port: u16, user: &str) -> Result<String, String> {
+/// Borrow a short-lived AWS RDS IAM auth token via `aws rds
+/// generate-db-auth-token`; `instead` names the variable that may hold one
+/// instead (`PGPASSWORD` for PostgreSQL, `MYSQL_PWD` for MySQL).
+pub fn aws_rds_auth_token(host: &str, port: u16, user: &str, instead: &str) -> Result<String, String> {
     let program = if cfg!(windows) { "aws.cmd" } else { "aws" };
-    let port_str = port.to_string();
-    let output = Command::new(program)
-        .args([
-            "rds",
-            "generate-db-auth-token",
-            "--hostname",
-            host,
-            "--port",
-            &port_str,
-            "--username",
-            user,
-        ])
-        .output()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                "AWS CLI (`aws`) was not found on PATH; install it or pass a token via PGPASSWORD".into()
-            } else {
-                format!("could not run AWS CLI: {e}")
-            }
-        })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("AWS CLI: {}", stderr.trim()));
-    }
-    let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if token.is_empty() {
-        return Err("AWS CLI returned an empty RDS auth token".into());
-    }
-    Ok(token)
+    let port = port.to_string();
+    let args = [
+        "rds",
+        "generate-db-auth-token",
+        "--hostname",
+        host,
+        "--port",
+        &port,
+        "--username",
+        user,
+    ];
+    cli_token(program, &args, "RDS auth token", instead)
 }
 
 /// Run a cloud command-line tool that prints a login token, and return it.

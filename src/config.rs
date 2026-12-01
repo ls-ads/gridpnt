@@ -626,7 +626,7 @@ pub fn type_names() -> &'static [&'static str] {
         "redshift", "druid", "pinot", "dremio", "hive", "hiveserver2", "spark", "sparksql",
         "spark-thrift", "impala",
         // Relational databases, and the engines that speak their protocols.
-        "postgres", "postgresql", "cockroachdb", "cockroach", "timescaledb", "supabase", "neon",
+        "postgres", "postgresql", "pg", "cockroachdb", "cockroach", "timescaledb", "supabase", "neon",
         "alloydb", "greenplum", "yugabytedb", "yugabyte", "ysql", "materialize", "risingwave",
         "cratedb", "crate", "paradedb", "dsql", "aurora-dsql",
         "mssql", "sqlserver", "azuresql", "fabric", "synapse", "dataverse",
@@ -641,7 +641,7 @@ pub fn type_names() -> &'static [&'static str] {
         "dynamodb", "azuretable", "azure-table", "azuretables",
         // Document stores.
         "mongodb", "ferretdb", "documentdb", "docdb", "cosmos", "cosmosdb", "firestore",
-        "couchbase", "cb", "surrealdb", "surreal", "arangodb", "arango", "couchdb", "couch",
+        "couchbase", "cb", "n1ql", "surrealdb", "surreal", "arangodb", "arango", "couchdb", "couch",
         "firebase", "rtdb", "firebase-rtdb",
         // Wide-column stores.
         "cassandra", "scylla", "scylladb", "ycql",
@@ -973,7 +973,8 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "surrealdb" | "surreal" => documents::connection(section, DocumentStore::SurrealDb)?,
         "arangodb" | "arango" => documents::connection(section, DocumentStore::ArangoDb)?,
         "couchdb" | "couch" => documents::connection(section, DocumentStore::CouchDb)?,
-        "couchbase" | "cb" => couchbase::connection(section)?,
+        // N1QL is Couchbase's old name for its SQL++.
+        "couchbase" | "cb" | "n1ql" => couchbase::connection(section)?,
         "neptune" => neptune::connection(section)?,
         "qdrant" => vector::connection(section, VectorEngine::Qdrant)?,
         "weaviate" => vector::connection(section, VectorEngine::Weaviate)?,
@@ -1037,7 +1038,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 pins: parse_pins(section.get("pin")),
             })
         }
-        ty @ ("postgres" | "postgresql" | "cockroachdb" | "cockroach" | "timescaledb" | "supabase" | "neon"
+        ty @ ("postgres" | "postgresql" | "pg" | "cockroachdb" | "cockroach" | "timescaledb" | "supabase" | "neon"
         | "alloydb" | "greenplum" | "yugabytedb" | "yugabyte" | "ysql" | "materialize" | "risingwave"
         | "cratedb" | "crate" | "paradedb" | "dsql" | "aurora-dsql") => {
             if section.get("password").is_some_and(|v| !v.is_empty()) {

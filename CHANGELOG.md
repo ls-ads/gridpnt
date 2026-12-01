@@ -126,6 +126,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **`gridpnt config add` offers every database by name:** type a name, or
+  pick a kind and then a product; all 116 products and their aliases are
+  reachable, and the choice is saved as typed (Presto now saves `presto`).
+  Every setting has a flag, including the new `--workspace`, `--app`,
+  `--timespan`, `--oauth2-server-uri`, `--oauth2-scope`, `--name`,
+  `--protocol`, `--version`, `--language`, `--serverless` and `--mdbtools`.
+  The wizard-only shortcuts `dbx` and `sf` are gone; `pg` and `n1ql` are now
+  type names everywhere.
+- The `Y` key copies a SELECT that uses each dialect's own row limit
+  (`TOP`, `FETCH FIRST` or `LIMIT`) instead of `LIMIT` everywhere.
 - `neptune-sparql` signs with IAM by default, like `neptune`, and both refuse
   the same credentials in connections.ini. Elasticsearch `auth = aws` and
   VictoriaMetrics' managed-cloud `auth` values, which could never work, are
@@ -143,6 +153,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Credential hints name every way each database signs in (OpenSearch API
+  keys, CouchDB and Couchbase tokens, the cloud logins for PostgreSQL and
+  MySQL), and MySQL's token error names `MYSQL_PWD` rather than `PGPASSWORD`.
 - **Where signed requests go:** OpenSearch `auth = aws` and both Neptune
   types now sign only for AWS's own HTTPS hosts (or this machine), checked
   before any credentials are read; any host named in the configuration used

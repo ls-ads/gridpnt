@@ -11,7 +11,7 @@ share; a connection reads an app when it names one with `app`.
 | Query language | KQL |
 | Read-only on the server | Yes: the query API only runs queries |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `appinsights` and answer the workspace question with `app:APPLICATION-ID` (no flag sets `app`) |
+| Wizard | `gridpnt config add`, then choose `appinsights`; or `gridpnt config add NAME --type appinsights --app APPLICATION-ID` |
 
 ## Quick start
 
@@ -28,8 +28,8 @@ gridpnt app_logs
 ```
 
 The Application ID is on the app's API Access page in the Azure portal.
-The wizard saves the connection as `type = azuremonitor`, which works the
-same.
+Choose `appinsights` in the wizard and it asks for this ID; with flags,
+`--app ID` sets it and `--timespan P1D` the time span.
 
 ## Sign-in methods
 

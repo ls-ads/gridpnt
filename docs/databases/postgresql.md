@@ -10,7 +10,7 @@ in how you sign in.
 
 | | |
 |---|---|
-| Connection type | `postgres` (also `postgresql`) |
+| Connection type | `postgres` (also `postgresql` and `pg`) |
 | Query language | SQL (PostgreSQL dialect) |
 | Default port | 5432 |
 | Read-only on the server | Yes: the session starts read-only and every query runs in a `READ ONLY` transaction |

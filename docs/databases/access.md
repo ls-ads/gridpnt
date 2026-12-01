@@ -11,7 +11,7 @@ itself is only ever read.
 | Query language | SQL (SQLite dialect, over the tables the query names) |
 | Read-only on the server | Yes: mdbtools only reads the file, and each query runs on a read-only, in-memory copy of the tables it names |
 | Write mode | Not available: gridpnt only reads Access files |
-| Wizard | `gridpnt config add NAME --type access --path FILE` |
+| Wizard | `gridpnt config add`, then choose `access`; or `gridpnt config add NAME --type access --path FILE` |
 
 ## Quick start
 
@@ -51,9 +51,9 @@ no setting for an Access database password.
 | `write` | Refused: gridpnt only reads Access files | `off` |
 | `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
 
-`gridpnt config add` has no `--mdbtools` flag: set `mdbtools` in
-`connections.ini`, or answer the wizard's question about it
-(`gridpnt config add` with no flags, then `access`).
+`gridpnt config add NAME --type access --path FILE --mdbtools DIR` sets
+`mdbtools`; the wizard (`gridpnt config add` with no flags, then `access`)
+asks for it.
 
 ## What you can query
 

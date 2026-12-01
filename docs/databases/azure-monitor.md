@@ -11,7 +11,7 @@ reads an Application Insights app; see
 | Query language | KQL |
 | Read-only on the server | Yes: the Logs query API only runs queries |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `azuremonitor` (no flag sets `workspace` or `app`) |
+| Wizard | `gridpnt config add`, then choose `azuremonitor`; or `gridpnt config add NAME --type azuremonitor --workspace ID` |
 
 ## Quick start
 
@@ -31,7 +31,8 @@ The workspace ID is on the workspace's Overview page in the Azure portal.
 Microsoft Sentinel keeps its data in a Log Analytics workspace: use that
 workspace's ID, with `type = sentinel` if you prefer the name. For an
 Application Insights app, use `app` instead of `workspace`, as
-[Azure Application Insights](application-insights.md) explains.
+[Azure Application Insights](application-insights.md) explains. With
+flags, `--workspace ID`, `--app ID` and `--timespan P1D` set these.
 
 ## Sign-in methods
 

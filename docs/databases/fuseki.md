@@ -12,7 +12,7 @@ this page gives the preset's defaults.
 | Default port | 3030 |
 | Read-only on the server | Only with a read-only user. gridpnt sends only queries, to the dataset's query endpoint, but Fuseki's own set-up decides who may update |
 | Write mode | Not available: gridpnt only sends SPARQL queries, never updates |
-| Wizard | `gridpnt config add NAME --type fuseki --host HOST --dataset NAME` (the interactive wizard offers only `sparql`, with the whole endpoint URL) |
+| Wizard | `gridpnt config add`, then choose `fuseki`; or `gridpnt config add NAME --type fuseki --host HOST --dataset NAME` |
 
 ## Quick start
 
