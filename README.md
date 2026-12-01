@@ -12,7 +12,7 @@ RDS and Aurora, Aurora DSQL, and Cloud SQL), **SQL Server** (including Azure
 SQL, Microsoft Fabric, and Synapse), **MySQL / MariaDB** (including TiDB,
 StarRocks, Apache Doris, SingleStore, PlanetScale, Vitess, Dolt, and
 OceanBase), **Elasticsearch**,
-**OpenSearch** (including Amazon OpenSearch Service), **Apache Cassandra**,
+**OpenSearch** (including Amazon OpenSearch Service), **Apache Solr**, **Apache Cassandra**,
 **ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey** (and
 Dragonfly, Garnet and Kvrocks), **MongoDB** (and FerretDB),
 **Amazon DynamoDB**, **Azure Cosmos DB** for NoSQL, **Azure Data Explorer**
@@ -23,7 +23,8 @@ Cloud), **Apache Hive**, **Spark Thrift Server**, **Apache Impala**,
 **Teradata Vantage**, **InfluxDB** (1.x, 2.x and 3), **QuestDB**,
 **Prometheus** (including Grafana Mimir and the managed services of AWS,
 Google Cloud and Azure), **VictoriaMetrics**, **Grafana Loki**,
-**VictoriaLogs**, **Amazon CloudWatch Logs Insights**, **Couchbase**, **SurrealDB**,
+**VictoriaLogs**, **Amazon CloudWatch Logs Insights**, **Splunk** (Enterprise
+and Cloud), **Couchbase**, **SurrealDB**,
 **ArangoDB**, **Apache CouchDB**, **Amazon Neptune**, **YugabyteDB** (YSQL
 and YCQL), **Amazon DocumentDB**, and the vector databases **Qdrant**,
 **Weaviate**, **Chroma**, **Milvus** (and Zilliz Cloud), and **Pinecone**.
@@ -279,6 +280,18 @@ type = kusto                   ; or adx / eventhouse; KQL over HTTPS
 host = https://mycluster.westeurope.kusto.windows.net
 database = Telemetry           ; queries run here
 ; token from `az login`, or KUSTO_TOKEN; http://localhost:8080 for the emulator
+
+[siem]
+type = splunk                  ; SPL search jobs over the REST API (port 8089, HTTPS)
+host = splunk.example.com      ; or https://<stack>.splunkcloud.com:8089
+trust_server_certificate = on  ; for splunkd's default self-signed certificate
+; token from SPLUNK_TOKEN, or `user` with SPLUNK_PASSWORD
+
+[search]
+type = solr                    ; JSON queries over HTTP(S), port 8983; SQL on SolrCloud
+host = https://solr.example.com ; `/solr` is added when the URL has no path
+collection = products          ; optional: for JSON queries that name none
+; token from SOLR_TOKEN, or `user` with SOLR_PASSWORD
 
 [loki]
 type = loki                    ; LogQL over HTTP(S), port 3100 (victorialogs: LogsQL, port 9428)
@@ -536,6 +549,26 @@ socket or loopback.
   query in the cluster when your user may manage tasks; otherwise gridpnt
   stops waiting and the cluster finishes the query, and a timeout closes the
   connection, which stops it either way.
+- **Apache Solr** is asked in one of two ways. A JSON request, such as
+  `{"collection": "products", "query": "name:ipod", "filter": ["inStock:true"],
+  "fields": ["id", "name"], "sort": "price asc"}`, goes to the collection's
+  `/select` handler on any Solr; with a `facet` object, the rows are the
+  facet buckets (`facet`, `bucket`, `count` and each statistic). SQL
+  (`SELECT cat, count(*) FROM products GROUP BY cat`) goes to the SQL
+  handler, which needs SolrCloud and, from Solr 9, its `sql` module
+  (`SOLR_MODULES=sql`). A JSON request may hold only the keys of a search
+  (`query`, `filter`, `fields`, `sort`, `limit`, `offset`, `facet`,
+  `queries`, and query-parsing `params` such as `defType`, `qf` and `mm`);
+  query parsers, local parameters and result transformers come from
+  allowlists, so a request cannot reach another handler, response writer,
+  host or file. SQL without a `LIMIT` gets one past the cap, a search asks
+  for one past it, and `timeAllowed` stops a search at the timeout. The
+  catalog lists collections (or a standalone server's cores) and their
+  fields, from the schema and a sample of documents, since fields matched by
+  a dynamic pattern such as `*_s` are not declared. Tokens come from
+  `SOLR_TOKEN` (the JWT plugin), or `user` with `SOLR_PASSWORD` (the Basic
+  plugin); a Solr user with only the `read`, `schema-read` and
+  `collection-admin-read` (or `core-admin-read`) permissions is enough.
 - **Cassandra / ScyllaDB** speak CQL protocol version 4 (Cassandra 2.2 or
   newer, any ScyllaDB). Only `SELECT` and `DESCRIBE` run, one statement at a
   time, read page by page up to the row cap. A query with `ALLOW FILTERING`
@@ -659,6 +692,24 @@ socket or loopback.
   The log groups come from a first line `-- log groups: a, b` or the
   `log_groups` setting, and `# range 6h` sets the time range (one hour by
   default). The catalog lists log groups and their discovered fields.
+- **Splunk** (Enterprise and Cloud) runs SPL as search jobs through the
+  REST API on the management port: gridpnt starts a job, waits for it and
+  reads its results, and cancel or timeout cancels the job on the server.
+  Only commands that read run (`stats`, `table`, `eval`, `lookup`,
+  `tstats`, `inputlookup` and about sixty more), in the main search and in
+  every subsearch; `collect`, `outputlookup`, `delete`, `sendemail`,
+  `script`, `rest`, `map`, saved searches, macros and anything else are
+  refused, as is text Splunk could read two ways (a backslash outside
+  quotes, a backtick, ambiguous quotes). A first line `# range 6h` sets the
+  time range (the last hour by default). The job keeps one result past the
+  cap and stops at gridpnt's timeout on its own. `_time` comes first (in
+  UTC), `_raw` last, and multivalue fields show as JSON lists. The catalog
+  lists indexes, their source types and Splunk's default fields. A token
+  from `SPLUNK_TOKEN`, or `user` with `SPLUNK_PASSWORD`; give gridpnt a role
+  with only the `search` capability (plus `get_metadata` for the catalog and
+  `input_file` for `inputlookup`), limited to the indexes it may read and
+  importing no other role, since the `user` role brings `run_collect` and
+  other capabilities that write.
 - **Azure Monitor Logs** (Log Analytics workspaces, which include Microsoft
   Sentinel's, and Application Insights apps) is queried with KQL through the
   Logs query API, with the same KQL guard as Azure Data Explorer; control

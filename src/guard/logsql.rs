@@ -23,9 +23,10 @@
 use super::logs::{self, string_end};
 use super::{Kind, Verdict};
 
-/// Words that start a statement in SQL (or Cypher). LogsQL would read them
-/// as words to search for, so a query starting with one is refused.
-const OTHER_LANGUAGES: &[&str] = &[
+/// Words that start a statement in SQL (or Cypher). LogsQL (and Splunk's
+/// search) would read them as words to search for, so a query starting
+/// with one is refused.
+pub(super) const OTHER_LANGUAGES: &[&str] = &[
     "select", "insert", "update", "delete", "drop", "create", "alter", "truncate", "grant", "revoke", "merge", "with",
     "show", "describe", "explain", "use", "set", "call", "exec", "execute", "upsert", "begin", "commit", "rollback",
     "match",

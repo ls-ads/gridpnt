@@ -35,6 +35,19 @@ pub(crate) fn parse(text: &str) -> Result<Json, &'static str> {
     Ok(value)
 }
 
+/// The value as serde_json holds it, to send on.
+pub(crate) fn to_value(value: &Json) -> serde_json::Value {
+    match value {
+        Json::Null => serde_json::Value::Null,
+        Json::Bool(b) => serde_json::Value::Bool(*b),
+        Json::Integer(n) => serde_json::Value::Number((*n).into()),
+        Json::Double(f) => serde_json::Number::from_f64(*f).map_or(serde_json::Value::Null, serde_json::Value::Number),
+        Json::String(s) => serde_json::Value::String(s.clone()),
+        Json::Array(items) => serde_json::Value::Array(items.iter().map(to_value).collect()),
+        Json::Object(pairs) => serde_json::Value::Object(pairs.iter().map(|(k, v)| (k.clone(), to_value(v))).collect()),
+    }
+}
+
 struct Reader<'a> {
     text: &'a str,
     /// Byte offset of the next unread character.

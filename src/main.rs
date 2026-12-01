@@ -36,7 +36,9 @@ use gridpnt::backend::redis::Redis;
 use gridpnt::backend::redshift::{self, Redshift};
 use gridpnt::backend::search::{self, Search};
 use gridpnt::backend::snowflake::{self, Snowflake};
+use gridpnt::backend::solr::Solr;
 use gridpnt::backend::spanner::Spanner;
+use gridpnt::backend::splunk::Splunk;
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::trino::{self, Trino};
 use gridpnt::backend::vector::VectorStore;
@@ -248,8 +250,10 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Hive(settings) => Box::new(Hive::from_config(name.clone(), &settings)?),
         Kind::Prometheus(settings) => Box::new(Prometheus::from_config(name.clone(), &settings)?),
         Kind::Loki(settings) => Box::new(Loki::from_config(name.clone(), &settings)?),
+        Kind::Solr(settings) => Box::new(Solr::from_config(name.clone(), &settings)?),
         Kind::VictoriaLogs(settings) => Box::new(VictoriaLogs::from_config(name.clone(), &settings)?),
         Kind::CloudWatchLogs(settings) => Box::new(CloudWatchLogs::from_config(name.clone(), &settings)?),
+        Kind::Splunk(settings) => Box::new(Splunk::from_config(name.clone(), &settings)?),
         Kind::QuestDb(settings) => Box::new(QuestDb::from_config(name.clone(), &settings)?),
         Kind::InfluxDb(settings) => Box::new(InfluxDb::from_config(name.clone(), &settings)?),
         Kind::Documents(settings) => Box::new(DocStore::from_config(name.clone(), &settings)?),

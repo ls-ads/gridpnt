@@ -42,6 +42,8 @@ pub(crate) mod mql;
 mod partiql;
 pub mod promql;
 pub(crate) mod redis;
+pub mod solr;
+pub mod spl;
 pub(crate) mod surrealql;
 pub mod vector;
 
@@ -130,6 +132,10 @@ pub enum QueryLanguage {
     LogsQl,
     /// The CloudWatch Logs Insights query language. (DB-045)
     LogsInsights,
+    /// SPL, Splunk's search language. (DB-046)
+    Spl,
+    /// Apache Solr: SQL for its SQL handler, or a JSON request. (DB-047)
+    Solr,
 }
 
 /// Classify `text` written in `language`. A language without a classifier
@@ -154,7 +160,29 @@ pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
         QueryLanguage::LogQl => logql::classify(text),
         QueryLanguage::LogsQl => logsql::classify(text),
         QueryLanguage::LogsInsights => logs_insights::classify(text),
+        QueryLanguage::Spl => spl::classify(text),
+        QueryLanguage::Solr => solr::classify(text),
     }
+}
+
+/// Whether a SQL statement already bounds its rows with a `LIMIT` or
+/// `FETCH` of its own outside any parentheses, so a backend that has to add
+/// one (Solr's SQL handler has no row limit of its own) leaves it alone.
+pub fn has_top_level_limit(sql: &str) -> bool {
+    let Ok(tokens) = lex(sql) else { return false };
+    let mut depth = 0usize;
+    tokens.iter().any(|token| match token {
+        Token::OpenParen => {
+            depth += 1;
+            false
+        }
+        Token::CloseParen => {
+            depth = depth.saturating_sub(1);
+            false
+        }
+        Token::Word(word) => depth == 0 && (word == "LIMIT" || word == "FETCH"),
+        _ => false,
+    })
 }
 
 /// Classify one SQL input.

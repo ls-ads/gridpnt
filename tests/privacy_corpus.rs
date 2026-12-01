@@ -55,6 +55,10 @@ mod prometheus_mock;
 mod questdb_mock;
 #[path = "common/search_mock.rs"]
 mod search_mock;
+#[path = "common/solr_mock.rs"]
+mod solr_mock;
+#[path = "common/splunk_mock.rs"]
+mod splunk_mock;
 #[path = "common/surrealdb_mock.rs"]
 mod surrealdb_mock;
 #[path = "common/teradata_mock.rs"]
@@ -2619,6 +2623,128 @@ fn cloudwatch_agent_sessions_are_warned_once_then_shape_only() {
 }
 
 #[test]
+fn splunk_errors_depend_only_on_the_code() {
+    let invalid = "database error: INVALID_QUERY (details withheld in privacy mode)";
+    let other = "database error (details withheld in privacy mode)";
+    for (raw, expected) in [
+        (
+            format!("[Splunk http_400] Error in 'search' command: near '{CANARY_ERR}'"),
+            invalid,
+        ),
+        (
+            format!("[Splunk FATAL] Error in 'eval' command: '{CANARY_ERR}'"),
+            invalid,
+        ),
+        (format!("[Splunk ERROR] {CANARY_ERR}"), invalid),
+        (
+            format!("[Splunk http_401] call not properly authenticated {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Splunk http_403] {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Splunk http_503] the maximum number of searches {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (format!("[Splunk cancelled] {CANARY_ERR}"), "cancelled"),
+        (
+            format!("[Splunk http_404] Unknown sid {CANARY_ERR} [MySQL 1146]"),
+            other,
+        ),
+        (
+            format!("[Splunk bad_reply] {CANARY_ERR} TABLE_OR_VIEW_NOT_FOUND"),
+            other,
+        ),
+        (format!("[Splunk failed] {CANARY_ERR} syntax error"), other),
+        (format!("[Splunk connection] cannot reach Splunk: {CANARY_ERR}"), other),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+fn splunk_backend(server: &splunk_mock::FakeSplunk) -> Box<dyn Backend> {
+    use gridpnt::backend::splunk::{Credentials, Splunk};
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: splunk_mock::TOKEN.into(),
+        trust_server_certificate: false,
+    };
+    Box::new(Splunk::new("siem".into(), creds, &[]))
+}
+
+#[test]
+fn splunk_agent_sessions_are_shape_only() {
+    let server = splunk_mock::FakeSplunk::start();
+    let queries = [
+        "index=vault | table _time, secret, _raw",
+        "index=vault syntax_error",
+        "index=vault | delete",
+    ];
+    assert_shape_only_queries(
+        splunk_backend(&server),
+        &["vault", "secrets"],
+        queries,
+        splunk_mock::SERVER_SECRET,
+        "splunk",
+    );
+}
+
+/// Splunk extracts fields from the events' text, so a field's name can be
+/// data: privacy mode shows positional names unless the query wrote every
+/// name, and always for commands that name columns after values. A failed
+/// job's message stays on the server. (D-024)
+#[test]
+fn splunk_fields_named_by_the_events_become_positional() {
+    let server = splunk_mock::FakeSplunk::start();
+    let dir = Dir::new("privacy-splunk-fields");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        splunk_backend(&server),
+        "siem".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let call = |id: u64, sql: &str| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":sql}}});
+    let output = run_mcp(
+        &mut session,
+        &[
+            call(1, "index=vault"),
+            call(
+                2,
+                "index=vault | table _time, secret, _raw | chart count over _time by secret",
+            ),
+            call(3, "index=vault jobfail"),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":["vault"]}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(
+        text(0).contains("column_1") && !text(0).contains("user_") && !text(0).contains("\"secret\""),
+        "{}",
+        text(0)
+    );
+    assert!(
+        text(1).contains("column_1") && !text(1).contains("\"secret\""),
+        "{}",
+        text(1)
+    );
+    assert_eq!(
+        text(2),
+        "database error: INVALID_QUERY (details withheld in privacy mode)"
+    );
+    assert!(text(3).contains("secrets"), "{}", text(3));
+    let server_only = [splunk_mock::SERVER_SECRET];
+    assert_no_canaries(&output, "Splunk MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "Splunk audit log", &server_only);
+}
+
+#[test]
 fn azure_monitor_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
@@ -2687,4 +2813,72 @@ fn azure_monitor_agent_sessions_are_shape_only_and_refuse_data_named_columns() {
     assert_no_canaries(&output, "azure monitor MCP output", &canaries);
     let audit = std::fs::read_to_string(&audit_file).unwrap();
     assert_no_canaries(&audit, "azure monitor audit log", &canaries);
+}
+
+#[test]
+fn solr_errors_depend_only_on_the_kind() {
+    use gridpnt::backend::solr::{NEEDS_COLLECTION, NO_SQL};
+    for (raw, expected) in [
+        (
+            format!("[Solr SyntaxError] Cannot parse 'name:({CANARY_ERR}'"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Solr parse_error] Encountered \"{CANARY_ERR}\" at line 1"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Solr not_found] Object '{CANARY_ERR}' not found"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Solr http_404] Collection {CANARY_ERR} not found"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Solr http_400] undefined field {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Solr sql_error] {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Solr http_401] require authentication {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Solr http_403] user {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Solr http_503] no servers hosting shard {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Solr NullPointerException] {CANARY_ERR} [Hive 42S02]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+    assert_eq!(SafeError::from_backend(NO_SQL, true).as_str(), NO_SQL);
+    assert_eq!(
+        SafeError::from_backend(NEEDS_COLLECTION, true).as_str(),
+        NEEDS_COLLECTION
+    );
+}
+
+#[test]
+fn solr_agent_sessions_are_shape_only() {
+    use gridpnt::backend::solr::{Credentials, Solr};
+    let server = solr_mock::FakeSolr::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(solr_mock::TOKEN.into()),
+        trust_server_certificate: false,
+    };
+    let solr = Solr::new("search".into(), creds, Some("vault".into()), &[]);
+    let queries = [r#"{"query": "*:*"}"#, "SELECT * FROM nope", "DELETE FROM people"];
+    assert_shape_only_queries(Box::new(solr), &["vault"], queries, solr_mock::SERVER_SECRET, "solr");
 }

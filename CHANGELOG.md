@@ -7,6 +7,20 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Splunk** (DB-046): SPL as search jobs over the REST API (start, poll,
+  read, cancel), with an allowlist guard written corpus-first that checks
+  every command and subsearch and refuses writing and acting commands,
+  saved searches, macros and ambiguous text; results capped one past the
+  limit on the server; indexes and source types in the catalog; tokens or
+  passwords from the environment. Tested against a loopback mock only: a
+  live check needs a Splunk instance.
+- **Apache Solr** (DB-047): JSON requests to a collection's `/select`
+  handler, checked against allowlists of keys, query-parsing parameters,
+  query parsers, local parameters and result transformers, with macros
+  turned off; JSON facets as rows; SQL to SolrCloud's SQL handler with a
+  `LIMIT` added when it has none; collections or cores and their fields
+  (declared and sampled) in the catalog; tokens or passwords from the
+  environment. Checked live on Solr 9 and 10, standalone and SolrCloud.
 - **Grafana Loki and VictoriaLogs** (DB-044): LogQL and LogsQL, each with
   its own guard written corpus-first, over an allowlist of read endpoints;
   log lines and metric results as rows capped one past the limit, labels or

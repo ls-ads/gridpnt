@@ -7,9 +7,9 @@
 //! `database`. Unknown or repeated keys, wrong types, a database name
 //! CouchDB would not accept, and trailing text are refused.
 
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
 
-use super::json::{self as strict, Json};
+use super::json::{self as strict, Json, to_value};
 use super::{Kind, Verdict};
 
 /// A checked find: the database it names (if any) and the `_find` body.
@@ -96,17 +96,5 @@ fn sort_item(item: &Json) -> bool {
             pairs.len() == 1 && matches!(&pairs[0].1, Json::String(dir) if dir == "asc" || dir == "desc")
         }
         _ => false,
-    }
-}
-
-fn to_value(value: &Json) -> Value {
-    match value {
-        Json::Null => Value::Null,
-        Json::Bool(b) => Value::Bool(*b),
-        Json::Integer(n) => Value::Number((*n).into()),
-        Json::Double(f) => Number::from_f64(*f).map_or(Value::Null, Value::Number),
-        Json::String(s) => Value::String(s.clone()),
-        Json::Array(items) => Value::Array(items.iter().map(to_value).collect()),
-        Json::Object(pairs) => Value::Object(pairs.iter().map(|(k, v)| (k.clone(), to_value(v))).collect()),
     }
 }

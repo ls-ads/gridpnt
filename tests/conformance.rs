@@ -76,6 +76,10 @@ mod redshift_mock;
 mod search_mock;
 #[path = "common/snowflake_mock.rs"]
 mod snowflake_mock;
+#[path = "common/solr_mock.rs"]
+mod solr_mock;
+#[path = "common/splunk_mock.rs"]
+mod splunk_mock;
 #[path = "common/surrealdb_mock.rs"]
 mod surrealdb_mock;
 #[path = "common/teradata_mock.rs"]
@@ -2578,6 +2582,85 @@ fn cloudwatch_logs_passes_conformance() {
 }
 
 // ---------------------------------------------------------------------------
+// Splunk conformance (via loopback Splunk REST API, DB-046). A relation is a
+// source type in an index, so previews, typed rows and the health query are
+// SPL searches.
+// ---------------------------------------------------------------------------
+
+struct SplunkFixture {
+    _server: splunk_mock::FakeSplunk,
+    splunk: gridpnt::backend::splunk::Splunk,
+}
+
+impl ConformanceFixture for SplunkFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.splunk
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["main".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["main".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["main".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "index=main typed"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "index=main many"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "index=main five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "index=main slow"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks SPL itself before any job starts.
+        true
+    }
+    fn people_columns(&self) -> &[&str] {
+        &["_time", "host", "_raw"]
+    }
+    fn check_typed_rows(&self, rows: &[Vec<Value>]) {
+        // _time, host, index, source, sourcetype, level, _raw; newest first.
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], Value::Text("2023-11-14T22:13:20.000Z".into()));
+        assert_eq!(rows[0][5], Value::Text("warn".into()));
+        assert_eq!(rows[0][6], Value::Text("world".into()));
+        assert_eq!(rows[1][6], Value::Text("hello".into()));
+    }
+    fn health_query(&self) -> &'static str {
+        "index=main people"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "search index="
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["we\\\"ird"]
+    }
+}
+
+#[test]
+fn splunk_passes_conformance() {
+    use gridpnt::backend::splunk::{Credentials, Splunk};
+
+    let server = splunk_mock::FakeSplunk::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: splunk_mock::TOKEN.into(),
+        trust_server_certificate: false,
+    };
+    let splunk = Splunk::new("splunk-conf".into(), creds, &[]);
+    run_conformance(&mut SplunkFixture {
+        _server: server,
+        splunk,
+    });
+}
+
+// ---------------------------------------------------------------------------
 // QuestDB conformance (via loopback HTTP API, DB-032)
 // ---------------------------------------------------------------------------
 
@@ -2985,4 +3068,72 @@ fn vector_stores_pass_conformance() {
         // Only read endpoints are ever called.
         read_only_api: true,
     });
+}
+
+// ---------------------------------------------------------------------------
+// Apache Solr conformance (DB-047): SQL for the typed and capped queries, a
+// JSON request for the slow one and the health check.
+// ---------------------------------------------------------------------------
+
+struct SolrFixture {
+    _server: solr_mock::FakeSolr,
+    solr: gridpnt::backend::solr::Solr,
+}
+
+impl ConformanceFixture for SolrFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.solr
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT id, name, score, photo, nothing FROM people WHERE id = 1"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT n FROM numbers"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT n FROM numbers LIMIT 5"
+    }
+    fn slow_query(&self) -> &'static str {
+        r#"{"collection": "slow"}"#
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks every query itself, and neither Solr's search
+        // handler nor its SQL handler writes.
+        true
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+    fn health_query(&self) -> &'static str {
+        r#"{"collection": "people", "limit": 1}"#
+    }
+    fn preview_prefix(&self) -> &'static str {
+        r#"{"collection": "#
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["we\\\"ird"]
+    }
+}
+
+#[test]
+fn solr_passes_conformance() {
+    use gridpnt::backend::solr::{Credentials, Solr};
+
+    let server = solr_mock::FakeSolr::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(solr_mock::TOKEN.into()),
+        trust_server_certificate: false,
+    };
+    let solr = Solr::new("solr-test".into(), creds, Some("people".into()), &[]);
+    run_conformance(&mut SolrFixture { _server: server, solr });
 }

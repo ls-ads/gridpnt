@@ -31,6 +31,9 @@ pub enum Shape {
     Field(&'static str),
     /// `[{"<key>": [rows], ...}, ...]`: the first entry's.
     FirstField(&'static str),
+    /// `{"<outer>": {"<inner>": [rows], ...}, ...}` (Solr's `response` and
+    /// `result-set`). The other keys of both objects are kept together.
+    Nested(&'static str, &'static str),
 }
 
 #[derive(Debug, Default)]
@@ -65,6 +68,11 @@ pub fn read(engine: &str, body: impl Read, shape: Shape, cap: usize) -> Result<R
     let outcome = match shape {
         Shape::Field(key) => (&mut reader).deserialize_map(Holder { state: &mut state, key }),
         Shape::FirstField(key) => (&mut reader).deserialize_seq(First { state: &mut state, key }),
+        Shape::Nested(outer, inner) => (&mut reader).deserialize_map(Outer {
+            state: &mut state,
+            outer,
+            inner,
+        }),
     };
     match outcome {
         Ok(()) => {}
@@ -122,6 +130,34 @@ impl<'de> Visitor<'de> for First<'_> {
         };
         if seq.next_element_seed(holder)?.is_some() {
             while seq.next_element::<IgnoredAny>()?.is_some() {}
+        }
+        Ok(())
+    }
+}
+
+/// The object whose `outer` key holds the object with the rows.
+struct Outer<'a> {
+    state: &'a mut State,
+    outer: &'static str,
+    inner: &'static str,
+}
+
+impl<'de> Visitor<'de> for Outer<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a JSON object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            if key == self.outer {
+                map.next_value_seed(Holder {
+                    state: &mut *self.state,
+                    key: self.inner,
+                })?;
+            } else {
+                let value: Json = map.next_value()?;
+                self.state.reply.other.insert(key, value);
+            }
         }
         Ok(())
     }
@@ -323,6 +359,19 @@ mod tests {
         let all = read("Couchbase", body.as_bytes(), Shape::Field("results"), 10).unwrap();
         assert_eq!((all.field.as_array().unwrap().len(), all.stopped), (4, false));
         assert_eq!(all.other["status"], "success");
+    }
+
+    #[test]
+    fn nested_rows_are_read_and_both_objects_keep_their_other_keys() {
+        let body = r#"{"responseHeader": {"status": 0}, "response": {"numFound": 9, "docs": [{"b": 1, "a": 2}, {"a": 3}, {"a": 4}]}, "facets": {"count": 9}}"#;
+        let reply = read("Solr", body.as_bytes(), Shape::Nested("response", "docs"), 5).unwrap();
+        assert_eq!(reply.field, json!([{"b": 1, "a": 2}, {"a": 3}, {"a": 4}]));
+        assert_eq!(reply.columns, ["b", "a"]);
+        assert!(!reply.stopped);
+        assert_eq!(reply.other["numFound"], 9);
+        assert_eq!(reply.other["facets"], json!({"count": 9}));
+        let capped = read("Solr", body.as_bytes(), Shape::Nested("response", "docs"), 1).unwrap();
+        assert_eq!((capped.field.as_array().unwrap().len(), capped.stopped), (2, true));
     }
 
     #[test]

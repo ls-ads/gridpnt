@@ -992,7 +992,7 @@ fn log_store_choices_ask_for_their_settings_and_never_offer_writes() {
     )
     .unwrap();
     assert!(out.contains("68) loki") && out.contains("70) cloudwatchlogs"), "{out}");
-    assert!(out.contains("Type (1-70 or name)"), "{out}");
+    assert!(out.contains("Type (1-72 or name)"), "{out}");
     assert!(
         out.contains("type = loki") && out.contains("tenant = team-a") && out.contains("pin = service_name"),
         "{out}"
@@ -1040,6 +1040,101 @@ fn log_store_choices_ask_for_their_settings_and_never_offer_writes() {
     )
     .unwrap();
     assert!(flags.contains("log_groups = /ecs/web"), "{flags}");
+}
+
+#[test]
+fn splunk_choice_asks_for_the_management_url_and_never_offers_writes() {
+    let dir = Dir::new("splunk-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // URL, user, trust, pins, then env and privacy.
+    let out = call(
+        cfg.clone(),
+        &["add", "s1"],
+        "71\nhttps://localhost:8089\nanalyst\non\nmain, web\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("71) splunk"), "{out}");
+    assert!(
+        out.contains("type = splunk")
+            && out.contains("host = https://localhost:8089")
+            && out.contains("user = analyst")
+            && out.contains("trust_server_certificate = on")
+            && out.contains("pin = main, web"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("SPLUNK_TOKEN"),
+        "{out}"
+    );
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "s2",
+            "--type",
+            "splunk",
+            "--host",
+            "splunk.example.com",
+            "--pin",
+            "main",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("type = splunk") && flags.contains("pin = main"),
+        "{flags}"
+    );
+    let refused = call(
+        dir.0.join("other.ini"),
+        &["add", "s3", "--type", "splunk", "--host", "h", "--write", "on"],
+        "",
+    )
+    .unwrap_err();
+    assert!(refused.contains("only reads from Splunk"), "{refused}");
+}
+
+#[test]
+fn solr_choice_asks_for_a_url_and_a_collection_and_never_offers_writes() {
+    let dir = Dir::new("solr-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // host, collection, user, pins, then env and privacy.
+    let out = call(
+        cfg.clone(),
+        &["add", "s1"],
+        "72\nhttp://localhost:8983\nproducts\nreader\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("72) solr") && out.contains("type = solr"), "{out}");
+    assert!(
+        out.contains("collection = products") && out.contains("user = reader"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("SOLR_TOKEN"),
+        "{out}"
+    );
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "s2",
+            "--type",
+            "solr",
+            "--host",
+            "https://search.example.com",
+            "--collection",
+            "reviews",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("type = solr") && flags.contains("collection = reviews"),
+        "{flags}"
+    );
 }
 
 #[test]

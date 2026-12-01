@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | splunk | solr | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -37,7 +37,7 @@ Common flags for `gridpnt config add NAME`:
   --port PORT        TCP port
   --database NAME    database name
   --namespace NAME   SurrealDB namespace
-  --collection NAME  vector database collection for queries that name none
+  --collection NAME  vector database or Solr collection for queries that name none
   --tenant NAME      Chroma tenant, the X-Scope-OrgID for a multi-tenant Prometheus or Loki,
                      or AccountID[:ProjectID] for VictoriaLogs
   --log-groups LIST  CloudWatch log groups a query reads when it names none (comma-separated)
@@ -187,6 +187,12 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
         "cloudwatchlogs",
         "Amazon CloudWatch Logs Insights (HTTPS, AWS SigV4)",
     ),
+    (
+        71,
+        "splunk",
+        "Splunk Enterprise or Splunk Cloud (SPL search jobs over the REST API)",
+    ),
+    (72, "solr", "Apache Solr (JSON queries; SQL on SolrCloud)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -1368,6 +1374,26 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
+        "solr" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Solr URL (e.g. https://search.example.com or http://localhost:8983)",
+                )?,
+            ));
+            for (key, question) in [
+                ("collection", "Collection for queries that name none [optional]"),
+                (
+                    "user",
+                    "User for HTTP Basic auth [optional; password from SOLR_PASSWORD]",
+                ),
+                ("pin", "Collections to list [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
         "victorialogs" => {
             entries.push((
                 "host".into(),
@@ -1400,6 +1426,29 @@ fn interactive_add(
                     "Log groups a query reads when it names none (comma-separated) [optional]",
                 ),
                 ("pin", "Log group name prefixes to list (e.g. /aws/lambda/) [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "splunk" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Splunk management URL (e.g. https://splunk.example.com:8089 or https://localhost:8089)",
+                )?,
+            ));
+            for (key, question) in [
+                (
+                    "user",
+                    "User for HTTP Basic auth [optional; password from SPLUNK_PASSWORD, or set SPLUNK_TOKEN]",
+                ),
+                (
+                    "trust_server_certificate",
+                    "Trust splunkd's default self-signed certificate (on / off) [off]",
+                ),
+                ("pin", "Index names to list (e.g. main, web) [optional]"),
             ] {
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
@@ -1766,6 +1815,8 @@ fn interactive_add(
             | "loki"
             | "victorialogs"
             | "cloudwatchlogs"
+            | "splunk"
+            | "solr"
             | "surrealdb"
             | "arangodb"
             | "couchdb"
@@ -2159,8 +2210,10 @@ fn kind_name(kind: &Kind) -> &'static str {
             config::PromFlavor::VictoriaMetrics => "victoriametrics",
         },
         Kind::Loki(_) => "loki",
+        Kind::Solr(_) => "solr",
         Kind::VictoriaLogs(_) => "victorialogs",
         Kind::CloudWatchLogs(_) => "cloudwatchlogs",
+        Kind::Splunk(_) => "splunk",
         Kind::Hive(h) => match h.flavor {
             config::HiveFlavor::Hive => "hive",
             config::HiveFlavor::Spark => "spark",
@@ -2325,9 +2378,23 @@ fn summary(kind: &Kind) -> String {
             Some(port) => format!("{}:{port}", l.host.trim_end_matches('/')),
             None => l.host.trim_end_matches('/').to_string(),
         },
+        Kind::Solr(s) => {
+            let host = match s.port {
+                Some(port) => format!("{}:{port}", s.host.trim_end_matches('/')),
+                None => s.host.trim_end_matches('/').to_string(),
+            };
+            match &s.collection {
+                Some(collection) => format!("{host} ({collection})"),
+                None => host,
+            }
+        }
         Kind::VictoriaLogs(v) => match v.port {
             Some(port) => format!("{}:{port}", v.host.trim_end_matches('/')),
             None => v.host.trim_end_matches('/').to_string(),
+        },
+        Kind::Splunk(s) => match s.port {
+            Some(port) => format!("{}:{port}", s.host.trim_end_matches('/')),
+            None => s.host.trim_end_matches('/').to_string(),
         },
         Kind::CloudWatchLogs(c) => {
             let target = match (&c.host, &c.region) {
@@ -2533,11 +2600,15 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
             }
         }),
         Kind::Loki(_) => Some("export LOKI_TOKEN, or LOKI_PASSWORD with `user` (none needed without authentication)"),
+        Kind::Solr(_) => Some("export SOLR_TOKEN, or SOLR_PASSWORD with `user` (none needed without authentication)"),
         Kind::VictoriaLogs(_) => {
             Some("export VICTORIALOGS_TOKEN, or VICTORIALOGS_PASSWORD with `user` (none needed without authentication)")
         }
         Kind::CloudWatchLogs(_) => Some(
             "AWS credentials from the environment, ~/.aws or `aws sso login`; a policy with only logs:DescribeLogGroups, GetLogGroupFields, StartQuery, GetQueryResults and StopQuery is safest. Every query is billed by the data it scans",
+        ),
+        Kind::Splunk(_) => Some(
+            "export SPLUNK_TOKEN (an authentication token), or SPLUNK_PASSWORD with `user`; a role holding only the `search` capability, importing no other role, is safest",
         ),
         Kind::Hive(h) => Some(match h.flavor {
             config::HiveFlavor::Hive => "export HIVE_PASSWORD for an LDAP `user` (none needed without authentication)",

@@ -546,6 +546,34 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // Solr errors carry `[Solr <kind>]`: the root exception's class name, a
+    // name read from the shape of an SQL handler message, or `http_<status>`.
+    // (DB-047)
+    if let Some(rest) = raw.strip_prefix("[Solr ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "SyntaxError" | "ParseException" | "SqlParseException" | "parse_error" => {
+                "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)"
+            }
+            "not_found" | "http_404" | "bad_collection" => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            "http_400" | "sql_error" | "NumberFormatException" | "IllegalArgumentException" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "http_401" => "authentication failed (details withheld in privacy mode)",
+            "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "http_429" | "http_503" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // gridpnt's own Solr messages hold no database text.
+    for own in [crate::backend::solr::NEEDS_COLLECTION, crate::backend::solr::NO_SQL] {
+        if raw == own {
+            return own;
+        }
+    }
     // CloudWatch Logs errors carry `[CloudWatch <name>]`: the exception name
     // from `__type`, a query's end state (QueryFailed, QueryTimeout,
     // QueryCancelled) or `http_<status>`. (DB-045)
@@ -571,6 +599,22 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             }
             "QueryTimeout" => "query timed out and was cancelled",
             "QueryCancelled" => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Splunk errors carry `[Splunk <code>]`: `http_<status>`, the type of
+    // the message a failed job left (FATAL, ERROR), or a fixed word of
+    // gridpnt's own (`cancelled`, `bad_reply` ...), never the message. (DB-046)
+    if let Some(rest) = raw.strip_prefix("[Splunk ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "http_400" | "FATAL" | "ERROR" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "http_401" => "authentication failed (details withheld in privacy mode)",
+            "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "http_429" | "http_503" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "http_504" => "query timed out and was cancelled",
+            "cancelled" => "cancelled",
             _ => "database error (details withheld in privacy mode)",
         };
     }
@@ -1282,7 +1326,9 @@ impl AgentSession {
             | guard::QueryLanguage::Mango
             | guard::QueryLanguage::LogQl
             | guard::QueryLanguage::LogsQl
-            | guard::QueryLanguage::LogsInsights => None,
+            | guard::QueryLanguage::LogsInsights
+            | guard::QueryLanguage::Spl => None,
+            guard::QueryLanguage::Solr if guard::solr::is_json(sql) => None,
             guard::QueryLanguage::Kql => guard::kql::names_columns_from_data(sql)
                 .then_some("refused (privacy mode): pivot and bag_unpack name columns after cell values"),
             _ => {

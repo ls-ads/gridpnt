@@ -42,7 +42,9 @@ mod prometheus;
 mod questdb;
 mod redis;
 mod search;
+mod solr;
 mod spanner;
+mod splunk;
 mod vector;
 pub use azuremonitor::{AzureMonitor, MonitorTarget};
 mod victorialogs;
@@ -69,7 +71,9 @@ pub use prometheus::{PromAuth, PromFlavor, Prometheus};
 pub use questdb::QuestDb;
 pub use redis::{Redis, RedisAuth, RedisFlavor};
 pub use search::{Search, SearchAuth, SearchEngine};
+pub use solr::Solr;
 pub use spanner::Spanner;
+pub use splunk::Splunk;
 pub use vector::{Vector, VectorEngine};
 pub use victorialogs::VictoriaLogs;
 
@@ -181,8 +185,10 @@ pub enum Kind {
     Hive(Hive),
     Prometheus(Prometheus),
     Loki(Loki),
+    Solr(Solr),
     VictoriaLogs(VictoriaLogs),
     CloudWatchLogs(CloudWatchLogs),
+    Splunk(Splunk),
     QuestDb(QuestDb),
     InfluxDb(InfluxDb),
     Documents(Documents),
@@ -793,6 +799,10 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "loki" => loki::connection(section)?,
         "victorialogs" => victorialogs::connection(section)?,
         "cloudwatchlogs" | "cloudwatch" | "logs-insights" => cloudwatchlogs::connection(section)?,
+        // Splunk Enterprise and Splunk Cloud, read with SPL. (DB-046)
+        "splunk" => splunk::connection(section)?,
+        // Search engines read through their own query APIs. (DB-047)
+        "solr" => solr::connection(section)?,
         "questdb" => questdb::connection(section)?,
         "influxdb" | "influx" => influxdb::connection(section)?,
         "surrealdb" | "surreal" => documents::connection(section, DocumentStore::SurrealDb)?,
@@ -1086,6 +1096,12 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     if write && matches!(kind, Kind::CloudWatchLogs(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from CloudWatch Logs"));
+    }
+    if write && matches!(kind, Kind::Splunk(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Splunk"));
+    }
+    if write && matches!(kind, Kind::Solr(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Solr"));
     }
     if write && let Kind::Hive(hive) = &kind {
         return Err(format!(

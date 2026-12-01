@@ -671,6 +671,23 @@ fn each_language_is_checked_by_its_own_classifier() {
         (QueryLanguage::LogsInsights, "people | take 10"),
         (QueryLanguage::LogsInsights, "error | stats count() by (level)"),
         (QueryLanguage::PromQl, "{app=\"api\"} |= \"error\""),
+        (QueryLanguage::Spl, "SELECT * FROM people"),
+        (QueryLanguage::Spl, "{app=\"api\"} |= \"error\""),
+        (QueryLanguage::Spl, "people | take 10"),
+        (QueryLanguage::Spl, "rate(http_requests_total[5m])"),
+        (QueryLanguage::Spl, "MATCH (n) RETURN n"),
+        (
+            QueryLanguage::Spl,
+            "fields @timestamp | sort @timestamp desc | limit 20",
+        ),
+        (QueryLanguage::LogsInsights, "index=web | stats count by host"),
+        (QueryLanguage::LogQl, "index=web | stats count by host"),
+        (QueryLanguage::Kql, "index=web | stats count by host"),
+        (QueryLanguage::Solr, "people | take 10"),
+        (QueryLanguage::Solr, "{app=\"api\"} |= \"error\""),
+        (QueryLanguage::Solr, "db.people.find({})"),
+        (QueryLanguage::Solr, "MATCH (n) RETURN n"),
+        (QueryLanguage::Solr, "{\"selector\": {}}"),
     ] {
         assert!(
             !classify_in(language, text).allowed_read_only(),
@@ -3363,6 +3380,630 @@ fn logs_insights_refuses_text_that_is_not_one_query() {
         "MATCH (n) RETURN n",
     ] {
         let verdict = logs_insights(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SPL, Splunk's search language (DB-046). A query is a pipeline of commands,
+// and some commands write (collect, outputlookup, delete ...) or act
+// (sendemail, script, rest ...), so the validator is an allowlist: every
+// command after a `|`, and the first command of every subsearch, must be
+// one that only reads. At the top level, text before the first `|` is a
+// search (gridpnt sends it to the `search` command), so a command's name
+// there is only a word to search for. Quotes are read as Splunk reads them;
+// a backtick (a macro or a comment), a backslash outside quotes, `;`,
+// control characters, Unicode line separators and other non-ASCII text
+// outside double quotes are refused, as are unbalanced quotes and brackets.
+// A `# range` line may come first.
+// ---------------------------------------------------------------------------
+
+fn spl(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Spl, text)
+}
+
+fn spl_refused(cases: &[&str]) {
+    for text in cases {
+        let verdict = spl(text);
+        assert!(!verdict.allowed_read_only(), "{text:?} allowed: {verdict:?}");
+    }
+}
+
+/// Every command gridpnt runs in SPL. Anything else is refused.
+const SPL_COMMANDS: &[&str] = &[
+    "search",
+    "where",
+    "eval",
+    "fields",
+    "table",
+    "rename",
+    "sort",
+    "head",
+    "tail",
+    "dedup",
+    "stats",
+    "eventstats",
+    "streamstats",
+    "chart",
+    "timechart",
+    "top",
+    "rare",
+    "bin",
+    "bucket",
+    "rex",
+    "regex",
+    "spath",
+    "fillnull",
+    "makemv",
+    "mvexpand",
+    "nomv",
+    "convert",
+    "addtotals",
+    "addcoltotals",
+    "accum",
+    "delta",
+    "fieldformat",
+    "transaction",
+    "reverse",
+    "uniq",
+    "return",
+    "format",
+    "untable",
+    "xyseries",
+    "join",
+    "append",
+    "appendcols",
+    "appendpipe",
+    "union",
+    "lookup",
+    "inputlookup",
+    "tstats",
+    "metadata",
+    "eventcount",
+    "makeresults",
+    "iplocation",
+    "geostats",
+    "predict",
+    "anomalydetection",
+    "cluster",
+    "kmeans",
+    "contingency",
+    "correlate",
+    "fieldsummary",
+    "datamodel",
+    "from",
+    "multisearch",
+    "set",
+    "sistats",
+    "sichart",
+    "sitimechart",
+    "sitop",
+    "sirare",
+    "mstats",
+    "mcatalog",
+];
+
+#[test]
+fn spl_reads_are_allowed() {
+    for text in [
+        // A search, with or without the word `search`.
+        "index=main",
+        "index=main error",
+        "index=web sourcetype=access_combined status>=500 earliest=-24h latest=now",
+        "error OR warning NOT debug",
+        "\"connection refused\"",
+        "index=\"web\" sourcetype=\"access_combined\"",
+        "index=web (status=404 OR status=500) NOT uri=\"/health\"",
+        "index=web status IN (404, 500)",
+        "index=web TERM(10.0.0.1) CASE(Error)",
+        "search index=main | head 10",
+        "SEARCH index=main",
+        "  index=web  ",
+        "index=web #hashtag",
+        // Before the first `|`, a command's name is only a word to search for.
+        "index=web delete failed",
+        "index=web collect OR outputlookup",
+        "index=web | search collect",
+        "index=web | eval action=\"delete\" | where outputlookup=1",
+        "index=web | stats count by collect",
+        "index=web | search savedsearch_name=nightly",
+        // Commands that read.
+        "index=main | stats count by host",
+        "index=main | STATS count BY host",
+        "index=web | where status >= 500 | table _time, host, status",
+        "index=web | where status!=200 AND bytes<=1024",
+        "index=web | where like(uri, \"%/api/%\")",
+        "index=web | eval kb=bytes/1024, slow=if(duration>1, \"yes\", \"no\") | fields host, kb, slow",
+        "index=web | eval {host}=bytes",
+        "index=web | stats count(eval(status=\"500\")) as errors",
+        "index=web | rename clientip AS ip | sort - count | head 20",
+        "index=web | timechart span=1h count by status",
+        "index=web | chart count over host by status",
+        "index=web | top limit=5 uri | rare useragent",
+        "index=web | bin _time span=5m | stats avg(bytes) as avg_bytes by _time",
+        "index=web | bucket _time span=1d | stats count by _time",
+        r#"index=web | rex field=_raw "user=(?<user>\w+)" | stats dc(user)"#,
+        r#"index=web | regex _raw="^\d{3} [a-z]+""#,
+        "index=web | rex mode=sed field=uri \"s/[0-9]+/N/g\"",
+        "index=web | spath input=payload path=user.id output=uid",
+        "index=web | fillnull value=0 bytes | makemv delim=\",\" tags | mvexpand tags | nomv tags",
+        "index=web | convert ctime(_time) | addtotals | addcoltotals",
+        "index=web | accum count | delta count as change | fieldformat count=tostring(count, \"commas\")",
+        "index=web | transaction clientip maxspan=5m | reverse | uniq",
+        "index=web | dedup host | tail 5",
+        "index=web | eventstats avg(bytes) as avg | streamstats count",
+        "index=web | iplocation clientip | geostats count by Country",
+        "index=web | timechart count | predict count",
+        "index=web | anomalydetection | cluster showcount=t | kmeans k=3 bytes",
+        "index=web | contingency host status | correlate",
+        "index=web | fieldsummary",
+        "index=web | sistats count by host",
+        "index=web | sichart count by host",
+        "index=web | sitimechart count",
+        "index=web | sitop host | sirare host",
+        "index=web | untable _time name value | xyseries _time name value",
+        "index=web | stats count by host | return 10 host",
+        // Generating commands after a leading pipe.
+        "| makeresults",
+        "| makeresults count=5 | eval n=random()",
+        "| tstats count where index=* by index, sourcetype",
+        "| tstats summariesonly=t count from datamodel=Web.Web by Web.status",
+        "| metadata type=sourcetypes index=main",
+        "| eventcount summarize=false index=*",
+        "| datamodel Web Web search",
+        "| from datamodel:Web.Web",
+        "| from datamodel:\"Web.Web\"",
+        "| from datamodel Web.Web",
+        "| from datamodel \"Web.Web\"",
+        "| from lookup:users",
+        "| from lookup geo_attr_countries.csv",
+        "| mstats avg(cpu.pct) where index=metrics by host span=1m",
+        "| mcatalog values(metric_name) where index=metrics",
+        "| inputlookup users.csv",
+        "| inputlookup max=10 users.csv where active=1",
+        "| inputlookup strict=t start=0 users_kv",
+        "| inputlookup users.csv where name=\"append=t\"",
+        "index=web | lookup users uid OUTPUT name AS user_name",
+        "index=web | lookup local=t update=true users uid OUTPUTNEW name",
+        // Subsearches, each checked by the same rules.
+        "index=web [search index=auth action=failure | fields clientip | format]",
+        "index=web [search index=auth | return 5 clientip]",
+        "[search index=auth | return clientip]",
+        "index=web [| inputlookup bad_ips.csv | fields clientip]",
+        "index=web [inputlookup bad_ips.csv | fields clientip]",
+        "index=web | join type=left clientip [search index=geo | fields clientip, country]",
+        "index=web | append [search index=app | head 5] | appendcols [search index=db | stats count]",
+        "index=web | appendpipe [stats count by host]",
+        "| union [search index=a] [search index=b]",
+        "| union datamodel:Web [search index=a] maxout=100",
+        "| union inputlookup:users [search index=a]",
+        "| multisearch [search index=a] [search index=b]",
+        "| set union [search index=a | fields host] [search index=b | fields host]",
+        "index=web [search index=a [search index=b | fields host] | fields host]",
+        // Quotes are read as Splunk reads them: a `|`, `[` or `]` inside
+        // them is text, and a backslash escapes a double quote.
+        "index=web \"a | collect index=x\"",
+        "index=web \"[search x]\"",
+        r#"index=web | eval msg="say \"hi\" | delete""#,
+        r#"index=web "a \" | collect index=x""#,
+        r#"index=web | eval path="C:\\Windows\\temp""#,
+        "index=web | eval x='field name' + 1 | where 'other field'=\"v\"",
+        "index=web | search \"it's fine\"",
+        "index=web | eval x=''",
+        "index=web \"ошибка\"",
+        // Line breaks and tabs are spaces.
+        "index=web\n| stats count\n| sort -count",
+        "index=web\r\n| stats count",
+        "index=web\t| stats count",
+        // A time range line, removed before the search is sent.
+        "# range 24h\nindex=web | stats count",
+        "# RANGE 7d\n| tstats count where index=* by index",
+        "\n  # range 2h\n\nindex=web",
+        // `inputlookup append=t` adds a lookup's rows to the results: a read.
+        "| inputlookup append=t users.csv",
+        "| inputlookup APPEND=TRUE users.csv",
+        "| inputlookup append = t users.csv",
+        "| inputlookup append=f users.csv",
+        "index=web | append [| inputlookup append=t users.csv]",
+    ] {
+        let verdict = spl(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn spl_every_allowed_command_reads_and_every_other_command_is_refused() {
+    for command in SPL_COMMANDS {
+        // `from` names a dataset and `union` reads subsearches; the rest take a word.
+        let argument = match *command {
+            "from" => "datamodel:Web",
+            "union" => "[search index=a]",
+            _ => "x",
+        };
+        let upper = command.to_uppercase();
+        for text in [
+            format!("index=web | {command} {argument}"),
+            format!("index=web | {upper} {argument}"),
+            format!("| {command} {argument}"),
+            format!("index=web [{command} {argument}]"),
+        ] {
+            let verdict = spl(&text);
+            assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+        }
+    }
+    // Commands that write, act, run code or reach other searches, then
+    // aliases and others not on the list, written every way Splunk reads a
+    // command's name.
+    for command in [
+        "collect",
+        "delete",
+        "dump",
+        "map",
+        "mcollect",
+        "meventcollect",
+        "outputcsv",
+        "outputlookup",
+        "outputtext",
+        "run",
+        "runshellscript",
+        "script",
+        "sendalert",
+        "sendemail",
+        "tscollect",
+        "fit",
+        "apply",
+        "savedsearch",
+        "loadjob",
+        "rest",
+        "localop",
+        "sendmsg",
+        "summaryindex",
+        "sumindex",
+        "inputcsv",
+        "transpose",
+        "foreach",
+        "history",
+        "dbinspect",
+        "input",
+        "crawl",
+        "pivot",
+        "mycustomcommand",
+        "stats2",
+        "stat",
+    ] {
+        let upper = command.to_uppercase();
+        let mixed: String = command
+            .chars()
+            .enumerate()
+            .map(|(i, c)| if i % 2 == 0 { c.to_ascii_uppercase() } else { c })
+            .collect();
+        let cases = [
+            format!("index=web | {command} index=summary"),
+            format!("index=web | {upper} index=summary"),
+            format!("index=web | {mixed}"),
+            format!("index=web|{command}"),
+            format!("index=web |{command}"),
+            format!("index=web\n|\n{command} x"),
+            format!("index=web |\t{command}"),
+            format!("index=web | {command}\n"),
+            format!("| {command}"),
+            format!("|{upper} x"),
+            format!("index=web | stats count | {command}"),
+            format!("index=web [search index=x | {command} y]"),
+            format!("index=web [{command} y]"),
+            format!("index=web [| {command} y]"),
+            format!("index=web | append [| {command} y]"),
+            format!("index=web | appendpipe [{command}]"),
+            format!("index=web [search index=x [search index=y | {command}]]"),
+            format!("# range 1h\nindex=web | {command}"),
+        ];
+        let refs: Vec<&str> = cases.iter().map(String::as_str).collect();
+        spl_refused(&refs);
+    }
+}
+
+#[test]
+fn spl_refuses_commands_hidden_in_quotes_comments_and_escapes() {
+    spl_refused(&[
+        // A string that closes, or never closes, hides nothing.
+        "index=web \"a\" | collect index=x",
+        "index=web \"unterminated | collect index=x",
+        "index=web | eval x=\"a\" | delete",
+        "index=web | eval x=\"a'b\" | collect index=x",
+        // Two backslashes before a quote end a string for one reader and
+        // not for another.
+        r#"index=web "a \\" | collect index=x"#,
+        r#"index=web "a\\\\" | delete"#,
+        r#"index=web | eval x="\\" | delete"#,
+        // A single-quoted field name holds no `|`, brackets, double quote,
+        // backslash or line break, and must close.
+        "index=web 'a | collect index=x'",
+        "index=web | eval x='a | collect'",
+        "index=web | eval x='a\"b' | collect index=x",
+        "index=web it's | collect",
+        "index=web | eval x='unterminated",
+        "index=web | eval x='a\\'b'",
+        "index=web | eval x='a[b'",
+        "index=web | eval x='a]b'",
+        "index=web | eval x='a\nb'",
+        // A string never spans lines.
+        "index=web \"line\nbreak\"",
+        "index=web \"line\r\nbreak\" | stats count",
+        // Backticks run macros and open comments, even inside quotes.
+        "index=web ``` | collect index=x ```",
+        "index=web ```a note``` | stats count",
+        "index=web `my_macro`",
+        "index=web | `cleanup`",
+        "index=web \"`macro`\"",
+        "index=web `comment(\"x | delete\")`",
+        "index=web | eval x='`'",
+        // A backslash outside quotes escapes a `|` for some readers.
+        "index=web \\| collect index=x",
+        "index=web a\\\"b | collect",
+        "index=web \\",
+        // `;` ends a statement in SPL2.
+        "index=web; | delete",
+        "index=web; index=other",
+    ]);
+}
+
+#[test]
+fn spl_refuses_unbalanced_or_unreadable_text() {
+    let deep = format!("index=web {}{}", "[search x ".repeat(40), "]".repeat(40));
+    spl_refused(&[
+        "",
+        "   ",
+        "# range 1h",
+        "\n\n",
+        // Pipes with no command.
+        "|",
+        "| ",
+        "index=web |",
+        "index=web || stats count",
+        "index=web | | stats count",
+        "index=web |= \"x\"",
+        // Subsearches must balance, hold a pipeline, and start with
+        // `search` or a command gridpnt runs.
+        "index=web [search x",
+        "index=web search x]",
+        "index=web []",
+        "index=web [ ]",
+        "index=web [|]",
+        "index=web [index=x | head 1]",
+        "index=web [error]",
+        "index=web [\"quoted\"]",
+        "index=web [[search x]]",
+        deep.as_str(),
+        // Control characters, line separators and non-ASCII text outside
+        // double quotes.
+        "index=web\0 | stats count",
+        "index=web \"\0\"",
+        "index=web\u{2028}| collect",
+        "index=web\u{2029}",
+        "index=web\u{0085}",
+        "index=web\u{000b}| stats count",
+        "index=web\u{00a0}| stats count",
+        "index=web | \u{ff43}ollect",
+        "index=web | stats\u{200b}count",
+        "index=web \"a\u{2028}b\"",
+        "ошибка",
+        // Another language.
+        "SELECT * FROM people",
+        "select host from web",
+        "DELETE FROM logs",
+        "WITH x AS (SELECT 1) SELECT * FROM x",
+        "MATCH (n) RETURN n",
+        // Header lines.
+        "# range 1h step 1m\nindex=web",
+        "-- log groups: a\nindex=web",
+        "-- a note\nindex=web",
+        "# range banana\nindex=web",
+        "# range 1h\n# range 2h\nindex=web",
+    ]);
+}
+
+#[test]
+fn spl_lookups_and_datasets_stay_read_only() {
+    spl_refused(&[
+        // outputlookup's options are refused on every lookup command, and
+        // `append` on `lookup`, which has no such option.
+        "index=web | lookup append=t users uid",
+        "index=web | lookup createinapp=t users uid",
+        "index=web | lookup users uid create_empty=t",
+        "| inputlookup override_if_empty=f users.csv",
+        "| inputlookup key_field=_key users_kv",
+        "| inputlookup output_format=splunk_mv_csv users.csv",
+        "| inputlookup allow_updates=t users_kv",
+        "index=web | lookup create_context=user users uid",
+        // A lookup is named plainly.
+        "| inputlookup ../../../etc/passwd",
+        "| inputlookup x/../users.csv",
+        "| inputlookup /opt/splunk/etc/users.csv",
+        "| inputlookup \"users.csv\"",
+        "| inputlookup .hidden.csv",
+        "| inputlookup",
+        "index=web | lookup",
+        "index=web | lookup \"users\" uid",
+        // `from` and `union` read data models, lookups and subsearches, never a saved search.
+        "| from savedsearch:nightly",
+        "| from SavedSearch:\"nightly job\"",
+        "| from savedsearch nightly",
+        "| from SAVEDSEARCH \"nightly job\"",
+        "| from \"datamodel:Web\"",
+        "| from lookup:../x",
+        "| from lookup ../x",
+        "| from lookup \"users.csv\"",
+        "| from datamodel",
+        "| from datamodel:",
+        "| from",
+        "| from datamodel:Web extra",
+        "| from report:nightly",
+        "| from datamodel:Web | collect index=x",
+        "| union savedsearch:nightly [search index=a]",
+        "| union SAVEDSEARCH:nightly",
+        "| union datamodel:Web [search index=a] extra",
+        "| union \"savedsearch:nightly\"",
+        "| union inputlookup:../x",
+        "| union datamodel Web",
+        "index=web | append [| from savedsearch:nightly]",
+        // A search may not name a saved search to run.
+        "index=web savedsearch=nightly",
+        "index=web SAVEDSPLUNK=nightly",
+        "index=web | search savedsearch = nightly",
+        "index=web [search savedsearch=nightly]",
+    ]);
+}
+
+// ---------------------------------------------------------------------------
+// Apache Solr (DB-047): SQL for the SQL handler, checked as SQL, or one strict
+// JSON object for the JSON Request API, checked against allowlists of keys,
+// request parameters, query parsers, local parameters and result
+// transformers. Update commands, handler and writer switches, remote shards,
+// macros and unknown parsers are refused wherever they hide.
+// ---------------------------------------------------------------------------
+
+fn solr(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Solr, text)
+}
+
+#[test]
+fn solr_json_requests_and_sql_selects_are_reads() {
+    for text in [
+        "SELECT id, name FROM people WHERE age > 30 ORDER BY age DESC LIMIT 10",
+        "select cat, count(*) from techproducts group by cat",
+        "{}",
+        r#"{"query": "*:*"}"#,
+        r#"  {"collection": "people"}  "#,
+        r#"{"collection": "tech_products-2.v1", "query": "name:ipod", "filter": ["inStock:true", "price:[0 TO 100]"],
+            "fields": ["id", "name", "price"], "sort": "price asc", "limit": 10, "offset": 5}"#,
+        r#"{"query": {"edismax": {"query": "ipod case", "qf": "name^2 features", "mm": "2"}}}"#,
+        r##"{"query": {"bool": {"must": ["name:ipod", {"lucene": {"df": "features", "query": "power"}}],
+            "must_not": [{"#excluded": "inStock:false"}]}}}"##,
+        r#"{"query": "{!edismax qf='name features' mm=2}ipod", "fields": "id,name,score,[docid],twice:mul(price,2)"}"#,
+        r#"{"query": "*:*", "limit": 0, "facet": {"categories": {"type": "terms", "field": "cat", "limit": 5,
+            "facet": {"avg_price": "avg(price)"}}, "max_price": "max(price)"}}"#,
+        r#"{"query": "{!knn f=vector topK=10}[1.0, 2.0, 3.0]"}"#,
+        r#"{"query": "*:*", "filter": "{!frange l=1 u=5}div(price,2)", "params": {"df": "name", "q.op": "AND"}}"#,
+        r#"{"query": "{!join from=manu_id_s to=id fromIndex=manufacturers}compName_s:Belkin"}"#,
+        r#"{"query": "*:*", "filter": "{!collapse field=group_s}", "queries": {"cheap": "price:[0 TO 10]"}}"#,
+        r#"{"query": "title:\"DELETE everything\" OR body:commit"}"#,
+        r#"{"query": "{!tag=top}*:*", "facet": {"by_cat": {"type": "terms", "field": "cat", "domain": {"excludeTags": "top"}}}}"#,
+        r#"{"query": {"parent": {"which": "type_s:parent", "query": "comment_t:great"}}}"#,
+        r#"{"query": "type_s:parent", "fields": ["id", "[child limit=5]", "[explain style=nl]"]}"#,
+        r#"{"query": "{!geofilt sfield=store pt=45.15,-93.85 d=5}"}"#,
+        r#"{"query": "ipod", "params": {"defType": "edismax", "qf": "name", "mm": "100%"}}"#,
+        r#"{"query": "{!edismax qf=$qf}ipod", "params": {"qf": "name features"}}"#,
+        r#"{"query": "{!lucene df=name v='a \\'quoted\\' word'}"}"#,
+    ] {
+        let verdict = solr(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn solr_refuses_updates_admin_parameters_and_unknown_parsers() {
+    for text in [
+        // SQL that writes, and update commands in JSON.
+        "DELETE FROM people",
+        "SELECT 1; DELETE FROM people",
+        r#"{"delete": {"query": "*:*"}}"#,
+        r#"{"add": {"doc": {"id": "1"}}}"#,
+        r#"{"commit": {}}"#,
+        r#"{"query": "*:*", "delete": {"id": "1"}}"#,
+        // Request parameters that pick another handler or writer, read files,
+        // reach other hosts or turn macros back on.
+        r#"{"query": "*:*", "params": {"qt": "/update"}}"#,
+        r#"{"query": "*:*", "params": {"stream.body": "<delete><query>*:*</query></delete>"}}"#,
+        r#"{"query": "*:*", "params": {"stream.url": "file:///etc/passwd"}}"#,
+        r#"{"query": "*:*", "params": {"shards": "http://evil.example/solr/x"}}"#,
+        r#"{"query": "*:*", "params": {"wt": "velocity", "v.template": "custom"}}"#,
+        r#"{"query": "*:*", "params": {"expandMacros": "true"}}"#,
+        r#"{"query": "*:*", "params": {"json.facet": "{x: 'sum(price)'}"}}"#,
+        r#"{"query": "*:*", "params": {"rows": 1000000}}"#,
+        r#"{"query": "*:*", "params": {"defType": "xmlparser"}}"#,
+        r#"{"query": "*:*", "params": {"df": {"nested": "object"}}}"#,
+        r#"{"query": "{!edismax v=$qq}", "params": {"qq": "x"}}"#,
+        // Query parsers outside the allowlist, however they are named.
+        r#"{"query": "{!xmlparser v='<!DOCTYPE a SYSTEM \"http://evil.example/x\"><a/>'}"}"#,
+        r#"{"query": "{!type=xmlparser}<a/>"}"#,
+        r#"{"query": "{! xmlparser}<a/>"}"#,
+        r#"{"query": "{!type=$df}x", "params": {"df": "xmlparser"}}"#,
+        r#"{"query": "{!XmlParser}<a/>"}"#,
+        r#"{"query": "{!ltr model=m}"}"#,
+        r#"{"query": "{!switch case=x}"}"#,
+        r#"{"query": {"xmlparser": "<a/>"}}"#,
+        r#"{"query": "*:*", "queries": {"q": {"switch": {"case": "x"}}}}"#,
+        // An allowed parser with a local parameter that reaches another host.
+        r#"{"query": "{!join from=a to=b fromIndex=other zkHost=evil.example:2181}x:y"}"#,
+        r#"{"query": "{!join from=a to=b method=crossCollection solrUrl=http://evil.example/solr}x"}"#,
+        r#"{"query": {"join": {"from": "a", "to": "b", "zkHost": "evil.example:2181", "query": "x"}}}"#,
+        r#"{"query": {"lucene": {"query": "x", "zkHost": "evil.example:2181"}}}"#,
+        // A forbidden parser hidden inside an allowed one, a sort, a field
+        // list, a facet or a named query.
+        r#"{"query": "{!edismax qf=name bq='{!xmlparser}<a/>'}x"}"#,
+        r#"{"query": "{!func}query({!xmlparser v=x})"}"#,
+        r#"{"query": "*:*", "sort": "query({!xmlparser v='<a/>'}) desc"}"#,
+        r#"{"query": "*:*", "fields": "id,q:query({!xmlparser v='<a/>'})"}"#,
+        r#"{"query": "*:*", "facet": {"x": {"type": "query", "q": "{!xmlparser}<a/>"}}}"#,
+        r#"{"query": "*:*", "queries": {"x": "{!xmlparser}<a/>"}}"#,
+        r#"{"query": "*:*", "facet": {"{!xmlparser}": "sum(price)"}}"#,
+        r#"{"query": "{!xmlparser}<a/>"}"#,
+        // Keys that reach other hosts or handlers, hidden where keys are not
+        // listed one by one (a facet).
+        r#"{"query": "*:*", "facet": {"x": {"type": "terms", "field": "cat",
+            "domain": {"join": {"from": "a", "to": "b", "zkHost": "evil.example:2181"}}}}}"#,
+        r#"{"query": "*:*", "facet": {"x": {"type": "query", "q": "*:*", "shards": "http://evil.example/solr"}}}"#,
+        r#"{"query": "*:*", "facet": {"x": {"type": "query", "q": "*:*", "SolrUrl": "http://evil.example/solr"}}}"#,
+        r#"{"query": "*:*", "facet": {"x": {"type": "terms", "field": "cat", "stream.url": "file:///etc/passwd"}}}"#,
+        r#"{"query": "*:*", "facet": {"x": {"type": "terms", "field": "cat", "qt": "/update"}}}"#,
+        // Result transformers that run queries or models of their own.
+        r#"{"query": "*:*", "fields": "id,sub:[subquery]"}"#,
+        r#"{"query": "*:*", "fields": ["id", "[features efi.user_query=x]"]}"#,
+        // Macros, which would build a parser name after the guard has looked.
+        r#"{"query": "{${p}xmlparser}<a/>", "params": {"df": "!"}}"#,
+        r#"{"query": "${q}"}"#,
+    ] {
+        let verdict = solr(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn solr_refuses_text_that_is_not_one_request() {
+    for text in [
+        "",
+        "   ",
+        "[]",
+        r#"[{"query": "*:*"}]"#,
+        r#"{"query": "*:*"} trailing"#,
+        r#"{"query": "*:*"}; {"delete": {}}"#,
+        r#"{"query": "*:*", "query": "id:1"}"#,
+        r#"{"query": "*:*", "unknown": 1}"#,
+        r#"{"query": 5}"#,
+        r#"{"query": null}"#,
+        r#"{"query": {"lucene": "x", "edismax": "y"}}"#,
+        r#"{"query": {}}"#,
+        r#"{"query": "*:*", "limit": -1}"#,
+        r#"{"query": "*:*", "limit": 1.5}"#,
+        r#"{"query": "*:*", "offset": "5"}"#,
+        r#"{"query": "*:*", "fields": [1]}"#,
+        r#"{"query": "*:*", "sort": ["price asc"]}"#,
+        r#"{"query": "*:*", "facet": "categories"}"#,
+        r#"{"query": "*:*", "params": ["df", "name"]}"#,
+        r#"{"collection": "../admin/cores", "query": "*:*"}"#,
+        r#"{"collection": "-x"}"#,
+        r#"{"collection": "a/b"}"#,
+        r#"{"collection": ""}"#,
+        r#"{"collection": 5}"#,
+        r#"{"query": "{!lucene"}"#,
+        r#"{"query": "{!lucene df='title}x"}"#,
+        r#"{"query": "{!lucene df=}x"}"#,
+        "{\"query\": \"*:*\\u0000\"}",
+        "{\"query\": \"a\\u2028b\"}",
+        "people | take 10",
+        "MATCH (n) RETURN n",
+    ] {
+        let verdict = solr(text);
         assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
     }
 }
