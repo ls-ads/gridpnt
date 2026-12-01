@@ -357,9 +357,11 @@ fn allow_reads_only(context: AuthContext<'_>) -> Authorization {
         AuthAction::Select | AuthAction::Read { .. } | AuthAction::Function { .. } | AuthAction::Recursive => {
             Authorization::Allow
         }
-        // The catalog reads columns and foreign keys through these read-only pragmas.
+        // The catalog reads columns and foreign keys through these read-only
+        // pragmas, and the language server the engine's own function list
+        // (EDIT-008).
         AuthAction::Pragma {
-            pragma_name: "table_info" | "foreign_key_list",
+            pragma_name: "table_info" | "foreign_key_list" | "function_list",
             ..
         } => Authorization::Allow,
         _ => Authorization::Deny,

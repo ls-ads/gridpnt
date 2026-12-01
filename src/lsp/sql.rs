@@ -3,6 +3,12 @@
 //!
 //! This module does no I/O and deliberately uses a tolerant lexer rather than a
 //! full SQL parser, so completion still works on half-typed statements.
+//!
+//! `lexer` is the lossless lexer behind the syntax tree, and `service` the
+//! SQL language service built on both.
+
+pub mod lexer;
+pub mod service;
 
 /// A CTE defined in the current statement (`WITH name AS (SELECT ...)`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,32 +89,6 @@ pub enum CompletionContext {
 pub struct HoverTarget {
     pub chain: Vec<String>,
     pub word: String,
-}
-
-/// Convert an LSP `(line, character)` position (UTF-16 code units) into a
-/// clamped UTF-8 byte offset inside `text`.
-pub fn offset_from_lsp_position(text: &str, target_line: u32, target_utf16: u32) -> usize {
-    let mut offset = 0usize;
-    for (line, segment) in text.split_inclusive('\n').enumerate() {
-        if line == target_line as usize {
-            let line_body = segment.strip_suffix('\n').unwrap_or(segment);
-            let line_body = line_body.strip_suffix('\r').unwrap_or(line_body);
-            return offset + utf16_col_to_byte(line_body, target_utf16);
-        }
-        offset += segment.len();
-    }
-    text.len()
-}
-
-fn utf16_col_to_byte(line: &str, target_utf16: u32) -> usize {
-    let mut utf16 = 0u32;
-    for (byte_idx, ch) in line.char_indices() {
-        if utf16 >= target_utf16 {
-            return byte_idx;
-        }
-        utf16 += ch.len_utf16() as u32;
-    }
-    line.len()
 }
 
 /// Slice `text` to the single semicolon-delimited statement containing `cursor`,
@@ -252,6 +232,44 @@ pub fn hover_target(stmt: &str, cursor: usize) -> Option<HoverTarget> {
         chain,
         word: word.clone(),
     })
+}
+
+/// The function call the cursor is inside, for signature help: its name
+/// and which argument the cursor is on, counting from 0.
+pub fn call_at(stmt: &str, cursor: usize) -> Option<(String, usize)> {
+    let tokens = tokenize(&stmt[..cursor.min(stmt.len())]);
+    let mut depth = 0usize;
+    let mut commas = 0usize;
+    for (i, token) in tokens.iter().enumerate().rev() {
+        match token.kind {
+            TokKind::CloseParen => depth += 1,
+            TokKind::OpenParen if depth > 0 => depth -= 1,
+            TokKind::OpenParen => {
+                return match i.checked_sub(1).and_then(|before| tokens.get(before)) {
+                    Some(Tok {
+                        kind: TokKind::Ident { text, quoted: false },
+                        ..
+                    }) => Some((text.clone(), commas)),
+                    _ => None,
+                };
+            }
+            TokKind::Comma if depth == 0 => commas += 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The name under the cursor when it is called, as in `count(`.
+pub fn called_name_at(stmt: &str, cursor: usize) -> Option<String> {
+    let tokens = tokenize(stmt);
+    let at = tokens
+        .iter()
+        .position(|t| matches!(t.kind, TokKind::Ident { quoted: false, .. }) && t.start <= cursor && cursor <= t.end)?;
+    match (&tokens[at].kind, tokens.get(at + 1).map(|t| &t.kind)) {
+        (TokKind::Ident { text, .. }, Some(TokKind::OpenParen)) => Some(text.clone()),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -768,12 +786,14 @@ mod tests {
     }
 
     #[test]
-    fn utf16_lsp_positions_handle_multibyte_characters() {
-        // '😀' is 4 UTF-8 bytes and 2 UTF-16 code units.
-        let doc = "SELECT '😀' AS a,\n  o.col FROM t o";
-        let offset = offset_from_lsp_position(doc, 0, 10); // right after `'😀'` (8 + 2)
-        assert_eq!(&doc[offset..offset + 1], "'");
-        let offset2 = offset_from_lsp_position(doc, 1, 4); // right after `  o.`
-        assert_eq!(&doc[offset2..offset2 + 3], "col");
+    fn calls_are_found_for_signature_help() {
+        assert_eq!(call_at("SELECT round(a, ", 16), Some(("round".into(), 1)));
+        assert_eq!(call_at("SELECT f(g(1, 2), ", 18), Some(("f".into(), 1)));
+        // Only a name before `(` makes a call; the service then looks it up,
+        // so a keyword such as `IN (` finds no function.
+        assert_eq!(call_at("SELECT 1 + (2, ", 15), None);
+        assert_eq!(call_at("SELECT 1", 8), None);
+        assert_eq!(called_name_at("SELECT count(*) FROM t", 9).as_deref(), Some("count"));
+        assert_eq!(called_name_at("SELECT count FROM t", 9), None);
     }
 }

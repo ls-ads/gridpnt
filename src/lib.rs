@@ -13,7 +13,7 @@
 //! - `profile` — whole-table structural profiling (counts only).
 //! - `privacy` — the core boundary enforcing privacy mode and audit logging for MCP.
 //! - `mcp`     — Model Context Protocol server over stdio.
-//! - `lsp`     — Language Server Protocol server (completion and hover).
+//! - `lsp`     — the language server for every query language (LSP).
 //! - `remote`  — accepts SQL sent by `gridpnt run` from an editor.
 //! - `worker`  — runs backend calls on a thread so the UI never waits.
 //! - `tui`     — the terminal interface.

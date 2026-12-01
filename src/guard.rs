@@ -271,97 +271,207 @@ enum Token {
 /// Turn SQL text into tokens, dropping comments and whitespace.
 /// An `Err` carries the reason the text is refused outright.
 fn lex(sql: &str) -> Result<Vec<Token>, String> {
+    let lexed = lex_with_offsets(sql);
+    match lexed.refused {
+        Some((_, reason)) => Err(reason),
+        None => Ok(lexed.tokens),
+    }
+}
+
+/// What `lex` reads, with where each token starts.
+struct Lexed {
+    tokens: Vec<Token>,
+    /// The byte offset in the text where each token starts.
+    starts: Vec<usize>,
+    /// Where the first construct the lexer refuses starts, and why. The
+    /// tokens stop there.
+    refused: Option<(usize, String)>,
+}
+
+fn lex_with_offsets(text: &str) -> Lexed {
+    let mut lexed = Lexed {
+        tokens: Vec::new(),
+        starts: Vec::new(),
+        refused: None,
+    };
     // Strip a leading UTF-8 BOM (common in Windows `.sql` files).
-    let sql = sql.strip_prefix('\u{feff}').unwrap_or(sql);
+    let bom = if text.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let sql = &text[bom..];
     // Reject NUL anywhere (including inside strings and comments), because
     // C-based SQL parsers truncate at the first NUL byte.
-    if sql.contains('\0') {
-        return Err("contains a control character".into());
+    if let Some(at) = sql.find('\0') {
+        lexed.refused = Some((bom + at, "contains a control character".into()));
+        return lexed;
     }
     let chars: Vec<char> = sql.chars().collect();
-    let mut tokens = Vec::new();
+    let offsets: Vec<usize> = sql.char_indices().map(|(at, _)| bom + at).collect();
     let mut i = 0;
-
     while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-
-        if c.is_whitespace() {
-            i += 1;
-        } else if c.is_control() {
-            return Err("contains a control character".into());
-        } else if c == '-' && next == Some('-') {
-            // MySQL only treats `--` as a comment when followed by ASCII
-            // whitespace (or end of input). Refuse anything else, including
-            // non-ASCII spaces such as U+00A0.
-            if let Some(after) = chars.get(i + 2).copied()
-                && !after.is_ascii_whitespace()
-            {
-                return Err("'--' without following ASCII whitespace is read differently across databases".into());
-            }
-            i = skip_line_comment(&chars, i)?;
-        } else if c == '/' && next == Some('*') {
-            i = skip_block_comment(&chars, i)?;
-        } else if c == '/' && next == Some('/') {
-            return Err("'//' is a comment in some databases and an operator in others".into());
-        } else if c == '#' {
-            return Err("'#' is a comment in some databases and an operator in others".into());
-        } else if c == '\'' || c == '"' || c == '`' {
-            let (next_i, ident) = skip_quoted(&chars, i)?;
-            i = next_i;
-            match ident {
-                Some(name) => tokens.push(Token::QuotedIdent(name)),
-                None => tokens.push(Token::Other),
-            }
-        } else if c == '[' {
-            i = skip_bracketed(&chars, i)?;
-            tokens.push(Token::Other);
-        } else if c == '$' {
-            i = skip_dollar(&chars, i)?;
-            tokens.push(Token::Other);
-        } else if c == '.' {
-            tokens.push(Token::Dot);
-            i += 1;
-        } else if c == ';' {
-            tokens.push(Token::Semicolon);
-            i += 1;
-        } else if c == '(' {
-            tokens.push(Token::OpenParen);
-            i += 1;
-        } else if c == ')' {
-            tokens.push(Token::CloseParen);
-            i += 1;
-        } else if c.is_alphabetic() || c == '_' {
-            let start = i;
-            while i < chars.len() && is_word_char(chars[i]) {
-                i += 1;
-            }
-            let mut word: String = chars[start..i].iter().collect();
-            // Snowflake identifiers and `SYSTEM$*` calls embed `$` directly
-            // after a word; reuse `skip_dollar` so `$tag$` dollar quotes are
-            // still rejected.
-            if chars.get(i) == Some(&'$') {
-                let dollar_start = i;
-                let after = skip_dollar(&chars, dollar_start)?;
-                if after > dollar_start + 1 {
-                    word.extend(&chars[dollar_start..after]);
-                    i = after;
-                }
-            }
-            let word = word.to_uppercase();
-            // Firebird and Oracle read q'{...}' as one string that a lone
-            // quote does not end; elsewhere `q` is a name and the strings
-            // fall in different places. (DB-054)
-            if chars.get(i) == Some(&'\'') && matches!(word.as_str(), "Q" | "NQ") {
-                return Err("q'...' strings are read differently across databases".into());
-            }
-            tokens.push(Token::Word(word));
-        } else {
-            tokens.push(Token::Other);
-            i += 1;
+        let start = i;
+        let count = lexed.tokens.len();
+        if let Err(reason) = lex_one(&chars, &mut i, &mut lexed.tokens) {
+            lexed.refused = Some((offsets[start], reason));
+            break;
+        }
+        // Each step adds at most one token.
+        if lexed.tokens.len() > count {
+            lexed.starts.push(offsets[start]);
         }
     }
-    Ok(tokens)
+    lexed
+}
+
+/// Read what starts at `chars[*i]`, move `*i` past it, and add its token to
+/// `tokens` (whitespace and comments add none).
+fn lex_one(chars: &[char], i: &mut usize, tokens: &mut Vec<Token>) -> Result<(), String> {
+    let c = chars[*i];
+    let next = chars.get(*i + 1).copied();
+
+    if c.is_whitespace() {
+        *i += 1;
+    } else if c.is_control() {
+        return Err("contains a control character".into());
+    } else if c == '-' && next == Some('-') {
+        // MySQL only treats `--` as a comment when followed by ASCII
+        // whitespace (or end of input). Refuse anything else, including
+        // non-ASCII spaces such as U+00A0.
+        if let Some(after) = chars.get(*i + 2).copied()
+            && !after.is_ascii_whitespace()
+        {
+            return Err("'--' without following ASCII whitespace is read differently across databases".into());
+        }
+        *i = skip_line_comment(chars, *i)?;
+    } else if c == '/' && next == Some('*') {
+        *i = skip_block_comment(chars, *i)?;
+    } else if c == '/' && next == Some('/') {
+        return Err("'//' is a comment in some databases and an operator in others".into());
+    } else if c == '#' {
+        return Err("'#' is a comment in some databases and an operator in others".into());
+    } else if c == '\'' || c == '"' || c == '`' {
+        let (next_i, ident) = skip_quoted(chars, *i)?;
+        *i = next_i;
+        match ident {
+            Some(name) => tokens.push(Token::QuotedIdent(name)),
+            None => tokens.push(Token::Other),
+        }
+    } else if c == '[' {
+        *i = skip_bracketed(chars, *i)?;
+        tokens.push(Token::Other);
+    } else if c == '$' {
+        *i = skip_dollar(chars, *i)?;
+        tokens.push(Token::Other);
+    } else if c == '.' {
+        tokens.push(Token::Dot);
+        *i += 1;
+    } else if c == ';' {
+        tokens.push(Token::Semicolon);
+        *i += 1;
+    } else if c == '(' {
+        tokens.push(Token::OpenParen);
+        *i += 1;
+    } else if c == ')' {
+        tokens.push(Token::CloseParen);
+        *i += 1;
+    } else if c.is_alphabetic() || c == '_' {
+        let start = *i;
+        while *i < chars.len() && is_word_char(chars[*i]) {
+            *i += 1;
+        }
+        let mut word: String = chars[start..*i].iter().collect();
+        // Snowflake identifiers and `SYSTEM$*` calls embed `$` directly
+        // after a word; reuse `skip_dollar` so `$tag$` dollar quotes are
+        // still rejected.
+        if chars.get(*i) == Some(&'$') {
+            let dollar_start = *i;
+            let after = skip_dollar(chars, dollar_start)?;
+            if after > dollar_start + 1 {
+                word.extend(&chars[dollar_start..after]);
+                *i = after;
+            }
+        }
+        let word = word.to_uppercase();
+        // Firebird and Oracle read q'{...}' as one string that a lone
+        // quote does not end; elsewhere `q` is a name and the strings
+        // fall in different places. (DB-054)
+        if chars.get(*i) == Some(&'\'') && matches!(word.as_str(), "Q" | "NQ") {
+            return Err("q'...' strings are read differently across databases".into());
+        }
+        tokens.push(Token::Word(word));
+    } else {
+        tokens.push(Token::Other);
+        *i += 1;
+    }
+    Ok(())
+}
+
+/// One stretch of SQL between semicolons, as the guard splits it. Offsets
+/// are bytes into the text given to `pieces`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    /// From just after the previous `;` (or the start) to the next `;` (or
+    /// the end), the semicolon itself left out.
+    pub span: std::ops::Range<usize>,
+    /// Whether anything but whitespace and comments stands in it.
+    pub has_tokens: bool,
+}
+
+/// Where the guard ends one SQL statement and starts the next, so the
+/// language server can find statements by the guard's own rules. (EDIT-007)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pieces {
+    /// Every stretch ended by a `;` the lexer read, in order. When nothing
+    /// was refused the last one runs to the end of the text.
+    pub pieces: Vec<Piece>,
+    /// Where the first construct the lexer refuses starts, why, and where
+    /// the unfinished stretch around it began. Nothing after it was read.
+    pub refused: Option<Refused>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub at: usize,
+    pub reason: String,
+    /// The start of the stretch the refused construct stands in.
+    pub piece_start: usize,
+}
+
+/// Split `sql` where `classify` splits it.
+pub fn pieces(sql: &str) -> Pieces {
+    let lexed = lex_with_offsets(sql);
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut has_tokens = false;
+    for (token, &at) in lexed.tokens.iter().zip(&lexed.starts) {
+        if *token == Token::Semicolon {
+            pieces.push(Piece {
+                span: start..at,
+                has_tokens,
+            });
+            start = at + 1;
+            has_tokens = false;
+        } else {
+            has_tokens = true;
+        }
+    }
+    let refused = match lexed.refused {
+        Some((at, reason)) => Some(Refused {
+            at,
+            reason,
+            piece_start: start,
+        }),
+        None => {
+            pieces.push(Piece {
+                span: start..sql.len(),
+                has_tokens,
+            });
+            None
+        }
+    };
+    Pieces { pieces, refused }
 }
 
 fn is_word_char(c: char) -> bool {

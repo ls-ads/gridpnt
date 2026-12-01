@@ -3,8 +3,65 @@
 //! Every way we know of to sneak a change past a read-only check belongs
 //! here. When a new trick is found, add it to the right list first, watch
 //! the test fail, then fix the guard.
+//!
+//! Every case is also a case for the language server: its diagnostics must
+//! reach the guard's verdict on the same text (EDIT-007), and it must read
+//! every prefix of the case, as an editor shows it being typed, without a
+//! panic. So `classify` and `classify_in` below check all three.
 
-use gridpnt::guard::{Kind, QueryLanguage, classify, classify_in};
+use std::time::{Duration, Instant};
+
+use gridpnt::guard::{self, Kind, QueryLanguage, Verdict};
+
+/// The guard's verdict on `text`, after checking that the language
+/// server's diagnostics agree with it and that it reads every prefix.
+fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
+    every_prefix_reads(language, text);
+    let verdict = guard::classify_in(language, text);
+    let statements = gridpnt::lsp::guard_verdicts(language, text);
+    match statements.as_slice() {
+        // Nothing to run: the guard must not let the text through either.
+        [] => assert!(
+            !verdict.allowed_read_only(),
+            "\n  no statement found, but the guard allows: {text:?}"
+        ),
+        // One statement: the diagnostic is the guard's verdict, word for word.
+        [(_, found)] => assert_eq!(found, &verdict, "\n  diagnostics disagree with the guard on: {text:?}"),
+        // Several: the guard must refuse the text as a whole, so a text it
+        // accepts is never shown as more than one statement.
+        _ => assert!(
+            !verdict.allowed_read_only() && !verdict.is_confirmed_write(),
+            "\n  split into {} statements, but the guard accepts: {text:?}",
+            statements.len()
+        ),
+    }
+    verdict
+}
+
+fn classify(sql: &str) -> Verdict {
+    classify_in(QueryLanguage::Sql, sql)
+}
+
+/// The language server reads each prefix of `text` into a tree that
+/// prints back to it, within a generous time. A long case (thousands of
+/// nested brackets, a 2 MiB string) is sampled, keeping the bytes read to
+/// some 2 MB, so the corpus stays quick to run.
+fn every_prefix_reads(language: QueryLanguage, text: &str) {
+    let started = Instant::now();
+    let len = text.len() as u64;
+    let step = (len / 256).max(len * len / 4_000_000).max(1) as usize;
+    let ends = text.char_indices().map(|(at, _)| at).step_by(step).chain([text.len()]);
+    for end in ends {
+        let prefix = &text[..end];
+        let read = gridpnt::lsp::analysis::analyze_as(language, prefix);
+        assert_eq!(read.tree.text(), prefix, "\n  the tree lost text of: {prefix:?}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "\n  reading the prefixes of {text:?} took {:?}",
+        started.elapsed()
+    );
+}
 
 fn check(cases: &[&str], expected: Kind) {
     for sql in cases {

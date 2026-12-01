@@ -55,17 +55,22 @@ fn lifecycle_capabilities_and_exit_codes() {
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
             json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
             json!({"jsonrpc":"2.0","id":2,"method":"textDocument/formatting","params":{}}),
-            json!({"jsonrpc":"2.0","id":3,"method":"shutdown"}),
+            json!({"jsonrpc":"2.0","id":3,"method":"textDocument/linkedEditingRange","params":{}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"shutdown"}),
             json!({"jsonrpc":"2.0","method":"exit"}),
         ],
     );
     assert_eq!(code, 0);
-    assert_eq!(replies.len(), 3);
+    assert_eq!(replies.len(), 4);
     assert_eq!(replies[0]["result"]["capabilities"]["hoverProvider"], true);
-    assert_eq!(replies[0]["result"]["capabilities"]["textDocumentSync"], 1);
+    // Incremental sync (D-052); diagnostics are pushed, not pulled.
+    assert_eq!(replies[0]["result"]["capabilities"]["textDocumentSync"]["change"], 2);
     assert!(replies[0]["result"]["capabilities"].get("diagnosticProvider").is_none());
-    assert_eq!(replies[1]["error"]["code"], -32601);
-    assert_eq!(replies[2]["result"], Json::Null);
+    // A method no language answers yet gives an empty result, not an error...
+    assert_eq!(replies[1]["result"], json!([]));
+    // ...while a method gridpnt does not know at all is still an error.
+    assert_eq!(replies[2]["error"]["code"], -32601);
+    assert_eq!(replies[3]["result"], Json::Null);
 
     // Exit without shutdown returns exit code 1 per the LSP specification.
     let mut abrupt = LspServer::new(None, CatalogCache::default());

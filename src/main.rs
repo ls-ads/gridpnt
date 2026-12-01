@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use gridpnt::audit::AuditLog;
 use gridpnt::backend::access::Access;
@@ -59,7 +60,10 @@ use gridpnt::backend::victorialogs::VictoriaLogs;
 use gridpnt::backend::{Backend, db2, hana, oracle, teradata};
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::{self, AgentPolicy, Connection, Kind};
-use gridpnt::lsp::LspServer;
+use gridpnt::lsp::catalog::Opener;
+use gridpnt::lsp::context as lsp_context;
+use gridpnt::lsp::dialect as lsp_dialect;
+use gridpnt::lsp::{Configured, LspServer};
 use gridpnt::privacy::AgentSession;
 use gridpnt::{config_cli, mcp, remote, tui};
 
@@ -71,7 +75,7 @@ Usage:
   gridpnt <file>         open a SQLite, DuckDB or Access database, or a data file
   gridpnt config [...]   add, list, show, edit, remove, or validate connections.ini
   gridpnt mcp <target>   run an MCP server on stdio for a connection or file
-  gridpnt lsp <target>   run an LSP server (completion & hover) on stdio
+  gridpnt lsp [target]   run the language server on stdio
   gridpnt run [--to TARGET] [FILE]
                          send SQL (from FILE or standard input) to a
                          running gridpnt by connection name or pid:NUMBER
@@ -353,28 +357,62 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     mcp::run(session).map_err(|e| e.to_string())
 }
 
-/// `gridpnt lsp <target>`: run an LSP server (completion & hover) on stdio.
-/// For a named connection, falls back to serving from the on-disk catalog cache
-/// if credentials are not currently available (e.g. offline).
+/// `gridpnt lsp [<target>]`: run the language server on stdio. With a
+/// target, documents use that connection unless they say otherwise; a named
+/// connection is served from its on-disk catalog cache if it cannot be
+/// opened right now (e.g. offline). Without one, documents pick theirs with
+/// a `gridpnt:` directive or a command. (EDIT-006)
 fn serve_lsp(args: &[String]) -> Result<u8, String> {
-    let [target] = args else {
-        return Err("usage: gridpnt lsp <connection|file>".into());
+    let target = match args {
+        [] => None,
+        [target] if !target.starts_with('-') => Some(target),
+        _ => return Err("usage: gridpnt lsp [<connection|file>]".into()),
     };
-    if target.starts_with('-') {
-        return Err("usage: gridpnt lsp <connection|file>".into());
-    }
 
-    let connection = resolve(target)?;
-    let (backend, cache) = match connection.kind {
-        Kind::Sqlite { .. } | Kind::DuckDb { .. } | Kind::Access { .. } => {
-            (Some(open(connection, false)?.backend), CatalogCache::default())
-        }
-        _ => {
-            let cache = CatalogCache::for_connection(&connection.name);
-            (open(connection, false).ok().map(|c| c.backend), cache)
+    // A broken connections.ini must not stop the language server; it then
+    // knows only its target.
+    let configured: Vec<Configured> = config::load_connections()
+        .unwrap_or_default()
+        .iter()
+        .map(|connection| Configured {
+            name: connection.name.clone(),
+            dialect: lsp_dialect::for_connection(&connection.kind),
+            write: connection.write,
+            local: lsp_dialect::is_local(&connection.kind),
+            cache: None,
+        })
+        .collect();
+    // Opens a connection by name, read-only, for the language server's own
+    // catalog and function-list reads; the language server cannot import a
+    // backend itself.
+    let opener: Opener = Arc::new(|name: &str| {
+        let connection = config::load_connections()?
+            .into_iter()
+            .find(|connection| connection.name == name)
+            .ok_or_else(|| format!("no connection called {name}"))?;
+        open(connection, false).map(|opened| opened.backend)
+    });
+
+    let server = match target {
+        None => LspServer::without_target(),
+        Some(target) => {
+            let connection = resolve(target)?;
+            let dialect = lsp_dialect::for_connection(&connection.kind);
+            let local = lsp_dialect::is_local(&connection.kind);
+            let (name, write) = (connection.name.clone(), connection.write);
+            let (backend, cache) = if local {
+                (Some(open(connection, false)?.backend), CatalogCache::default())
+            } else {
+                let cache = CatalogCache::for_connection(&connection.name);
+                (open(connection, false).ok().map(|c| c.backend), cache)
+            };
+            LspServer::launched(&name, dialect, write, backend, cache, local)
         }
     };
-    LspServer::new(backend, cache).run().map_err(|e| e.to_string())
+    server
+        .with_connections(configured, Some(opener))
+        .run()
+        .map_err(|e| e.to_string())
 }
 
 /// `gridpnt run [--to TARGET] [FILE]`: send SQL to a running gridpnt.
@@ -390,7 +428,9 @@ fn send(args: &[String]) -> Result<(), String> {
         Some(file) => std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?,
         None => std::io::read_to_string(std::io::stdin()).map_err(|e| format!("cannot read standard input: {e}"))?,
     };
-    remote::send(&sql, to)
+    // A `gridpnt:` directive line is for the language server; no database
+    // is ever sent it. (EDIT-006)
+    remote::send(lsp_context::strip_directive(&sql), to)
 }
 
 fn print_connections() {

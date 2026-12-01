@@ -31,6 +31,14 @@ pub struct CatalogCache {
 impl CatalogCache {
     /// Open the cache for the connection called `name`.
     pub fn for_connection(name: &str) -> Self {
+        match Self::file_for(name) {
+            Some(file) => Self::at(file),
+            None => Self::default(),
+        }
+    }
+
+    /// Where the cache for the connection called `name` is kept.
+    pub fn file_for(name: &str) -> Option<PathBuf> {
         // Keep the file name tame whatever the connection is called.
         let safe: String = name
             .chars()
@@ -42,9 +50,16 @@ impl CatalogCache {
                 }
             })
             .collect();
-        match config::cache_dir() {
-            Some(dir) => Self::at(dir.join(format!("catalog-{safe}.json"))),
-            None => Self::default(),
+        config::cache_dir().map(|dir| dir.join(format!("catalog-{safe}.json")))
+    }
+
+    /// The cache kept in `file`, not read yet: `reload` reads it, so a
+    /// caller can do that on a thread of its own.
+    pub fn unread(file: PathBuf) -> Self {
+        CatalogCache {
+            file: Some(file),
+            modified: None,
+            listings: BTreeMap::new(),
         }
     }
 
@@ -69,12 +84,25 @@ impl CatalogCache {
         if current.is_none() || current == self.modified {
             return;
         }
+        self.reload();
+    }
+
+    /// Re-read the cache from disk, keeping what is in memory if the file
+    /// cannot be read.
+    pub fn reload(&mut self) {
+        let Some(file) = &self.file else { return };
+        let current = file_mtime(file);
         if let Ok(text) = std::fs::read_to_string(file)
             && let Ok(listings) = serde_json::from_str(&text)
         {
             self.listings = listings;
             self.modified = current;
         }
+    }
+
+    /// The file the cache is kept in, if it is kept at all.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.file.as_deref()
     }
 
     pub fn get(&self, path: &[String]) -> Option<Vec<CatalogNode>> {
