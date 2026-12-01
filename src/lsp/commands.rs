@@ -302,6 +302,7 @@ mod tests {
             name: "night shift".into(),
             dialect: dialect::by_name("postgres").unwrap(),
             write: false,
+            store: None,
         }];
         resolve(&Inputs {
             text,
