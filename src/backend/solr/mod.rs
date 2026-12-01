@@ -39,7 +39,9 @@ use serde_json::{Value as Json, json};
 
 use super::enterprise::{Operation, http};
 use super::json_stream::{Reply, Shape};
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, documents};
+use super::{
+    Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, documents, sql_limit,
+};
 use crate::config;
 use crate::guard::{self, solr};
 
@@ -248,7 +250,7 @@ impl Solr {
                 self.any_collection.clone().ok_or(NEEDS_COLLECTION)?
             }
         };
-        let statement = limited(text, cap + 1);
+        let statement = sql_limit::limited(text, cap + 1);
         let body = Body::form(&[("stmt", &statement), ("includeMetadata", "true")]);
         // The metadata and end tuples share the list with the rows, so read
         // two more than the rows wanted.
@@ -271,16 +273,6 @@ impl Solr {
             })?;
         tuples(reply, cap)
     }
-}
-
-/// `text` with `LIMIT rows` added when it has no limit of its own, on a line
-/// of its own so a trailing comment cannot swallow it.
-fn limited(text: &str, rows: usize) -> String {
-    if guard::has_top_level_limit(text) {
-        return text.to_string();
-    }
-    let body = text.trim_end().trim_end_matches(';').trim_end();
-    format!("{body}\nLIMIT {rows}")
 }
 
 /// The SQL handler's tuples: with `includeMetadata`, first the column names
@@ -560,22 +552,6 @@ impl Backend for Solr {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sql_gets_a_limit_only_when_it_has_none() {
-        assert_eq!(limited("SELECT a FROM b", 6), "SELECT a FROM b\nLIMIT 6");
-        assert_eq!(limited("SELECT a FROM b;  ", 6), "SELECT a FROM b\nLIMIT 6");
-        assert_eq!(
-            limited("SELECT a FROM b -- note", 6),
-            "SELECT a FROM b -- note\nLIMIT 6"
-        );
-        assert_eq!(limited("SELECT a FROM b LIMIT 3", 6), "SELECT a FROM b LIMIT 3");
-        assert_eq!(
-            limited("SELECT a FROM (SELECT a FROM b LIMIT 3) c", 6),
-            "SELECT a FROM (SELECT a FROM b LIMIT 3) c\nLIMIT 6"
-        );
-        assert_eq!(limited("SELECT 'LIMIT' FROM b", 6), "SELECT 'LIMIT' FROM b\nLIMIT 6");
-    }
 
     #[test]
     fn sql_tuples_keep_the_selects_columns_and_stop_at_the_cap() {

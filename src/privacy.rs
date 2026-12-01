@@ -602,8 +602,154 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // SPARQL errors carry `[SPARQL http_<status>]` (endpoints answer with
+    // text, not codes) or a fixed name gridpnt gives. (DB-053)
+    if let Some(rest) = raw.strip_prefix("[SPARQL ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "http_400" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "http_401" => "authentication failed (details withheld in privacy mode)",
+            "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "http_404" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "http_408" | "http_504" => "query timed out and was cancelled",
+            "http_429" | "http_503" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // gridpnt's own Solr messages hold no database text.
     for own in [crate::backend::solr::NEEDS_COLLECTION, crate::backend::solr::NO_SQL] {
+        if raw == own {
+            return own;
+        }
+    }
+    // etcd errors carry `[etcd <kind>]`: the gRPC status the gateway
+    // reports, by name, `auth_failed` for a refused sign-in, or
+    // `http_<status>`. (DB-052)
+    if let Some(rest) = raw.strip_prefix("[etcd ") {
+        return match rest.split_once(']').map(|(code, _)| code) {
+            Some("InvalidArgument" | "OutOfRange" | "FailedPrecondition" | "http_400") => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            Some("NotFound" | "http_404") => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            Some("Unauthenticated" | "auth_failed" | "http_401") => {
+                "authentication failed (details withheld in privacy mode)"
+            }
+            Some("PermissionDenied" | "http_403") => {
+                "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+            }
+            Some("ResourceExhausted" | "Unavailable" | "http_429" | "http_503") => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            Some("DeadlineExceeded" | "http_504") => "query timed out and was cancelled",
+            Some("Canceled") => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Azure Table errors carry `[AzureTable <code>]`: the service's error
+    // code or `http_<status>`. (DB-052)
+    if let Some(rest) = raw.strip_prefix("[AzureTable ") {
+        return match rest.split_once(']').map(|(code, _)| code) {
+            Some("TableNotFound" | "ResourceNotFound" | "bad_table" | "http_404") => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            Some(
+                "InvalidInput"
+                | "InvalidQueryParameterValue"
+                | "OutOfRangeInput"
+                | "OutOfRangeQueryParameterValue"
+                | "PropertyNameInvalid"
+                | "InvalidResourceName"
+                | "NotImplemented"
+                | "http_400"
+                | "http_501",
+            ) => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            Some("AuthenticationFailed" | "InvalidAuthenticationInfo" | "NoAuthenticationInformation" | "http_401") => {
+                "authentication failed (details withheld in privacy mode)"
+            }
+            Some(
+                "AuthorizationFailure"
+                | "AuthorizationPermissionMismatch"
+                | "AuthorizationResourceTypeMismatch"
+                | "AuthorizationServiceMismatch"
+                | "AuthorizationSourceIPMismatch"
+                | "InsufficientAccountPermissions"
+                | "Forbidden"
+                | "http_403",
+            ) => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            Some("ServerBusy" | "TooManyRequests" | "http_429" | "http_503") => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            Some("OperationTimedOut" | "http_408" | "http_504") => "query timed out and was cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // TDengine errors carry `[TDengine <code>]`: the error code as its
+    // documentation writes it (0x2600), or `http_<status>`. (DB-052)
+    if let Some(rest) = raw.strip_prefix("[TDengine ") {
+        return match rest.split_once(']').map(|(code, _)| code) {
+            Some("0x2600" | "0x2601") => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            Some("0x2602") => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            Some("0x2603" | "0x0362" | "0x0603" | "http_404") => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            Some("0x0388" | "bad_database") => "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+            Some("http_400") => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            Some("0x0351" | "0x0357" | "http_401") => "authentication failed (details withheld in privacy mode)",
+            Some("0x0303" | "0x2644" | "http_403") => {
+                "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+            }
+            Some("http_429" | "http_503") => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // rqlite errors carry `[rqlite <kind>]`: a name read from the shape of
+    // SQLite's message, or `http_<status>`. (DB-052)
+    if let Some(rest) = raw.strip_prefix("[rqlite ") {
+        return match rest.split_once(']').map(|(code, _)| code) {
+            Some("no_such_table") => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            Some("no_such_column") => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            Some("no_such_function") => "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)",
+            Some("syntax_error") => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            Some("sql_error" | "http_400") => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            Some("http_401") => "authentication failed (details withheld in privacy mode)",
+            Some("read_only" | "http_403") => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            Some("http_429" | "http_503") => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Meilisearch errors carry `[Meilisearch <code>]`: the reply's own error
+    // code or `http_<status>`. (DB-052)
+    if let Some(rest) = raw.strip_prefix("[Meilisearch ") {
+        return match rest.split_once(']').map(|(code, _)| code) {
+            Some("index_not_found" | "bad_index" | "http_404") => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            Some(code) if code.starts_with("invalid_search_") => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            Some("bad_request" | "http_400") => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            Some("missing_authorization_header" | "invalid_api_key" | "http_401") => {
+                "authentication failed (details withheld in privacy mode)"
+            }
+            Some("http_403") => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            Some("too_many_search_requests" | "http_429" | "http_503") => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // gridpnt's own messages about a query that names no table or index.
+    for own in [
+        crate::backend::azuretable::NEEDS_TABLE,
+        crate::backend::meilisearch::NEEDS_INDEX,
+    ] {
         if raw == own {
             return own;
         }
@@ -1422,8 +1568,9 @@ impl AgentSession {
             self.record_audit("run_query", sql, verdict.kind, None, false, 0, "refused", Some(&error));
             return Err(error);
         }
-        // Redis, MongoDB, the document stores and the log stores name their
-        // own columns, so a word such as PIVOT there is data, not a SQL
+        // Redis, MongoDB, the document stores, the log stores and the JSON
+        // queries of etcd, Azure Table and Meilisearch name their own
+        // columns, so a word such as PIVOT there is data, not a SQL
         // pivot; their own ways of naming columns after values (a document
         // store's computed names, a log parser that takes names from the
         // lines) are found by `column_names_from_values`. KQL names columns
@@ -1447,8 +1594,12 @@ impl AgentSession {
             | guard::QueryLanguage::Spl
             | guard::QueryLanguage::A1
             | guard::QueryLanguage::Soql
-            | guard::QueryLanguage::Rtdb => None,
+            | guard::QueryLanguage::Rtdb
+            | guard::QueryLanguage::Etcd
+            | guard::QueryLanguage::AzureTable
+            | guard::QueryLanguage::Meilisearch => None,
             guard::QueryLanguage::Solr if guard::solr::is_json(sql) => None,
+            guard::QueryLanguage::Sparql => None,
             guard::QueryLanguage::Kql => guard::kql::names_columns_from_data(sql)
                 .then_some("refused (privacy mode): pivot and bag_unpack name columns after cell values"),
             _ => {

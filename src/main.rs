@@ -5,6 +5,7 @@ use gridpnt::audit::AuditLog;
 use gridpnt::backend::access::Access;
 use gridpnt::backend::athena::{self, Athena};
 use gridpnt::backend::azuremonitor::AzureMonitor;
+use gridpnt::backend::azuretable::AzureTable;
 use gridpnt::backend::bigquery::{self, BigQuery};
 use gridpnt::backend::cassandra::Cassandra;
 use gridpnt::backend::clickhouse::{self, ClickHouse};
@@ -19,6 +20,7 @@ use gridpnt::backend::dremio::Dremio;
 use gridpnt::backend::druid::Druid;
 use gridpnt::backend::duckdb::{self, DuckDb};
 use gridpnt::backend::dynamodb::DynamoDb;
+use gridpnt::backend::etcd::Etcd;
 use gridpnt::backend::excelonline::ExcelOnline;
 use gridpnt::backend::firebase::Firebase;
 use gridpnt::backend::firestore::Firestore;
@@ -27,6 +29,7 @@ use gridpnt::backend::influxdb::InfluxDb;
 use gridpnt::backend::kusto::Kusto;
 use gridpnt::backend::libsql::{self, LibSql};
 use gridpnt::backend::loki::Loki;
+use gridpnt::backend::meilisearch::Meilisearch;
 use gridpnt::backend::mongodb::MongoDb;
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
@@ -38,14 +41,17 @@ use gridpnt::backend::prometheus::Prometheus;
 use gridpnt::backend::questdb::QuestDb;
 use gridpnt::backend::redis::Redis;
 use gridpnt::backend::redshift::{self, Redshift};
+use gridpnt::backend::rqlite::Rqlite;
 use gridpnt::backend::salesforce::Salesforce;
 use gridpnt::backend::search::{self, Search};
 use gridpnt::backend::sheets::Sheets;
 use gridpnt::backend::snowflake::{self, Snowflake};
 use gridpnt::backend::solr::Solr;
 use gridpnt::backend::spanner::Spanner;
+use gridpnt::backend::sparql::Sparql;
 use gridpnt::backend::splunk::Splunk;
 use gridpnt::backend::sqlite::Sqlite;
+use gridpnt::backend::tdengine::Tdengine;
 use gridpnt::backend::trino::{self, Trino};
 use gridpnt::backend::vector::VectorStore;
 use gridpnt::backend::victorialogs::VictoriaLogs;
@@ -266,9 +272,15 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Prometheus(settings) => Box::new(Prometheus::from_config(name.clone(), &settings)?),
         Kind::Loki(settings) => Box::new(Loki::from_config(name.clone(), &settings)?),
         Kind::Solr(settings) => Box::new(Solr::from_config(name.clone(), &settings)?),
+        Kind::Sparql(settings) => Box::new(Sparql::from_config(name.clone(), &settings)?),
         Kind::VictoriaLogs(settings) => Box::new(VictoriaLogs::from_config(name.clone(), &settings)?),
         Kind::CloudWatchLogs(settings) => Box::new(CloudWatchLogs::from_config(name.clone(), &settings)?),
         Kind::Splunk(settings) => Box::new(Splunk::from_config(name.clone(), &settings)?),
+        Kind::Etcd(settings) => Box::new(Etcd::from_config(name.clone(), &settings)?),
+        Kind::AzureTable(settings) => Box::new(AzureTable::from_config(name.clone(), &settings)?),
+        Kind::Tdengine(settings) => Box::new(Tdengine::from_config(name.clone(), &settings)?),
+        Kind::Rqlite(settings) => Box::new(Rqlite::from_config(name.clone(), &settings)?),
+        Kind::Meilisearch(settings) => Box::new(Meilisearch::from_config(name.clone(), &settings)?),
         Kind::Sheets(settings) => Box::new(Sheets::from_config(name.clone(), &settings)?),
         Kind::ExcelOnline(settings) => Box::new(ExcelOnline::from_config(name.clone(), &settings)?),
         Kind::Salesforce(settings) => Box::new(Salesforce::from_config(name.clone(), &settings)?),

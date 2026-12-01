@@ -992,7 +992,7 @@ fn log_store_choices_ask_for_their_settings_and_never_offer_writes() {
     )
     .unwrap();
     assert!(out.contains("68) loki") && out.contains("70) cloudwatchlogs"), "{out}");
-    assert!(out.contains("Type (1-81 or name)"), "{out}");
+    assert!(out.contains("Type (1-87 or name)"), "{out}");
     assert!(
         out.contains("type = loki") && out.contains("tenant = team-a") && out.contains("pin = service_name"),
         "{out}"
@@ -1237,6 +1237,48 @@ fn access_choice_asks_for_the_file_and_never_offers_writes() {
     assert!(out.contains("81) access") && out.contains("type = access"), "{out}");
     assert!(out.contains("path = /data/shop.accdb"), "{out}");
     assert!(!out.contains("Guarded write mode"), "{out}");
+}
+
+#[test]
+fn sparql_choice_asks_for_the_endpoint_and_never_offers_writes() {
+    let dir = Dir::new("sparql-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // endpoint, user, then env and privacy.
+    let out = call(
+        cfg.clone(),
+        &["add", "kg"],
+        "87\nhttp://localhost:3030/ds/sparql\nreader\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("87) sparql") && out.contains("type = sparql"), "{out}");
+    assert!(
+        out.contains("endpoint = http://localhost:3030/ds/sparql") && out.contains("user = reader"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("SPARQL_TOKEN"),
+        "{out}"
+    );
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "fu",
+            "--type",
+            "fuseki",
+            "--host",
+            "localhost",
+            "--dataset",
+            "people",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("type = fuseki") && flags.contains("dataset = people"),
+        "{flags}"
+    );
 }
 
 #[test]
@@ -1616,6 +1658,237 @@ fn azure_monitor_choice_takes_a_workspace_or_an_app() {
     );
     let out = call(cfg, &["add", "web"], "67\napp:abc-123\n\n\n\n\n").unwrap();
     assert!(out.contains("app = abc-123"), "{out}");
+}
+
+// Small REST stores (DB-052): choices 82 to 86, each read-only.
+
+#[test]
+fn etcd_choice_asks_for_a_url_a_user_and_prefixes_and_never_offers_writes() {
+    let dir = Dir::new("etcd-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // URL, user, pins, then env and privacy.
+    let out = call(
+        cfg.clone(),
+        &["add", "e1"],
+        "82\nhttps://etcd.example.com:2379\nreader\n/app/, /config/\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("82) etcd"), "{out}");
+    for line in [
+        "type = etcd",
+        "host = https://etcd.example.com:2379",
+        "user = reader",
+        "pin = /app/, /config/",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("ETCD_PASSWORD"),
+        "{out}"
+    );
+    let refused = call(
+        dir.0.join("other.ini"),
+        &["add", "e2", "--type", "etcd", "--host", "h", "--write", "on"],
+        "",
+    )
+    .unwrap_err();
+    assert!(refused.contains("only reads from etcd"), "{refused}");
+    let flags = call(cfg, &["add", "e3", "--type", "etcd", "--host", "localhost"], "").unwrap();
+    assert!(flags.contains("type = etcd"), "{flags}");
+}
+
+#[test]
+fn azure_table_choice_takes_an_account_or_an_endpoint_and_never_offers_writes() {
+    let dir = Dir::new("azuretable-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // Account, table, pins, then env and privacy.
+    let out = call(cfg.clone(), &["add", "t1"], "83\nmystorage\npeople\n\n\n\n").unwrap();
+    assert!(out.contains("83) azuretable"), "{out}");
+    assert!(
+        out.contains("type = azuretable") && out.contains("account = mystorage") && out.contains("table = people"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("AZURE_TABLE_SAS"),
+        "{out}"
+    );
+    // No account: an endpoint URL (Azurite's, here).
+    let out = call(
+        cfg.clone(),
+        &["add", "t2"],
+        "83\n\nhttp://127.0.0.1:10002/devstoreaccount1\n\npeople\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("host = http://127.0.0.1:10002/devstoreaccount1") && out.contains("pin = people"),
+        "{out}"
+    );
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "t3",
+            "--type",
+            "azuretable",
+            "--account",
+            "mystorage",
+            "--table",
+            "orders",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(flags.contains("table = orders"), "{flags}");
+    let refused = call(
+        dir.0.join("other.ini"),
+        &[
+            "add",
+            "t4",
+            "--type",
+            "azuretable",
+            "--account",
+            "mystorage",
+            "--write",
+            "on",
+        ],
+        "",
+    )
+    .unwrap_err();
+    assert!(refused.contains("only reads from Azure Table Storage"), "{refused}");
+}
+
+#[test]
+fn tdengine_choice_asks_for_a_url_user_and_database_and_never_offers_writes() {
+    let dir = Dir::new("tdengine-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // URL, user, database, pins, then env and privacy.
+    let out = call(
+        cfg.clone(),
+        &["add", "iot"],
+        "84\nhttp://localhost:6041\nreader\npower\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("84) tdengine"), "{out}");
+    for line in [
+        "type = tdengine",
+        "host = http://localhost:6041",
+        "user = reader",
+        "database = power",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("TDENGINE_PASSWORD"),
+        "{out}"
+    );
+    let refused = call(
+        dir.0.join("other.ini"),
+        &["add", "t2", "--type", "tdengine", "--host", "h", "--write", "on"],
+        "",
+    )
+    .unwrap_err();
+    assert!(refused.contains("only reads from TDengine"), "{refused}");
+}
+
+#[test]
+fn rqlite_choice_asks_for_a_url_user_and_level_and_never_offers_writes() {
+    let dir = Dir::new("rqlite-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // URL, user, level, pins, then env and privacy.
+    let out = call(
+        cfg.clone(),
+        &["add", "r1"],
+        "85\nhttp://localhost:4001\nreader\nweak\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("85) rqlite"), "{out}");
+    for line in [
+        "type = rqlite",
+        "host = http://localhost:4001",
+        "user = reader",
+        "level = weak",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("RQLITE_PASSWORD"),
+        "{out}"
+    );
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "r2",
+            "--type",
+            "rqlite",
+            "--host",
+            "localhost",
+            "--level",
+            "strong",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(flags.contains("level = strong"), "{flags}");
+    let refused = call(
+        dir.0.join("other.ini"),
+        &["add", "r3", "--type", "rqlite", "--host", "h", "--level", "eventual"],
+        "",
+    )
+    .unwrap_err();
+    assert!(refused.contains("invalid `level`"), "{refused}");
+}
+
+#[test]
+fn meilisearch_choice_asks_for_a_url_and_an_index_and_never_offers_writes() {
+    let dir = Dir::new("meilisearch-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // URL, index, pins, then env and privacy.
+    let out = call(
+        cfg.clone(),
+        &["add", "m1"],
+        "86\nhttp://localhost:7700\nmovies\nmovies, books\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("86) meilisearch"), "{out}");
+    for line in [
+        "type = meilisearch",
+        "host = http://localhost:7700",
+        "index = movies",
+        "pin = movies, books",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("MEILISEARCH_API_KEY"),
+        "{out}"
+    );
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "m2",
+            "--type",
+            "meilisearch",
+            "--host",
+            "localhost",
+            "--index",
+            "books",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(flags.contains("index = books"), "{flags}");
+    let listed = call(dir.0.join("connections.ini"), &["list"], "").unwrap();
+    assert!(
+        listed.contains("meilisearch") && listed.contains("(movies)"),
+        "{listed}"
+    );
 }
 
 #[test]

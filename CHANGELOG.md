@@ -7,6 +7,18 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **etcd, Azure Table Storage, TDengine, rqlite and Meilisearch** (DB-052):
+  each through only its documented read requests, with a fail-closed guard
+  for every new query form (etcd ranges, OData table filters, Meilisearch
+  searches) and the SQL guard for TDengine and rqlite, credentials from the
+  environment, and server-side read-only principals documented. Checked
+  live against each with a read-only user or key.
+- **SPARQL 1.1 endpoints** (DB-053): the query operation only, behind a guard
+  written corpus-first that refuses SPARQL Update, federation through
+  SERVICE and Virtuoso's DEFINE pragmas; presets for Jena Fuseki, GraphDB,
+  Stardog, Virtuoso, AllegroGraph, QLever, Oxigraph and Neptune; typed
+  SELECT rows, ASK, and CONSTRUCT or DESCRIBE as triples; classes and
+  predicates in the catalog. Checked live on Oxigraph, Fuseki and Virtuoso.
 - **Google Sheets and Excel Online** (DB-049): spreadsheets and OneDrive or
   SharePoint workbooks queried with A1 ranges through the Sheets API and
   Microsoft Graph, header rows named by position in privacy mode, in the

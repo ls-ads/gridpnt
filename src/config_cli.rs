@@ -24,9 +24,9 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | splunk | solr | iceberg | ducklake | deltasharing | sheets | excelonline | salesforce | firebase | dataverse | access | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | splunk | solr | iceberg | ducklake | deltasharing | sheets | excelonline | salesforce | firebase | dataverse | access | etcd | azuretable | tdengine | rqlite | meilisearch | sparql | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
-  --account ID       Snowflake account (e.g. org-account)
+  --account ID       Snowflake account (e.g. org-account), or Azure storage account
   --host HOST        endpoint URL, hostname, or Unix socket path
   --mode MODE        ords | sqlcl (Oracle), rest | cli (Db2), rest | hdbsql (HANA)
   --connect TARGET   Oracle service or TNS alias for SQLcl
@@ -38,6 +38,9 @@ Common flags for `gridpnt config add NAME`:
   --database NAME    database name
   --namespace NAME   SurrealDB namespace
   --collection NAME  vector database or Solr collection for queries that name none
+  --table NAME       Azure table for queries that name none
+  --index NAME       Meilisearch index for searches that name none
+  --level LEVEL      rqlite read consistency: none (default), weak, linearizable or strong
   --spreadsheet ID   Google Sheets spreadsheet (the id in its URL)
   --header on|off    first row of a Sheets or Excel range names the columns (default on)
   --drive ID         OneDrive or SharePoint drive holding an Excel workbook (with --item)
@@ -234,6 +237,20 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
         "Microsoft Dataverse (its read-only TDS endpoint, Entra ID)",
     ),
     (81, "access", "Microsoft Access file (.mdb/.accdb, via mdbtools)"),
+    (82, "etcd", "etcd v3 (key ranges through its JSON gateway)"),
+    (
+        83,
+        "azuretable",
+        "Azure Table Storage or Cosmos DB for Table (OData over HTTPS)",
+    ),
+    (84, "tdengine", "TDengine (SQL over its REST interface)"),
+    (85, "rqlite", "rqlite (SQLite over HTTP, query endpoint only)"),
+    (86, "meilisearch", "Meilisearch (search requests over HTTP/HTTPS)"),
+    (
+        87,
+        "sparql",
+        "SPARQL endpoint: Fuseki, GraphDB, Stardog, Virtuoso, AllegroGraph, QLever, Oxigraph, Neptune",
+    ),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -541,6 +558,9 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "namespace" => Some("namespace"),
         "bucket" => Some("bucket"),
         "collection" => Some("collection"),
+        "table" => Some("table"),
+        "index" => Some("index"),
+        "level" => Some("level"),
         "spreadsheet" => Some("spreadsheet"),
         "header" => Some("header"),
         "drive" => Some("drive"),
@@ -592,6 +612,8 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "endpoint-type" | "endpoint_type" => Some("endpoint_type"),
         "share" => Some("share"),
         "endpoint" => Some("endpoint"),
+        "dataset" => Some("dataset"),
+        "repository" => Some("repository"),
         "region" => Some("region"),
         "workgroup" => Some("workgroup"),
         "cluster" => Some("cluster"),
@@ -798,6 +820,25 @@ fn interactive_add(
                 &mut entries,
                 "pin",
                 prompt_optional(input, out, "Schema pins (e.g. public, analytics) [optional]")?,
+            );
+        }
+        "sparql" => {
+            entries.push((
+                "endpoint".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "SPARQL query endpoint (e.g. http://localhost:3030/ds/sparql)",
+                )?,
+            ));
+            push_opt(
+                &mut entries,
+                "user",
+                prompt_optional(
+                    input,
+                    out,
+                    "User for HTTP Basic auth [optional; password from SPARQL_PASSWORD]",
+                )?,
             );
         }
         "access" => {
@@ -1548,6 +1589,98 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
+        "etcd" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "etcd URL (e.g. https://etcd.example.com:2379 or http://localhost:2379)",
+                )?,
+            ));
+            for (key, question) in [
+                ("user", "User to sign in as [optional; password from ETCD_PASSWORD]"),
+                ("pin", "Key prefixes to list (e.g. /app/, /config/) [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "azuretable" => {
+            match prompt_optional(
+                input,
+                out,
+                "Storage account name (e.g. mystorage) [empty to give an endpoint URL]",
+            )? {
+                Some(account) => entries.push(("account".into(), account)),
+                None => entries.push((
+                    "host".into(),
+                    prompt_required(
+                        input,
+                        out,
+                        "Table endpoint URL (e.g. https://acct.table.cosmos.azure.com or http://127.0.0.1:10002/devstoreaccount1)",
+                    )?,
+                )),
+            }
+            for (key, question) in [
+                ("table", "Table for queries that name none [optional]"),
+                ("pin", "Tables to list [optional; needed with a SAS for one table]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "tdengine" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "TDengine REST URL (e.g. https://tdengine.example.com:6041 or http://localhost:6041)",
+                )?,
+            ));
+            for (key, question) in [
+                ("user", "User [password from TDENGINE_PASSWORD]"),
+                ("database", "Database for names without one [optional]"),
+                ("pin", "Databases to list [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "rqlite" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "rqlite URL (e.g. https://rqlite.example.com:4001 or http://localhost:4001)",
+                )?,
+            ));
+            for (key, question) in [
+                (
+                    "user",
+                    "User for HTTP Basic auth [optional; password from RQLITE_PASSWORD]",
+                ),
+                ("level", "Read consistency (none / weak / linearizable / strong) [none]"),
+                ("pin", "Tables to list [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "meilisearch" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Meilisearch URL (e.g. https://search.example.com or http://localhost:7700)",
+                )?,
+            ));
+            for (key, question) in [
+                ("index", "Index for searches that name none [optional]"),
+                ("pin", "Indexes to list [optional; needed for a key with only `search`]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
         "sheets" => {
             entries.push((
                 "spreadsheet".into(),
@@ -2070,8 +2203,14 @@ fn interactive_add(
             | "iceberg"
             | "ducklake"
             | "deltasharing"
+            | "etcd"
+            | "azuretable"
+            | "tdengine"
+            | "rqlite"
+            | "meilisearch"
             | "dataverse"
             | "access"
+            | "sparql"
             | "surrealdb"
             | "arangodb"
             | "couchdb"
@@ -2154,6 +2293,9 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "dragonflydb" => Ok("dragonfly"),
         "chromadb" => Ok("chroma"),
         "cloudwatch" | "logs-insights" => Ok("cloudwatchlogs"),
+        "azure-table" | "azuretables" => Ok("azuretable"),
+        "taos" => Ok("tdengine"),
+        "meili" => Ok("meilisearch"),
         "googlesheets" | "google-sheets" | "gsheets" => Ok("sheets"),
         "excel-online" => Ok("excelonline"),
         "sfdc" => Ok("salesforce"),
@@ -2474,9 +2616,15 @@ fn kind_name(kind: &Kind) -> &'static str {
         },
         Kind::Loki(_) => "loki",
         Kind::Solr(_) => "solr",
+        Kind::Sparql(s) => s.flavor.name(),
         Kind::VictoriaLogs(_) => "victorialogs",
         Kind::CloudWatchLogs(_) => "cloudwatchlogs",
         Kind::Splunk(_) => "splunk",
+        Kind::Etcd(_) => "etcd",
+        Kind::AzureTable(_) => "azuretable",
+        Kind::Tdengine(_) => "tdengine",
+        Kind::Rqlite(_) => "rqlite",
+        Kind::Meilisearch(_) => "meilisearch",
         Kind::Sheets(_) => "sheets",
         Kind::ExcelOnline(_) => "excelonline",
         Kind::Salesforce(_) => "salesforce",
@@ -2656,6 +2804,7 @@ fn summary(kind: &Kind) -> String {
             Some(port) => format!("{}:{port}", l.host.trim_end_matches('/')),
             None => l.host.trim_end_matches('/').to_string(),
         },
+        Kind::Sparql(s) => s.endpoint.clone(),
         Kind::Solr(s) => {
             let host = match s.port {
                 Some(port) => format!("{}:{port}", s.host.trim_end_matches('/')),
@@ -2694,6 +2843,41 @@ fn summary(kind: &Kind) -> String {
             },
             (None, None) => "firebase".into(),
         },
+        Kind::Etcd(e) => match e.port {
+            Some(port) => format!("{}:{port}", e.host.trim_end_matches('/')),
+            None => e.host.trim_end_matches('/').to_string(),
+        },
+        Kind::AzureTable(a) => match &a.table {
+            Some(table) => format!("{} ({table})", a.host.trim_end_matches('/')),
+            None => a.host.trim_end_matches('/').to_string(),
+        },
+        Kind::Tdengine(t) => {
+            let host = match t.port {
+                Some(port) => format!("{}:{port}", t.host.trim_end_matches('/')),
+                None => t.host.trim_end_matches('/').to_string(),
+            };
+            match &t.database {
+                Some(database) => format!("{host}/{database}"),
+                None => host,
+            }
+        }
+        Kind::Rqlite(r) => {
+            let host = match r.port {
+                Some(port) => format!("{}:{port}", r.host.trim_end_matches('/')),
+                None => r.host.trim_end_matches('/').to_string(),
+            };
+            format!("{host} (level {})", r.level)
+        }
+        Kind::Meilisearch(m) => {
+            let host = match m.port {
+                Some(port) => format!("{}:{port}", m.host.trim_end_matches('/')),
+                None => m.host.trim_end_matches('/').to_string(),
+            };
+            match &m.index {
+                Some(index) => format!("{host} ({index})"),
+                None => host,
+            }
+        }
         Kind::CloudWatchLogs(c) => {
             let target = match (&c.host, &c.region) {
                 (Some(host), _) => host.clone(),
@@ -2911,6 +3095,10 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         }),
         Kind::Loki(_) => Some("export LOKI_TOKEN, or LOKI_PASSWORD with `user` (none needed without authentication)"),
         Kind::Solr(_) => Some("export SOLR_TOKEN, or SOLR_PASSWORD with `user` (none needed without authentication)"),
+        Kind::Sparql(s) if s.iam => Some("AWS credentials come from the environment, ~/.aws or the AWS CLI"),
+        Kind::Sparql(_) => {
+            Some("export SPARQL_TOKEN, or SPARQL_PASSWORD with `user` (none needed for a public endpoint)")
+        }
         Kind::VictoriaLogs(_) => {
             Some("export VICTORIALOGS_TOKEN, or VICTORIALOGS_PASSWORD with `user` (none needed without authentication)")
         }
@@ -2934,6 +3122,21 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         ),
         Kind::Firebase(_) => Some(
             "a service account JSON (credentials_file or GOOGLE_APPLICATION_CREDENTIALS) holding only the Firebase Realtime Database Viewer role, or export FIREBASE_DATABASE_TOKEN",
+        ),
+        Kind::Etcd(_) => Some(
+            "export ETCD_PASSWORD with `user` (none needed without authentication); a user whose role has only `read` on the keys it needs is safest",
+        ),
+        Kind::AzureTable(_) => Some(
+            "run `az login`, or export AZURE_TABLE_SAS (a read-only SAS: sp=rl) or AZURE_TABLE_TOKEN; the Storage Table Data Reader role is safest",
+        ),
+        Kind::Tdengine(_) => Some(
+            "export TDENGINE_PASSWORD with `user`; a user granted only READ (`GRANT READ ON db.* TO user`) is safest",
+        ),
+        Kind::Rqlite(_) => Some(
+            "export RQLITE_PASSWORD with `user` (none needed without authentication); a user whose only permission is `query` is safest",
+        ),
+        Kind::Meilisearch(_) => Some(
+            "export MEILISEARCH_API_KEY (none needed without a master key); a key whose only action is `search` is safest",
         ),
         Kind::Hive(h) => Some(match h.flavor {
             config::HiveFlavor::Hive => "export HIVE_PASSWORD for an LDAP `user` (none needed without authentication)",

@@ -12,6 +12,8 @@ mod arangodb_mock;
 mod athena_mock;
 #[path = "common/azuremonitor_mock.rs"]
 mod azuremonitor_mock;
+#[path = "common/azuretable_mock.rs"]
+mod azuretable_mock;
 #[path = "common/bigquery_mock.rs"]
 mod bigquery_mock;
 #[path = "common/clickhouse_mock.rs"]
@@ -38,6 +40,8 @@ mod druid_mock;
 mod duckdb;
 #[path = "common/dynamodb_mock.rs"]
 mod dynamodb_mock;
+#[path = "common/etcd_mock.rs"]
+mod etcd_mock;
 #[path = "common/firebase_mock.rs"]
 mod firebase_mock;
 #[path = "common/gcp_mock.rs"]
@@ -54,6 +58,8 @@ mod kusto_mock;
 mod libsql_mock;
 #[path = "common/loki_mock.rs"]
 mod loki_mock;
+#[path = "common/meilisearch_mock.rs"]
+mod meilisearch_mock;
 #[path = "common/mongodb_mock.rs"]
 mod mongodb_mock;
 #[path = "common/mssql_mock.rs"]
@@ -76,6 +82,8 @@ mod questdb_mock;
 mod redis_mock;
 #[path = "common/redshift_mock.rs"]
 mod redshift_mock;
+#[path = "common/rqlite_mock.rs"]
+mod rqlite_mock;
 #[path = "common/salesforce_mock.rs"]
 mod salesforce_mock;
 #[path = "common/search_mock.rs"]
@@ -84,12 +92,16 @@ mod search_mock;
 mod snowflake_mock;
 #[path = "common/solr_mock.rs"]
 mod solr_mock;
+#[path = "common/sparql_mock.rs"]
+mod sparql_mock;
 #[path = "common/splunk_mock.rs"]
 mod splunk_mock;
 #[path = "common/spreadsheet_mock.rs"]
 mod spreadsheet_mock;
 #[path = "common/surrealdb_mock.rs"]
 mod surrealdb_mock;
+#[path = "common/tdengine_mock.rs"]
+mod tdengine_mock;
 #[path = "common/teradata_mock.rs"]
 mod teradata_mock;
 #[path = "common/trino_mock.rs"]
@@ -3148,6 +3160,267 @@ fn solr_passes_conformance() {
 }
 
 // ---------------------------------------------------------------------------
+// Small REST stores (DB-052): etcd, Azure Table Storage, TDengine, rqlite and
+// Meilisearch, each against its loopback mock.
+// ---------------------------------------------------------------------------
+
+/// etcd rows are keys, so its typed check is its own: a binary value by its
+/// size, a text value, revisions and a lease.
+struct EtcdFixture {
+    _server: etcd_mock::FakeEtcd,
+    etcd: gridpnt::backend::etcd::Etcd,
+}
+
+impl ConformanceFixture for EtcdFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.etcd
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        r#"{"prefix": "typed/"}"#
+    }
+    fn many_rows_query(&self) -> &'static str {
+        r#"{"prefix": "numbers/"}"#
+    }
+    fn exact_five_query(&self) -> &'static str {
+        r#"{"prefix": "five/"}"#
+    }
+    fn slow_query(&self) -> &'static str {
+        r#"{"prefix": "slow/"}"#
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks every query itself and calls only the range read.
+        true
+    }
+    fn people_columns(&self) -> &[&str] {
+        &["key", "value", "mod_revision"]
+    }
+    fn check_typed_rows(&self, rows: &[Vec<Value>]) {
+        assert_eq!(
+            rows,
+            [
+                vec![
+                    Value::Text("typed/bin".into()),
+                    Value::Blob(2),
+                    Value::Integer(16),
+                    Value::Integer(16),
+                    Value::Integer(1),
+                    Value::Null
+                ],
+                vec![
+                    Value::Text("typed/text".into()),
+                    Value::Text("Ada".into()),
+                    Value::Integer(17),
+                    Value::Integer(19),
+                    Value::Integer(3),
+                    Value::Integer(7)
+                ],
+            ]
+        );
+    }
+    fn health_query(&self) -> &'static str {
+        r#"{"key": "people"}"#
+    }
+    fn preview_prefix(&self) -> &'static str {
+        r#"{"prefix": "#
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["we\\\"ird"]
+    }
+}
+
+#[test]
+fn etcd_passes_conformance() {
+    let server = etcd_mock::FakeEtcd::start();
+    let etcd = gridpnt::backend::etcd::Etcd::new("etcd-conf".into(), server.credentials(), &[]);
+    run_conformance(&mut EtcdFixture { _server: server, etcd });
+}
+
+struct AzureTableFixture {
+    _server: azuretable_mock::FakeTables,
+    tables: gridpnt::backend::azuretable::AzureTable,
+}
+
+impl ConformanceFixture for AzureTableFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.tables
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        r#"{"table": "people", "filter": "RowKey eq '1'", "select": ["id", "name", "score", "photo", "nothing"]}"#
+    }
+    fn many_rows_query(&self) -> &'static str {
+        r#"{"table": "numbers"}"#
+    }
+    fn exact_five_query(&self) -> &'static str {
+        r#"{"table": "five"}"#
+    }
+    fn slow_query(&self) -> &'static str {
+        r#"{"table": "slow"}"#
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks every query itself and sends only GETs.
+        true
+    }
+    fn people_columns(&self) -> &[&str] {
+        &["PartitionKey", "id"]
+    }
+    fn health_query(&self) -> &'static str {
+        r#"{"table": "people", "top": 1}"#
+    }
+    fn preview_prefix(&self) -> &'static str {
+        r#"{"table": "#
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["we\\\"ird"]
+    }
+}
+
+#[test]
+fn azure_table_passes_conformance() {
+    let server = azuretable_mock::FakeTables::start();
+    let tables = server.backend(None);
+    run_conformance(&mut AzureTableFixture {
+        _server: server,
+        tables,
+    });
+}
+
+struct TdengineFixture {
+    _server: tdengine_mock::FakeTdengine,
+    tdengine: gridpnt::backend::tdengine::Tdengine,
+}
+
+impl ConformanceFixture for TdengineFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.tdengine
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["power".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["power".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["power".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT id, name, score, photo, nothing FROM people WHERE id = 1"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT n FROM numbers"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT n FROM numbers LIMIT 5"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT * FROM slow"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks the SQL guard itself; a user granted only READ
+        // is the server's side.
+        true
+    }
+}
+
+#[test]
+fn tdengine_passes_conformance() {
+    let server = tdengine_mock::FakeTdengine::start();
+    let tdengine = server.backend(None);
+    run_conformance(&mut TdengineFixture {
+        _server: server,
+        tdengine,
+    });
+}
+
+struct RqliteFixture {
+    _server: rqlite_mock::FakeRqlite,
+    rqlite: gridpnt::backend::rqlite::Rqlite,
+}
+
+impl ConformanceFixture for RqliteFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.rqlite
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT id, name, score, photo, NULL FROM people WHERE id = 1"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT n FROM numbers"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT n FROM numbers LIMIT 5"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT * FROM slow"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks the SQL guard itself, and rqlite's query
+        // endpoint refuses writes on its own.
+        true
+    }
+}
+
+#[test]
+fn rqlite_passes_conformance() {
+    let server = rqlite_mock::FakeRqlite::start();
+    let rqlite = server.backend();
+    run_conformance(&mut RqliteFixture {
+        _server: server,
+        rqlite,
+    });
+}
+
+#[test]
+fn meilisearch_passes_conformance() {
+    let server = meilisearch_mock::FakeMeili::start();
+    let docs = server.backend(None);
+    run_conformance(&mut DocStoreFixture {
+        _server: Box::new(server),
+        docs: Box::new(docs),
+        queries: DocQueries {
+            parent: &[],
+            typed: r#"{"index": "typed"}"#,
+            many: r#"{"index": "numbers"}"#,
+            exact_five: r#"{"index": "numbers", "limit": 5}"#,
+            slow: r#"{"index": "slow"}"#,
+            health: r#"{"index": "people", "limit": 1}"#,
+            preview_prefix: "{\"index\": ",
+            awkward: &["we\"ird"],
+            quoted_awkward: &["\"we\\\"ird\""],
+            people_columns: &["id", "name"],
+        },
+        // A search only reads, and the backend sends nothing else.
+        read_only_api: true,
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Google Sheets and Excel Online conformance (DB-049): the same workbook on a
 // loopback Sheets API and a loopback Microsoft Graph, read with A1 ranges.
 // A relation is a sheet; its first row names the columns.
@@ -3533,4 +3806,68 @@ fn access_passes_conformance() {
     let (bin, file) = mdbtools_fake::install(&dir.0);
     let access = gridpnt::backend::access::Access::open(&file, Some(&bin)).unwrap();
     run_conformance(&mut AccessFixture { _dir: dir, access });
+}
+
+// ---------------------------------------------------------------------------
+// SPARQL 1.1 endpoints (DB-053).
+// ---------------------------------------------------------------------------
+
+struct SparqlFixture {
+    _server: sparql_mock::FakeSparql,
+    kg: gridpnt::backend::sparql::Sparql,
+}
+
+impl ConformanceFixture for SparqlFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.kg
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT ?id ?name ?score ?photo ?nothing WHERE { ?p ?x ?id }"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT ?n WHERE { ?s ?x ?n }"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT ?n WHERE { ?s ?x ?n } LIMIT 5"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT ?slow WHERE { ?s ?p ?slow }"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // Only the query operation is ever sent, never an update.
+        true
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+    fn health_query(&self) -> &'static str {
+        "ASK { ?s ?p ?o }"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "SELECT ?s ?p ?o WHERE"
+    }
+}
+
+#[test]
+fn sparql_passes_conformance() {
+    use gridpnt::backend::sparql::{Credentials, Sparql};
+
+    let server = sparql_mock::FakeSparql::start();
+    let creds = Credentials {
+        endpoint: server.endpoint(),
+        authorization: Some(format!("Bearer {}", sparql_mock::TOKEN)),
+        aws: None,
+        trust_server_certificate: false,
+    };
+    let kg = Sparql::new("kg".into(), creds, &[]);
+    run_conformance(&mut SparqlFixture { _server: server, kg });
 }

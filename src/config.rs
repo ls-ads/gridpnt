@@ -19,6 +19,7 @@
 //! database vendor's own tooling.
 
 mod azuremonitor;
+mod azuretable;
 mod cassandra;
 mod cloudwatchlogs;
 mod cosmos;
@@ -30,6 +31,7 @@ mod dremio;
 mod druid;
 mod dynamodb;
 mod enterprise;
+mod etcd;
 mod excelonline;
 mod firebase;
 mod firestore;
@@ -38,6 +40,7 @@ mod influxdb;
 mod kusto;
 mod lakehouse;
 mod loki;
+mod meilisearch;
 mod mongodb;
 mod neo4j;
 mod neptune;
@@ -45,14 +48,18 @@ mod pinot;
 mod prometheus;
 mod questdb;
 mod redis;
+mod rqlite;
 mod salesforce;
 mod search;
 mod sheets;
 mod solr;
 mod spanner;
+mod sparql;
 mod splunk;
+mod tdengine;
 mod vector;
 pub use azuremonitor::{AzureMonitor, MonitorTarget};
+pub use azuretable::AzureTable;
 mod victorialogs;
 pub use cassandra::{Cassandra, CqlFlavor};
 pub use cloudwatchlogs::CloudWatchLogs;
@@ -65,6 +72,7 @@ pub use dremio::Dremio;
 pub use druid::Druid;
 pub use dynamodb::DynamoDb;
 pub use enterprise::{Db2, Enterprise, Hana, Oracle, Teradata};
+pub use etcd::Etcd;
 pub use excelonline::{ExcelOnline, Workbook};
 pub use firebase::Firebase;
 pub use firestore::Firestore;
@@ -73,6 +81,7 @@ pub use influxdb::{InfluxDb, InfluxVersion};
 pub use kusto::Kusto;
 pub use lakehouse::{DuckLake, Iceberg, IcebergAuth};
 pub use loki::Loki;
+pub use meilisearch::Meilisearch;
 pub use mongodb::MongoDb;
 pub use neo4j::Neo4j;
 pub use neptune::Neptune;
@@ -80,6 +89,7 @@ pub use pinot::Pinot;
 pub use prometheus::{PromAuth, PromFlavor, Prometheus};
 pub use questdb::QuestDb;
 pub use redis::{Redis, RedisAuth, RedisFlavor};
+pub use rqlite::Rqlite;
 pub use salesforce::{
     Salesforce, check_api_version as check_salesforce_api_version, check_org as check_salesforce_org,
 };
@@ -87,7 +97,9 @@ pub use search::{Search, SearchAuth, SearchEngine};
 pub use sheets::{Sheets, check_id as check_spreadsheet_id};
 pub use solr::Solr;
 pub use spanner::Spanner;
+pub use sparql::{Sparql, SparqlFlavor};
 pub use splunk::Splunk;
+pub use tdengine::{Tdengine, check_database as check_tdengine_database};
 pub use vector::{Vector, VectorEngine};
 pub use victorialogs::VictoriaLogs;
 
@@ -216,9 +228,17 @@ pub enum Kind {
     Prometheus(Prometheus),
     Loki(Loki),
     Solr(Solr),
+    /// A SPARQL 1.1 endpoint. (DB-053)
+    Sparql(Sparql),
     VictoriaLogs(VictoriaLogs),
     CloudWatchLogs(CloudWatchLogs),
     Splunk(Splunk),
+    /// Small REST stores, each read through an allowlist of calls. (DB-052)
+    Etcd(Etcd),
+    AzureTable(AzureTable),
+    Tdengine(Tdengine),
+    Rqlite(Rqlite),
+    Meilisearch(Meilisearch),
     Sheets(Sheets),
     ExcelOnline(ExcelOnline),
     Salesforce(Salesforce),
@@ -861,6 +881,22 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "splunk" => splunk::connection(section)?,
         // Search engines read through their own query APIs. (DB-047)
         "solr" => solr::connection(section)?,
+        // Small REST stores whose read-only user is the server's own. (DB-052)
+        "etcd" => etcd::connection(section)?,
+        "azuretable" | "azure-table" | "azuretables" => azuretable::connection(section)?,
+        "tdengine" | "taos" => tdengine::connection(section)?,
+        "rqlite" => rqlite::connection(section)?,
+        "meilisearch" | "meili" => meilisearch::connection(section)?,
+        // SPARQL endpoints, any or by store. (DB-053)
+        "sparql" => sparql::connection(section, SparqlFlavor::Generic)?,
+        "fuseki" | "jena" => sparql::connection(section, SparqlFlavor::Fuseki)?,
+        "graphdb" => sparql::connection(section, SparqlFlavor::GraphDb)?,
+        "stardog" => sparql::connection(section, SparqlFlavor::Stardog)?,
+        "virtuoso" => sparql::connection(section, SparqlFlavor::Virtuoso)?,
+        "allegrograph" => sparql::connection(section, SparqlFlavor::AllegroGraph)?,
+        "qlever" => sparql::connection(section, SparqlFlavor::QLever)?,
+        "oxigraph" => sparql::connection(section, SparqlFlavor::Oxigraph)?,
+        "neptune-sparql" => sparql::connection(section, SparqlFlavor::Neptune)?,
         // Software-as-a-service data, read through each service's own API. (DB-049, DB-051)
         "sheets" | "googlesheets" | "google-sheets" | "gsheets" => sheets::connection(section)?,
         "excelonline" | "excel-online" => excelonline::connection(section)?,
@@ -1206,6 +1242,11 @@ fn connection(section: &Section) -> Result<Connection, String> {
     if write && matches!(kind, Kind::Splunk(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Splunk"));
     }
+    if write && matches!(kind, Kind::Sparql(_)) {
+        return Err(format!(
+            "connection [{name}]: gridpnt only sends SPARQL queries, never updates"
+        ));
+    }
     if write && matches!(kind, Kind::Solr(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Solr"));
     }
@@ -1222,6 +1263,17 @@ fn connection(section: &Section) -> Result<Connection, String> {
         return Err(format!(
             "connection [{name}]: gridpnt only reads from the Firebase Realtime Database"
         ));
+    }
+    let rest_store = match &kind {
+        Kind::Etcd(_) => Some("etcd"),
+        Kind::AzureTable(_) => Some("Azure Table Storage"),
+        Kind::Tdengine(_) => Some("TDengine"),
+        Kind::Rqlite(_) => Some("rqlite"),
+        Kind::Meilisearch(_) => Some("Meilisearch"),
+        _ => None,
+    };
+    if write && let Some(engine) = rest_store {
+        return Err(format!("connection [{name}]: gridpnt only reads from {engine}"));
     }
     if write && let Kind::Hive(hive) = &kind {
         return Err(format!(

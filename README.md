@@ -30,7 +30,10 @@ Cloud), **Apache Hive**, **Spark Thrift Server**, **Apache Impala**,
 Google Cloud and Azure), **VictoriaMetrics**, **Grafana Loki**,
 **VictoriaLogs**, **Amazon CloudWatch Logs Insights**, **Splunk** (Enterprise
 and Cloud), **Couchbase**, **SurrealDB**,
-**ArangoDB**, **Apache CouchDB**, **Amazon Neptune**, **YugabyteDB** (YSQL
+**ArangoDB**, **Apache CouchDB**, **etcd**, **Azure Table Storage**,
+**TDengine**, **rqlite**, **Meilisearch**, **Amazon Neptune**, SPARQL endpoints
+(**Jena Fuseki**, **GraphDB**, **Stardog**, **Virtuoso**, **AllegroGraph**,
+**QLever**, **Oxigraph** and Neptune's), **YugabyteDB** (YSQL
 and YCQL), **Amazon DocumentDB**, and the vector databases **Qdrant**,
 **Weaviate**, **Chroma**, **Milvus** (and Zilliz Cloud), and **Pinecone**.
 Every connection is read-only by default, with optional guarded write mode
@@ -322,6 +325,29 @@ spreadsheet = 1AbC...xyz       ; the spreadsheet's ID; token from the Google cre
 [crm]
 type = salesforce              ; SOQL over the REST API
 org = my-org                   ; an `sf` CLI alias; or SF_ACCESS_TOKEN with instance_url
+
+[keys]
+type = etcd                    ; key ranges through etcd's JSON gateway (port 2379)
+host = 127.0.0.1
+user = reader                  ; optional: password from ETCD_PASSWORD
+pin = /app/                    ; prefixes to list (needed when the user may not list every key)
+
+[tables]
+type = azuretable              ; Azure Table Storage or the Cosmos DB Table API
+account = mystorage            ; or host = http://127.0.0.1:10002/devstoreaccount1 (Azurite)
+; AZURE_TABLE_SAS, AZURE_TABLE_TOKEN, or `az login`
+
+[search-index]
+type = meilisearch             ; search requests over HTTP(S), port 7700
+host = https://search.example.com
+index = movies                 ; for searches that name none; key from MEILISEARCH_API_KEY
+
+[kg]
+type = fuseki                  ; or graphdb, stardog, virtuoso, allegrograph, qlever,
+                               ; oxigraph, neptune-sparql, or sparql with `endpoint`
+host = localhost               ; the preset's port and path are added
+dataset = people               ; GraphDB, AllegroGraph: repository; Stardog: database
+; token from SPARQL_TOKEN, or `user` with SPARQL_PASSWORD
 
 [siem]
 type = splunk                  ; SPL search jobs over the REST API (port 8089, HTTPS)
@@ -774,6 +800,51 @@ socket or loopback.
   privacy mode shows by position since keys are often data). Tokens come
   from `credentials_file`, `FIREBASE_DATABASE_TOKEN` or the Google
   credential chain; the emulator works on loopback.
+- **etcd** reads are one JSON object: `{"prefix": "/app/"}` or `{"key":
+  "/app/name"}`, optionally with `limit`, `revision` and `keys_only`, sent
+  as the gateway's range read and nothing else (never a put, delete,
+  transaction, lease or watch). Rows hold the key, the value (text, or its
+  size when it is not UTF-8), revisions, version and lease. `user` signs in
+  with `ETCD_PASSWORD`; an etcd role with `read` on a key prefix keeps it
+  read-only on the server, and `pin` lists that prefix when the user may
+  not list every key.
+- **Azure Table Storage** (and the Cosmos DB Table API) reads are one JSON
+  object: `{"table": "people", "filter": "PartitionKey eq 'eu' and Age gt
+  30", "select": ["Name"], "top": 100}`. The filter takes only comparisons
+  of properties and typed literals joined by `and`, `or` and `not`; pages
+  are followed until one row past the cap. Credentials come from
+  `AZURE_TABLE_SAS` (a read-only SAS), `AZURE_TABLE_TOKEN` or `az login`,
+  and go only to Azure's table hosts (or Azurite on this machine).
+- **TDengine** runs its SQL through the REST interface (`POST /rest/sql`,
+  port 6041) with `user` and `TDENGINE_PASSWORD`; TDengine's own writing
+  statements (streams, topics, TSMAs, `INSERT ... FILE`, `KILL`, `COMPACT`
+  and the like) are refused, and a user granted only `READ` keeps it
+  read-only. The catalog lists databases, super tables (with their tags)
+  and normal tables.
+- **rqlite** answers only through `GET /db/query` (never `/db/execute`,
+  `/db/request` or `/db/load`), with the SQLite guard, `level` for read
+  consistency, and `user` with `RQLITE_PASSWORD`; an rqlite user with only
+  the `query` permission cannot write even past gridpnt.
+- **Meilisearch** searches are one JSON object such as `{"index": "movies",
+  "q": "matrix", "filter": "year > 2000", "limit": 20}`; `limit` is lowered
+  to one past the cap, `facets` returns facet rows, and `hybrid`, `vector`
+  and `media` (which can call an outside embedder) are refused. Use a key
+  with only the `search` action (plus `indexes.get` and `settings.get` for
+  the full catalog) in `MEILISEARCH_API_KEY`.
+- **SPARQL 1.1 endpoints** run one query (SELECT, ASK, CONSTRUCT or
+  DESCRIBE) through the protocol's query operation; SPARQL Update (INSERT,
+  DELETE, LOAD, CLEAR, DROP ...), a second operation after `;`, `SERVICE`
+  (which would make the endpoint query another host) and Virtuoso's `DEFINE`
+  pragmas are refused. Presets add each store's port and path (`type =
+  fuseki` with `dataset`, `graphdb` or `allegrograph` with `repository`,
+  `stardog` with `database`, `virtuoso`, `qlever`, `oxigraph`,
+  `neptune-sparql`), or `type = sparql` takes any `endpoint`. A query
+  without a LIMIT gets one past the cap (Virtuoso stops at 10,000, its own
+  ceiling for sorted results); SELECT values are typed by their XSD
+  datatype, and CONSTRUCT and DESCRIBE answers become subject, predicate,
+  object rows. The catalog lists the classes subjects have and, under each,
+  the predicates its instances use. Neptune signs with SigV4 (`auth = iam`)
+  only to its own hosts.
 - **Lakehouse catalogs** are read through the DuckDB command-line program
   with its official extensions installed beforehand (`ducklake`, `iceberg`
   and `avro`, `httpfs`, and `aws` or `azure` for cloud storage). A

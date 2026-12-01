@@ -27,9 +27,11 @@
 
 pub mod a1;
 pub(crate) mod aql;
+pub mod azuretable;
 mod cql;
 mod cypher;
 mod esql;
+pub mod etcd;
 pub(crate) mod firestore;
 mod influxql;
 pub(crate) mod json;
@@ -39,6 +41,7 @@ pub mod logs;
 mod logs_insights;
 pub mod logsql;
 pub mod mango;
+pub mod meilisearch;
 pub(crate) mod mql;
 mod partiql;
 pub mod promql;
@@ -46,6 +49,7 @@ pub(crate) mod redis;
 pub mod rtdb;
 pub mod solr;
 pub mod soql;
+pub mod sparql;
 pub mod spl;
 pub(crate) mod surrealql;
 pub mod vector;
@@ -139,6 +143,15 @@ pub enum QueryLanguage {
     Spl,
     /// Apache Solr: SQL for its SQL handler, or a JSON request. (DB-047)
     Solr,
+    /// gridpnt's read of an etcd key range, as one JSON object. (DB-052)
+    Etcd,
+    /// An Azure Table Storage query (an OData filter, the properties to
+    /// return and a row count), as one JSON object. (DB-052)
+    AzureTable,
+    /// A Meilisearch search request, as one JSON object. (DB-052)
+    Meilisearch,
+    /// SPARQL 1.1, the query operation only. (DB-053)
+    Sparql,
     /// An A1-style cell range, for Google Sheets and Excel Online
     /// workbooks. (DB-049)
     A1,
@@ -172,6 +185,10 @@ pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
         QueryLanguage::LogsInsights => logs_insights::classify(text),
         QueryLanguage::Spl => spl::classify(text),
         QueryLanguage::Solr => solr::classify(text),
+        QueryLanguage::Etcd => etcd::classify(text),
+        QueryLanguage::AzureTable => azuretable::classify(text),
+        QueryLanguage::Meilisearch => meilisearch::classify(text),
+        QueryLanguage::Sparql => sparql::classify(text),
         QueryLanguage::A1 => a1::classify(text),
         QueryLanguage::Soql => soql::classify(text),
         QueryLanguage::Rtdb => rtdb::classify(text),
@@ -196,6 +213,18 @@ pub fn has_top_level_limit(sql: &str) -> bool {
         Token::Word(word) => depth == 0 && (word == "LIMIT" || word == "FETCH"),
         _ => false,
     })
+}
+
+/// The keyword a SQL statement starts with, upper case, after any opening
+/// parentheses and comments; `None` when the text cannot be read. A backend
+/// that adds a `LIMIT` uses it to leave alone statements that take none
+/// (TDengine's `SHOW` and `DESCRIBE`).
+pub fn first_keyword(sql: &str) -> Option<String> {
+    let tokens = lex(sql).ok()?;
+    match tokens.into_iter().find(|t| *t != Token::OpenParen)? {
+        Token::Word(word) => Some(word),
+        _ => None,
+    }
 }
 
 /// Classify one SQL input.
@@ -706,7 +735,10 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
         "EXPLAIN" => {
             // Some databases execute the statement under EXPLAIN ANALYZE, so
             // an EXPLAIN is only as safe as the statement it explains.
+            // TDengine spells its verbosity `VERBOSE true` (DB-052).
             let options = [
+                "TRUE",
+                "FALSE",
                 "QUERY",
                 "PLAN",
                 "ANALYZE",
@@ -865,4 +897,19 @@ fn has_where_at_same_depth(tokens: &[Token]) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_keyword_is_found_past_comments_and_parentheses() {
+        assert_eq!(first_keyword("show databases").as_deref(), Some("SHOW"));
+        assert_eq!(first_keyword("-- note\n((SELECT 1))").as_deref(), Some("SELECT"));
+        assert_eq!(first_keyword("/* x */ DESCRIBE t").as_deref(), Some("DESCRIBE"));
+        assert_eq!(first_keyword("'text'"), None);
+        assert_eq!(first_keyword("SELECT 'unterminated"), None);
+        assert_eq!(first_keyword(""), None);
+    }
 }

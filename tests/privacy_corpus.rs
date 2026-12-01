@@ -9,6 +9,8 @@
 mod arangodb_mock;
 #[path = "common/azuremonitor_mock.rs"]
 mod azuremonitor_mock;
+#[path = "common/azuretable_mock.rs"]
+mod azuretable_mock;
 #[path = "common/cloudwatchlogs_mock.rs"]
 mod cloudwatchlogs_mock;
 #[path = "common/cosmos_mock.rs"]
@@ -29,6 +31,8 @@ mod dremio_mock;
 mod druid_mock;
 #[path = "common/dynamodb_mock.rs"]
 mod dynamodb_mock;
+#[path = "common/etcd_mock.rs"]
+mod etcd_mock;
 #[path = "common/firebase_mock.rs"]
 mod firebase_mock;
 #[path = "common/gcp_mock.rs"]
@@ -43,6 +47,8 @@ mod influxdb_mock;
 mod kusto_mock;
 #[path = "common/loki_mock.rs"]
 mod loki_mock;
+#[path = "common/meilisearch_mock.rs"]
+mod meilisearch_mock;
 #[path = "common/mongodb_mock.rs"]
 mod mongodb_mock;
 #[path = "common/neo4j_mock.rs"]
@@ -55,18 +61,24 @@ mod pinot_mock;
 mod prometheus_mock;
 #[path = "common/questdb_mock.rs"]
 mod questdb_mock;
+#[path = "common/rqlite_mock.rs"]
+mod rqlite_mock;
 #[path = "common/salesforce_mock.rs"]
 mod salesforce_mock;
 #[path = "common/search_mock.rs"]
 mod search_mock;
 #[path = "common/solr_mock.rs"]
 mod solr_mock;
+#[path = "common/sparql_mock.rs"]
+mod sparql_mock;
 #[path = "common/splunk_mock.rs"]
 mod splunk_mock;
 #[path = "common/spreadsheet_mock.rs"]
 mod spreadsheet_mock;
 #[path = "common/surrealdb_mock.rs"]
 mod surrealdb_mock;
+#[path = "common/tdengine_mock.rs"]
+mod tdengine_mock;
 #[path = "common/teradata_mock.rs"]
 mod teradata_mock;
 #[path = "common/vector_mock.rs"]
@@ -1496,8 +1508,20 @@ fn assert_shape_only_session(backend: Box<dyn Backend>, describe: &[&str], serve
 fn assert_shape_only_queries(
     backend: Box<dyn Backend>,
     describe: &[&str],
-    [read, missing, write]: [&str; 3],
+    queries: [&str; 3],
     server_secret: &str,
+    name: &str,
+) {
+    assert_shape_only_with_canaries(backend, describe, queries, &[server_secret], name);
+}
+
+/// As `assert_shape_only_queries`, for a server whose stored cells and
+/// error messages hold different canaries, none of which may appear.
+fn assert_shape_only_with_canaries(
+    backend: Box<dyn Backend>,
+    describe: &[&str],
+    [read, missing, write]: [&str; 3],
+    canaries: &[&str],
     name: &str,
 ) {
     let dir = Dir::new(&format!("privacy-{name}"));
@@ -1529,10 +1553,9 @@ fn assert_shape_only_queries(
     );
     assert!(text(2).starts_with("database error"), "{}", text(2));
     assert!(text(3).starts_with("refused (read-only)"), "{}", text(3));
-    let server_only = [server_secret];
-    assert_no_canaries(&output, &format!("{name} MCP output"), &server_only);
+    assert_no_canaries(&output, &format!("{name} MCP output"), canaries);
     let audit = std::fs::read_to_string(&audit_file).unwrap();
-    assert_no_canaries(&audit, &format!("{name} audit log"), &server_only);
+    assert_no_canaries(&audit, &format!("{name} audit log"), canaries);
 }
 
 #[test]
@@ -3188,6 +3211,202 @@ fn delta_sharing_errors_depend_only_on_the_code() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Small REST stores (DB-052): each source's errors map to fixed messages by
+// their prefix alone, and agent sessions never see a value the server holds,
+// whether stored in a cell or quoted in an error.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rest_store_errors_depend_only_on_their_prefix() {
+    for (raw, expected) in [
+        (
+            format!("[etcd OutOfRange] etcdserver: mvcc: required revision has been compacted {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[etcd PermissionDenied] key {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[etcd auth_failed] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[etcd Unavailable] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[AzureTable TableNotFound] {CANARY_ERR}"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[AzureTable InvalidInput] '{CANARY_ERR}'"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[AzureTable AuthenticationFailed] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[AzureTable AuthorizationPermissionMismatch] {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[TDengine 0x2600] syntax error near \"{CANARY_ERR}\""),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[TDengine 0x2603] Table does not exist: {CANARY_ERR}"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[TDengine http_401] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[rqlite no_such_table] no such table: {CANARY_ERR}"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[rqlite syntax_error] near \"{CANARY_ERR}\": syntax error"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[rqlite sql_error] {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Meilisearch index_not_found] Index `{CANARY_ERR}` not found."),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Meilisearch invalid_search_filter] Attribute `{CANARY_ERR}` is not filterable."),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Meilisearch invalid_api_key] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        // An unknown code, or a missing bracket, never reaches another
+        // engine's heuristics.
+        (
+            format!("[TDengine 0x9999] {CANARY_ERR} no such table: x"),
+            "database error (details withheld in privacy mode)",
+        ),
+        (
+            format!("[rqlite {CANARY_ERR} syntax error"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+    for own in [
+        gridpnt::backend::azuretable::NEEDS_TABLE,
+        gridpnt::backend::meilisearch::NEEDS_INDEX,
+    ] {
+        assert_eq!(SafeError::from_backend(own, true).as_str(), own);
+    }
+}
+
+#[test]
+fn tdengine_agent_sessions_are_shape_only() {
+    let server = tdengine_mock::FakeTdengine::start();
+    let backend = server.backend(Some("vaultdb"));
+    let queries = ["SELECT * FROM vault", "SELECT * FROM nosuch", "DELETE FROM people"];
+    let canaries = [tdengine_mock::SERVER_SECRET, tdengine_mock::CELL_SECRET];
+    assert_shape_only_with_canaries(Box::new(backend), &["vaultdb", "vault"], queries, &canaries, "tdengine");
+}
+
+#[test]
+fn rqlite_agent_sessions_are_shape_only() {
+    let server = rqlite_mock::FakeRqlite::start();
+    let queries = ["SELECT * FROM vault", "SELECT * FROM nosuch", "DELETE FROM people"];
+    let canaries = [rqlite_mock::SERVER_SECRET, rqlite_mock::CELL_SECRET];
+    assert_shape_only_with_canaries(Box::new(server.backend()), &["vault"], queries, &canaries, "rqlite");
+}
+
+#[test]
+fn azure_table_agent_sessions_are_shape_only() {
+    let server = azuretable_mock::FakeTables::start();
+    let queries = [
+        r#"{"table": "vault"}"#,
+        r#"{"table": "nosuch"}"#,
+        r#"{"table": "vault", "PartitionKey": "v", "RowKey": "2"}"#,
+    ];
+    let canaries = [azuretable_mock::SERVER_SECRET, azuretable_mock::CELL_SECRET];
+    assert_shape_only_with_canaries(
+        Box::new(server.backend(None)),
+        &["vault"],
+        queries,
+        &canaries,
+        "azuretable",
+    );
+}
+
+#[test]
+fn meilisearch_agent_sessions_are_shape_only() {
+    let server = meilisearch_mock::FakeMeili::start();
+    let queries = [
+        r#"{"index": "vault"}"#,
+        r#"{"index": "nosuch"}"#,
+        r#"{"index": "vault", "documents": [{"id": "v2"}]}"#,
+    ];
+    let canaries = [meilisearch_mock::SERVER_SECRET, meilisearch_mock::CELL_SECRET];
+    assert_shape_only_with_canaries(
+        Box::new(server.backend(None)),
+        &["vault"],
+        queries,
+        &canaries,
+        "meilisearch",
+    );
+}
+
+#[test]
+fn etcd_agent_sessions_are_shape_only() {
+    let server = etcd_mock::FakeEtcd::start();
+    let etcd = gridpnt::backend::etcd::Etcd::new("cluster".into(), server.credentials(), &[]);
+    let dir = Dir::new("privacy-etcd");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(etcd),
+        "cluster".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let call = |id: u64, sql: &str| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":sql}}});
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["/vault/"]}}}),
+            call(2, r#"{"prefix": "/vault/"}"#),
+            call(3, r#"{"prefix": "/denied/"}"#),
+            call(4, r#"{"key": "/vault/secret", "value": "b3ZlcndyaXR0ZW4="}"#),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":[]}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("\"value\""), "{}", text(0));
+    assert!(
+        text(1).contains("\"mod_revision\"") && text(1).contains("privacy_mode"),
+        "{}",
+        text(1)
+    );
+    assert_eq!(
+        text(2),
+        "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+    );
+    assert!(text(3).starts_with("refused (read-only)"), "{}", text(3));
+    assert!(text(4).contains("/vault/"), "{}", text(4));
+    let canaries = [etcd_mock::SERVER_SECRET, etcd_mock::CELL_SECRET];
+    assert_no_canaries(&output, "etcd MCP output", &canaries);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "etcd audit log", &canaries);
+}
+
 #[test]
 fn access_errors_hold_no_file_text() {
     for (raw, expected) in [
@@ -3211,4 +3430,51 @@ fn access_errors_hold_no_file_text() {
         true,
     );
     assert!(missing.as_str().contains("mdbtools"), "{missing}");
+}
+
+#[test]
+fn sparql_errors_depend_only_on_the_status() {
+    for (raw, expected) in [
+        (
+            format!("[SPARQL http_400] Parse error at {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[SPARQL http_401] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[SPARQL http_403] {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[SPARQL http_504] {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (
+            format!("[SPARQL bad_reply] {CANARY_ERR}"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn sparql_agent_sessions_are_shape_only() {
+    use gridpnt::backend::sparql::{Credentials, Sparql};
+    let server = sparql_mock::FakeSparql::start();
+    let creds = Credentials {
+        endpoint: server.endpoint(),
+        authorization: Some(format!("Bearer {}", sparql_mock::TOKEN)),
+        aws: None,
+        trust_server_certificate: false,
+    };
+    let kg = Sparql::new("kg".into(), creds, &[]);
+    let queries = [
+        "SELECT ?secret WHERE { ?s ?p ?secret }",
+        "SELECT ?bad WHERE { ?s ?p ?bad }",
+        "DELETE FROM people",
+    ];
+    assert_shape_only_queries(Box::new(kg), &["vault"], queries, sparql_mock::SERVER_SECRET, "sparql");
 }

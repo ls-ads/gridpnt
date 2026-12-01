@@ -39,6 +39,9 @@ pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
     pub body: Vec<u8>,
+    /// Headers beyond the content type and length (such as Azure's
+    /// continuation tokens).
+    pub headers: Vec<(String, String)>,
 }
 
 impl Response {
@@ -47,6 +50,7 @@ impl Response {
             status,
             content_type: "application/json",
             body: body.to_string().into_bytes(),
+            headers: Vec::new(),
         }
     }
 
@@ -55,7 +59,13 @@ impl Response {
             status,
             content_type,
             body: body.into(),
+            headers: Vec::new(),
         }
+    }
+
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
     }
 }
 
@@ -206,8 +216,13 @@ fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Request>>, handler: &Handle
     };
     requests.lock().unwrap().push(request.clone());
     let response = handler(&request);
+    let extra: String = response
+        .headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect();
     let head = format!(
-        "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
         response.status,
         response.content_type,
         response.body.len()

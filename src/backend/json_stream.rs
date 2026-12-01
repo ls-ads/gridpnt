@@ -34,6 +34,10 @@ pub enum Shape {
     /// `{"<outer>": {"<inner>": [rows], ...}, ...}` (Solr's `response` and
     /// `result-set`). The other keys of both objects are kept together.
     Nested(&'static str, &'static str),
+    /// `{"<outer>": [{"<inner>": [rows], ...}, ...], ...}`: the first entry's
+    /// (rqlite's `results`, one per statement). The other keys of the reply
+    /// and of that entry are kept together.
+    FirstIn(&'static str, &'static str),
 }
 
 #[derive(Debug, Default)]
@@ -72,6 +76,13 @@ pub fn read(engine: &str, body: impl Read, shape: Shape, cap: usize) -> Result<R
             state: &mut state,
             outer,
             inner,
+            list: false,
+        }),
+        Shape::FirstIn(outer, inner) => (&mut reader).deserialize_map(Outer {
+            state: &mut state,
+            outer,
+            inner,
+            list: true,
         }),
     };
     match outcome {
@@ -118,6 +129,13 @@ struct First<'a> {
     key: &'static str,
 }
 
+impl<'de> DeserializeSeed<'de> for First<'_> {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
 impl<'de> Visitor<'de> for First<'_> {
     type Value = ();
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -135,11 +153,13 @@ impl<'de> Visitor<'de> for First<'_> {
     }
 }
 
-/// The object whose `outer` key holds the object with the rows.
+/// The object whose `outer` key holds the object with the rows, or (with
+/// `list`) a list whose first entry is that object.
 struct Outer<'a> {
     state: &'a mut State,
     outer: &'static str,
     inner: &'static str,
+    list: bool,
 }
 
 impl<'de> Visitor<'de> for Outer<'_> {
@@ -149,7 +169,12 @@ impl<'de> Visitor<'de> for Outer<'_> {
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         while let Some(key) = map.next_key::<String>()? {
-            if key == self.outer {
+            if key == self.outer && self.list {
+                map.next_value_seed(First {
+                    state: &mut *self.state,
+                    key: self.inner,
+                })?;
+            } else if key == self.outer {
                 map.next_value_seed(Holder {
                     state: &mut *self.state,
                     key: self.inner,
@@ -372,6 +397,24 @@ mod tests {
         assert_eq!(reply.other["facets"], json!({"count": 9}));
         let capped = read("Solr", body.as_bytes(), Shape::Nested("response", "docs"), 1).unwrap();
         assert_eq!((capped.field.as_array().unwrap().len(), capped.stopped), (2, true));
+    }
+
+    #[test]
+    fn rows_in_the_first_entry_of_a_list_are_read_with_its_other_keys() {
+        let body = r#"{"results": [{"columns": ["n"], "types": ["integer"], "values": [[1], [2], [3]]},
+            {"values": [[9]]}], "time": 0.1}"#;
+        let reply = read("rqlite", body.as_bytes(), Shape::FirstIn("results", "values"), 5).unwrap();
+        assert_eq!((reply.field.clone(), reply.stopped), (json!([[1], [2], [3]]), false));
+        assert_eq!(reply.other["columns"], json!(["n"]));
+        assert_eq!(reply.other["time"], json!(0.1));
+        let capped = read("rqlite", body.as_bytes(), Shape::FirstIn("results", "values"), 1).unwrap();
+        assert_eq!((capped.field, capped.stopped), (json!([[1], [2]]), true));
+        let failed = r#"{"results": [{"error": "no such table: x"}]}"#;
+        let reply = read("rqlite", failed.as_bytes(), Shape::FirstIn("results", "values"), 5).unwrap();
+        assert_eq!(
+            (reply.field, reply.other["error"].clone()),
+            (Json::Null, json!("no such table: x"))
+        );
     }
 
     #[test]

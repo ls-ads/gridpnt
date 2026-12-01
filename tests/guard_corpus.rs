@@ -683,6 +683,9 @@ fn each_language_is_checked_by_its_own_classifier() {
         (QueryLanguage::LogsInsights, "index=web | stats count by host"),
         (QueryLanguage::LogQl, "index=web | stats count by host"),
         (QueryLanguage::Kql, "index=web | stats count by host"),
+        (QueryLanguage::Sparql, "SELECT * FROM people"),
+        (QueryLanguage::Sparql, "people | take 10"),
+        (QueryLanguage::Sparql, "MATCH (n) RETURN n"),
         (QueryLanguage::Solr, "people | take 10"),
         (QueryLanguage::Solr, "{app=\"api\"} |= \"error\""),
         (QueryLanguage::Solr, "db.people.find({})"),
@@ -4428,4 +4431,499 @@ fn lakehouse_inspection_functions_are_reads() {
         ],
         Kind::Read,
     );
+}
+
+// ---------------------------------------------------------------------------
+// TDengine (DB-052) runs through the shared SQL guard. Its own statements
+// that write, act on the cluster or start background work (streams, topics,
+// TSMAs, compaction, vgroup moves, kills, file loads) must all be refused;
+// SHOW, DESCRIBE, EXPLAIN and its windowed SELECTs are reads.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tdengine_shows_describes_and_windowed_selects_are_reads() {
+    check(
+        &[
+            "SHOW DATABASES",
+            "SHOW power.STABLES",
+            "SHOW TABLES",
+            "SHOW CREATE TABLE power.meters",
+            "SHOW CREATE STABLE power.meters",
+            "SHOW CREATE DATABASE power",
+            "SHOW TABLE DISTRIBUTED power.meters",
+            "SHOW TAGS FROM d1001 FROM power",
+            "SHOW STREAMS",
+            "SHOW TOPICS",
+            "SHOW GRANTS",
+            "SHOW VARIABLES",
+            "DESCRIBE power.meters",
+            "DESC meters",
+            "SELECT LAST_ROW(*) FROM power.meters",
+            "SELECT _wstart, AVG(current) FROM power.meters WHERE ts > NOW - 1h INTERVAL(10m) FILL(PREV)",
+            "SELECT tbname, MAX(voltage) FROM meters PARTITION BY tbname SLIMIT 5",
+            "SELECT * FROM meters STATE_WINDOW(voltage)",
+            "SELECT COUNT(*) FROM meters EVENT_WINDOW START WITH voltage > 220 END WITH voltage <= 220",
+            "SELECT _wstart, COUNT(*) FROM meters SESSION(ts, 10m)",
+            "SELECT SERVER_VERSION()",
+            "SELECT table_name FROM information_schema.ins_tables WHERE db_name = 'power' AND type = 'NORMAL_TABLE'",
+            "SELECT `ts`, `current` FROM `power`.`meters` LIMIT 10",
+            "EXPLAIN SELECT * FROM meters",
+            // TDengine spells EXPLAIN's verbosity as a boolean.
+            "EXPLAIN VERBOSE true SELECT COUNT(*) FROM meters",
+            "EXPLAIN ANALYZE VERBOSE false SELECT COUNT(*) FROM meters",
+        ],
+        Kind::Read,
+    );
+}
+
+#[test]
+fn tdengine_writes_background_work_and_cluster_actions_are_refused() {
+    check_refused(&[
+        // Background work that writes on its own.
+        "CREATE STREAM avg_vol INTO avg_vol_s AS SELECT _wstart, AVG(voltage) FROM meters PARTITION BY tbname INTERVAL(1m)",
+        "CREATE STREAM IF NOT EXISTS s1 TRIGGER AT_ONCE INTO out AS SELECT * FROM meters",
+        "CREATE TOPIC topic_meters AS SELECT ts, current FROM power.meters",
+        "CREATE TSMA tsma1 ON power.meters FUNCTION(AVG(current)) INTERVAL(5m)",
+        "CREATE SMA INDEX sma1 ON meters FUNCTION(MAX(current)) INTERVAL(5m)",
+        "PAUSE STREAM avg_vol",
+        "RESUME STREAM avg_vol",
+        "RECALCULATE STREAM avg_vol FROM '2025-01-01 00:00:00'",
+        "DROP STREAM avg_vol",
+        "DROP TOPIC topic_meters",
+        "DROP TSMA tsma1",
+        // Rows written from a file, by auto-creating a table, or from a query.
+        "INSERT INTO d1001 FILE '/tmp/csvfile.csv'",
+        "INSERT INTO d1001 USING meters TAGS ('California.SanFrancisco', 2) VALUES (NOW, 10.2, 219, 0.32)",
+        "INSERT INTO power.d1001 SELECT * FROM power.d1002",
+        "DELETE FROM meters WHERE ts < NOW - 30d",
+        // Acting on queries, connections and the cluster.
+        "KILL QUERY '6:20'",
+        "KILL CONNECTION 5",
+        "KILL TRANSACTION 3",
+        "KILL COMPACT 1",
+        "BALANCE VGROUP",
+        "BALANCE VGROUP LEADER",
+        "REDISTRIBUTE VGROUP 2 DNODE 1 DNODE 2",
+        "MERGE VGROUP 2 3",
+        "SPLIT VGROUP 4",
+        "COMPACT DATABASE power",
+        "COMPACT VGROUPS IN (1, 2)",
+        "TRIM DATABASE power",
+        "FLUSH DATABASE power",
+        "S3MIGRATE DATABASE power",
+        "SSMIGRATE DATABASE power",
+        "ASSIGN LEADER FORCE",
+        "RESET QUERY CACHE",
+        "RESTORE DNODE 1",
+        "RESTORE VNODE ON DNODE 1",
+        "ALTER DNODE 1 'debugFlag' '143'",
+        "ALTER LOCAL 'debugFlag' '143'",
+        "ALTER ALL DNODES 'monitor' '1'",
+        "ALTER DATABASE power KEEP 3650",
+        "ALTER STABLE meters ADD COLUMN phase FLOAT",
+        "CREATE DATABASE power KEEP 365",
+        "USE power",
+        "CREATE USER reader PASS 'x' SYSINFO 0",
+        "GRANT READ ON power.* TO reader",
+        "REVOKE ALL ON power.* FROM reader",
+        "CREATE FUNCTION bit_and AS '/udf/bitand.so' OUTPUTTYPE INT",
+        "CREATE ANODE '127.0.0.1:6090'",
+        "UPDATE ALL ANODES",
+        "CREATE MNODE ON DNODE 1",
+        "CREATE QNODE ON DNODE 1",
+        "CREATE SNODE ON DNODE 1",
+        "CREATE DNODE 'h2:6030'",
+        "DROP DNODE 2",
+        "CREATE VIEW v AS SELECT * FROM meters",
+        // Hidden behind a read.
+        "SELECT * FROM meters; DELETE FROM meters",
+        "SELECT 1 KILL QUERY '6:20'",
+        "EXPLAIN ANALYZE INSERT INTO d1001 VALUES (NOW, 1)",
+        "EXPLAIN VERBOSE true DELETE FROM meters",
+        "EXPLAIN VERBOSE true CREATE STREAM s INTO o AS SELECT * FROM meters",
+    ]);
+}
+
+// ---------------------------------------------------------------------------
+// etcd (DB-052): one strict JSON object naming one key or one key prefix,
+// with an optional limit, revision and keys-only flag. Nothing else can be
+// named, so no put, delete, transaction, lease or watch can be asked for.
+// ---------------------------------------------------------------------------
+
+fn etcd(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Etcd, text)
+}
+
+#[test]
+fn etcd_key_and_prefix_reads_are_reads() {
+    for text in [
+        r#"{"key": "/app/name"}"#,
+        r#"{"prefix": "/app/config/", "limit": 100}"#,
+        r#"{"prefix": ""}"#,
+        r#"{"key": "/app/name", "revision": 42}"#,
+        r#"{"prefix": "/app/", "keys_only": true}"#,
+        r#"  {"prefix": "/a/", "limit": 0, "keys_only": false}  "#,
+        r#"{"key": "DELETE FROM people"}"#,
+        r#"{"prefix": "/é/ü/"}"#,
+        r#"{"key": "a\u0000b"}"#,
+    ] {
+        let verdict = etcd(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn etcd_refuses_anything_but_one_key_or_prefix_read() {
+    for text in [
+        "",
+        "   ",
+        "[]",
+        "{}",
+        r#""/app/name""#,
+        "DELETE FROM people",
+        "get /app/name",
+        r#"{"key": "a", "prefix": "b"}"#,
+        r#"{"key": ""}"#,
+        r#"{"key": 1}"#,
+        r#"{"key": null}"#,
+        r#"{"prefix": ["a"]}"#,
+        r#"{"key": "a", "limit": -1}"#,
+        r#"{"key": "a", "limit": 1.5}"#,
+        r#"{"key": "a", "limit": "5"}"#,
+        r#"{"key": "a", "revision": 0}"#,
+        r#"{"key": "a", "revision": -3}"#,
+        r#"{"key": "a", "keys_only": "yes"}"#,
+        // Put, delete, transaction, lease and watch requests, or their options.
+        r#"{"key": "a", "value": "b"}"#,
+        r#"{"key": "YQ==", "value": "Yg=="}"#,
+        r#"{"key": "a", "lease": 1}"#,
+        r#"{"key": "a", "prev_kv": true}"#,
+        r#"{"key": "a", "range_end": "Yg=="}"#,
+        r#"{"compare": [], "success": [{"request_delete_range": {"key": "YQ=="}}]}"#,
+        r#"{"put": {"key": "a"}}"#,
+        r#"{"create_request": {"key": "YQ=="}}"#,
+        r#"{"TTL": 60}"#,
+        r#"{"ID": 1}"#,
+        // Read options gridpnt does not offer stay refused too.
+        r#"{"key": "a", "count_only": true}"#,
+        r#"{"key": "a", "serializable": true}"#,
+        r#"{"key": "a", "sort_order": "DESCEND"}"#,
+        r#"{"key": "a", "Key": "b"}"#,
+        r#"{"key": "a", "key": "b"}"#,
+        r#"{"key": "a"} {"key": "b"}"#,
+        r#"{"key": "a"}; {"key": "b"}"#,
+        r#"{"key": "a"} // note"#,
+        r#"[{"key": "a"}]"#,
+    ] {
+        let verdict = etcd(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Azure Table Storage (DB-052): one strict JSON object naming a table, an
+// OData `$filter`, the properties to select and a row count. The filter may
+// hold only comparisons (eq ne gt ge lt le) of property names and literals
+// (strings, numbers, booleans, datetime, guid, binary), joined by and, or,
+// not and parentheses; anything else, such as a function, a path or another
+// query option, is refused.
+// ---------------------------------------------------------------------------
+
+fn azure_table(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::AzureTable, text)
+}
+
+#[test]
+fn azure_table_queries_are_reads() {
+    for text in [
+        "{}",
+        r#"{"table": "people"}"#,
+        r#"{"table": "people", "filter": "PartitionKey eq 'a' and Age gt 30", "select": ["Name"]}"#,
+        r#"{"filter": "RowKey eq '1'"}"#,
+        r#"{"table": "people", "top": 10}"#,
+        r#"{"table": "people", "filter": "not (Age lt 18) or Name eq 'O''Brien'"}"#,
+        r#"{"table": "people", "filter": "Since ge datetime'2008-07-10T00:00:00Z' and Id eq guid'a455c695-df98-5678-aaaa-81d3367e5a34'"}"#,
+        r#"{"table": "people", "filter": "Since lt datetime'2008-07-10T00:00:00.1234567Z'"}"#,
+        r#"{"table": "people", "filter": "Big gt 2147483648L and Score le 100.25 and Active eq true and Data eq X'0A0b'"}"#,
+        r#"{"table": "people", "filter": "Name eq 'DELETE FROM people'"}"#,
+        r#"{"table": "people", "filter": "((Age gt 1))"}"#,
+        r#"{"table": "people", "filter": "Score lt -1.5e3 or Score ge 2E+2"}"#,
+        r#"{"table": "people", "filter": "Name ne ''"}"#,
+        r#"{"table": "people", "filter": "binary'00ff' eq Data"}"#,
+        r#"{"table": "people", "filter": "Active eq false and not Done eq true"}"#,
+        r#"{"table": "Orders2026", "select": ["PartitionKey", "RowKey", "Timestamp", "Total_Due"], "top": 1000}"#,
+    ] {
+        let verdict = azure_table(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn azure_table_refuses_functions_other_options_and_unreadable_filters() {
+    for text in [
+        "",
+        "[]",
+        r#""people""#,
+        "DELETE FROM people",
+        "people | take 10",
+        // Filters that are incomplete, unbalanced or not comparisons.
+        r#"{"table": "people", "filter": ""}"#,
+        r#"{"table": "people", "filter": "Age gt 30 and"}"#,
+        r#"{"table": "people", "filter": "Age gt"}"#,
+        r#"{"table": "people", "filter": "Age"}"#,
+        r#"{"table": "people", "filter": "(Age gt 1"}"#,
+        r#"{"table": "people", "filter": "Age gt 1)"}"#,
+        r#"{"table": "people", "filter": "Age eq 1 eq 2"}"#,
+        r#"{"table": "people", "filter": "not"}"#,
+        r#"{"table": "people", "filter": "Name eq 'a"}"#,
+        r#"{"table": "people", "filter": "Name eq \"a\""}"#,
+        // Keywords are lower case, as OData writes them.
+        r#"{"table": "people", "filter": "Name eq 'a' AND Age gt 1"}"#,
+        r#"{"table": "people", "filter": "Age GT 1"}"#,
+        // Functions, arithmetic, paths, lambdas, parameters and lists.
+        r#"{"table": "people", "filter": "startswith(Name, 'A')"}"#,
+        r#"{"table": "people", "filter": "substringof('a', Name) eq true"}"#,
+        r#"{"table": "people", "filter": "Age add 1 gt 2"}"#,
+        r#"{"table": "people", "filter": "Age gt 1 + 1"}"#,
+        r#"{"table": "people", "filter": "Name/First eq 'a'"}"#,
+        r#"{"table": "people", "filter": "Tags/any(t: t eq 'a')"}"#,
+        r#"{"table": "people", "filter": "Age in (1, 2)"}"#,
+        r#"{"table": "people", "filter": "Age gt @p"}"#,
+        r#"{"table": "people", "filter": "Age gt $top"}"#,
+        // Another query option smuggled into the filter, or a second statement.
+        r#"{"table": "people", "filter": "Name eq 'a'&$top=1"}"#,
+        r#"{"table": "people", "filter": "Age gt 30;"}"#,
+        r#"{"table": "people", "filter": "Age gt 30 #x"}"#,
+        // Literals that are not well formed.
+        r#"{"table": "people", "filter": "Since gt datetime'x'"}"#,
+        r#"{"table": "people", "filter": "Since gt datetime''"}"#,
+        r#"{"table": "people", "filter": "Id eq guid'123'"}"#,
+        r#"{"table": "people", "filter": "Data eq X'0'"}"#,
+        r#"{"table": "people", "filter": "Data eq X'zz'"}"#,
+        r#"{"table": "people", "filter": "Age gt 1.5L"}"#,
+        r#"{"table": "people", "filter": "Age gt 01"}"#,
+        r#"{"table": "people", "filter": "Age gt 1e"}"#,
+        "{\"table\": \"people\", \"filter\": \"Name eq 'a\\u0000'\"}",
+        "{\"table\": \"people\", \"filter\": \"Name eq 'a'\\u2028or Age gt 1\"}",
+        // Table names that are not plain Azure table names.
+        r#"{"table": "../Tables"}"#,
+        r#"{"table": "people()"}"#,
+        r#"{"table": "people?$filter=x"}"#,
+        r#"{"table": "people/x"}"#,
+        r#"{"table": "1people"}"#,
+        r#"{"table": "ab"}"#,
+        r#"{"table": "Tables"}"#,
+        r#"{"table": ""}"#,
+        r#"{"table": 5}"#,
+        // Selected properties are plain names, and there is at least one.
+        r#"{"table": "people", "select": "Name"}"#,
+        r#"{"table": "people", "select": ["Na me"]}"#,
+        r#"{"table": "people", "select": ["Name,Age"]}"#,
+        r#"{"table": "people", "select": []}"#,
+        r#"{"table": "people", "select": [1]}"#,
+        // Row counts are whole and positive.
+        r#"{"table": "people", "top": 0}"#,
+        r#"{"table": "people", "top": -1}"#,
+        r#"{"table": "people", "top": "5"}"#,
+        // Keys that are not part of a query, or are given twice.
+        r#"{"table": "people", "expand": "x"}"#,
+        r#"{"table": "people", "$filter": "Age gt 1"}"#,
+        r#"{"table": "people", "PartitionKey": "a", "RowKey": "1"}"#,
+        r#"{"table": "people", "filter": "Age gt 1", "filter": "Age gt 2"}"#,
+        r#"{"table": "people"} {"table": "orders"}"#,
+        r#"{"table": "people"} // note"#,
+    ] {
+        let verdict = azure_table(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+    // Nesting is bounded, so a filter cannot exhaust the checker.
+    let deep = format!(
+        r#"{{"table": "people", "filter": "{}Age gt 1{}"}}"#,
+        "(".repeat(200),
+        ")".repeat(200)
+    );
+    assert!(!azure_table(&deep).allowed_read_only());
+}
+
+// ---------------------------------------------------------------------------
+// Meilisearch (DB-052): one strict JSON object, the body of a search, with an
+// optional `index`. Only search parameters are allowed; embedder searches
+// (which may call an outside service), page-numbered paging, multi-search and
+// anything that is not a search parameter are refused.
+// ---------------------------------------------------------------------------
+
+fn meilisearch(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Meilisearch, text)
+}
+
+#[test]
+fn meilisearch_searches_are_reads() {
+    for text in [
+        "{}",
+        r#"{"q": "batman"}"#,
+        r#"{"index": "movies", "q": "batman"}"#,
+        r#"{"index": "movies", "q": null}"#,
+        r#"{"index": "movies", "q": "", "filter": "genres = horror AND year > 2000", "sort": ["year:desc"], "limit": 20, "offset": 40}"#,
+        r#"{"index": "movies", "filter": [["genres = horror", "genres = comedy"], "director = 'Jordan Peele'"]}"#,
+        r#"{"index": "movies", "facets": ["genres", "year"], "limit": 0}"#,
+        r#"{"index": "movies", "attributesToRetrieve": ["title", "year"], "attributesToHighlight": ["title"],
+            "highlightPreTag": "<b>", "highlightPostTag": "</b>", "attributesToCrop": ["overview"], "cropLength": 10,
+            "cropMarker": "…", "showMatchesPosition": true}"#,
+        r#"{"index": "movies", "q": "x", "matchingStrategy": "all", "showRankingScore": true,
+            "showRankingScoreDetails": true, "rankingScoreThreshold": 0.5}"#,
+        r#"{"index": "movies_2026-v1", "distinct": "title", "attributesToSearchOn": ["title"], "locales": ["eng"], "retrieveVectors": false}"#,
+        r#"{"index": "movies", "q": "DELETE everything", "matchingStrategy": "frequency"}"#,
+        r#"{"index": "movies", "rankingScoreThreshold": 1}"#,
+    ] {
+        let verdict = meilisearch(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn meilisearch_refuses_anything_but_one_search() {
+    for text in [
+        "",
+        "[]",
+        r#""movies""#,
+        "DELETE FROM movies",
+        r#"{"index": "movies", "q": 5}"#,
+        // Index names become part of a URL path.
+        r#"{"index": "../keys"}"#,
+        r#"{"index": "movies/documents"}"#,
+        r#"{"index": "movies?x=1"}"#,
+        r#"{"index": ""}"#,
+        r#"{"index": 5}"#,
+        // Searches through an embedder may call an outside service per query.
+        r#"{"index": "movies", "hybrid": {"embedder": "default", "semanticRatio": 0.5}}"#,
+        r#"{"index": "movies", "vector": [0.1, 0.2]}"#,
+        r#"{"index": "movies", "media": {"image": "x"}}"#,
+        // Page-numbered paging cannot be capped without changing the page.
+        r#"{"index": "movies", "page": 2}"#,
+        r#"{"index": "movies", "hitsPerPage": 10}"#,
+        // Wrong types and values.
+        r#"{"index": "movies", "limit": -1}"#,
+        r#"{"index": "movies", "limit": 1.5}"#,
+        r#"{"index": "movies", "offset": "5"}"#,
+        r#"{"index": "movies", "filter": 5}"#,
+        r#"{"index": "movies", "filter": [5]}"#,
+        r#"{"index": "movies", "filter": [[["a = 1"]]]}"#,
+        r#"{"index": "movies", "sort": "year:desc"}"#,
+        r#"{"index": "movies", "facets": "genres"}"#,
+        r#"{"index": "movies", "matchingStrategy": "some"}"#,
+        r#"{"index": "movies", "rankingScoreThreshold": 2}"#,
+        r#"{"index": "movies", "rankingScoreThreshold": -0.5}"#,
+        r#"{"index": "movies", "showRankingScore": "yes"}"#,
+        r#"{"index": "movies", "cropLength": -1}"#,
+        // Not search parameters: documents, settings, keys, tasks, multi-search.
+        r#"{"index": "movies", "documents": [{"id": 1}]}"#,
+        r#"{"index": "movies", "primaryKey": "id"}"#,
+        r#"{"index": "movies", "filterableAttributes": ["genres"]}"#,
+        r#"{"index": "movies", "actions": ["*"]}"#,
+        r#"{"queries": [{"indexUid": "movies", "q": "x"}]}"#,
+        r#"{"index": "movies", "federation": {}}"#,
+        r#"{"index": "movies", "q": "a", "q": "b"}"#,
+        r#"{"index": "movies"} {"index": "books"}"#,
+        r#"{"index": "movies"} // note"#,
+    ] {
+        let verdict = meilisearch(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SPARQL 1.1 endpoints (DB-053): the query operation only. One query (with
+// its BASE and PREFIX prologue) of the forms SELECT, ASK, CONSTRUCT or
+// DESCRIBE; every SPARQL Update operation, a second operation after `;`,
+// federation through SERVICE and vendor pragmas such as Virtuoso's DEFINE
+// are refused, wherever they hide outside strings, IRIs and comments.
+// ---------------------------------------------------------------------------
+
+fn sparql(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Sparql, text)
+}
+
+#[test]
+fn sparql_queries_are_reads() {
+    for text in [
+        "SELECT * WHERE { ?s ?p ?o } LIMIT 10",
+        "PREFIX foaf: <http://xmlns.com/foaf/0.1/>\nSELECT ?name WHERE { ?p foaf:name ?name }",
+        "BASE <http://example.org/> PREFIX ex: <ns#> SELECT ?x WHERE { ?x a ex:Person }",
+        "ASK { ?s a <http://schema.org/Person> }",
+        "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o } LIMIT 5",
+        "DESCRIBE <http://example.org/alice>",
+        "select distinct ?class where { [] a ?class } order by ?class",
+        "SELECT (COUNT(*) AS ?n) FROM <http://example.org/graph> FROM NAMED <http://example.org/g2> WHERE { ?s ?p ?o }",
+        "SELECT * WHERE { GRAPH ?g { ?s ?p ?o } } LIMIT 10 OFFSET 5",
+        "SELECT ?s WHERE { VALUES ?s { <http://a> <http://b> } }",
+        "SELECT ?age WHERE { ?p <http://ex.org/age> ?age FILTER(?age < 30 && ?age >= 18) }",
+        "SELECT (GROUP_CONCAT(?n; SEPARATOR=\", \") AS ?names) WHERE { ?p <http://ex.org/name> ?n }",
+        // Update words inside strings, IRIs, comments, variables and prefixed names.
+        "SELECT ?x WHERE { ?x <http://ex.org/note> \"INSERT DATA { <a> <b> <c> }\" }",
+        "SELECT ?x # DELETE WHERE {}\nWHERE { ?x ?p ?o }",
+        "SELECT ?s WHERE { ?s <http://ex.org/insert> ?o }",
+        "SELECT ?s WHERE { ?s ?p \"\"\"multi\nline 'quoted' DELETE\"\"\" }",
+        "SELECT ?delete WHERE { ?delete ?p ?o }",
+        "PREFIX ex: <http://ex.org/> SELECT ?s WHERE { ?s ex:load ?o ; ex:drop ?d }",
+        "SELECT ?s WHERE { ?s ?p 'SERVICE <http://x>' }",
+    ] {
+        let verdict = sparql(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn sparql_refuses_updates_federation_and_pragmas() {
+    for text in [
+        "INSERT DATA { <http://a> <http://b> <http://c> }",
+        "DELETE DATA { <http://a> <http://b> <http://c> }",
+        "DELETE WHERE { ?s ?p ?o }",
+        "WITH <http://g> DELETE { ?s ?p ?o } WHERE { ?s ?p ?o }",
+        "PREFIX ex: <http://ex/> INSERT { ?s ex:p 1 } WHERE { ?s ?p ?o }",
+        "LOAD <http://evil.example/data.ttl>",
+        "LOAD SILENT <http://evil.example/data.ttl> INTO GRAPH <http://g>",
+        "CLEAR ALL",
+        "CLEAR DEFAULT",
+        "DROP GRAPH <http://g>",
+        "CREATE GRAPH <http://g>",
+        "COPY <http://a> TO <http://b>",
+        "MOVE DEFAULT TO <http://g>",
+        "ADD <http://a> TO <http://b>",
+        "SELECT * WHERE { ?s ?p ?o } ; INSERT DATA { <http://a> <http://b> <http://c> }",
+        "SELECT * WHERE { ?s ?p ?o } # comment\n; DROP ALL",
+        "select * where { ?s ?p ?o }; clear all",
+        // Federation makes the endpoint fetch from another host.
+        "SELECT * WHERE { SERVICE <http://evil.example/sparql> { ?s ?p ?o } }",
+        "SELECT * WHERE { SERVICE SILENT <http://evil.example/sparql> { ?s ?p ?o } }",
+        "SELECT * WHERE { service ?endpoint { ?s ?p ?o } }",
+        // Virtuoso pragmas can fetch remote graphs into the store.
+        "DEFINE get:soft \"replace\" SELECT * FROM <http://evil.example/x> WHERE { ?s ?p ?o }",
+        "define input:grab-all \"yes\" SELECT * WHERE { ?s ?p ?o }",
+    ] {
+        let verdict = sparql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn sparql_refuses_text_that_is_not_one_query() {
+    for text in [
+        "",
+        "   ",
+        "PREFIX ex: <http://ex/>",
+        "SELECT * WHERE { ?s ?p \"oops }",
+        "SELECT * WHERE { ?s ?p 'line\nbreak' }",
+        "SELECT * WHERE { ?s ?p ?o",
+        "SELECT * WHERE { ?s ?p ?o } }",
+        "SELECT * FROM people",
+        "SELECT * FROM <http://g>",
+        "MATCH (n) RETURN n",
+        "people | take 10",
+        "{\"selector\": {}}",
+        "SELECT * WHERE { ?s ?p ?o }\u{2028}",
+        "SELECT * WHERE { ?s ?p \"\u{0}\" }",
+    ] {
+        let verdict = sparql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
 }

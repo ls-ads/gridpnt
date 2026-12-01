@@ -96,6 +96,7 @@ fn error(kind: &str, message: &str) -> Response {
         status: 400,
         content_type: "application/x-amz-json-1.1",
         body: json!({ "__type": kind, "message": message }).to_string().into_bytes(),
+        headers: Vec::new(),
     }
 }
 
@@ -104,6 +105,7 @@ fn reply(body: Json) -> Response {
         status: 200,
         content_type: "application/x-amz-json-1.1",
         body: body.to_string().into_bytes(),
+        headers: Vec::new(),
     }
 }
 
