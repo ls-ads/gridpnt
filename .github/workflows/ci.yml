@@ -73,14 +73,15 @@ jobs:
           from pathlib import Path
           import shutil
           import subprocess
-          from urllib.request import urlretrieve
 
           # gridpnt never installs extensions; people do this once, so CI does too.
           subprocess.run(["duckdb", "-c", "INSTALL excel; INSTALL delta; INSTALL iceberg;"], check=True)
           dest = Path(os.environ["RUNNER_TEMP"]) / "iceberg"
           dest.mkdir()
           archive = dest / "iceberg_data.zip"
-          urlretrieve("https://duckdb.org/data/iceberg_data.zip", archive)
+          # duckdb.org refuses Python's default user agent; curl is on every runner.
+          url = "https://duckdb.org/data/iceberg_data.zip"
+          subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(archive), url], check=True)
           expected = "4326025d4f1ce71ccb60fc42feb0c302ea041f1888ccc68e5d510a9c33e94c71"
           if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
               raise SystemExit("SHA-256 mismatch for iceberg_data.zip")
