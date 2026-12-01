@@ -30,6 +30,8 @@ mod dremio;
 mod druid;
 mod dynamodb;
 mod enterprise;
+mod excelonline;
+mod firebase;
 mod firestore;
 mod hive;
 mod influxdb;
@@ -43,7 +45,9 @@ mod pinot;
 mod prometheus;
 mod questdb;
 mod redis;
+mod salesforce;
 mod search;
+mod sheets;
 mod solr;
 mod spanner;
 mod splunk;
@@ -61,6 +65,8 @@ pub use dremio::Dremio;
 pub use druid::Druid;
 pub use dynamodb::DynamoDb;
 pub use enterprise::{Db2, Enterprise, Hana, Oracle, Teradata};
+pub use excelonline::{ExcelOnline, Workbook};
+pub use firebase::Firebase;
 pub use firestore::Firestore;
 pub use hive::{Hive, HiveFlavor, HiveTransport};
 pub use influxdb::{InfluxDb, InfluxVersion};
@@ -74,7 +80,11 @@ pub use pinot::Pinot;
 pub use prometheus::{PromAuth, PromFlavor, Prometheus};
 pub use questdb::QuestDb;
 pub use redis::{Redis, RedisAuth, RedisFlavor};
+pub use salesforce::{
+    Salesforce, check_api_version as check_salesforce_api_version, check_org as check_salesforce_org,
+};
 pub use search::{Search, SearchAuth, SearchEngine};
+pub use sheets::{Sheets, check_id as check_spreadsheet_id};
 pub use solr::Solr;
 pub use spanner::Spanner;
 pub use splunk::Splunk;
@@ -169,6 +179,12 @@ pub enum Kind {
     Iceberg(Iceberg),
     /// A Delta Sharing share, its files read through DuckDB. (DB-048)
     DeltaSharing(DeltaSharing),
+    /// A Microsoft Access file, read through the mdbtools programs (in
+    /// `tools`, or on `PATH`). (DB-050)
+    Access {
+        path: PathBuf,
+        tools: Option<PathBuf>,
+    },
     Databricks(Databricks),
     Snowflake(Snowflake),
     ClickHouse(ClickHouse),
@@ -203,6 +219,10 @@ pub enum Kind {
     VictoriaLogs(VictoriaLogs),
     CloudWatchLogs(CloudWatchLogs),
     Splunk(Splunk),
+    Sheets(Sheets),
+    ExcelOnline(ExcelOnline),
+    Salesforce(Salesforce),
+    Firebase(Firebase),
     QuestDb(QuestDb),
     InfluxDb(InfluxDb),
     Documents(Documents),
@@ -329,6 +349,26 @@ pub struct Mssql {
     pub tls: TlsTrust,
     /// Optional `schema` or `schema.table` pins. Empty means list all user schemas.
     pub pins: Vec<String>,
+    /// The resource an Entra token is asked for when it is not Azure SQL's:
+    /// a Dataverse environment's own URL. (DB-049)
+    pub entra_resource: Option<String>,
+}
+
+/// Whether `host` is a Dataverse environment (`contoso.crm.dynamics.com`,
+/// or a national cloud's), so a token for it goes nowhere else.
+pub fn is_dataverse_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && [
+            ".dynamics.com",
+            ".dynamics.cn",
+            ".microsoftdynamics.us",
+            ".appsplatform.us",
+            ".microsoftdynamics.de",
+        ]
+        .iter()
+        .any(|suffix| host.ends_with(suffix) && host.len() > suffix.len())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -565,6 +605,10 @@ fn connection(section: &Section) -> Result<Connection, String> {
     let kind = match required("type")? {
         "sqlite" => Kind::Sqlite {
             path: PathBuf::from(required("path")?),
+        },
+        "access" | "msaccess" => Kind::Access {
+            path: expand_home(required("path")?),
+            tools: optional("mdbtools").map(|dir| expand_home(&dir)),
         },
         "duckdb" | "motherduck" => {
             if section.get("token").is_some_and(|v| !v.is_empty())
@@ -817,6 +861,11 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "splunk" => splunk::connection(section)?,
         // Search engines read through their own query APIs. (DB-047)
         "solr" => solr::connection(section)?,
+        // Software-as-a-service data, read through each service's own API. (DB-049, DB-051)
+        "sheets" | "googlesheets" | "google-sheets" | "gsheets" => sheets::connection(section)?,
+        "excelonline" | "excel-online" => excelonline::connection(section)?,
+        "salesforce" | "sfdc" => salesforce::connection(section)?,
+        "firebase" | "rtdb" | "firebase-rtdb" => firebase::connection(section)?,
         // Lakehouse catalogs attached read-only in DuckDB. (DB-048)
         "ducklake" => lakehouse::ducklake(section)?,
         "iceberg" | "iceberg-rest" => lakehouse::iceberg(section)?,
@@ -951,17 +1000,36 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 pins: parse_pins(section.get("pin")),
             })
         }
-        "mssql" | "sqlserver" | "azuresql" | "fabric" | "synapse" => {
+        ty @ ("mssql" | "sqlserver" | "azuresql" | "fabric" | "synapse" | "dataverse") => {
             if section.get("password").is_some_and(|v| !v.is_empty()) {
                 return Err(format!(
                     "connection [{name}] must not store `password` in connections.ini; use MSSQL_PASSWORD or SQLCMDPASSWORD"
                 ));
             }
+            // Dataverse's TDS endpoint: SQL Server's protocol on port 5558,
+            // read-only, signed in with an Entra token for the environment's
+            // own URL. (DB-049)
+            let dataverse = ty == "dataverse";
             let host = required("host")?.to_string();
-            let default_port = if host.contains('\\') { 0 } else { 1433 };
+            if dataverse && !is_dataverse_host(&host) {
+                return Err(format!(
+                    "connection [{name}]: a Dataverse `host` is the environment's name, such as contoso.crm.dynamics.com"
+                ));
+            }
+            let default_port = if dataverse {
+                5558
+            } else if host.contains('\\') {
+                0
+            } else {
+                1433
+            };
             let port = parse_port(name, optional("port"), default_port)?;
             let sslmode = parse_sslmode(name, optional("sslmode"))?;
             let auth = match optional("auth") {
+                None if dataverse => MssqlAuth::Entra,
+                Some(raw) if dataverse && !matches!(raw.to_ascii_lowercase().as_str(), "entra" | "azure" | "aad") => {
+                    return Err(format!("connection [{name}]: Dataverse signs in with Entra ID only"));
+                }
                 None => MssqlAuth::Sql,
                 Some(raw) => match raw.to_ascii_lowercase().as_str() {
                     "sql" | "password" => MssqlAuth::Sql,
@@ -976,10 +1044,17 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 },
             };
             let trust_server_certificate = optional_bool(section, "trust_server_certificate")?.unwrap_or(false);
+            let database = match optional("database") {
+                Some(database) => database,
+                // The environment's name, as its TDS endpoint expects.
+                None if dataverse => host.split('.').next().unwrap_or_default().to_string(),
+                None => required("database")?.to_string(),
+            };
             Kind::Mssql(Mssql {
+                entra_resource: dataverse.then(|| format!("https://{}/", host.to_ascii_lowercase())),
                 host,
                 port,
-                database: required("database")?.to_string(),
+                database,
                 user: optional("user"),
                 auth,
                 spn: optional("spn"),
@@ -1043,8 +1118,16 @@ fn connection(section: &Section) -> Result<Connection, String> {
         ));
     }
     let write = optional_bool(section, "write")?.unwrap_or(false);
+    if write && matches!(&kind, Kind::Mssql(m) if m.entra_resource.is_some()) {
+        return Err(format!(
+            "connection [{name}]: gridpnt only reads from Dataverse, whose TDS endpoint is read-only"
+        ));
+    }
     if write && matches!(kind, Kind::DuckDb { .. }) {
         return Err(format!("connection [{name}]: writes are not supported for DuckDB yet"));
+    }
+    if write && matches!(kind, Kind::Access { .. }) {
+        return Err(format!("connection [{name}]: gridpnt only reads Access files"));
     }
     if write && matches!(kind, Kind::DuckLake(_) | Kind::Iceberg(_) | Kind::DeltaSharing(_)) {
         return Err(format!(
@@ -1125,6 +1208,20 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     if write && matches!(kind, Kind::Solr(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Solr"));
+    }
+    if write && matches!(kind, Kind::Sheets(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Google Sheets"));
+    }
+    if write && matches!(kind, Kind::ExcelOnline(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Excel Online"));
+    }
+    if write && matches!(kind, Kind::Salesforce(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Salesforce"));
+    }
+    if write && matches!(kind, Kind::Firebase(_)) {
+        return Err(format!(
+            "connection [{name}]: gridpnt only reads from the Firebase Realtime Database"
+        ));
     }
     if write && let Kind::Hive(hive) = &kind {
         return Err(format!(

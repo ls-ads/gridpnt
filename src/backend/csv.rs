@@ -53,9 +53,10 @@ pub(super) fn read_bounded(reader: impl BufRead, null: &str, cap: usize, mut bud
     Ok(output)
 }
 
-struct Field {
-    text: String,
-    quoted: bool,
+pub(super) struct Field {
+    pub text: String,
+    /// The field was in double quotes, so even an empty one is a value.
+    pub quoted: bool,
 }
 
 fn field(bytes: Vec<u8>, quoted: bool) -> Result<Field> {
@@ -65,7 +66,10 @@ fn field(bytes: Vec<u8>, quoted: bool) -> Result<Field> {
 
 const BYTE_LIMIT: &str = "CSV exceeds the result byte limit";
 
-fn record(bytes: &mut impl Iterator<Item = io::Result<u8>>, budget: &mut usize) -> Result<Option<Vec<Field>>> {
+pub(super) fn record(
+    bytes: &mut impl Iterator<Item = io::Result<u8>>,
+    budget: &mut usize,
+) -> Result<Option<Vec<Field>>> {
     let mut fields = Vec::new();
     let mut value = Vec::new();
     let mut quoted = false;

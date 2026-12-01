@@ -25,6 +25,7 @@
 //! Other query languages have classifiers of their own, in submodules, that
 //! follow the same two rules (D-032).
 
+pub mod a1;
 pub(crate) mod aql;
 mod cql;
 mod cypher;
@@ -42,7 +43,9 @@ pub(crate) mod mql;
 mod partiql;
 pub mod promql;
 pub(crate) mod redis;
+pub mod rtdb;
 pub mod solr;
+pub mod soql;
 pub mod spl;
 pub(crate) mod surrealql;
 pub mod vector;
@@ -136,6 +139,13 @@ pub enum QueryLanguage {
     Spl,
     /// Apache Solr: SQL for its SQL handler, or a JSON request. (DB-047)
     Solr,
+    /// An A1-style cell range, for Google Sheets and Excel Online
+    /// workbooks. (DB-049)
+    A1,
+    /// Salesforce's SOQL. (DB-049)
+    Soql,
+    /// A Firebase Realtime Database read, as one JSON object. (DB-051)
+    Rtdb,
 }
 
 /// Classify `text` written in `language`. A language without a classifier
@@ -162,6 +172,9 @@ pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
         QueryLanguage::LogsInsights => logs_insights::classify(text),
         QueryLanguage::Spl => spl::classify(text),
         QueryLanguage::Solr => solr::classify(text),
+        QueryLanguage::A1 => a1::classify(text),
+        QueryLanguage::Soql => soql::classify(text),
+        QueryLanguage::Rtdb => rtdb::classify(text),
     }
 }
 

@@ -1,6 +1,8 @@
 //! What Google Cloud Spanner and Firestore share (DB-025): where the service
 //! is (Google, or a local emulator), the Google access token, one HTTP
-//! client, error prefixes, and reading their streamed replies.
+//! client, error prefixes, and reading their streamed replies. Google Sheets
+//! uses the same client (DB-049), and the Firebase Realtime Database the
+//! same token handling for its own hosts (DB-051).
 //!
 //! - Credentials are borrowed through `cloud_auth`: a service-account or ADC
 //!   file, `GOOGLE_OAUTH_ACCESS_TOKEN`, or `gcloud`. (SAFE-009)
@@ -238,7 +240,9 @@ pub(super) fn base64_len(text: &str) -> Option<usize> {
 }
 
 /// Signs requests in, keeping a Google token until it is nearly expired.
-struct Signer {
+/// Also used by the Firebase Realtime Database, whose hosts are not
+/// Google's API hosts but which takes the same tokens. (DB-051)
+pub(super) struct Signer {
     auth: Auth,
     /// Fetches Google tokens. It always verifies certificates, whatever the
     /// connection says about its own server.
@@ -247,7 +251,17 @@ struct Signer {
 }
 
 impl Signer {
-    fn authorization(&self) -> Result<Option<String>> {
+    pub fn new(auth: Auth) -> Self {
+        Signer {
+            auth,
+            agent: agent(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build()),
+            cached: Mutex::new(None),
+        }
+    }
+
+    /// The `Authorization` value for the next request, fetching a token
+    /// when none is held or the one held is nearly expired.
+    pub fn authorization(&self) -> Result<Option<String>> {
         let source = match &self.auth {
             Auth::Emulator(value) => return Ok(value.map(str::to_string)),
             Auth::Google(source) => source,
@@ -263,7 +277,7 @@ impl Signer {
     }
 
     /// After a 401: drop the token if a fresh one can be fetched.
-    fn forget(&self) -> bool {
+    pub fn forget(&self) -> bool {
         let refreshable = matches!(&self.auth, Auth::Google(source) if source.can_refresh());
         if refreshable {
             *self.cached.lock().unwrap() = None;
@@ -296,23 +310,37 @@ pub(super) struct Client {
 
 impl Client {
     pub fn new(service: &Service, access: Access) -> Self {
+        Client::named(service.name, access)
+    }
+
+    /// A client for a Google API that has no emulator, such as Sheets;
+    /// `engine` names it in messages and error prefixes.
+    pub fn named(engine: &'static str, access: Access) -> Self {
         let tls = TlsConfig::builder()
             .root_certs(RootCerts::PlatformVerifier)
             .disable_verification(access.trust_server_certificate)
             .build();
-        // Google's token endpoint is always verified, whatever the database
-        // host's `trust_server_certificate` says.
-        let token_agent = agent(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build());
         Client {
             agent: agent(tls),
-            signer: Arc::new(Signer {
-                auth: access.auth,
-                agent: token_agent,
-                cached: Mutex::new(None),
-            }),
+            // Google's token endpoint is always verified, whatever the
+            // database host's `trust_server_certificate` says.
+            signer: Arc::new(Signer::new(access.auth)),
             base_url: access.base_url.into(),
-            engine: service.name,
+            engine,
         }
+    }
+
+    /// GET `path` (with its query string) and read the whole JSON reply,
+    /// at most `limit` bytes of it.
+    pub fn get_json(&self, path: &str, limit: u64, timeout: Duration) -> Result<Json> {
+        let response = self.call("GET", path, None, timeout)?;
+        let bytes = response
+            .into_body()
+            .into_with_config()
+            .limit(limit)
+            .read_to_vec()
+            .map_err(|e| self.read_error(&e))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("[{} bad_reply] the reply was not JSON: {e}", self.engine))
     }
 
     /// POST `body` to `path` (which starts with `/v1/`) and read the whole
@@ -380,20 +408,29 @@ impl Client {
         loop {
             let authorization = self.signer.authorization()?;
             let url = format!("{}{path}", self.base_url);
-            let mut request = match method {
-                "POST" => self.agent.post(&url).config().timeout_global(Some(timeout)).build(),
+            macro_rules! prepared {
+                ($request:expr) => {{
+                    let request = $request
+                        .config()
+                        .timeout_global(Some(timeout))
+                        .build()
+                        .header("Accept", "application/json")
+                        // Google stops working on the request at the same deadline.
+                        .header("X-Server-Timeout", &format!("{:.3}", timeout.as_secs_f64()));
+                    match &authorization {
+                        Some(value) => request.header("Authorization", value),
+                        None => request,
+                    }
+                }};
+            }
+            let response = match method {
+                "POST" => prepared!(self.agent.post(&url))
+                    .header("Content-Type", "application/json")
+                    .send(body.unwrap_or_default()),
+                "GET" => prepared!(self.agent.get(&url)).call(),
                 _ => return Err(format!("unsupported request method {method}")),
             }
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
-            // Google stops working on the request at the same deadline.
-            .header("X-Server-Timeout", &format!("{:.3}", timeout.as_secs_f64()));
-            if let Some(value) = &authorization {
-                request = request.header("Authorization", value);
-            }
-            let response = request
-                .send(body.unwrap_or_default())
-                .map_err(|e| self.reach_error(e))?;
+            .map_err(|e| self.reach_error(e))?;
             let status = response.status().as_u16();
             if (200..300).contains(&status) {
                 return Ok(response);

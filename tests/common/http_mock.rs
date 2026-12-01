@@ -113,6 +113,35 @@ impl Drop for Server {
     }
 }
 
+/// Undo percent-encoding (and a form's `+` for a space).
+pub fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            out.push(u8::from_str_radix(&text[i + 1..i + 3], 16).unwrap_or(b'?'));
+            i += 3;
+        } else {
+            out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A request path without its query string, and the query's decoded pairs.
+pub fn split_query(path: &str) -> (String, Vec<(String, String)>) {
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let pairs = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.split_once('=').unwrap_or((p, "")))
+        .map(|(k, v)| (decode(k), decode(v)))
+        .collect();
+    (path.to_string(), pairs)
+}
+
 /// Wait up to ten seconds for `done`, checking every 10 ms. A mock's slow
 /// query uses this to end early once the client cancels it.
 pub fn wait_until(done: impl Fn() -> bool) -> bool {

@@ -77,6 +77,21 @@ impl Sqlite {
         })
     }
 
+    /// A database built in memory (the tables of an Access file, say), held
+    /// read-only from here on like any database file. (DB-050)
+    pub(crate) fn from_memory(conn: Connection, label: String) -> Result<Self> {
+        conn.pragma_update(None, "query_only", true)
+            .map_err(|e| format!("cannot set read-only mode: {e}"))?;
+        let mut db = Self::finish_open(conn, Path::new(&label), false)?;
+        db.label = label;
+        Ok(db)
+    }
+
+    /// A handle that stops whatever query is running.
+    pub(crate) fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
+        self.conn.get_interrupt_handle()
+    }
+
     /// Override the connection label (e.g. a section name from `connections.ini`).
     pub fn with_label(mut self, label: String) -> Self {
         self.label = label;

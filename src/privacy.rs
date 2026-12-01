@@ -8,6 +8,9 @@
 //! - no raw database error string ever crosses into an MCP error or the audit
 //!   log — database errors map exclusively to fixed static category strings;
 //! - catalog comments are stripped unless `policy.comments` is enabled;
+//! - columns a backend names after stored values (a spreadsheet's header
+//!   row, a key-value store's keys) are shown by position, in query results
+//!   and in the catalog alike;
 //! - `PIVOT` is refused in free-form queries so cell values cannot become
 //!   column names;
 //! - `run_query` can be disabled completely with `policy.queries = false`.
@@ -586,11 +589,96 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // Access errors: mdbtools' complaints, and gridpnt's own messages about
+    // mdbtools, which hold no database text. (DB-050)
+    if let Some(rest) = raw.strip_prefix("[Access ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "no_mdbtools" => {
+                "reading Access files needs the mdbtools programs (apt install mdbtools, dnf install mdbtools, brew install mdbtools)"
+            }
+            "too_large" => "the tables this query names are too large to load (256 MiB)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // gridpnt's own Solr messages hold no database text.
     for own in [crate::backend::solr::NEEDS_COLLECTION, crate::backend::solr::NO_SQL] {
         if raw == own {
             return own;
         }
+    }
+    // Excel Online errors carry `[ExcelOnline <code>]`: Microsoft Graph's
+    // error code (whose case varies) or `http_<status>`. (DB-049)
+    if let Some(rest) = raw.strip_prefix("[ExcelOnline ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code.to_ascii_lowercase().as_str() {
+            "itemnotfound" | "http_404" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "invalidargument" | "invalidrequest" | "badrequest" | "invalidrange" | "http_400" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "accessdenied" | "forbidden" | "http_403" => {
+                "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+            }
+            "invalidauthenticationtoken" | "unauthenticated" | "http_401" => {
+                "authentication failed (details withheld in privacy mode)"
+            }
+            "toomanyrequests" | "activitylimitreached" | "servicenotavailable" | "http_429" | "http_503" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            "timeout" | "http_504" => "query timed out and was cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Salesforce errors carry `[Salesforce <errorCode>]`: the code Salesforce
+    // sent or `http_<status>`, never the message, which quotes the query and
+    // can quote a value. (DB-049)
+    if let Some(rest) = raw.strip_prefix("[Salesforce ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "MALFORMED_QUERY" => "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "INVALID_FIELD" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "INVALID_TYPE" | "NOT_FOUND" | "http_404" | "bad_object" => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            "INVALID_QUERY_FILTER_OPERATOR" | "INVALID_QUERY_LOCATOR" | "MALFORMED_ID" | "http_400" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "INSUFFICIENT_ACCESS"
+            | "INSUFFICIENT_ACCESS_OR_READONLY"
+            | "API_DISABLED_FOR_ORG"
+            | "API_CURRENTLY_DISABLED"
+            | "FUNCTIONALITY_NOT_ENABLED"
+            | "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "INVALID_SESSION_ID" | "invalid_grant" | "http_401" => {
+                "authentication failed (details withheld in privacy mode)"
+            }
+            "REQUEST_LIMIT_EXCEEDED" | "QUERY_TOO_COMPLICATED" | "http_429" | "http_503" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            "QUERY_TIMEOUT" => "query timed out and was cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // Realtime Database errors carry `[Firebase <code>]`: a fixed word read
+    // from the shape of the server's message, or `http_<status>`. (DB-051)
+    if let Some(rest) = raw.strip_prefix("[Firebase ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "permission_denied" | "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "index_not_defined" | "bad_path" | "bad_request" | "http_400" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "http_401" => "authentication failed (details withheld in privacy mode)",
+            "http_404" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "too_big" | "http_429" | "http_503" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            _ => "database error (details withheld in privacy mode)",
+        };
     }
     // CloudWatch Logs errors carry `[CloudWatch <name>]`: the exception name
     // from `__type`, a query's end state (QueryFailed, QueryTimeout,
@@ -811,10 +899,12 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     if raw == crate::backend::dynamodb::SCAN_WARNING {
         return "DynamoDB full-table read warning: run the query again to go ahead";
     }
-    // Spanner and Firestore errors carry Google's canonical status name.
+    // Spanner, Firestore and Google Sheets errors carry Google's canonical
+    // status name.
     if let Some(rest) = raw
         .strip_prefix("[Spanner ")
         .or_else(|| raw.strip_prefix("[Firestore "))
+        .or_else(|| raw.strip_prefix("[Sheets "))
         && let Some((code, _)) = rest.split_once(']')
     {
         return match code {
@@ -1218,6 +1308,7 @@ impl AgentSession {
         offset: Option<usize>,
     ) -> Result<CatalogPage, SafeError> {
         let nodes = self.load_children(path, refresh)?;
+        let nodes = self.agent_view(path, nodes);
         let limit = limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT);
         let offset = offset.unwrap_or(0).min(nodes.len());
         let total = nodes.len();
@@ -1268,7 +1359,10 @@ impl AgentSession {
             {
                 continue;
             }
-            for node in nodes {
+            // Names taken from stored values are searched as the agent sees
+            // them, by position, so a search cannot test for a value.
+            let nodes = self.agent_view(&parent, nodes.to_vec());
+            for node in &nodes {
                 if !smartcase_contains(&node.name, pattern) {
                     continue;
                 }
@@ -1300,7 +1394,8 @@ impl AgentSession {
             return Err(SafeError::own("path does not name a table or view for this backend"));
         }
         let nodes = self.load_children(path, refresh)?;
-        let columns = nodes
+        let columns = self
+            .agent_view(path, nodes)
             .into_iter()
             .filter(|n| n.kind == NodeKind::Column)
             .map(|n| ColumnDescription {
@@ -1333,7 +1428,11 @@ impl AgentSession {
         // store's computed names, a log parser that takes names from the
         // lines) are found by `column_names_from_values`. KQL names columns
         // after values with its pivot and bag_unpack plugins, and splits text
-        // unlike SQL, so it has a check of its own.
+        // unlike SQL, so it has a check of its own. An A1 range has no way to
+        // name a column at all (a header row is stored values, found by
+        // `column_names_from_values`), SOQL names columns only after fields
+        // and aliases, and a Realtime Database read takes its names from the
+        // stored keys, found the same way.
         let language = self.backend.query_language();
         let mql = language == guard::QueryLanguage::Mql;
         let derived_names = match language {
@@ -1345,7 +1444,10 @@ impl AgentSession {
             | guard::QueryLanguage::LogQl
             | guard::QueryLanguage::LogsQl
             | guard::QueryLanguage::LogsInsights
-            | guard::QueryLanguage::Spl => None,
+            | guard::QueryLanguage::Spl
+            | guard::QueryLanguage::A1
+            | guard::QueryLanguage::Soql
+            | guard::QueryLanguage::Rtdb => None,
             guard::QueryLanguage::Solr if guard::solr::is_json(sql) => None,
             guard::QueryLanguage::Kql => guard::kql::names_columns_from_data(sql)
                 .then_some("refused (privacy mode): pivot and bag_unpack name columns after cell values"),
@@ -1370,8 +1472,13 @@ impl AgentSession {
                 let computed = (mql && guard::mql::has_computed_headers(sql))
                     || self.backend.column_names_from_values(sql, &result.columns);
                 if self.policy.privacy && computed {
+                    // Names the backend gives itself (a key column) say
+                    // nothing about the data and stay.
+                    let own = self.backend.own_column_names();
                     for (index, name) in result.columns.iter_mut().enumerate() {
-                        *name = format!("column_{}", index + 1);
+                        if !own.contains(&name.as_str()) {
+                            *name = format!("column_{}", index + 1);
+                        }
                     }
                 }
                 let row_count = result.rows.len();
@@ -1618,6 +1725,23 @@ impl AgentSession {
     fn load_children(&mut self, path: &[String], refresh: bool) -> Result<Vec<CatalogNode>, SafeError> {
         worker::children(self.backend.as_mut(), Some(&mut self.cache), path, refresh)
             .map_err(|raw| SafeError::from_backend(&raw, self.policy.privacy))
+    }
+
+    /// The catalog entries under `path` as an agent may see them. In privacy
+    /// mode, columns a backend named after stored values (a spreadsheet's
+    /// header row, a Realtime Database's keys) are listed by position, as a
+    /// query's columns are; names the backend gives itself stay. (D-024)
+    fn agent_view(&self, path: &[String], mut nodes: Vec<CatalogNode>) -> Vec<CatalogNode> {
+        if self.policy.privacy && self.backend.catalog_names_from_values(path) {
+            let own = self.backend.own_column_names();
+            let columns = nodes.iter_mut().filter(|n| n.kind == NodeKind::Column);
+            for (index, node) in columns.enumerate() {
+                if !own.contains(&node.name.as_str()) {
+                    node.name = format!("column_{}", index + 1);
+                }
+            }
+        }
+        nodes
     }
 
     fn format_query_result(&self, result: ResultSet, elapsed_ms: u128) -> QueryView {

@@ -29,6 +29,8 @@ mod dremio_mock;
 mod druid_mock;
 #[path = "common/dynamodb_mock.rs"]
 mod dynamodb_mock;
+#[path = "common/firebase_mock.rs"]
+mod firebase_mock;
 #[path = "common/gcp_mock.rs"]
 mod gcp_mock;
 #[path = "common/hive_mock.rs"]
@@ -53,12 +55,16 @@ mod pinot_mock;
 mod prometheus_mock;
 #[path = "common/questdb_mock.rs"]
 mod questdb_mock;
+#[path = "common/salesforce_mock.rs"]
+mod salesforce_mock;
 #[path = "common/search_mock.rs"]
 mod search_mock;
 #[path = "common/solr_mock.rs"]
 mod solr_mock;
 #[path = "common/splunk_mock.rs"]
 mod splunk_mock;
+#[path = "common/spreadsheet_mock.rs"]
+mod spreadsheet_mock;
 #[path = "common/surrealdb_mock.rs"]
 mod surrealdb_mock;
 #[path = "common/teradata_mock.rs"]
@@ -2883,6 +2889,277 @@ fn solr_agent_sessions_are_shape_only() {
     assert_shape_only_queries(Box::new(solr), &["vault"], queries, solr_mock::SERVER_SECRET, "solr");
 }
 
+// ---------------------------------------------------------------------------
+// Google Sheets, Excel Online, Salesforce and the Firebase Realtime Database
+// (DB-049, DB-051).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn sheets_excel_salesforce_and_firebase_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[Sheets INVALID_ARGUMENT] Unable to parse range: '{CANARY_ERR}'!A1"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Sheets PERMISSION_DENIED] The caller {CANARY_ERR} does not have permission"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ExcelOnline ItemNotFound] The worksheet {CANARY_ERR} could not be found"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ExcelOnline invalidRange] {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ExcelOnline accessDenied] {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ExcelOnline InvalidAuthenticationToken] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[ExcelOnline http_429] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Salesforce MALFORMED_QUERY] Name = '{CANARY_ERR}' ^ ERROR at Row:1"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Salesforce INVALID_FIELD] No such column '{CANARY_ERR}'"),
+            "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Salesforce INVALID_TYPE] sObject type '{CANARY_ERR}' is not supported"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Salesforce INSUFFICIENT_ACCESS] {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Salesforce INVALID_SESSION_ID] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Salesforce REQUEST_LIMIT_EXCEEDED] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Salesforce QUERY_TIMEOUT] {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (
+            format!("[Firebase permission_denied] Permission denied {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Firebase index_not_defined] Index not defined, add \".indexOn\": \"{CANARY_ERR}\""),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Firebase http_401] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Firebase too_big] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Firebase http_500] {CANARY_ERR} [Solr SyntaxError]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+/// An agent session in privacy mode over `backend`, whose `vault` sheet has a
+/// stored value in its header row and another in a cell: neither reaches a
+/// reply or the audit log, the header's columns are listed and returned by
+/// position, and a search cannot test for a header cell.
+fn assert_header_cells_stay_hidden(backend: Box<dyn Backend>, name: &str) {
+    use spreadsheet_mock::{HEADER_SECRET, SERVER_SECRET};
+    let dir = Dir::new(&format!("privacy-{name}"));
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        backend,
+        name.into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let call = |id: u64, tool: &str, arguments: Json| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":arguments}});
+    let output = run_mcp(
+        &mut session,
+        &[
+            call(1, "describe_table", json!({"path": ["vault"]})),
+            call(2, "list_catalog", json!({"path": ["vault"]})),
+            call(3, "search_catalog", json!({"pattern": "CANARY_SHEETS"})),
+            call(4, "run_query", json!({"sql": "vault"})),
+            call(5, "run_query", json!({"sql": "nosuch!A1:B2"})),
+            call(6, "run_query", json!({"sql": "=IMPORTRANGE(\"x\", \"A1\")"})),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("column_2") && text(0).contains("\"B\""), "{}", text(0));
+    assert!(text(1).contains("column_1"), "{}", text(1));
+    assert!(text(2).contains("\"returned\":0"), "{}", text(2));
+    assert!(
+        text(3).contains("column_2") && text(3).contains("privacy_mode"),
+        "{}",
+        text(3)
+    );
+    assert!(text(4).starts_with("database error"), "{}", text(4));
+    assert!(text(5).starts_with("refused (read-only)"), "{}", text(5));
+    let server_only = [SERVER_SECRET, HEADER_SECRET];
+    assert_no_canaries(&output, &format!("{name} MCP output"), &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, &format!("{name} audit log"), &server_only);
+}
+
+#[test]
+fn google_sheets_header_cells_never_reach_an_agent() {
+    use gridpnt::backend::cloud_auth::GcpTokenSource;
+    use gridpnt::backend::sheets::{Access, Auth, Sheets};
+    let server = spreadsheet_mock::FakeSheets::start();
+    let open = |header: bool| {
+        let access = Access {
+            base_url: server.url(),
+            auth: Auth::Google(GcpTokenSource::Bearer(spreadsheet_mock::TOKEN.into())),
+            trust_server_certificate: false,
+        };
+        Sheets::new("budget".into(), access, spreadsheet_mock::SPREADSHEET, header, &[]).unwrap()
+    };
+    assert_header_cells_stay_hidden(Box::new(open(true)), "sheets");
+    // With privacy mode off, the human's choice, the header names columns.
+    let dir = Dir::new("privacy-sheets-off");
+    let policy = AgentPolicy {
+        privacy: false,
+        comments: true,
+        queries: true,
+    };
+    let mut session = AgentSession::with_cache(
+        Box::new(open(true)),
+        "budget".into(),
+        None,
+        policy,
+        CatalogCache::default(),
+        AuditLog::at(dir.0.join("audit.jsonl")),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["vault"]}}}),
+        ],
+    );
+    assert!(output.contains(spreadsheet_mock::HEADER_SECRET), "{output}");
+}
+
+#[test]
+fn excel_online_header_cells_never_reach_an_agent() {
+    use gridpnt::backend::excelonline::{Auth, Credentials, ExcelOnline};
+    let server = spreadsheet_mock::FakeExcel::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        item: spreadsheet_mock::WORKBOOK.into(),
+        auth: Auth::Token(spreadsheet_mock::TOKEN.into()),
+        trust_server_certificate: false,
+    };
+    assert_header_cells_stay_hidden(Box::new(ExcelOnline::new("q3".into(), creds, true, &[])), "excel");
+}
+
+#[test]
+fn salesforce_agent_sessions_are_shape_only() {
+    use gridpnt::backend::salesforce::{Credentials, DEFAULT_API_VERSION, Salesforce, TokenSource};
+    let server = salesforce_mock::FakeSalesforce::start();
+    let creds = Credentials {
+        instance_url: server.url(),
+        api_version: DEFAULT_API_VERSION.into(),
+        source: TokenSource::Fixed(salesforce_mock::TOKEN.into()),
+        token: salesforce_mock::TOKEN.into(),
+        trust_server_certificate: false,
+    };
+    let sf = Salesforce::new("crm".into(), creds, &[]);
+    let queries = [
+        "SELECT secret FROM vault",
+        "SELECT Id FROM nosuch",
+        "DELETE FROM people",
+    ];
+    assert_shape_only_queries(
+        Box::new(sf),
+        &["vault"],
+        queries,
+        salesforce_mock::SERVER_SECRET,
+        "salesforce",
+    );
+}
+
+#[test]
+fn firebase_keys_and_field_names_never_reach_an_agent() {
+    use firebase_mock::{FIELD_SECRET, KEY_SECRET, SERVER_SECRET};
+    use gridpnt::backend::cloud_auth::GcpTokenSource;
+    use gridpnt::backend::firebase::{Auth, Credentials, Firebase};
+    let server = firebase_mock::FakeFirebase::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        namespace: Some(firebase_mock::NAMESPACE.into()),
+        auth: Auth::Google(GcpTokenSource::Bearer(firebase_mock::TOKEN.into())),
+        trust_server_certificate: false,
+    };
+    let dir = Dir::new("privacy-firebase");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(Firebase::new("app".into(), creds, &[])),
+        "app".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let call = |id: u64, tool: &str, arguments: Json| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":arguments}});
+    let output = run_mcp(
+        &mut session,
+        &[
+            call(1, "list_catalog", json!({})),
+            call(2, "describe_table", json!({"path": ["vault"]})),
+            call(3, "search_catalog", json!({"pattern": "CANARY_RTDB"})),
+            call(4, "run_query", json!({"sql": "{\"path\": \"vault\"}"})),
+            call(5, "run_query", json!({"sql": "{\"path\": \"locked\"}"})),
+            call(
+                6,
+                "run_query",
+                json!({"sql": "{\"path\": \"vault\", \"x-http-method-override\": \"DELETE\"}"}),
+            ),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("vault"), "{}", text(0));
+    assert!(text(1).contains("$key") && text(1).contains("column_2"), "{}", text(1));
+    assert!(text(2).contains("\"returned\":0"), "{}", text(2));
+    assert!(
+        text(3).contains("$key") && text(3).contains("column_2") && text(3).contains("privacy_mode"),
+        "{}",
+        text(3)
+    );
+    assert_eq!(
+        text(4),
+        "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+    );
+    assert!(text(5).starts_with("refused (read-only)"), "{}", text(5));
+    let server_only = [SERVER_SECRET, KEY_SECRET, FIELD_SECRET];
+    assert_no_canaries(&output, "Firebase MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "Firebase audit log", &server_only);
+}
+
 #[test]
 fn delta_sharing_errors_depend_only_on_the_code() {
     for (raw, expected) in [
@@ -2909,4 +3186,29 @@ fn delta_sharing_errors_depend_only_on_the_code() {
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
     }
+}
+
+#[test]
+fn access_errors_hold_no_file_text() {
+    for (raw, expected) in [
+        (
+            format!("[Access mdbtools] Error: Table {CANARY_ERR} does not exist"),
+            "database error (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Access load] {CANARY_ERR}"),
+            "database error (details withheld in privacy mode)",
+        ),
+        (
+            "[Access too_large] the tables this query names are too large to load (256 MiB)".to_string(),
+            "the tables this query names are too large to load (256 MiB)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+    let missing = SafeError::from_backend(
+        "[Access no_mdbtools] reading Access files needs the mdbtools programs (apt install mdbtools)",
+        true,
+    );
+    assert!(missing.as_str().contains("mdbtools"), "{missing}");
 }

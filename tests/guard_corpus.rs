@@ -688,6 +688,21 @@ fn each_language_is_checked_by_its_own_classifier() {
         (QueryLanguage::Solr, "db.people.find({})"),
         (QueryLanguage::Solr, "MATCH (n) RETURN n"),
         (QueryLanguage::Solr, "{\"selector\": {}}"),
+        (QueryLanguage::A1, "SELECT * FROM people"),
+        (QueryLanguage::A1, "{\"path\": \"people\"}"),
+        (QueryLanguage::A1, "people | take 10"),
+        (QueryLanguage::A1, "db.people.find({})"),
+        (QueryLanguage::Soql, "People!A1:B2"),
+        (QueryLanguage::Soql, "{\"path\": \"people\"}"),
+        (QueryLanguage::Soql, "MATCH (n) RETURN n"),
+        (QueryLanguage::Soql, "FROM people | LIMIT 1"),
+        (QueryLanguage::Rtdb, "SELECT Id FROM Account"),
+        (QueryLanguage::Rtdb, "People!A1:B2"),
+        (QueryLanguage::Rtdb, "{\"selector\": {}}"),
+        (QueryLanguage::Rtdb, "{\"collection\": \"people\"}"),
+        (QueryLanguage::Sql, "People!A1:B2"),
+        (QueryLanguage::Firestore, "{\"path\": \"people\"}"),
+        (QueryLanguage::Mango, "{\"path\": \"people\"}"),
     ] {
         assert!(
             !classify_in(language, text).allowed_read_only(),
@@ -4006,6 +4021,365 @@ fn solr_refuses_text_that_is_not_one_request() {
         let verdict = solr(text);
         assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// A1 ranges, for Google Sheets and Excel Online workbooks (DB-049). A query is
+// a sheet and, after `!`, at most one rectangle of cells, nothing else: no
+// formula, no URL, no second range, no R1C1 or `$` reference. Names that
+// need quotes are quoted with `'`, a quote inside doubled.
+// ---------------------------------------------------------------------------
+
+fn a1(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::A1, text)
+}
+
+#[test]
+fn a1_ranges_of_one_sheet_are_reads() {
+    for text in [
+        "People",
+        "People!A1:D50",
+        "'My Sheet'!B:D",
+        "'Jon''s Data'!A1:D5",
+        "people!a1:d5",
+        "People!A:A",
+        "People!1:2",
+        "People!A5:A",
+        "People!A5:D",
+        "People!B2",
+        "People!D50:A1",
+        "People!A1:ZZZ10000000",
+        "'2024 Q1'!A1:Z1000",
+        "'Données'!A1",
+        "'People'",
+        "'a!b'!A1",
+        "'=SUM(A1)'!A1",
+        "'https://evil.example'!A1",
+        "_private",
+        "Sheet1",
+        "Sheet_2024!C3:F",
+        "  People!A1:B2  \n",
+    ] {
+        let verdict = a1(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn a1_refuses_formulas_urls_and_more_than_one_range() {
+    for text in [
+        "",
+        "   ",
+        "=SUM(A1:B2)",
+        "=IMPORTRANGE(\"https://docs.google.com/spreadsheets/d/x\", \"A1\")",
+        "=1+1",
+        "+SUM(A1)",
+        "@A1",
+        "https://docs.google.com/spreadsheets/d/abc/edit#gid=0",
+        "People!A1:B2,C1:D2",
+        "People!A1;People!B1",
+        "People!A1:B2 People!C1",
+        "People!A1\nPeople!B1",
+        "SELECT * FROM people",
+        "DELETE FROM people",
+        "{\"path\": \"users\"}",
+    ] {
+        let verdict = a1(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn a1_refuses_names_and_cells_written_any_other_way() {
+    for text in [
+        // A sheet name with a space, or one a spreadsheet would read as a
+        // cell or an R1C1 reference, must be quoted.
+        "My Sheet!A1",
+        "A1",
+        "ab12",
+        "R1C1",
+        "rc",
+        "Таблица!A1",
+        "People\u{a0}!A1",
+        "Peo\u{200b}ple",
+        "\"People\"!A1",
+        // Quotes that do not close, or close early.
+        "'My Sheet!A1",
+        "'It's'!A1",
+        "''!A1",
+        "'People'x!A1",
+        "'Peo\u{0}ple'!A1",
+        "'a\nb'!A1",
+        "'a\u{2028}b'!A1",
+        // A range with no sheet reads the first visible sheet: name it.
+        "A1:B2",
+        "B:D",
+        "1:2",
+        // Cells: only A1, A1:D5, A:D, 1:5 and A5:D.
+        "People!",
+        "People!!A1",
+        "People!A1:B2:C3",
+        "People!A",
+        "People!1",
+        "People!A1:5",
+        "People!1:A5",
+        "People!A:5",
+        "People!1:B",
+        "People!A1:",
+        "People!:A1",
+        "People!$A$1:$B$2",
+        "People!R1C1:R2C2",
+        "People!R[3]C[1]",
+        "People!AAAA1",
+        "People!A0",
+        "People!A01",
+        "People!A100000000",
+        "People!A10000001",
+        "People A1",
+        "People! A1",
+        "People !A1",
+        "People!A1 -- note",
+        "People!A1/*x*/",
+        "People!a1:b2!c3",
+        "People!A1:B2'",
+        "People!A1#",
+    ] {
+        let verdict = a1(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SOQL (Salesforce, DB-049): one SELECT, with relationship subqueries in its
+// field list and semi-joins in its WHERE. Clauses that change records (FOR
+// VIEW and FOR REFERENCE set last-viewed dates, UPDATE TRACKING and UPDATE
+// VIEWSTAT update article statistics, FOR UPDATE locks), SOSL, DML, Apex and
+// text Salesforce would read another way are refused.
+// ---------------------------------------------------------------------------
+
+fn soql(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Soql, text)
+}
+
+#[test]
+fn soql_selects_are_reads() {
+    for text in [
+        "SELECT Id, Name FROM Account",
+        "select id, name from account where name = 'Acme' limit 10",
+        "SELECT Name, (SELECT LastName FROM Contacts) FROM Account",
+        "SELECT Id FROM Contact WHERE AccountId IN (SELECT Id FROM Account WHERE Industry = 'Tech')",
+        "SELECT Name, Owner.Name, Account.Owner.Email FROM Contact ORDER BY Name ASC NULLS LAST LIMIT 5 OFFSET 10",
+        "SELECT COUNT() FROM Account",
+        "SELECT Industry, COUNT(Id) total FROM Account GROUP BY Industry HAVING COUNT(Id) > 1",
+        "SELECT Id FROM Opportunity WHERE CloseDate = LAST_N_DAYS:30 AND Amount > 1000.50",
+        "SELECT Id FROM Event WHERE CreatedDate > 2024-01-01T00:00:00Z",
+        "SELECT Id FROM Event WHERE CreatedDate > 2024-01-01T00:00:00+05:00 AND Amount__c < -5",
+        "SELECT Id FROM Account WHERE Name LIKE 'For%' AND Description != 'UPDATE TRACKING; DELETE'",
+        "SELECT Id FROM Account WHERE Name = 'O\\'Reilly' OR Name = 'back\\\\slash'",
+        "SELECT FIELDS(STANDARD) FROM Account LIMIT 200",
+        "SELECT TYPEOF What WHEN Account THEN Phone ELSE Name END FROM Event",
+        "SELECT Id FROM Account USING SCOPE mine",
+        "SELECT Id FROM Account WITH SECURITY_ENFORCED",
+        "SELECT Title FROM KnowledgeArticleVersion WHERE PublishStatus = 'Online' WITH DATA CATEGORY Geography__c ABOVE usa__c",
+        "SELECT Name FROM Account WHERE Id IN ('001000000000001', '001000000000002')",
+        "SELECT Id FROM Account WHERE Type__c INCLUDES ('a;b')",
+        "SELECT CALENDAR_YEAR(CreatedDate), SUM(Amount) FROM Opportunity GROUP BY ROLLUP(CALENDAR_YEAR(CreatedDate))",
+        "SELECT Id FROM Opportunity WHERE Amount > USD5000",
+        "SELECT Update__c, For__c, Delete__c FROM Custom__c",
+        "SELECT Name FROM Account WHERE Name = 'Café'",
+        "SELECT Name\nFROM Account\n\tWHERE Name != null\r\nLIMIT 3",
+        "SELECT Name FROM Account WHERE Name = 'x' AND (Industry = 'a' OR Industry = 'b')",
+    ] {
+        let verdict = soql(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn soql_refuses_clauses_that_change_records_and_every_write() {
+    for text in [
+        "SELECT Id FROM Account FOR VIEW",
+        "SELECT Id FROM Account FOR REFERENCE",
+        "SELECT Id FROM Account LIMIT 1 FOR UPDATE",
+        "SELECT Id FROM KnowledgeArticleVersion UPDATE TRACKING",
+        "SELECT Id FROM KnowledgeArticleVersion UPDATE VIEWSTAT",
+        "select id from account for view",
+        "SELECT Id FROM Account LIMIT 1 for   reference",
+        "SELECT Id FROM Account\nFOR\nVIEW",
+        "SELECT Name, (SELECT Id FROM Contacts FOR VIEW) FROM Account",
+        "SELECT Id FROM Account WHERE Id IN (SELECT AccountId FROM Contact FOR REFERENCE)",
+        "SELECT Id FROM Account SET OPTIONS x",
+        "UPDATE Account SET Name = 'x'",
+        "DELETE FROM Account",
+        "DELETE [SELECT Id FROM Account]",
+        "INSERT INTO Account (Name) VALUES ('x')",
+        "UPSERT Account",
+        "MERGE Account",
+        "UNDELETE Account",
+        "SELECT Id FROM Account WHERE Name = 'x' DELETE",
+    ] {
+        let verdict = soql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn soql_refuses_anything_but_one_plain_select() {
+    for text in [
+        "",
+        "   ",
+        "FIND {Acme} IN ALL FIELDS RETURNING Account(Name)",
+        "SELECT Id FROM Account; DELETE FROM Account",
+        "SELECT Id FROM Account;",
+        "SELECT Id FROM Account SELECT Id FROM Contact",
+        "SELECT Id FROM Account WHERE Id IN (SELECT Id FROM Contact",
+        "SELECT Id FROM Account)",
+        "SELECT Id FROM Account -- note",
+        "SELECT Id FROM Account /* note */",
+        "SELECT Id FROM Account // note",
+        "SELECT Id FROM Account WHERE Name = \"x\"",
+        "SELECT Id FROM Account WHERE Name = 'unterminated",
+        "SELECT Id FROM Account WHERE Name = 'x\\'",
+        "SELECT Id FROM Account WHERE Name = 'a\u{0}b'",
+        "SELECT Id FROM Account WHERE Name = 'line\nbreak'",
+        "SELECT * FROM Account",
+        "SELECT Id FROM Account WHERE Id = {!id}",
+        "SELECT Id FROM Acc\u{0435}unt",
+        "SELECT\u{a0}Id FROM Account",
+        "SELECT Id FROM Account WHERE Name = 'x' \\",
+        "SELECT Id FROM Account WHERE Name = 'x' $",
+        "SELECT Id FROM Account WHERE Name = 'x' `y`",
+        "SELECT Id FROM [Account]",
+        "System.debug('x')",
+        "insert new Account(Name='x');",
+        "Database.delete([SELECT Id FROM Account])",
+        "People!A1:B2",
+        "{\"path\": \"users\"}",
+        "WITH x AS (SELECT 1) SELECT * FROM x",
+        "EXPLAIN SELECT Id FROM Account",
+    ] {
+        let verdict = soql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Firebase Realtime Database (DB-051): one strict JSON object naming a path
+// and, optionally, the documented filters (orderBy, startAt, endAt, equalTo,
+// limitToFirst, limitToLast). Any other key (shallow, print, callback,
+// format, a method override ...) and any path segment that could change the
+// request (`.json`, `?`, `#`, `..`, `$`, control characters) is refused.
+// ---------------------------------------------------------------------------
+
+fn rtdb(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::Rtdb, text)
+}
+
+#[test]
+fn rtdb_reads_of_one_path_are_reads() {
+    for text in [
+        r#"{"path": "users"}"#,
+        r#"{"path": "users/alice/posts", "limitToFirst": 10}"#,
+        r#"{"path": "users", "orderBy": "age", "startAt": 18, "limitToFirst": 10}"#,
+        r#"{"path": "users", "orderBy": "$key", "startAt": "a", "endAt": "m"}"#,
+        r#"{"path": "scores", "orderBy": "$value", "limitToLast": 3}"#,
+        r#"{"path": "users", "orderBy": "address/city", "equalTo": "Oslo"}"#,
+        r#"{"path": "flags", "orderBy": "active", "equalTo": true}"#,
+        r#"{"path": "items", "orderBy": "$priority"}"#,
+        r#"{"path": ""}"#,
+        r#"{"path": "users", "orderBy": "score", "startAt": 1.5, "endAt": 1e3}"#,
+        r#"{"path": "we\"ird key/with spaces"}"#,
+        r#"{"path": "café/日本"}"#,
+        r#"  {"limitToFirst": 5, "path": "users"}  "#,
+    ] {
+        let verdict = rtdb(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn rtdb_refuses_every_option_beyond_the_documented_filters() {
+    for text in [
+        r#"{"path": "users", "shallow": true}"#,
+        r#"{"path": "users", "print": "silent"}"#,
+        r#"{"path": "users", "x-http-method-override": "DELETE"}"#,
+        r#"{"path": "users", "X-HTTP-Method-Override": "PUT"}"#,
+        r#"{"path": "users", "callback": "f"}"#,
+        r#"{"path": "users", "format": "export"}"#,
+        r#"{"path": "users", "download": "users.json"}"#,
+        r#"{"path": "users", "auth": "secret"}"#,
+        r#"{"path": "users", "access_token": "x"}"#,
+        r#"{"path": "users", "timeout": "1s"}"#,
+        r#"{"path": "users", "ns": "other-db"}"#,
+        r#"{"path": "users", "writeSizeLimit": "unlimited"}"#,
+        r#"{"path": "users", "method": "DELETE"}"#,
+        r#"{"path": "users", "set": {"a": 1}}"#,
+        r#"{"path": "users", "data": {}}"#,
+        r#"{"path": "users", "limitToFirst": 1, "limitToLast": 1}"#,
+        r#"{"path": "users", "orderBy": "age", "equalTo": 1, "startAt": 0}"#,
+        r#"{"path": "users", "orderBy": "age", "equalTo": 1, "endAt": 9}"#,
+        r#"{"path": "users", "startAt": 1}"#,
+        r#"{"path": "users", "orderBy": "$key", "startAt": 5}"#,
+    ] {
+        let verdict = rtdb(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn rtdb_refuses_paths_and_values_that_could_change_the_request() {
+    for text in [
+        "",
+        "{}",
+        "[]",
+        r#""users""#,
+        r#"{"path": "users"} trailing"#,
+        r#"{"path": "users", "path": "admin"}"#,
+        r#"{"path": 5}"#,
+        r#"{"path": ["users"]}"#,
+        r#"{"path": null}"#,
+        r#"{"path": "users.json"}"#,
+        r#"{"path": "users?print=silent"}"#,
+        r#"{"path": "users#x"}"#,
+        r#"{"path": "../admin"}"#,
+        r#"{"path": "users/../x"}"#,
+        r#"{"path": "users/./x"}"#,
+        r#"{"path": "$key"}"#,
+        r#"{"path": "users/$uid"}"#,
+        r#"{"path": "users//x"}"#,
+        r#"{"path": "/users"}"#,
+        r#"{"path": "users/"}"#,
+        r#"{"path": "users[0]"}"#,
+        r#"{"path": "a%2Fb"}"#,
+        r#"{"path": "a\\b"}"#,
+        "{\"path\": \"a\\u0000b\"}",
+        "{\"path\": \"a\\u007fb\"}",
+        "{\"path\": \"a\\u2028b\"}",
+        "{\"path\": \"a\\nb\"}",
+        r#"{"path": "users", "orderBy": ""}"#,
+        r#"{"path": "users", "orderBy": "$keys"}"#,
+        r#"{"path": "users", "orderBy": "a.b"}"#,
+        r#"{"path": "users", "orderBy": "$value/x"}"#,
+        r#"{"path": "users", "orderBy": "a//b"}"#,
+        r#"{"path": "users", "orderBy": 5}"#,
+        r#"{"path": "users", "limitToFirst": 0}"#,
+        r#"{"path": "users", "limitToFirst": -1}"#,
+        r#"{"path": "users", "limitToFirst": 1.5}"#,
+        r#"{"path": "users", "limitToFirst": "10"}"#,
+        r#"{"path": "users", "limitToLast": 99999999999999999999}"#,
+        r#"{"path": "users", "orderBy": "age", "startAt": {"a": 1}}"#,
+        r#"{"path": "users", "orderBy": "age", "startAt": [1]}"#,
+        r#"{"path": "users", "orderBy": "age", "startAt": null}"#,
+        "SELECT * FROM users",
+        "People!A1",
+    ] {
+        let verdict = rtdb(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+    let deep = format!("{{\"path\": \"{}\"}}", vec!["a"; 33].join("/"));
+    assert!(!rtdb(&deep).allowed_read_only(), "33 levels");
+    let long = format!("{{\"path\": \"{}\"}}", "k".repeat(769));
+    assert!(!rtdb(&long).allowed_read_only(), "a 769-byte key");
 }
 
 // ---------------------------------------------------------------------------

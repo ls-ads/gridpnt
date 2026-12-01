@@ -11,14 +11,17 @@ Tables and others) and **Delta Sharing** shares, **Databricks**, **Snowflake**, 
 **libSQL / Turso**, **Oracle Database**, **IBM Db2**, **SAP HANA**, **PostgreSQL** (including CockroachDB, TimescaleDB,
 Supabase, Neon, AlloyDB, Greenplum, Materialize, RisingWave, CrateDB, Amazon
 RDS and Aurora, Aurora DSQL, and Cloud SQL), **SQL Server** (including Azure
-SQL, Microsoft Fabric, and Synapse), **MySQL / MariaDB** (including TiDB,
+SQL, Microsoft Fabric, Synapse, and Microsoft Dataverse), **Microsoft Access**
+files, **MySQL / MariaDB** (including TiDB,
 StarRocks, Apache Doris, SingleStore, PlanetScale, Vitess, Dolt, and
 OceanBase), **Elasticsearch**,
 **OpenSearch** (including Amazon OpenSearch Service), **Apache Solr**, **Apache Cassandra**,
 **ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey** (and
 Dragonfly, Garnet and Kvrocks), **MongoDB** (and FerretDB),
 **Amazon DynamoDB**, **Azure Cosmos DB** for NoSQL, **Azure Data Explorer**
-(Kusto, including Fabric Eventhouse), **Azure Monitor Logs** (Log Analytics,
+(Kusto, including Fabric Eventhouse), **Google Sheets**, **Excel Online**
+(OneDrive and SharePoint workbooks), **Salesforce** (SOQL), the **Firebase
+Realtime Database**, **Azure Monitor Logs** (Log Analytics,
 Microsoft Sentinel and Application Insights), **Google Cloud Spanner**, **Firestore**,
 **Cloudflare D1**, **Apache Druid**, **Apache Pinot**, **Dremio** (Software and
 Cloud), **Apache Hive**, **Spark Thrift Server**, **Apache Impala**,
@@ -312,6 +315,14 @@ type = deltasharing            ; a Delta Sharing share, its files read through D
 profile = ~/.delta-sharing/sales.share   ; the provider's profile file
 share = sales
 
+[budget]
+type = sheets                  ; Google Sheets, read as A1 ranges
+spreadsheet = 1AbC...xyz       ; the spreadsheet's ID; token from the Google credential chain
+
+[crm]
+type = salesforce              ; SOQL over the REST API
+org = my-org                   ; an `sf` CLI alias; or SF_ACCESS_TOKEN with instance_url
+
 [siem]
 type = splunk                  ; SPL search jobs over the REST API (port 8089, HTTPS)
 host = splunk.example.com      ; or https://<stack>.splunkcloud.com:8089
@@ -552,6 +563,19 @@ socket or loopback.
   supplied), cross-platform NTLMv2 (`auth = ntlm` on Linux, macOS, and Windows),
   and Microsoft Entra ID (`auth = entra` via `AZURE_SQL_TOKEN` or `az login`),
   plus named instances (`server\INSTANCE`) via SQL Server Browser (UDP 1434).
+- **Microsoft Dataverse** (`type = dataverse`, `host = contoso.crm.dynamics.com`)
+  is read through its TDS endpoint: SQL Server's protocol on port 5558, which
+  only runs `SELECT`. It signs in with Entra ID only, with a token for the
+  environment's own URL from `DATAVERSE_TOKEN` or `az login`, and only to a
+  Dataverse host; the database defaults to the environment's name.
+- **Microsoft Access** files (`.mdb`, `.accdb`) open directly
+  (`gridpnt shop.accdb`) or as `type = access`, read through the mdbtools
+  programs (`apt install mdbtools`, `brew install mdbtools`; `mdbtools =
+  <dir>` if they are not on `PATH`). A query loads only the tables it names
+  into an in-memory SQLite database, every value bound rather than run as
+  SQL, so Access data gets full SQL (joins, aggregates, window functions)
+  while the file itself is only read. Numbers stay numbers, dates become ISO
+  8601 text and binary data hex; a query may load up to 256 MiB of tables.
 - **MySQL / MariaDB:** supports `caching_sha2_password` (fast auth and full TLS
   / Unix-socket auth), `mysql_native_password`, `sha256_password` (over TLS or
   Unix socket), `mysql_clear_password` (over TLS or Unix socket only; refused
@@ -723,6 +747,33 @@ socket or loopback.
   The log groups come from a first line `-- log groups: a, b` or the
   `log_groups` setting, and `# range 6h` sets the time range (one hour by
   default). The catalog lists log groups and their discovered fields.
+- **Google Sheets** and **Excel Online** workbooks (`type = sheets` with
+  `spreadsheet = <id>`; `type = excelonline` with a OneDrive `path`, a
+  `drive` and `item`, or a SharePoint `site`) are queried with an A1 range:
+  `People`, `People!A1:D50`, `'Q1 budget'!B:D`. Nothing else is accepted:
+  no formulas, no second range. The first row names the columns unless
+  `header = off`; in privacy mode those names are cell values, so they show
+  by position, in results and in the catalog alike. Only the reads needed
+  are made (Sheets API v4; Microsoft Graph's workbook ranges, never a
+  session). Tokens come from the Google credential chain with the
+  read-only Sheets scope, or from `GRAPH_TOKEN` or `az`, and go only to
+  Google's or Microsoft Graph's own hosts.
+- **Salesforce** runs one SOQL `SELECT` at a time through the REST API,
+  following result pages only until one row past the cap. `FOR UPDATE`,
+  `FOR VIEW`, `FOR REFERENCE` and `UPDATE TRACKING`/`VIEWSTAT` (which
+  change records' tracking or last-viewed dates), SOSL, DML and Apex are
+  refused. Parent fields become dotted columns and child subqueries JSON
+  cells. The token comes from the `sf` CLI (`org = <alias>`; only the alias
+  is ever an argument) or `SF_ACCESS_TOKEN` with `instance_url`, and goes
+  only to Salesforce's own HTTPS hosts. A profile that grants only Read on
+  the objects keeps it read-only on the server.
+- **Firebase Realtime Database** reads are one JSON object, such as
+  `{"path": "users", "orderBy": "age", "startAt": 18, "limitToFirst": 10}`,
+  sent as a plain `GET` of `<path>.json` with the documented query
+  parameters only. Children become rows (`$key`, then their fields, which
+  privacy mode shows by position since keys are often data). Tokens come
+  from `credentials_file`, `FIREBASE_DATABASE_TOKEN` or the Google
+  credential chain; the emulator works on loopback.
 - **Lakehouse catalogs** are read through the DuckDB command-line program
   with its official extensions installed beforehand (`ducklake`, `iceberg`
   and `avro`, `httpfs`, and `aws` or `azure` for cloud storage). A

@@ -2,6 +2,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use gridpnt::audit::AuditLog;
+use gridpnt::backend::access::Access;
 use gridpnt::backend::athena::{self, Athena};
 use gridpnt::backend::azuremonitor::AzureMonitor;
 use gridpnt::backend::bigquery::{self, BigQuery};
@@ -18,6 +19,8 @@ use gridpnt::backend::dremio::Dremio;
 use gridpnt::backend::druid::Druid;
 use gridpnt::backend::duckdb::{self, DuckDb};
 use gridpnt::backend::dynamodb::DynamoDb;
+use gridpnt::backend::excelonline::ExcelOnline;
+use gridpnt::backend::firebase::Firebase;
 use gridpnt::backend::firestore::Firestore;
 use gridpnt::backend::hive::Hive;
 use gridpnt::backend::influxdb::InfluxDb;
@@ -35,7 +38,9 @@ use gridpnt::backend::prometheus::Prometheus;
 use gridpnt::backend::questdb::QuestDb;
 use gridpnt::backend::redis::Redis;
 use gridpnt::backend::redshift::{self, Redshift};
+use gridpnt::backend::salesforce::Salesforce;
 use gridpnt::backend::search::{self, Search};
+use gridpnt::backend::sheets::Sheets;
 use gridpnt::backend::snowflake::{self, Snowflake};
 use gridpnt::backend::solr::Solr;
 use gridpnt::backend::spanner::Spanner;
@@ -174,7 +179,12 @@ fn resolve(target: &str) -> Result<Connection, String> {
         env: None,
         write: false,
         agent: AgentPolicy::default(),
-        kind: if duckdb::recognizes(path) {
+        kind: if gridpnt::backend::access::recognizes(path) {
+            Kind::Access {
+                path: path.into(),
+                tools: None,
+            }
+        } else if duckdb::recognizes(path) {
             Kind::DuckDb { path: path.into() }
         } else {
             Kind::Sqlite { path: path.into() }
@@ -206,6 +216,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::DuckLake(settings) => Box::new(DuckDb::open_ducklake(&settings)?.with_label(name.clone())),
         Kind::Iceberg(settings) => Box::new(DuckDb::open_iceberg(&settings)?.with_label(name.clone())),
         Kind::DeltaSharing(settings) => Box::new(DeltaSharing::from_config(name.clone(), &settings)?),
+        Kind::Access { path, tools } => Box::new(Access::open(&path, tools.as_deref())?.with_label(name.clone())),
         Kind::Databricks(settings) => {
             let credentials = auth::from_system(&settings)?;
             Box::new(
@@ -258,6 +269,10 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::VictoriaLogs(settings) => Box::new(VictoriaLogs::from_config(name.clone(), &settings)?),
         Kind::CloudWatchLogs(settings) => Box::new(CloudWatchLogs::from_config(name.clone(), &settings)?),
         Kind::Splunk(settings) => Box::new(Splunk::from_config(name.clone(), &settings)?),
+        Kind::Sheets(settings) => Box::new(Sheets::from_config(name.clone(), &settings)?),
+        Kind::ExcelOnline(settings) => Box::new(ExcelOnline::from_config(name.clone(), &settings)?),
+        Kind::Salesforce(settings) => Box::new(Salesforce::from_config(name.clone(), &settings)?),
+        Kind::Firebase(settings) => Box::new(Firebase::from_config(name.clone(), &settings)?),
         Kind::QuestDb(settings) => Box::new(QuestDb::from_config(name.clone(), &settings)?),
         Kind::InfluxDb(settings) => Box::new(InfluxDb::from_config(name.clone(), &settings)?),
         Kind::Documents(settings) => Box::new(DocStore::from_config(name.clone(), &settings)?),
@@ -337,7 +352,9 @@ fn serve_lsp(args: &[String]) -> Result<u8, String> {
 
     let connection = resolve(target)?;
     let (backend, cache) = match connection.kind {
-        Kind::Sqlite { .. } | Kind::DuckDb { .. } => (Some(open(connection, false)?.backend), CatalogCache::default()),
+        Kind::Sqlite { .. } | Kind::DuckDb { .. } | Kind::Access { .. } => {
+            (Some(open(connection, false)?.backend), CatalogCache::default())
+        }
         _ => {
             let cache = CatalogCache::for_connection(&connection.name);
             (open(connection, false).ok().map(|c| c.backend), cache)

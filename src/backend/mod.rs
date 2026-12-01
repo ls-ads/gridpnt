@@ -1,6 +1,7 @@
 //! What every database must provide. One module per database implements
 //! `Backend`; nothing outside that module knows which database it is.
 
+pub mod access;
 pub mod athena;
 pub mod auth_ext;
 pub mod azuremonitor;
@@ -24,6 +25,8 @@ pub mod duckdb;
 pub mod dynamodb;
 mod endpoint;
 pub mod enterprise;
+pub mod excelonline;
+pub mod firebase;
 pub mod firestore;
 mod gcp;
 pub mod hana;
@@ -48,11 +51,14 @@ pub mod questdb;
 pub mod redis;
 pub mod redshift;
 mod refuse_once;
+pub mod salesforce;
 pub mod search;
+pub mod sheets;
 pub mod snowflake;
 pub mod solr;
 pub mod spanner;
 pub mod splunk;
+mod spreadsheet;
 pub mod sqlite;
 pub mod teradata;
 pub mod tls;
@@ -230,6 +236,20 @@ pub trait Backend: Send {
     /// mode then shows positional names instead. (D-024)
     fn column_names_from_values(&self, _text: &str, _columns: &[String]) -> bool {
         false
+    }
+
+    /// Whether the names of the columns listed under `path` in the catalog
+    /// were read from stored values (a spreadsheet's header row) rather than
+    /// from a schema. Privacy mode then lists them by position. (D-024)
+    fn catalog_names_from_values(&self, _path: &[String]) -> bool {
+        false
+    }
+
+    /// Column names this backend gives results itself and never copies from
+    /// stored values, such as the key column of a key-value read. Privacy
+    /// mode keeps these when it shows the other names by position. (D-024)
+    fn own_column_names(&self) -> &'static [&'static str] {
+        &[]
     }
 
     /// A handle that cancels a running `query` from another thread.

@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | splunk | solr | iceberg | ducklake | deltasharing | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | splunk | solr | iceberg | ducklake | deltasharing | sheets | excelonline | salesforce | firebase | dataverse | access | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -38,6 +38,15 @@ Common flags for `gridpnt config add NAME`:
   --database NAME    database name
   --namespace NAME   SurrealDB namespace
   --collection NAME  vector database or Solr collection for queries that name none
+  --spreadsheet ID   Google Sheets spreadsheet (the id in its URL)
+  --header on|off    first row of a Sheets or Excel range names the columns (default on)
+  --drive ID         OneDrive or SharePoint drive holding an Excel workbook (with --item)
+  --item ID          drive item id of an Excel workbook
+  --site ID          SharePoint site of an Excel workbook (with --path or --item)
+  --org ALIAS        Salesforce CLI org alias or username
+  --instance-url URL Salesforce instance, for a token in SF_ACCESS_TOKEN
+  --api-version N    Salesforce REST API version (e.g. 62.0)
+  --region NAME      AWS region, or a Firebase Realtime Database's region
   --tenant NAME      Chroma tenant, the X-Scope-OrgID for a multi-tenant Prometheus or Loki,
                      or AccountID[:ProjectID] for VictoriaLogs
   --log-groups LIST  CloudWatch log groups a query reads when it names none (comma-separated)
@@ -211,6 +220,20 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
         "deltasharing",
         "Delta Sharing share (its files read through DuckDB)",
     ),
+    (76, "sheets", "Google Sheets spreadsheet (A1 ranges, Sheets API)"),
+    (
+        77,
+        "excelonline",
+        "Excel workbook in OneDrive or SharePoint (A1 ranges, Microsoft Graph)",
+    ),
+    (78, "salesforce", "Salesforce (SOQL over the REST API)"),
+    (79, "firebase", "Firebase Realtime Database (REST, reads only)"),
+    (
+        80,
+        "dataverse",
+        "Microsoft Dataverse (its read-only TDS endpoint, Entra ID)",
+    ),
+    (81, "access", "Microsoft Access file (.mdb/.accdb, via mdbtools)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -518,6 +541,14 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "namespace" => Some("namespace"),
         "bucket" => Some("bucket"),
         "collection" => Some("collection"),
+        "spreadsheet" => Some("spreadsheet"),
+        "header" => Some("header"),
+        "drive" => Some("drive"),
+        "item" => Some("item"),
+        "site" => Some("site"),
+        "org" | "target-org" | "target_org" => Some("org"),
+        "instance-url" | "instance_url" => Some("instance_url"),
+        "api-version" | "api_version" => Some("api_version"),
         "tenant" => Some("tenant"),
         "log-groups" | "log_groups" => Some("log_groups"),
         "ssl-ca" | "ssl_ca" => Some("ssl_ca"),
@@ -767,6 +798,32 @@ fn interactive_add(
                 &mut entries,
                 "pin",
                 prompt_optional(input, out, "Schema pins (e.g. public, analytics) [optional]")?,
+            );
+        }
+        "access" => {
+            entries.push((
+                "path".into(),
+                prompt_required(input, out, "Access file (.mdb or .accdb)")?,
+            ));
+            push_opt(
+                &mut entries,
+                "mdbtools",
+                prompt_optional(
+                    input,
+                    out,
+                    "Directory of the mdbtools programs [optional; default PATH]",
+                )?,
+            );
+        }
+        "dataverse" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Dataverse environment (e.g. contoso.crm.dynamics.com)")?,
+            ));
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Schema or schema.table pins [optional]")?,
             );
         }
         "mssql" => {
@@ -1491,6 +1548,98 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
+        "sheets" => {
+            entries.push((
+                "spreadsheet".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Spreadsheet id (from its URL: docs.google.com/spreadsheets/d/<id>/edit)",
+                )?,
+            ));
+            for (key, question) in [
+                ("header", "First row names the columns (on / off) [on]"),
+                (
+                    "credentials_file",
+                    "Service account or ADC JSON file [optional; else Google's default credentials]",
+                ),
+                ("pin", "Sheet names to list [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "excelonline" => {
+            let path = prompt_optional(
+                input,
+                out,
+                "Workbook path in your OneDrive (e.g. /Reports/Q3.xlsx) [optional]",
+            )?;
+            if let Some(path) = path {
+                entries.push(("path".into(), path));
+            } else if let Some(site) = prompt_optional(
+                input,
+                out,
+                "SharePoint site id (e.g. contoso.sharepoint.com,<id>,<id>) [optional]",
+            )? {
+                entries.push(("site".into(), site));
+                let target = prompt_required(
+                    input,
+                    out,
+                    "Workbook path in the site's documents (e.g. /Reports/Q3.xlsx), or its item id",
+                )?;
+                let key = if target.starts_with('/') { "path" } else { "item" };
+                entries.push((key.into(), target));
+            } else {
+                entries.push(("drive".into(), prompt_required(input, out, "Drive id")?));
+                entries.push(("item".into(), prompt_required(input, out, "Workbook item id")?));
+            }
+            for (key, question) in [
+                ("header", "First row names the columns (on / off) [on]"),
+                ("pin", "Worksheet names to list [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "salesforce" => {
+            match prompt_optional(
+                input,
+                out,
+                "Salesforce CLI org alias or username (from `sf org login web`) [optional]",
+            )? {
+                Some(org) => entries.push(("org".into(), org)),
+                None => entries.push((
+                    "instance_url".into(),
+                    prompt_required(
+                        input,
+                        out,
+                        "Instance URL (e.g. https://acme.my.salesforce.com; token from SF_ACCESS_TOKEN)",
+                    )?,
+                )),
+            }
+            for (key, question) in [
+                ("api_version", "REST API version (e.g. 62.0) [the CLI's, or 62.0]"),
+                ("pin", "Objects to list (e.g. Account, Contact) [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "firebase" => {
+            entries.push((
+                "database".into(),
+                prompt_required(input, out, "Database name (e.g. my-project-default-rtdb)")?,
+            ));
+            for (key, question) in [
+                ("region", "Region (e.g. europe-west1) [optional; none for us-central1]"),
+                (
+                    "credentials_file",
+                    "Service account or ADC JSON file [optional; else Google's default credentials]",
+                ),
+                ("host", "Emulator address (e.g. localhost:9000) [optional]"),
+                ("pin", "Paths to list (e.g. users, chats/public) [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
         "victorialogs" => {
             entries.push((
                 "host".into(),
@@ -1914,9 +2063,15 @@ fn interactive_add(
             | "cloudwatchlogs"
             | "splunk"
             | "solr"
+            | "sheets"
+            | "excelonline"
+            | "salesforce"
+            | "firebase"
             | "iceberg"
             | "ducklake"
             | "deltasharing"
+            | "dataverse"
+            | "access"
             | "surrealdb"
             | "arangodb"
             | "couchdb"
@@ -1999,6 +2154,10 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "dragonflydb" => Ok("dragonfly"),
         "chromadb" => Ok("chroma"),
         "cloudwatch" | "logs-insights" => Ok("cloudwatchlogs"),
+        "googlesheets" | "google-sheets" | "gsheets" => Ok("sheets"),
+        "excel-online" => Ok("excelonline"),
+        "sfdc" => Ok("salesforce"),
+        "rtdb" | "firebase-rtdb" => Ok("firebase"),
         other => Err(format!(
             "unknown backend `{other}` (choose 1-{} from the menu or enter a backend name)",
             BACKEND_CHOICES.iter().map(|(number, ..)| *number).max().unwrap_or(1)
@@ -2254,6 +2413,7 @@ fn kind_name(kind: &Kind) -> &'static str {
     match kind {
         Kind::Sqlite { .. } => "sqlite",
         Kind::DuckDb { .. } => "duckdb",
+        Kind::Access { .. } => "access",
         Kind::DuckLake(_) => "ducklake",
         Kind::Iceberg(_) => "iceberg",
         Kind::DeltaSharing(_) => "deltasharing",
@@ -2317,6 +2477,10 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::VictoriaLogs(_) => "victorialogs",
         Kind::CloudWatchLogs(_) => "cloudwatchlogs",
         Kind::Splunk(_) => "splunk",
+        Kind::Sheets(_) => "sheets",
+        Kind::ExcelOnline(_) => "excelonline",
+        Kind::Salesforce(_) => "salesforce",
+        Kind::Firebase(_) => "firebase",
         Kind::Hive(h) => match h.flavor {
             config::HiveFlavor::Hive => "hive",
             config::HiveFlavor::Spark => "spark",
@@ -2332,6 +2496,7 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::AzureMonitor(_) => "azuremonitor",
         Kind::Cosmos(_) => "cosmos",
         Kind::Postgres(_) => "postgres",
+        Kind::Mssql(m) if m.entra_resource.is_some() => "dataverse",
         Kind::Mssql(_) => "mssql",
         Kind::Mysql(_) => "mysql",
     }
@@ -2339,7 +2504,7 @@ fn kind_name(kind: &Kind) -> &'static str {
 
 fn summary(kind: &Kind) -> String {
     match kind {
-        Kind::Sqlite { path } | Kind::DuckDb { path } => path.display().to_string(),
+        Kind::Sqlite { path } | Kind::DuckDb { path } | Kind::Access { path, .. } => path.display().to_string(),
         Kind::DuckLake(lake) => lake.catalog.clone(),
         Kind::DeltaSharing(share) => match (&share.profile, &share.endpoint) {
             (Some(profile), _) => format!("{} ({})", profile.display(), share.share),
@@ -2509,6 +2674,26 @@ fn summary(kind: &Kind) -> String {
             Some(port) => format!("{}:{port}", s.host.trim_end_matches('/')),
             None => s.host.trim_end_matches('/').to_string(),
         },
+        Kind::Sheets(s) => format!("spreadsheet {}", s.spreadsheet),
+        Kind::ExcelOnline(e) => match &e.workbook {
+            config::Workbook::OneDrive { path } => format!("onedrive {path}"),
+            config::Workbook::Drive { drive, item } => format!("drive {drive} item {item}"),
+            config::Workbook::SitePath { site, path } => format!("site {site} {path}"),
+            config::Workbook::SiteItem { site, item } => format!("site {site} item {item}"),
+        },
+        Kind::Salesforce(s) => match (&s.org, &s.instance_url) {
+            (Some(org), _) => format!("org {org}"),
+            (None, Some(url)) => url.clone(),
+            (None, None) => "salesforce".into(),
+        },
+        Kind::Firebase(f) => match (&f.host, &f.database) {
+            (Some(host), _) => host.clone(),
+            (None, Some(database)) => match &f.region {
+                Some(region) => format!("{database} ({region})"),
+                None => database.clone(),
+            },
+            (None, None) => "firebase".into(),
+        },
         Kind::CloudWatchLogs(c) => {
             let target = match (&c.host, &c.region) {
                 (Some(host), _) => host.clone(),
@@ -2609,7 +2794,7 @@ fn summary(kind: &Kind) -> String {
 
 fn credential_hint(kind: &Kind) -> Option<&'static str> {
     match kind {
-        Kind::Sqlite { .. } | Kind::DuckDb { .. } => None,
+        Kind::Sqlite { .. } | Kind::DuckDb { .. } | Kind::Access { .. } => None,
         Kind::DeltaSharing(_) => Some("the profile file holds the token; without one, export DELTA_SHARING_TOKEN"),
         Kind::DuckLake(_) => Some(
             "a PostgreSQL catalog takes PGPASSWORD or ~/.pgpass; S3 and Azure files use their own credential chains",
@@ -2735,6 +2920,21 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         Kind::Splunk(_) => Some(
             "export SPLUNK_TOKEN (an authentication token), or SPLUNK_PASSWORD with `user`; a role holding only the `search` capability, importing no other role, is safest",
         ),
+        Kind::Sheets(_) => Some(
+            "a service account JSON (credentials_file) the sheet is shared with as Viewer, GOOGLE_OAUTH_ACCESS_TOKEN, or `gcloud auth application-default login --scopes=https://www.googleapis.com/auth/spreadsheets.readonly,https://www.googleapis.com/auth/cloud-platform`; a token with only the spreadsheets.readonly scope is safest",
+        ),
+        Kind::ExcelOnline(_) => Some(
+            "run `az login` or export GRAPH_TOKEN (a delegated Microsoft Graph token); an account with view-only access to the workbook is safest",
+        ),
+        Kind::Salesforce(s) if s.org.is_some() => Some(
+            "run `sf org login web --alias <org>` first; a user whose profile grants only Read on the objects is safest",
+        ),
+        Kind::Salesforce(_) => Some(
+            "export SF_ACCESS_TOKEN for the instance; a user whose profile grants only Read on the objects is safest",
+        ),
+        Kind::Firebase(_) => Some(
+            "a service account JSON (credentials_file or GOOGLE_APPLICATION_CREDENTIALS) holding only the Firebase Realtime Database Viewer role, or export FIREBASE_DATABASE_TOKEN",
+        ),
         Kind::Hive(h) => Some(match h.flavor {
             config::HiveFlavor::Hive => "export HIVE_PASSWORD for an LDAP `user` (none needed without authentication)",
             config::HiveFlavor::Spark => {
@@ -2755,6 +2955,7 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         Kind::Cosmos(_) => {
             Some("export COSMOS_KEY (best: one of the account's read-only keys), or run `az login` for Entra ID")
         }
+        Kind::Mssql(m) if m.entra_resource.is_some() => Some("run `az login`, or export DATAVERSE_TOKEN"),
         Kind::Mssql(_) => Some("set MSSQL_PASSWORD / SQLCMDPASSWORD, use Windows SSPI, or run `az login` for Entra"),
         Kind::Mysql(_) => Some("set MYSQL_PWD or ~/.my.cnf [client] (0600), or run `az login` / `aws` for IAM auth"),
     }

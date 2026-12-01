@@ -83,7 +83,7 @@ impl Mssql {
                 let token = if !password.is_empty() {
                     password
                 } else {
-                    resolve_entra_token()?
+                    resolve_entra_token(cfg)?
                 };
                 MssqlWireAuth::Entra { token }
             }
@@ -437,13 +437,29 @@ fn resolve_password() -> String {
     String::new()
 }
 
-fn resolve_entra_token() -> Result<String> {
-    if let Ok(tok) = std::env::var("AZURE_SQL_TOKEN")
+/// Where an Entra token comes from: an environment variable, else `az`, for
+/// Azure SQL's resource or a Dataverse environment's own URL. A Dataverse
+/// token is asked for only when the host is a Dataverse host. (DB-049)
+fn entra_source(cfg: &config::Mssql) -> Result<(&'static str, String)> {
+    match &cfg.entra_resource {
+        Some(resource) => {
+            if !config::is_dataverse_host(&cfg.host) {
+                return Err(format!("refusing to send a Dataverse token to `{}`", cfg.host));
+            }
+            Ok(("DATAVERSE_TOKEN", resource.clone()))
+        }
+        None => Ok(("AZURE_SQL_TOKEN", "https://database.windows.net/".into())),
+    }
+}
+
+fn resolve_entra_token(cfg: &config::Mssql) -> Result<String> {
+    let (var, resource) = entra_source(cfg)?;
+    if let Ok(tok) = std::env::var(var)
         && !tok.trim().is_empty()
     {
         return Ok(tok.trim().to_string());
     }
-    auth_ext::az_access_token(&["--resource", "https://database.windows.net/"])
+    auth_ext::az_access_token(&["--resource", &resource])
 }
 
 fn default_sslmode(host: &str) -> SslMode {
@@ -533,6 +549,31 @@ fn as_bool(val: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dataverse_tokens_are_asked_for_its_own_url_and_only_for_its_hosts() {
+        let mut cfg = config::Mssql {
+            host: "contoso.crm.dynamics.com".into(),
+            port: 5558,
+            database: "contoso".into(),
+            user: None,
+            auth: config::MssqlAuth::Entra,
+            spn: None,
+            sslmode: None,
+            trust_server_certificate: false,
+            tls: Default::default(),
+            pins: Vec::new(),
+            entra_resource: Some("https://contoso.crm.dynamics.com/".into()),
+        };
+        assert_eq!(
+            entra_source(&cfg).unwrap(),
+            ("DATAVERSE_TOKEN", "https://contoso.crm.dynamics.com/".to_string())
+        );
+        cfg.host = "evil.example.com".into();
+        assert!(entra_source(&cfg).is_err());
+        cfg.entra_resource = None;
+        assert_eq!(entra_source(&cfg).unwrap().0, "AZURE_SQL_TOKEN");
+    }
 
     #[test]
     fn formats_mssql_catalog_column_types() {

@@ -992,7 +992,7 @@ fn log_store_choices_ask_for_their_settings_and_never_offer_writes() {
     )
     .unwrap();
     assert!(out.contains("68) loki") && out.contains("70) cloudwatchlogs"), "{out}");
-    assert!(out.contains("Type (1-75 or name)"), "{out}");
+    assert!(out.contains("Type (1-81 or name)"), "{out}");
     assert!(
         out.contains("type = loki") && out.contains("tenant = team-a") && out.contains("pin = service_name"),
         "{out}"
@@ -1207,6 +1207,36 @@ fn lakehouse_choices_ask_for_their_catalogs_and_never_offer_writes() {
         flags.contains("endpoint = https://sharing.example.com/delta-sharing"),
         "{flags}"
     );
+}
+
+#[test]
+fn dataverse_choice_asks_for_the_environment_and_never_offers_writes() {
+    let dir = Dir::new("dataverse-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // host, pins, then env and privacy.
+    let out = call(cfg, &["add", "crm"], "80\ncontoso.crm.dynamics.com\n\n\n\n").unwrap();
+    assert!(
+        out.contains("80) dataverse") && out.contains("type = dataverse"),
+        "{out}"
+    );
+    assert!(out.contains("host = contoso.crm.dynamics.com"), "{out}");
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("DATAVERSE_TOKEN"),
+        "{out}"
+    );
+}
+
+#[test]
+fn access_choice_asks_for_the_file_and_never_offers_writes() {
+    let dir = Dir::new("access-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // path, mdbtools directory, then env and privacy.
+    let out = call(cfg, &["add", "shop"], "81\n/data/shop.accdb\n\n\n\n").unwrap();
+    assert!(out.contains("81) access") && out.contains("type = access"), "{out}");
+    assert!(out.contains("path = /data/shop.accdb"), "{out}");
+    assert!(!out.contains("Guarded write mode"), "{out}");
 }
 
 #[test]
@@ -1586,4 +1616,210 @@ fn azure_monitor_choice_takes_a_workspace_or_an_app() {
     );
     let out = call(cfg, &["add", "web"], "67\napp:abc-123\n\n\n\n\n").unwrap();
     assert!(out.contains("app = abc-123"), "{out}");
+}
+
+#[test]
+fn sheets_choice_76_asks_for_a_spreadsheet_and_never_offers_writes() {
+    let dir = Dir::new("sheets-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // spreadsheet, header, credentials file, pins, then env and privacy.
+    let out = call(cfg.clone(), &["add", "budget"], "76\nabc_DEF-1\noff\n\nBudget\n\n\n").unwrap();
+    assert!(out.contains("76) sheets") && out.contains("type = sheets"), "{out}");
+    assert!(
+        out.contains("spreadsheet = abc_DEF-1") && out.contains("header = off") && out.contains("pin = Budget"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("spreadsheets.readonly"),
+        "{out}"
+    );
+    let flags = call(
+        cfg.clone(),
+        &["add", "b2", "--type", "sheets", "--spreadsheet", "s1", "--header", "on"],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("spreadsheet = s1") && flags.contains("header = on"),
+        "{flags}"
+    );
+    let alias = call(cfg.clone(), &["add", "b3"], "gsheets\ns2\n\n\n\n\n\n").unwrap();
+    assert!(alias.contains("type = sheets"), "{alias}");
+    let list = call(cfg, &["list"], "").unwrap();
+    assert!(list.contains("spreadsheet abc_DEF-1"), "{list}");
+    let refused = call(
+        dir.0.join("other.ini"),
+        &["add", "w", "--type", "sheets", "--spreadsheet", "s", "--write", "on"],
+        "",
+    )
+    .unwrap_err();
+    assert!(refused.contains("only reads from Google Sheets"), "{refused}");
+}
+
+#[test]
+fn excel_online_choice_77_names_one_workbook_and_never_offers_writes() {
+    let dir = Dir::new("excelonline-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // A OneDrive path, then header, pins, env and privacy.
+    let out = call(cfg.clone(), &["add", "q1"], "77\n/Reports/Q1.xlsx\n\nSummary\n\n\n").unwrap();
+    assert!(
+        out.contains("77) excelonline") && out.contains("type = excelonline"),
+        "{out}"
+    );
+    assert!(
+        out.contains("path = /Reports/Q1.xlsx") && out.contains("pin = Summary"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("GRAPH_TOKEN"),
+        "{out}"
+    );
+    // No path: a SharePoint site and a path in it.
+    let out = call(
+        cfg.clone(),
+        &["add", "q2"],
+        "77\n\ncontoso.sharepoint.com,1,2\n/Shared/Q2.xlsx\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("site = contoso.sharepoint.com,1,2") && out.contains("path = /Shared/Q2.xlsx"),
+        "{out}"
+    );
+    // Neither: a drive and an item.
+    let out = call(cfg.clone(), &["add", "q3"], "77\n\n\nb!drive\n01ITEM\noff\n\n\n\n").unwrap();
+    assert!(
+        out.contains("drive = b!drive") && out.contains("item = 01ITEM") && out.contains("header = off"),
+        "{out}"
+    );
+    let flags = call(
+        cfg.clone(),
+        &[
+            "add",
+            "q4",
+            "--type",
+            "excelonline",
+            "--site",
+            "s.sharepoint.com,1,2",
+            "--item",
+            "01X",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("site = s.sharepoint.com,1,2") && flags.contains("item = 01X"),
+        "{flags}"
+    );
+    let list = call(cfg, &["list"], "").unwrap();
+    assert!(list.contains("onedrive /Reports/Q1.xlsx"), "{list}");
+}
+
+#[test]
+fn salesforce_choice_78_takes_a_cli_org_or_an_instance_and_never_offers_writes() {
+    let dir = Dir::new("salesforce-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // A CLI org, the API version, pins, then env and privacy.
+    let out = call(cfg.clone(), &["add", "crm"], "78\nmy-org\n\nAccount, Contact\n\n\n").unwrap();
+    assert!(
+        out.contains("78) salesforce") && out.contains("type = salesforce"),
+        "{out}"
+    );
+    assert!(
+        out.contains("org = my-org") && out.contains("pin = Account, Contact"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("sf org login web"),
+        "{out}"
+    );
+    // No org: the instance URL, for a token in SF_ACCESS_TOKEN.
+    let out = call(
+        cfg.clone(),
+        &["add", "crm2"],
+        "78\n\nhttps://acme.my.salesforce.com\n62.0\n\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("instance_url = https://acme.my.salesforce.com")
+            && out.contains("api_version = 62.0")
+            && out.contains("SF_ACCESS_TOKEN"),
+        "{out}"
+    );
+    let flags = call(
+        cfg.clone(),
+        &[
+            "add",
+            "crm3",
+            "--type",
+            "salesforce",
+            "--org",
+            "other@example.com",
+            "--api-version",
+            "61.0",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("org = other@example.com") && flags.contains("api_version = 61.0"),
+        "{flags}"
+    );
+    let refused = call(
+        dir.0.join("other.ini"),
+        &["add", "w", "--type", "salesforce", "--org", "o", "--write", "on"],
+        "",
+    )
+    .unwrap_err();
+    assert!(refused.contains("only reads from Salesforce"), "{refused}");
+    let list = call(cfg, &["list"], "").unwrap();
+    assert!(list.contains("org my-org"), "{list}");
+}
+
+#[test]
+fn firebase_choice_79_asks_for_a_database_and_never_offers_writes() {
+    let dir = Dir::new("firebase-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // database, region, credentials file, emulator, pins, then env and privacy.
+    let out = call(cfg.clone(), &["add", "app"], "79\nmy-db\neurope-west1\n\n\nusers\n\n\n").unwrap();
+    assert!(out.contains("79) firebase") && out.contains("type = firebase"), "{out}");
+    assert!(
+        out.contains("database = my-db") && out.contains("region = europe-west1") && out.contains("pin = users"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("FIREBASE_DATABASE_TOKEN"),
+        "{out}"
+    );
+    let flags = call(
+        cfg.clone(),
+        &[
+            "add",
+            "app2",
+            "--type",
+            "firebase",
+            "--database",
+            "my-db",
+            "--host",
+            "localhost:9000",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(flags.contains("host = localhost:9000"), "{flags}");
+    let refused = call(
+        dir.0.join("other.ini"),
+        &["add", "w", "--type", "rtdb", "--database", "d", "--write", "on"],
+        "",
+    )
+    .unwrap_err();
+    assert!(
+        refused.contains("only reads from the Firebase Realtime Database"),
+        "{refused}"
+    );
+    let list = call(cfg, &["list"], "").unwrap();
+    assert!(list.contains("my-db (europe-west1)"), "{list}");
 }

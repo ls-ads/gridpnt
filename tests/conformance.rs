@@ -38,6 +38,8 @@ mod druid_mock;
 mod duckdb;
 #[path = "common/dynamodb_mock.rs"]
 mod dynamodb_mock;
+#[path = "common/firebase_mock.rs"]
+mod firebase_mock;
 #[path = "common/gcp_mock.rs"]
 mod gcp_mock;
 #[path = "common/hive_mock.rs"]
@@ -74,6 +76,8 @@ mod questdb_mock;
 mod redis_mock;
 #[path = "common/redshift_mock.rs"]
 mod redshift_mock;
+#[path = "common/salesforce_mock.rs"]
+mod salesforce_mock;
 #[path = "common/search_mock.rs"]
 mod search_mock;
 #[path = "common/snowflake_mock.rs"]
@@ -82,6 +86,8 @@ mod snowflake_mock;
 mod solr_mock;
 #[path = "common/splunk_mock.rs"]
 mod splunk_mock;
+#[path = "common/spreadsheet_mock.rs"]
+mod spreadsheet_mock;
 #[path = "common/surrealdb_mock.rs"]
 mod surrealdb_mock;
 #[path = "common/teradata_mock.rs"]
@@ -674,6 +680,7 @@ fn mssql_passes_conformance() {
         trust_server_certificate: false,
         tls: Default::default(),
         pins: Vec::new(),
+        entra_resource: None,
     };
     let ms = Mssql::connect_with_password("ms-conf".into(), &cfg, "ms-secret".into()).unwrap();
     let mut fixture = MssqlFixture { _server: server, ms };
@@ -3141,6 +3148,237 @@ fn solr_passes_conformance() {
 }
 
 // ---------------------------------------------------------------------------
+// Google Sheets and Excel Online conformance (DB-049): the same workbook on a
+// loopback Sheets API and a loopback Microsoft Graph, read with A1 ranges.
+// A relation is a sheet; its first row names the columns.
+// ---------------------------------------------------------------------------
+
+struct SpreadsheetFixture<B: Backend> {
+    backend: B,
+}
+
+impl<B: Backend> ConformanceFixture for SpreadsheetFixture<B> {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.backend
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we'ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "people!A1:E2"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "numbers"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "slow"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks every range itself, and both APIs are only read.
+        true
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+    fn health_query(&self) -> &'static str {
+        "people!A1:A2"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "'"
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["'we''ird'"]
+    }
+}
+
+#[test]
+fn google_sheets_passes_conformance() {
+    use gridpnt::backend::cloud_auth::GcpTokenSource;
+    use gridpnt::backend::sheets::{Access, Auth, Sheets};
+
+    let server = spreadsheet_mock::FakeSheets::start();
+    let access = Access {
+        base_url: server.url(),
+        auth: Auth::Google(GcpTokenSource::Bearer(spreadsheet_mock::TOKEN.into())),
+        trust_server_certificate: false,
+    };
+    let sheets = Sheets::new("sheets-conf".into(), access, spreadsheet_mock::SPREADSHEET, true, &[]).unwrap();
+    run_conformance(&mut SpreadsheetFixture { backend: sheets });
+    drop(server);
+}
+
+#[test]
+fn excel_online_passes_conformance() {
+    use gridpnt::backend::excelonline::{Auth, Credentials, ExcelOnline};
+
+    let server = spreadsheet_mock::FakeExcel::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        item: spreadsheet_mock::WORKBOOK.into(),
+        auth: Auth::Token(spreadsheet_mock::TOKEN.into()),
+        trust_server_certificate: false,
+    };
+    let excel = ExcelOnline::new("excel-conf".into(), creds, true, &[]);
+    run_conformance(&mut SpreadsheetFixture { backend: excel });
+    drop(server);
+}
+
+// ---------------------------------------------------------------------------
+// Salesforce conformance (DB-049): SOQL against a loopback REST API. Object
+// names cannot hold quotes or spaces, so the awkward name is a custom
+// object's.
+// ---------------------------------------------------------------------------
+
+struct SalesforceFixture {
+    _server: salesforce_mock::FakeSalesforce,
+    sf: gridpnt::backend::salesforce::Salesforce,
+}
+
+impl ConformanceFixture for SalesforceFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.sf
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["We_Ird__c".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT id, name, score, photo, nothing FROM people WHERE id = 1"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT n FROM numbers"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT n FROM five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT Id FROM slow"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks every query itself, and sends only GETs.
+        true
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+    fn health_query(&self) -> &'static str {
+        "SELECT Id FROM people LIMIT 1"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "SELECT FIELDS(STANDARD) FROM "
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["We_Ird__c"]
+    }
+}
+
+#[test]
+fn salesforce_passes_conformance() {
+    use gridpnt::backend::salesforce::{Credentials, DEFAULT_API_VERSION, Salesforce, TokenSource};
+
+    let server = salesforce_mock::FakeSalesforce::start();
+    let creds = Credentials {
+        instance_url: server.url(),
+        api_version: DEFAULT_API_VERSION.into(),
+        source: TokenSource::Fixed(salesforce_mock::TOKEN.into()),
+        token: salesforce_mock::TOKEN.into(),
+        trust_server_certificate: false,
+    };
+    let sf = Salesforce::new("sf-conf".into(), creds, &[]);
+    run_conformance(&mut SalesforceFixture { _server: server, sf });
+}
+
+// ---------------------------------------------------------------------------
+// Firebase Realtime Database conformance (DB-051): a node's children are
+// rows, keyed by `$key`; a query is one JSON object naming a path.
+// ---------------------------------------------------------------------------
+
+struct FirebaseFixture {
+    _server: firebase_mock::FakeFirebase,
+    fb: gridpnt::backend::firebase::Firebase,
+}
+
+impl ConformanceFixture for FirebaseFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.fb
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        r#"{"path": "typed"}"#
+    }
+    fn many_rows_query(&self) -> &'static str {
+        r#"{"path": "numbers"}"#
+    }
+    fn exact_five_query(&self) -> &'static str {
+        r#"{"path": "five"}"#
+    }
+    fn slow_query(&self) -> &'static str {
+        r#"{"path": "slow"}"#
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks every query itself, and sends only GETs.
+        true
+    }
+    fn people_columns(&self) -> &[&str] {
+        &["$key", "name"]
+    }
+    fn check_typed_rows(&self, rows: &[Vec<Value>]) {
+        // A key is text; the database stores no nulls and no binary.
+        assert_eq!(
+            rows,
+            [[Value::Text("1".into()), Value::Text("Ada".into()), Value::Real(9.5)]]
+        );
+    }
+    fn health_query(&self) -> &'static str {
+        r#"{"path": "people", "limitToFirst": 1}"#
+    }
+    fn preview_prefix(&self) -> &'static str {
+        r#"{"path": "#
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["we\\\"ird"]
+    }
+}
+
+#[test]
+fn firebase_realtime_database_passes_conformance() {
+    use gridpnt::backend::cloud_auth::GcpTokenSource;
+    use gridpnt::backend::firebase::{Auth, Credentials, Firebase};
+
+    let server = firebase_mock::FakeFirebase::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        namespace: Some(firebase_mock::NAMESPACE.into()),
+        auth: Auth::Google(GcpTokenSource::Bearer(firebase_mock::TOKEN.into())),
+        trust_server_certificate: false,
+    };
+    let fb = Firebase::new("rtdb-conf".into(), creds, &[]);
+    run_conformance(&mut FirebaseFixture { _server: server, fb });
+}
+
+// ---------------------------------------------------------------------------
 // Lakehouse sources through DuckDB (DB-048): a DuckLake behaves as a DuckDB
 // database; a Delta Sharing share reads its tables' files through DuckDB.
 // ---------------------------------------------------------------------------
@@ -3236,4 +3474,63 @@ fn delta_sharing_passes_conformance() {
     };
     let share = DeltaSharing::new("shared".into(), creds);
     run_conformance(&mut DeltaSharingFixture { _server: server, share });
+}
+
+// ---------------------------------------------------------------------------
+// Microsoft Access (DB-050), through stand-ins for the mdbtools programs.
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[path = "common/mdbtools_fake.rs"]
+mod mdbtools_fake;
+
+#[cfg(unix)]
+struct AccessFixture {
+    _dir: duckdb::Dir,
+    access: gridpnt::backend::access::Access,
+}
+
+#[cfg(unix)]
+impl ConformanceFixture for AccessFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.access
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT id, name, score, NULL, missing FROM people WHERE id = 1"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT n FROM numbers"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT n FROM numbers LIMIT 5"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT * FROM slow"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The tables live in a read-only in-memory SQLite database.
+        true
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn access_passes_conformance() {
+    let dir = duckdb::Dir::new("conformance-access");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let (bin, file) = mdbtools_fake::install(&dir.0);
+    let access = gridpnt::backend::access::Access::open(&file, Some(&bin)).unwrap();
+    run_conformance(&mut AccessFixture { _dir: dir, access });
 }

@@ -30,6 +30,7 @@ fn connect_mock(port: u16, password: &str, sslmode: Option<SslMode>, pins: Vec<S
         trust_server_certificate: false,
         tls: Default::default(),
         pins,
+        entra_resource: None,
     };
     Mssql::connect_with_password("mstest".into(), &cfg, password.into())
 }
@@ -225,6 +226,7 @@ fn ntlm_and_entra_fedauth_handshakes_authenticate_and_query() {
         trust_server_certificate: false,
         tls: Default::default(),
         pins: Vec::new(),
+        entra_resource: None,
     };
     let mut ntlm_conn = Mssql::connect_with_password("ms-ntlm".into(), &ntlm_cfg, "S3cret!".into()).unwrap();
     let rs = exec::run(&mut ntlm_conn, "SELECT 1").unwrap();
@@ -253,6 +255,7 @@ fn ntlm_and_entra_fedauth_handshakes_authenticate_and_query() {
         trust_server_certificate: false,
         tls: Default::default(),
         pins: Vec::new(),
+        entra_resource: None,
     };
     let mut entra_conn =
         Mssql::connect_with_password("ms-entra".into(), &entra_cfg, "eyJhbGciOiJSUzI1NiJ9.payload.sig".into()).unwrap();
@@ -263,4 +266,39 @@ fn ntlm_and_entra_fedauth_handshakes_authenticate_and_query() {
         .err()
         .expect("wrong Entra token must fail");
     assert!(bad_entra.contains("[MSSQL 18456]"), "{bad_entra}");
+}
+
+/// Dataverse's TDS endpoint: SQL Server's protocol on port 5558, signed in
+/// with an Entra token for the environment itself. (DB-049)
+#[test]
+fn dataverse_connections_use_the_tds_endpoint_with_entra_only() {
+    use gridpnt::config::{self, MssqlAuth};
+    let parse = |text: &str| config::connections(&config::parse_ini(text));
+    let ok = parse("[d]\ntype = dataverse\nhost = contoso.crm4.dynamics.com\n").unwrap();
+    let config::Kind::Mssql(cfg) = &ok[0].kind else {
+        panic!("not a SQL Server connection")
+    };
+    assert_eq!(
+        (cfg.port, cfg.database.as_str(), cfg.auth),
+        (5558, "contoso", MssqlAuth::Entra)
+    );
+    assert_eq!(
+        cfg.entra_resource.as_deref(),
+        Some("https://contoso.crm4.dynamics.com/")
+    );
+    for (text, expected) in [
+        ("[x]\ntype = dataverse\nhost = evil.example.com\n", "environment's name"),
+        ("[x]\ntype = dataverse\nhost = dynamics.com\n", "environment's name"),
+        (
+            "[x]\ntype = dataverse\nhost = contoso.crm.dynamics.com\nauth = sql\n",
+            "Entra ID only",
+        ),
+        (
+            "[x]\ntype = dataverse\nhost = contoso.crm.dynamics.com\nwrite = on\n",
+            "only reads from Dataverse",
+        ),
+    ] {
+        let error = parse(text).unwrap_err();
+        assert!(error.contains(expected), "{text}: {error}");
+    }
 }

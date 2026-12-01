@@ -7,6 +7,22 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Google Sheets and Excel Online** (DB-049): spreadsheets and OneDrive or
+  SharePoint workbooks queried with A1 ranges through the Sheets API and
+  Microsoft Graph, header rows named by position in privacy mode, in the
+  catalog too.
+- **Salesforce** (DB-049): SOQL `SELECT` through the REST API, with a guard
+  that refuses the clauses that update tracking or view dates; tokens from
+  the `sf` CLI or the environment, sent only to Salesforce hosts.
+- **Firebase Realtime Database** (DB-051): reads as one JSON object, sent
+  as plain `GET`s with the documented query parameters only.
+- **Microsoft Dataverse** (DB-049): its read-only TDS endpoint through the
+  SQL Server backend, with an Entra token for the environment itself, sent
+  only to Dataverse hosts.
+- **Microsoft Access** (DB-050): `.mdb` and `.accdb` files through the
+  mdbtools programs, the tables a query names loaded into a read-only
+  in-memory SQLite database with bound values, so queries get full SQL.
+  Checked live with mdbtools 1.0.1 on the Northwind sample.
 - **Lakehouse sources through DuckDB** (DB-048): DuckLake (DuckDB, SQLite or
   PostgreSQL metadata) and Iceberg REST catalogs (OAuth2, token, AWS Glue and
   S3 Tables) attached read-only, with DuckDB allowed only the catalog's own

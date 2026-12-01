@@ -9,7 +9,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use dir::Dir;
+pub use dir::Dir;
 
 // An aggregate must examine the input before it can emit its first row.
 pub const SLOW: &str = "SELECT sum(sin(i)) FROM range(1000000000000) AS numbers(i)";
