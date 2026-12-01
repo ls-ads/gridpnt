@@ -7,7 +7,9 @@ the statements gridpnt would refuse, completes names from your catalog,
 and sends the statement you choose to the gridpnt beside your editor. For
 every language but PartiQL, InfluxQL and SOQL it does more, from SQL and
 MongoDB's queries to Cypher, KQL and Redis commands: see
-[What each language gets](#what-each-language-gets).
+[What each language gets](#what-each-language-gets). In Neovim, a small
+[plugin](#the-neovim-plugin) adds the rest: a key that runs a statement,
+lists to choose a document's connection and dialect, and catalog search.
 
 ## Run SQL from your editor
 
@@ -68,7 +70,8 @@ it and use `M-|` (`shell-command-on-region`) with `gridpnt run`.
 
 With the [language server](#the-language-server) running, its Run lens
 and the `gridpnt.run` command do the same for the statement under the
-cursor, in any query language.
+cursor, in any query language. The [Neovim plugin](#the-neovim-plugin)
+puts that on a key, and opens gridpnt when none is running.
 
 ### How it is kept private
 
@@ -124,7 +127,9 @@ default connection, add its name, or a file, after `lsp`.
 
 #### Neovim
 
-Neovim 0.11 or newer:
+The [Neovim plugin](#the-neovim-plugin) starts the server for every query
+language, and adds commands to run statements and choose a document's
+connection. To start the server without it, in Neovim 0.11 or newer:
 
 ```lua
 vim.lsp.config("gridpnt", {
@@ -142,41 +147,9 @@ from the extension itself:
 vim.filetype.add({ extension = { kql = "kql", promql = "promql" } })
 ```
 
-These add `:GridpntConnection NAME` and `:GridpntDialect NAME`, which
-choose the current document's connection or dialect, and a key that runs
-the statement under the cursor:
-
-```lua
--- Send one of gridpnt's commands for the current document.
-local function gridpnt(command, argument)
-  local client = vim.lsp.get_clients({ bufnr = 0, name = "gridpnt" })[1]
-  if not client then
-    return
-  end
-  -- gridpnt.run takes the cursor's position, in the server's encoding.
-  argument = argument
-    or vim.lsp.util.make_position_params(0, client.offset_encoding).position
-  client:exec_cmd({
-    title = command,
-    command = command,
-    arguments = { vim.uri_from_bufnr(0), argument },
-  })
-end
-
-vim.api.nvim_create_user_command("GridpntConnection", function(opts)
-  gridpnt("gridpnt.useConnection", opts.args)
-end, { nargs = 1 })
-vim.api.nvim_create_user_command("GridpntDialect", function(opts)
-  gridpnt("gridpnt.useDialect", opts.args)
-end, { nargs = 1 })
-vim.keymap.set("n", "<leader>R", function()
-  gridpnt("gridpnt.run")
-end)
-```
-
-In Neovim 0.12, `vim.lsp.codelens.enable()` also shows the Run lens above
-each statement, and `vim.lsp.codelens.run()` runs the one on the cursor's
-line.
+The plugin's commands also work with a server started this way. In Neovim
+0.12, `vim.lsp.codelens.enable()` also shows the Run lens above each
+statement, and `vim.lsp.codelens.run()` runs the one on the cursor's line.
 
 #### VS Code
 
@@ -398,21 +371,24 @@ both, in a comment that starts `gridpnt:`:
 
 ### Commands
 
-The server answers three commands, which your editor sends with the
+The server answers four commands, which your editor sends with the
 protocol's `workspace/executeCommand`:
 
 | Command | Arguments | What it does |
 |---|---|---|
-| `gridpnt.useConnection` | The document's URI, then a connection's name | Uses that connection for the document until the server stops, in its dialect unless you chose another with `gridpnt.useDialect`. With the URI alone, it answers with the names it knows. |
-| `gridpnt.useDialect` | The document's URI, then a dialect's name | Uses that dialect for the document until the server stops. With the URI alone, it answers with every dialect's `id` and `name`. |
-| `gridpnt.run` | The document's URI, then a position | Sends the statement at that position to the gridpnt showing the document's connection, as `gridpnt run --to NAME` would, or as `gridpnt run` would when the document has no connection. |
+| `gridpnt.useConnection` | The document's URI, then a connection's name | Uses that connection for the document until the server stops, in its dialect unless you chose another with `gridpnt.useDialect`. It answers with the edit that writes the choice into the document's [directive](#the-directive), for an editor to offer. With the URI alone, it answers with the names it knows and the one the document uses. |
+| `gridpnt.useDialect` | The document's URI, then a dialect's name | Uses that dialect for the document until the server stops, and answers with the same kind of edit. With the URI alone, it answers with every dialect's `id` and `name`, and the one the document uses. |
+| `gridpnt.run` | The document's URI, then a position or a range | Sends the statement at that position, or the text of that range, such as a selection, to the gridpnt showing the document's connection, as `gridpnt run --to NAME` would, or as `gridpnt run` would when the document has no connection. The directive line is never sent. |
+| `gridpnt.describe` | A `gridpnt://catalog/` URI, as workspace symbols give | Answers with the object's connection, the name a query writes for it, and what the catalog holds about it, in Markdown. |
 
 The Run lens above each statement sends `gridpnt.run` for you. The
 language server never runs a statement itself: the gridpnt that receives
 it checks it again and runs it as if you had typed it at `:`, so a write
 on a connection with `write = on` still waits for you to type the
 connection's name there. When the statement is refused, or no gridpnt is
-running, your editor shows why.
+running, your editor shows why; the error also says whether a gridpnt was
+running for the connection at all, which the
+[Neovim plugin](#the-neovim-plugin) uses to offer to open one.
 
 ### What each language gets
 
@@ -1335,3 +1311,104 @@ catalog cache. Even when a catalog holds 100,000 tables, 95 per cent of
 completions arrive within 20 ms; after you edit a file of 5,000 lines, its
 diagnostics follow within 50 ms. A statement you did not
 change keeps its verdict, so only what you edited is checked again.
+
+## The Neovim plugin
+
+A small plugin for Neovim 0.10 or newer, in the repository's
+`editors/nvim` folder, does in Neovim what a language server cannot:
+
+- It runs the statement under the cursor, or what you select, in the
+  gridpnt for the document's connection, and opens gridpnt in a window of
+  its own when none is running.
+- It chooses a document's connection and dialect from a list, and writes
+  the choice into the [directive](#the-directive) when you want it to
+  last.
+- It finds tables, views and columns in the catalog of every connection,
+  then inserts one's name or shows what the catalog holds about it.
+
+Everything else comes from the [language server](#the-language-server),
+which the plugin starts. Neither runs a statement itself: the gridpnt that
+receives one checks it and runs it, as with `gridpnt run`.
+
+### Installing it
+
+Clone the repository, add the plugin's folder to Neovim's `runtimepath`,
+and call `setup()`, in your `init.lua`:
+
+```lua
+vim.opt.runtimepath:append(vim.fn.expand("~/src/gridpnt/editors/nvim"))
+require("gridpnt").setup()
+```
+
+With lazy.nvim:
+
+```lua
+{
+  "ls-ads/gridpnt",
+  config = function(plugin)
+    vim.opt.runtimepath:append(plugin.dir .. "/editors/nvim")
+    require("gridpnt").setup()
+  end,
+}
+```
+
+`setup()` starts `gridpnt lsp` for SQL and every other query language
+whose extension gridpnt knows, giving a filetype to the extensions Neovim
+has none for, such as `.kql` and `.promql`. Its options are all optional:
+
+| Option | What it does | Default |
+|---|---|---|
+| `cmd` | The gridpnt program, as a list | `{ "gridpnt" }` |
+| `target` | A connection or file that documents use unless they name another, as with `gridpnt lsp work` | None |
+| `filetypes` | The filetypes to start the server for | Those of every query language |
+| `pane` | Where gridpnt opens when none is running: `"float"`, `"split"`, `"vsplit"` or `"tab"` | `"float"` |
+| `keymaps` | `true` for the keys below, or a table that changes some of them | `false` |
+
+`:help gridpnt` covers the rest, once you run `:helptags` on the plugin's
+`doc` folder.
+
+### Commands and keys
+
+| Command | What it does |
+|---|---|
+| `:GridpntRun` | Runs the statement under the cursor; with a range, such as `:'<,'>GridpntRun`, those lines |
+| `:GridpntConnection [NAME]` | Uses the connection `NAME`, or one chosen from a list, which marks the one in use; after a choice from the list, offers to write it into the directive. With `!`, writes it without asking. |
+| `:GridpntDialect [NAME]` | The same for the dialect |
+| `:GridpntFind [TEXT]` | Finds catalog objects whose names match, then inserts the name of the one you choose or shows its details |
+| `:GridpntOpen [NAME]` | Goes to the gridpnt for the connection, opening it if this Neovim has not |
+
+With `keymaps = true`, each document the server serves gets
+`<LocalLeader>r`, which runs the statement under the cursor, or in Visual
+mode exactly what you selected; `<LocalLeader>c` and `<LocalLeader>d`,
+which choose the connection and dialect; and `<LocalLeader>f`, which
+finds. `keymaps = { run = "<leader>r", find = false }` changes one key and
+leaves another out.
+
+### Running a statement
+
+The statement goes where `gridpnt run --to NAME` would send it: to the
+gridpnt showing the document's connection or, for a document with no
+connection, to the one gridpnt that is running. Neovim says
+`gridpnt: sent` when it arrives, and the reason when gridpnt refuses it.
+
+When no gridpnt is running for the connection, the plugin offers to open
+one. It runs `gridpnt NAME` in a floating terminal window, or wherever the
+`pane` option says, and sends the statement once gridpnt is listening,
+waiting up to 30 seconds while it connects. For a document with no
+connection, it first asks which connection to open, and the document uses
+that connection for the rest of the session, as if you had chosen it with
+`:GridpntConnection`. Closing the window leaves gridpnt running, and the
+next statement you run brings the window back. `q` in gridpnt quits it
+and closes the window; if gridpnt stops with an error, the window stays to
+show it.
+
+### Finding catalog objects
+
+`:GridpntFind` searches the same cached catalogs as
+[workspace symbols](#what-each-language-gets): what you have browsed in
+gridpnt, or completion has read, in every connection. Choosing an object
+then inserts its name after the cursor, such as `main.sales.orders` for a
+table in SQL, or shows what the catalog holds about it, such as a table's
+columns, in a float. A location such as
+`gridpnt://catalog/work/main/sales/orders`, which your editor's workspace
+symbol search gives, opens to the same details.

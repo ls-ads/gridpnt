@@ -72,6 +72,12 @@ pub fn error(id: Json, code: i64, message: &str) -> Json {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
+/// An error that also carries `data`, which an editor plugin can act on
+/// while other editors just show the message.
+pub fn error_with_data(id: Json, code: i64, message: &str, data: Json) -> Json {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message, "data": data } })
+}
+
 pub fn notification(method: &str, params: Json) -> Json {
     json!({ "jsonrpc": "2.0", "method": method, "params": params })
 }

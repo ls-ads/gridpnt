@@ -264,18 +264,31 @@ fn commands_choose_a_documents_connection_and_dialect_for_the_session() {
         json!({ "command": "gridpnt.useConnection", "arguments": [uri] }),
     );
     assert_eq!(listed["connections"], json!(["work"]));
+    assert_eq!(listed["current"], Json::Null);
     let refused = s.call(
         "workspace/executeCommand",
         json!({ "command": "gridpnt.useConnection", "arguments": [uri, "nope"] }),
     );
     assert_eq!(refused["error"]["code"], -32602);
-    s.result(
+    // Choosing answers the edit that would write the choice on the first
+    // line, for an editor that offers to keep it.
+    let chosen = s.result(
         "workspace/executeCommand",
         json!({ "command": "gridpnt.useConnection", "arguments": [uri, "work"] }),
+    );
+    let start = json!({ "line": 0, "character": 0 });
+    assert_eq!(
+        chosen["directive"],
+        json!({ "range": { "start": start, "end": start }, "newText": "-- gridpnt: connection=work\n" })
     );
     assert!(s.diagnostics(uri).is_empty());
     let completed = s.result("textDocument/completion", at(uri, after(text, "o.", false)));
     assert_eq!(labels(&completed), ["created_at", "order_id", "total"]);
+    let listed = s.result(
+        "workspace/executeCommand",
+        json!({ "command": "gridpnt.useConnection", "arguments": [uri] }),
+    );
+    assert_eq!(listed["current"], "work");
 
     // A dialect of another language keeps the connection, says so, and the
     // connection's guard still decides.
@@ -290,9 +303,14 @@ fn commands_choose_a_documents_connection_and_dialect_for_the_session() {
             .iter()
             .any(|d| d["id"] == "cypher")
     );
-    s.result(
+    assert_eq!(dialects["current"], "postgres");
+    let chosen = s.result(
         "workspace/executeCommand",
         json!({ "command": "gridpnt.useDialect", "arguments": [uri, "cypher"] }),
+    );
+    assert_eq!(
+        chosen["directive"]["newText"],
+        "// gridpnt: connection=work dialect=cypher\n"
     );
     // Besides the note, only the Cypher parser speaks (it reads the SQL as
     // Cypher): no guard warning, since the read is still a read.
@@ -356,8 +374,24 @@ fn run_hands_the_statement_to_a_running_gridpnt_without_the_directive() {
         "workspace/executeCommand",
         json!({ "command": "gridpnt.run", "arguments": arguments }),
     );
-    assert_eq!(sent["sent"], true);
+    assert_eq!(sent, json!({ "sent": true, "connection": "work" }));
     assert_eq!(inbox.recv_timeout(Duration::from_secs(5)).unwrap(), "SELECT 2\nFROM t");
+
+    // A range runs the text it covers, as a selection does, but never the
+    // directive line.
+    let selection = json!({ "start": { "line": 0, "character": 0 }, "end": after(text, "SELECT 1", false) });
+    let sent = s.result(
+        "workspace/executeCommand",
+        json!({ "command": "gridpnt.run", "arguments": [uri, selection] }),
+    );
+    assert_eq!(sent["sent"], true);
+    assert_eq!(inbox.recv_timeout(Duration::from_secs(5)).unwrap(), "SELECT 1");
+    let empty = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 1, "character": 0 } });
+    let nothing = s.call(
+        "workspace/executeCommand",
+        json!({ "command": "gridpnt.run", "arguments": [uri, empty] }),
+    );
+    assert_eq!(nothing["error"]["message"], "there is nothing to run in the selection");
 
     // The receiving gridpnt's guard still decides.
     let refused = s.call(
@@ -366,10 +400,15 @@ fn run_hands_the_statement_to_a_running_gridpnt_without_the_directive() {
     );
     let reason = refused["error"]["message"].as_str().unwrap();
     assert!(reason.starts_with("refused (read-only)"), "{reason}");
+    assert_eq!(
+        refused["error"]["data"],
+        json!({ "running": true, "connection": "work" })
+    );
     assert!(inbox.recv_timeout(Duration::from_millis(200)).is_err());
     s.finish();
 
-    // With nothing listening, the editor is told plainly.
+    // With nothing listening, the editor is told plainly, and a plugin
+    // learns that no gridpnt is running, so it can offer to open one.
     let nobody = Dir::new("run-nobody");
     let mut s = Session::start(LspServer::without_target().with_run_dir(nobody.0.clone()));
     s.initialize(json!({}));
@@ -381,6 +420,7 @@ fn run_hands_the_statement_to_a_running_gridpnt_without_the_directive() {
     let reason = failed["error"]["message"].as_str().unwrap();
     assert!(reason.contains("no running gridpnt"), "{reason}");
     assert!(reason.contains("does not run statements itself"), "{reason}");
+    assert_eq!(failed["error"]["data"], json!({ "running": false, "connection": null }));
     s.finish();
 }
 
@@ -629,6 +669,69 @@ fn workspace_symbols_search_the_catalogs_of_every_connection() {
     );
     let first = s.result("workspace/symbol", json!({ "query": "orders_2019" }));
     assert_eq!(first[0]["location"]["uri"], "gridpnt://catalog/archive/old/orders_2019");
+    s.finish();
+}
+
+#[test]
+fn describe_gives_a_catalog_objects_name_for_a_query_and_its_card() {
+    let dir = Dir::new("describe");
+    let work = dir.0.join("catalog-work.json");
+    drop(sales_cache(work.clone()));
+    let graph = dir.0.join("catalog-graph.json");
+    let mut cache = CatalogCache::at(graph.clone());
+    cache.put(&[], &[node("Person", NodeKind::Table, "label")]);
+    drop(cache);
+    let server = LspServer::without_target().with_connections(
+        vec![
+            configured("work", "postgres", false, Some(work)),
+            configured("graph", "cypher", false, Some(graph)),
+        ],
+        None,
+    );
+    let mut s = Session::start(server);
+    s.initialize(json!({}));
+    let describe = |s: &mut Session, uri: &str| {
+        s.call(
+            "workspace/executeCommand",
+            json!({ "command": "gridpnt.describe", "arguments": [uri] }),
+        )
+    };
+
+    // What workspace symbols found opens as the name a query writes and
+    // what the catalog holds.
+    let found = s.result("workspace/symbol", json!({ "query": "orders" }));
+    let orders = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|symbol| symbol["name"] == "orders")
+        .unwrap_or_else(|| panic!("{found}"));
+    let table = describe(&mut s, orders["location"]["uri"].as_str().unwrap())["result"].clone();
+    assert_eq!(table["connection"], "work");
+    assert_eq!(table["name"], "main.sales.orders");
+    let card = table["markdown"].as_str().unwrap();
+    assert!(card.starts_with("**table** `main.sales.orders`"), "{card}");
+    assert!(card.contains("- `order_id`: `bigint`"), "{card}");
+
+    // A column is written by its own name; so is anything outside SQL.
+    let column = describe(&mut s, "gridpnt://catalog/work/main/sales/orders/total")["result"].clone();
+    assert_eq!(column["name"], "total");
+    assert!(column["markdown"].as_str().unwrap().contains("decimal(10,2)"));
+    let label = describe(&mut s, "gridpnt://catalog/graph/Person")["result"].clone();
+    assert_eq!(label["name"], "Person");
+
+    // An object the cache does not hold is still named, and says so.
+    let missing = describe(&mut s, "gridpnt://catalog/work/main/sales/refunds")["result"].clone();
+    assert_eq!(missing["name"], "main.sales.refunds");
+    assert!(
+        missing["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("not in the cached catalog")
+    );
+    for wrong in ["gridpnt://catalog/nope/t", "gridpnt://catalog/work", "file:///work.sql"] {
+        assert_eq!(describe(&mut s, wrong)["error"]["code"], -32602, "{wrong}");
+    }
     s.finish();
 }
 

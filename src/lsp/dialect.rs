@@ -280,36 +280,47 @@ pub fn is_local(kind: &Kind) -> bool {
     matches!(kind, Kind::Sqlite { .. } | Kind::DuckDb { .. } | Kind::Access { .. })
 }
 
+/// Every file extension that names a profile, with the profile's id. The
+/// Neovim plugin starts the language server for each of these
+/// (`editors/nvim/lua/gridpnt/filetypes.lua`), and its tests check that.
+pub static EXTENSIONS: &[(&str, &str)] = &[
+    ("sql", "generic"),
+    ("pgsql", "postgres"),
+    ("psql", "postgres"),
+    ("mysql", "mysql"),
+    ("tsql", "tsql"),
+    ("plsql", "oracle"),
+    ("hql", "spark"),
+    ("cql", "cql"),
+    ("partiql", "partiql"),
+    ("influxql", "influxql"),
+    ("soql", "soql"),
+    ("n1ql", "sqlpp"),
+    ("sqlpp", "sqlpp"),
+    ("mql", "mql"),
+    ("mongodb", "mql"),
+    ("cypher", "cypher"),
+    ("cyp", "cypher"),
+    ("kql", "kql"),
+    ("csl", "kql"),
+    ("promql", "promql"),
+    ("metricsql", "metricsql"),
+    ("logql", "logql"),
+    ("logsql", "logsql"),
+    ("spl", "spl"),
+    ("esql", "esql"),
+    ("rq", "sparql"),
+    ("sparql", "sparql"),
+    ("aql", "aql"),
+    ("surql", "surrealql"),
+    ("surrealql", "surrealql"),
+    ("redis", "redis"),
+];
+
 /// The profile a file extension names, for languages and dialects that
 /// have extensions of their own.
 pub fn for_extension(extension: &str) -> Option<&'static Dialect> {
-    let id = match extension {
-        "sql" => "generic",
-        "pgsql" | "psql" => "postgres",
-        "mysql" => "mysql",
-        "tsql" => "tsql",
-        "plsql" => "oracle",
-        "hql" => "spark",
-        "cql" => "cql",
-        "partiql" => "partiql",
-        "influxql" => "influxql",
-        "soql" => "soql",
-        "n1ql" | "sqlpp" => "sqlpp",
-        "mql" | "mongodb" => "mql",
-        "cypher" | "cyp" => "cypher",
-        "kql" | "csl" => "kql",
-        "promql" => "promql",
-        "metricsql" => "metricsql",
-        "logql" => "logql",
-        "logsql" => "logsql",
-        "spl" => "spl",
-        "esql" => "esql",
-        "rq" | "sparql" => "sparql",
-        "aql" => "aql",
-        "surql" | "surrealql" => "surrealql",
-        "redis" => "redis",
-        _ => return None,
-    };
+    let (_, id) = EXTENSIONS.iter().find(|(known, _)| *known == extension)?;
     by_name(id)
 }
 
@@ -393,5 +404,8 @@ mod tests {
         assert!(for_extension("txt").is_none());
         assert_eq!(for_language_id("kusto").unwrap().id, "kql");
         assert!(for_language_id("json").is_none());
+        for (extension, id) in EXTENSIONS {
+            assert_eq!(for_extension(extension).map(|d| d.id), Some(*id), "{extension}");
+        }
     }
 }

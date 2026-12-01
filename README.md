@@ -9,6 +9,7 @@ editor, and for your AI agent.
   tables and run queries, then sort, filter, copy and export the results.
 - **In your editor**: `gridpnt lsp` checks and completes queries in every
   query language gridpnt speaks, and runs them in the gridpnt beside it.
+  The [Neovim plugin](docs/editor.md#the-neovim-plugin) adds keys and pickers.
 - **For your AI agent**: `gridpnt mcp` lets an agent explore the catalog,
   profile tables and run read-only queries. By default it sees the shape of
   each result, never a cell value.

@@ -1,8 +1,44 @@
 //! Document URIs: the file name and extension behind `file:///...`, so a
-//! document's language can follow its extension. (EDIT-006)
+//! document's language can follow its extension (EDIT-006); and the
+//! `gridpnt://catalog/...` URIs that name catalog objects, which have no
+//! file of their own (EDIT-010).
 //!
 //! Editors percent-encode URIs, and on Windows they also encode the drive's
 //! colon (`file:///c%3A/Users/...`), so the path is decoded before use.
+
+/// How a catalog object's URI starts: the connection's name and the
+/// object's path follow, each part percent-encoded.
+const CATALOG: &str = "gridpnt://catalog/";
+
+/// The URI of the object at `path` in `connection`'s catalog, which
+/// workspace symbols give as its location for an editor plugin to open.
+pub fn catalog_uri(connection: &str, path: &[String]) -> String {
+    let encode = |part: &str| {
+        part.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect::<String>()
+    };
+    let mut uri = format!("{CATALOG}{}", encode(connection));
+    for part in path {
+        uri.push('/');
+        uri.push_str(&encode(part));
+    }
+    uri
+}
+
+/// The connection and path a catalog URI names: `catalog_uri` undone.
+pub fn catalog_path(uri: &str) -> Option<(String, Vec<String>)> {
+    let mut parts = uri
+        .strip_prefix(CATALOG)?
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(decode);
+    let connection = parts.next()?;
+    Some((connection, parts.collect()))
+}
 
 /// The decoded path of a URI: `/home/me/q.sql` for `file:///home/me/q.sql`,
 /// `C:/Users/me/q.sql` for `file:///C:/Users/me/q.sql`, and the opaque part
@@ -101,5 +137,22 @@ mod tests {
         assert_eq!(extension("file:///home/me/.sql"), None);
         assert_eq!(extension("file:///home/me/notes"), None);
         assert_eq!(extension("untitled:Untitled-1"), None);
+    }
+
+    #[test]
+    fn catalog_uris_name_a_connection_and_a_path_and_decode_back() {
+        let path = vec!["main".to_string(), "Sales / EU".to_string(), "été".to_string()];
+        let uri = catalog_uri("night shift", &path);
+        assert_eq!(
+            uri,
+            "gridpnt://catalog/night%20shift/main/Sales%20%2F%20EU/%C3%A9t%C3%A9"
+        );
+        assert_eq!(catalog_path(&uri), Some(("night shift".to_string(), path)));
+        assert_eq!(
+            catalog_path("gridpnt://catalog/work"),
+            Some(("work".into(), Vec::new()))
+        );
+        assert_eq!(catalog_path("gridpnt://catalog/"), None);
+        assert_eq!(catalog_path("file:///work/main"), None);
     }
 }

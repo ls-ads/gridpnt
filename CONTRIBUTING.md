@@ -35,6 +35,10 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+`cargo test` also runs the Neovim plugin's tests (`editors/nvim`) in a
+headless Neovim 0.10 or newer, when one is on your `PATH` or named by
+`GRIDPNT_NVIM`; without one it skips them.
+
 ## Licensing
 
 By contributing to gridpnt, you agree that your contributions will be licensed

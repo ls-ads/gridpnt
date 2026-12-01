@@ -355,6 +355,11 @@ impl Source {
         &self.shared.name
     }
 
+    /// The dialect of the connection's database.
+    pub fn dialect(&self) -> &'static super::dialect::Dialect {
+        self.shared.dialect
+    }
+
     pub fn can_fetch(&self) -> bool {
         lock(&self.connection).is_some() || lock(&self.jobs).is_some()
     }

@@ -26,6 +26,20 @@ This project follows [Semantic Versioning](https://semver.org/).
   with its cardinality; keys to tables left out are noted on their columns.
   It reads only the catalog, describes only the tables in the diagram, and
   takes at most 200 tables.
+- **A Neovim plugin** (M5, wave L9), in `editors/nvim`: plain Lua for Neovim
+  0.10 and newer that starts `gridpnt lsp` for every query language and adds
+  only what a language server cannot do. `:GridpntRun` sends the statement
+  under the cursor, a range of lines or the selection to the gridpnt for the
+  document's connection, and when none is running offers to open one in a
+  floating terminal, then sends the statement there. `:GridpntConnection`
+  and `:GridpntDialect` choose from lists and can write the choice into the
+  `gridpnt:` directive; `:GridpntFind` searches every connection's cached
+  catalog, then inserts a name or shows its details. The language server
+  grew with it: `gridpnt.run` takes a range, the new `gridpnt.describe`
+  describes a catalog object, choosing a connection or dialect answers the
+  directive edit, and a failed run says whether any gridpnt was running.
+  CI tests it headless on Neovim 0.10, 0.11 and 0.12, on Linux, macOS and
+  Windows.
 - **SPL, ES|QL, SPARQL, AQL, SurrealQL, Redis commands and A1 ranges in the
   language server** (M5, wave L8): a parser for each, completion from the
   catalog and from what the query has built so far (pipeline fields,

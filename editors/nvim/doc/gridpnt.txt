@@ -1,0 +1,244 @@
+*gridpnt.txt*  Run queries in gridpnt from Neovim
+
+                                                                     *gridpnt*
+gridpnt is one safe, fast door to every database: in your terminal, in your
+editor, and for your AI agent. This plugin is the editor part, in Neovim.
+It starts gridpnt's language server, `gridpnt lsp`, and adds what a
+language server cannot do:
+
+- run the statement under the cursor, or the lines you select, in the
+  gridpnt beside your editor, and open one if none is running;
+- choose a buffer's connection and dialect from a list;
+- find tables, views and columns in the catalog of every connection.
+
+Everything else, such as completion, hover, diagnostics and formatting,
+comes from the language server, so other editors get it too. The plugin
+never runs a statement itself: the gridpnt that receives one checks it and
+runs it as if you had typed it at its `:` prompt.
+
+==============================================================================
+CONTENTS                                                    *gridpnt-contents*
+
+  1. Install ............................................ |gridpnt-install|
+  2. Setup .............................................. |gridpnt-setup|
+  3. Options ............................................ |gridpnt-options|
+  4. Running statements ................................. |gridpnt-run|
+  5. The gridpnt window ................................. |gridpnt-pane|
+  6. Connection and dialect ............................. |gridpnt-choose|
+  7. Finding catalog objects ............................ |gridpnt-find|
+  8. Keys ............................................... |gridpnt-keys|
+  9. Lua functions ...................................... |gridpnt-lua|
+
+==============================================================================
+1. Install                                                   *gridpnt-install*
+
+You need Neovim 0.10 or newer, and `gridpnt` on your PATH (or see the `cmd`
+option). The plugin is the `editors/nvim` folder of gridpnt's repository.
+Clone the repository, then add that folder to 'runtimepath' in your
+init.lua: >lua
+
+    vim.opt.runtimepath:append(vim.fn.expand("~/src/gridpnt/editors/nvim"))
+    require("gridpnt").setup()
+<
+With lazy.nvim: >lua
+
+    {
+      "ls-ads/gridpnt",
+      config = function(plugin)
+        vim.opt.runtimepath:append(plugin.dir .. "/editors/nvim")
+        require("gridpnt").setup()
+      end,
+    }
+<
+To read this file with |:help|, build its tags once: >vim
+
+    :helptags ~/src/gridpnt/editors/nvim/doc
+<
+==============================================================================
+2. Setup                                                       *gridpnt-setup*
+
+                                                             *gridpnt.setup()*
+require("gridpnt").setup({opts})
+    Starts `gridpnt lsp` with Neovim's own LSP client for SQL and every other
+    query language gridpnt reads, and maps the keys you ask for. One server
+    serves every buffer. {opts} is a table of |gridpnt-options|, all
+    optional.
+
+    The plugin gives a filetype to the extensions gridpnt reads a language
+    from that Neovim does not know, such as `.kql`, `.promql` and `.surql`:
+    SQL dialects such as `.pgsql` get "sql", the rest their dialect's name.
+    An extension you have given a filetype yourself keeps it.
+
+The commands are there as soon as the plugin is loaded. They work with any
+language server called "gridpnt", so if you start `gridpnt lsp` yourself,
+as gridpnt's documentation shows for Neovim 0.11, you can leave setup() out.
+
+==============================================================================
+3. Options                                                   *gridpnt-options*
+
+cmd         The gridpnt program, as a list: what comes before `lsp` when
+            the server starts, and before the connection's name when a
+            gridpnt window opens. Default: `{ "gridpnt" }`.
+
+target      A connection, or a database file, that buffers use unless they
+            name another: the server runs as `gridpnt lsp TARGET`. Default:
+            none, so a buffer has a connection only once it names one.
+
+filetypes   The filetypes to start the server for. Default: SQL and every
+            filetype a query-language file gets (see |gridpnt.setup()|).
+
+pane        Where gridpnt opens when you run a statement and none is
+            running: "float", "split", "vsplit" or "tab". Default: "float".
+
+keymaps     false for no keys, true for the keys in |gridpnt-keys|, or a
+            table that changes some of them. Default: false.
+
+Example: >lua
+
+    require("gridpnt").setup({
+      target = "work",
+      pane = "vsplit",
+      keymaps = true,
+    })
+<
+==============================================================================
+4. Running statements                                          *gridpnt-run*
+
+                                                                *:GridpntRun*
+:GridpntRun
+    Run the statement under the cursor in the gridpnt showing the buffer's
+    connection. Statements end where gridpnt's language server says, which
+    for SQL is at `;`; the first line's `gridpnt:` directive is never sent.
+
+:[range]GridpntRun
+    Run the lines in [range] instead, such as the lines of a selection
+    (`:'<,'>GridpntRun`). The key in |gridpnt-keys| sends exactly the
+    characters you selected.
+
+The statement goes where `gridpnt run --to CONNECTION` would send it: to the
+gridpnt showing the buffer's connection, or, for a buffer with no
+connection, to the one gridpnt that is running. That gridpnt checks the
+statement and runs it, and its grid shows the result. "gridpnt: sent" means
+it arrived; a refusal, such as a write on a read-only connection, is shown
+as a message. When no gridpnt is running, see |gridpnt-pane|.
+
+==============================================================================
+5. The gridpnt window                                          *gridpnt-pane*
+
+When you run a statement and no gridpnt is running for the buffer's
+connection, the plugin offers to open one. It runs `gridpnt CONNECTION` in a
+terminal window, a float unless the `pane` option says otherwise, and sends
+the statement as soon as gridpnt is listening. It waits up to 30 seconds,
+as a remote database can take a while to connect. For a buffer with no
+connection, it first asks which one to open, and the buffer uses that
+connection for the rest of the session, as |:GridpntConnection| would.
+
+Closing the window does not stop gridpnt: it keeps its connection and goes
+on taking statements, and its window comes back with the next one you run.
+`q` in gridpnt quits it and closes the window. If gridpnt stops with an
+error, the window stays open to show it.
+
+                                                               *:GridpntOpen*
+:GridpntOpen [connection]
+    Go to the gridpnt for [connection], or for the buffer's connection: the
+    window this Neovim opened before, shown again if you closed it, or a
+    new one. For a buffer with no connection, asks which connection to
+    open.
+
+==============================================================================
+6. Connection and dialect                                    *gridpnt-choose*
+
+A buffer's connection is the database its statements run on and complete
+from; its dialect is the query language it is written in. gridpnt settles
+both by itself, from the first line's `gridpnt:` directive, the server's
+target, or the file's extension. These commands choose them by hand, for as
+long as the language server runs.
+
+                                                         *:GridpntConnection*
+:GridpntConnection
+    Choose the buffer's connection from the connections in
+    connections.ini; the one in use is marked. A connection brings its
+    dialect. Then the plugin offers to write the choice on the first line,
+    as a `gridpnt:` directive, so it lasts beyond this session.
+
+:GridpntConnection {name}
+    Use the connection {name}, and write nothing. <Tab> completes names.
+
+:GridpntConnection! [name]
+    The same, and write the directive without asking.
+
+                                                            *:GridpntDialect*
+:GridpntDialect[!] [name]
+    The same for the dialect: {name} is a dialect, such as `postgres`,
+    `tsql` or `kql`, or another name it goes by, such as `postgresql` or
+    `kusto`.
+
+The directive keeps what you did not choose: choosing a dialect keeps the
+connection it names. Choosing a connection without a dialect drops the
+dialect it names, since the connection brings its own.
+
+==============================================================================
+7. Finding catalog objects                                     *gridpnt-find*
+
+                                                               *:GridpntFind*
+:GridpntFind [text]
+    Find tables, views and columns whose names match [text] in the cached
+    catalogs of every connection, up to 200 of them; without [text], asks
+    for it. Then choose one, and what to do with it:
+
+    Insert       Put its name after the cursor: a table's or view's whole
+                 path in SQL, such as `main.sales.orders`, a column's own
+                 name, and the object's name in other languages.
+    Show details Show what the catalog holds about it in a float, such as
+                 a table's description and columns.
+
+Only what gridpnt has cached is searched: what you have browsed in gridpnt,
+or what completion has read.
+
+The language server gives each object a location such as
+`gridpnt://catalog/work/main/sales/orders`. Opening one, for example from
+|vim.lsp.buf.workspace_symbol()|, shows the object's details in a buffer.
+
+==============================================================================
+8. Keys                                                        *gridpnt-keys*
+
+With `keymaps = true`, each buffer the language server serves gets these
+keys:
+
+    <LocalLeader>r   Run the statement under the cursor; in Visual mode,
+                     the characters or lines selected.
+    <LocalLeader>c   |:GridpntConnection|
+    <LocalLeader>d   |:GridpntDialect|
+    <LocalLeader>f   |:GridpntFind|
+
+A table changes some of them, by action, and false leaves one out: >lua
+
+    keymaps = { run = "<leader>r", find = false }
+<
+==============================================================================
+9. Lua functions                                                *gridpnt-lua*
+
+                                                               *gridpnt.run()*
+require("gridpnt").run({opts})
+    |:GridpntRun|. `{ selection = true }` runs the last Visual selection,
+    exactly; `{ lines = { first, last } }` runs those lines.
+
+                                                        *gridpnt.connection()*
+require("gridpnt").connection({name}, {opts})
+    |:GridpntConnection|: {name} may be nil, to choose from the list.
+    `{ write = true }` writes the directive without asking.
+
+                                                           *gridpnt.dialect()*
+require("gridpnt").dialect({name}, {opts})
+    |:GridpntDialect|, the same way.
+
+                                                              *gridpnt.find()*
+require("gridpnt").find({text}, {opts})
+    |:GridpntFind|. `{ action = "insert" }` or `{ action = "details" }`
+    does that with the object chosen, without asking.
+
+                                                              *gridpnt.open()*
+require("gridpnt").open({connection})
+    |:GridpntOpen|.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

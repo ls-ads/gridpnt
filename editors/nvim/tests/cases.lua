@@ -1,0 +1,293 @@
+-- The plugin's test cases. Each runs in a Neovim of its own, started by
+-- tests/nvim_plugin.rs, which says what each expects of the sandbox.
+
+local H = require("helpers")
+
+local cases = {}
+
+-- setup() starts one server for every query-language buffer and none for
+-- other files, and the plugin knows every extension the server does.
+function cases.attach()
+  require("gridpnt").setup({ cmd = { H.bin } })
+
+  local known = vim.split(assert(vim.env.GRIDPNT_TEST_EXTENSIONS), ",")
+  local plugin = vim.tbl_keys(require("gridpnt.filetypes").extensions)
+  table.sort(known)
+  table.sort(plugin)
+  H.equal(plugin, known, "the extensions the plugin starts the server for")
+
+  local first
+  for _, extension in ipairs(known) do
+    local server = H.served(H.edit("query." .. extension, { "" }))
+    first = first or server
+    H.equal(server.id, first.id, "the server for ." .. extension)
+  end
+
+  local notes = H.edit("notes.txt", { "SELECT 1" })
+  vim.wait(200)
+  H.equal(H.server(notes), nil, "a server for a text file")
+  vim.cmd("GridpntRun")
+  H.message("no gridpnt language server for this buffer")
+
+  for _, command in ipairs({ "GridpntRun", "GridpntConnection", "GridpntDialect", "GridpntFind", "GridpntOpen" }) do
+    H.equal(vim.fn.exists(":" .. command), 2, ":" .. command)
+  end
+  H.equal(vim.fn.maparg("<localleader>r", "n"), "", "a key nobody asked for")
+end
+
+-- The help file builds into tags, and every command and section the plugin
+-- promises has one.
+function cases.help()
+  local doc = H.dir .. "/help/doc"
+  vim.fn.mkdir(doc, "p")
+  local source = vim.api.nvim_get_runtime_file("doc/gridpnt.txt", false)[1]
+  vim.fn.writefile(vim.fn.readfile(source), doc .. "/gridpnt.txt")
+  vim.cmd.helptags(vim.fn.fnameescape(doc))
+  vim.opt.runtimepath:prepend(H.dir .. "/help")
+  for _, tag in ipairs({
+    "gridpnt",
+    "gridpnt-install",
+    "gridpnt-setup",
+    "gridpnt-options",
+    "gridpnt-run",
+    "gridpnt-pane",
+    "gridpnt-choose",
+    "gridpnt-find",
+    "gridpnt-keys",
+    "gridpnt-lua",
+    ":GridpntRun",
+    ":GridpntConnection",
+    ":GridpntDialect",
+    ":GridpntFind",
+    ":GridpntOpen",
+  }) do
+    vim.cmd.help(tag)
+  end
+end
+
+-- :GridpntRun sends the statement under the cursor, the lines of a range,
+-- or with the key in visual mode the selection, to the gridpnt showing the
+-- buffer's connection. tests/nvim_plugin.rs puts a stand-in pane there for
+-- `work` and checks what reaches it: never the directive, never the write.
+function cases.run()
+  require("gridpnt").setup({ cmd = { H.bin }, keymaps = true })
+  local code = H.edit("run.sql", {
+    "-- gridpnt: connection=work",
+    "SELECT 1;",
+    "",
+    "SELECT 2",
+    "FROM t;",
+    "DROP TABLE t;",
+  })
+  H.served(code)
+  H.truthy(vim.fn.maparg("<localleader>r", "x") ~= "", "the run key in visual mode")
+
+  vim.api.nvim_win_set_cursor(0, { 4, 3 })
+  vim.cmd("GridpntRun")
+  H.message("gridpnt: sent")
+
+  vim.cmd("2GridpntRun")
+  H.message("gridpnt: sent")
+
+  vim.api.nvim_win_set_cursor(0, { 2, 0 })
+  H.keys("v7l<localleader>r")
+  H.message("gridpnt: sent")
+  H.equal(vim.fn.mode(), "n", "the mode after running a selection")
+
+  -- The pane's own check refuses a write, and the editor hears why.
+  vim.api.nvim_win_set_cursor(0, { 6, 0 })
+  vim.cmd("GridpntRun")
+  H.message("refused (read-only)")
+end
+
+-- With no gridpnt running, :GridpntRun offers to open one in a terminal
+-- window and sends the statement there once it listens. This is the real
+-- gridpnt, on the sandbox's SQLite connection `shop`.
+function cases.pane()
+  require("gridpnt").setup({ cmd = { H.bin } })
+  local code = H.edit("pane.sql", { "-- gridpnt: connection=shop", "SELECT name FROM people WHERE id = 1" })
+  H.served(code)
+  local editing = vim.api.nvim_get_current_win()
+  local function back()
+    vim.api.nvim_set_current_win(editing)
+    vim.cmd("stopinsert")
+  end
+  vim.api.nvim_win_set_cursor(editing, { 2, 0 })
+
+  H.answer("Open gridpnt shop")
+  vim.cmd("GridpntRun")
+  H.message("gridpnt: sent", 40000)
+  H.equal(H.asked[1].prompt, "No gridpnt is running for shop", "the offer")
+  local float = vim.api.nvim_get_current_win()
+  H.truthy(vim.api.nvim_win_get_config(float).relative ~= "", "gridpnt opens in a float")
+  local term = vim.api.nvim_win_get_buf(float)
+  H.equal(vim.bo[term].buftype, "terminal", "the float's buffer type")
+  H.wait("the result in gridpnt's grid", function()
+    return H.holds(term, "Ada")
+  end, 20000)
+
+  -- Closing the window leaves gridpnt running, and the next statement
+  -- brings it back.
+  vim.api.nvim_win_close(float, true)
+  back()
+  vim.cmd("GridpntRun")
+  H.message("gridpnt: sent")
+  H.truthy(#vim.fn.win_findbuf(term) > 0, "gridpnt shown again")
+
+  -- :GridpntOpen goes to it.
+  back()
+  vim.cmd("GridpntOpen")
+  H.wait("gridpnt's window to be the current one", function()
+    return vim.api.nvim_get_current_buf() == term
+  end)
+
+  -- A buffer with no connection runs in the one gridpnt there is.
+  back()
+  local plain = H.edit("plain.sql", { "SELECT 2" })
+  H.served(plain)
+  vim.cmd("GridpntRun")
+  H.message("gridpnt: sent")
+
+  -- q quits gridpnt, and its window goes with it.
+  vim.api.nvim_chan_send(vim.bo[term].channel, "q")
+  H.wait("gridpnt to quit", function()
+    return not vim.api.nvim_buf_is_valid(term)
+  end)
+
+  -- With nothing running and no connection, the plugin asks which
+  -- connection to open, and the buffer uses it from then on.
+  back()
+  vim.api.nvim_win_set_buf(editing, plain)
+  H.answer("shop")
+  vim.cmd("GridpntRun")
+  H.message("gridpnt: sent", 40000)
+  H.equal(H.asked[#H.asked].prompt, "No gridpnt is running. Open one for", "the question")
+  local listed = H.command(plain, "gridpnt.useConnection", { vim.uri_from_bufnr(plain) })
+  H.equal(listed.current, "shop", "the buffer's connection")
+  local again = vim.api.nvim_get_current_buf()
+  vim.api.nvim_chan_send(vim.bo[again].channel, "q")
+  H.wait("gridpnt to quit again", function()
+    return not vim.api.nvim_buf_is_valid(again)
+  end)
+
+  -- A gridpnt that cannot open its connection stops, and its window, a
+  -- split this time, stays to show why.
+  require("gridpnt").setup({ cmd = { H.bin }, pane = "split" })
+  back()
+  local broken = H.edit("broken.sql", { "-- gridpnt: connection=broken", "SELECT 1" })
+  H.served(broken)
+  vim.api.nvim_win_set_cursor(0, { 2, 0 })
+  H.answer("Open gridpnt broken")
+  vim.cmd("GridpntRun")
+  H.message("stopped before it took the statement", 20000)
+  local split = vim.api.nvim_get_current_win()
+  H.equal(vim.api.nvim_win_get_config(split).relative, "", "gridpnt opens in a split")
+  H.equal(vim.bo[vim.api.nvim_win_get_buf(split)].buftype, "terminal", "the split's buffer type")
+end
+
+-- :GridpntConnection and :GridpntDialect choose from the server's lists,
+-- and write the choice into the directive when asked to.
+function cases.choose()
+  require("gridpnt").setup({ cmd = { H.bin } })
+  local code = H.edit("choose.sql", { "SELECT 1" })
+  H.served(code)
+  local function first_line()
+    return H.lines(code)[1]
+  end
+
+  H.answer("work")
+  H.answer("Also write")
+  vim.cmd("GridpntConnection")
+  H.wait("the directive", function()
+    return first_line() == "-- gridpnt: connection=work"
+  end)
+  H.equal(H.asked[1], { prompt = "Connection for this buffer", items = { "work", "shop", "broken" } }, "the list")
+  H.equal(H.asked[2].prompt, "Using work", "the offer")
+  local lenses = H.request(code, "textDocument/codeLens", { textDocument = { uri = vim.uri_from_bufnr(code) } })
+  H.equal(lenses[1].command.title, "▶ Run on work", "the Run lens")
+
+  -- The list marks what is in use; a choice kept for the session only
+  -- leaves the first line alone.
+  local function dialect()
+    return H.command(code, "gridpnt.useDialect", { vim.uri_from_bufnr(code) }).current
+  end
+  H.answer("DuckDB")
+  H.answer("this session only")
+  vim.cmd("GridpntDialect")
+  H.eventually("the dialect", function()
+    return dialect() == "duckdb"
+  end)
+  H.truthy(vim.tbl_contains(H.asked[3].items, "PostgreSQL (postgres) (in use)"), "the dialect in use is marked")
+  H.wait("the offer to be answered", function()
+    return #H.asked == 4
+  end)
+  H.equal(first_line(), "-- gridpnt: connection=work", "the directive after a session choice")
+
+  -- With !, a choice by name is written straight away; without, never.
+  vim.cmd("GridpntDialect! duckdb")
+  H.wait("the dialect written", function()
+    return first_line() == "-- gridpnt: connection=work dialect=duckdb"
+  end)
+  vim.cmd("GridpntDialect postgres")
+  H.eventually("postgres", function()
+    return dialect() == "postgres"
+  end)
+  H.equal(first_line(), "-- gridpnt: connection=work dialect=duckdb", "the directive after a choice by name")
+
+  vim.cmd("GridpntConnection nope")
+  H.message("no connection is called `nope`")
+
+  H.equal(vim.fn.getcompletion("GridpntConnection w", "cmdline"), { "work" }, "connections completed")
+  H.truthy(vim.tbl_contains(vim.fn.getcompletion("GridpntDialect post", "cmdline"), "postgres"), "dialects completed")
+end
+
+-- :GridpntFind searches every connection's cached catalog, then inserts the
+-- name of what was picked or shows its card; a catalog location opened
+-- from the server's workspace symbols shows the card too.
+function cases.find()
+  require("gridpnt").setup({ cmd = { H.bin } })
+  local code = H.edit("find.sql", { "SELECT * FROM " })
+  H.served(code)
+  vim.api.nvim_win_set_cursor(0, { 1, 13 })
+
+  H.answer("orders  table")
+  H.answer("Insert")
+  vim.cmd("GridpntFind orders")
+  H.wait("the name", function()
+    return H.lines(code)[1] == "SELECT * FROM main.sales.orders"
+  end)
+  H.equal(H.asked[1].items, { "orders  table  work: main.sales" }, "what was found")
+
+  -- With no query given, the plugin asks for one.
+  local asked = #H.asked
+  H.answer("total")
+  H.answer("total  column")
+  H.answer("Show details")
+  vim.cmd("GridpntFind")
+  local card
+  H.wait("the card in a float", function()
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      local buf = vim.api.nvim_win_get_buf(win)
+      if vim.api.nvim_win_get_config(win).relative ~= "" and H.holds(buf, "decimal(10,2)") then
+        card = buf
+        return true
+      end
+    end
+    return false
+  end)
+  H.equal(H.asked[asked + 1].prompt, "Find in the catalog: ", "the question")
+  H.truthy(H.holds(card, "main.sales.orders"), "the card names the table")
+
+  vim.cmd.edit("gridpnt://catalog/work/main/sales/orders")
+  local opened = vim.api.nvim_get_current_buf()
+  H.wait("the card in the buffer", function()
+    return H.holds(opened, "order_id")
+  end)
+  H.truthy(H.holds(opened, "**table** `main.sales.orders`"), "the buffer's card")
+  H.equal(vim.bo[opened].filetype, "markdown", "the card's filetype")
+
+  vim.cmd("GridpntFind zzz_nothing")
+  H.message("nothing in the cached catalogs matches")
+end
+
+return cases

@@ -1,3 +1,4 @@
 /spec/
 /target/
 *.db
+/editors/nvim/doc/tags

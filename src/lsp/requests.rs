@@ -20,6 +20,7 @@ use super::position::Encoding;
 use super::publish::publish;
 use super::rpc::{self, Outbox};
 use super::service::{self, Cancel, LanguageService, Query};
+use super::uri::{catalog_path, catalog_uri};
 use super::{Captured, Job, MAX_SYMBOLS, Shared, capture, commands, dialect, lock, new_entry, position, write};
 
 /// Answer requests from `inbox` until it closes.
@@ -34,13 +35,14 @@ pub(super) fn work<W: Write>(
             Ok(job) => job,
             Err(_) => return,
         };
+        let cancelled = || Failure::from((rpc::REQUEST_CANCELLED, "request cancelled".to_string()));
         let answer = if job.cancel.is_cancelled() {
-            Err((rpc::REQUEST_CANCELLED, "request cancelled".to_string()))
+            Err(cancelled())
         } else {
             let snapshot = job.document.clone().map(|captured| Snapshot::of(shared, captured));
             let answer = answer(shared, outbox, &job.method, &job.params, &job.cancel, snapshot);
             if job.cancel.is_cancelled() {
-                Err((rpc::REQUEST_CANCELLED, "request cancelled".to_string()))
+                Err(cancelled())
             } else {
                 answer
             }
@@ -48,13 +50,41 @@ pub(super) fn work<W: Write>(
         lock(in_flight).remove(&job.id.to_string());
         let message = match answer {
             Ok(result) => rpc::ok(job.id, result),
-            Err((code, message)) => rpc::error(job.id, code, &message),
+            Err(Failure {
+                code,
+                message,
+                data: None,
+            }) => rpc::error(job.id, code, &message),
+            Err(Failure {
+                code,
+                message,
+                data: Some(data),
+            }) => rpc::error_with_data(job.id, code, &message, data),
         };
         outbox.answer(job.sequence, message);
     }
 }
 
-type Answer = Result<Json, (i64, String)>;
+type Answer = Result<Json, Failure>;
+
+/// Why a request failed, as JSON-RPC's error object says it.
+struct Failure {
+    code: i64,
+    message: String,
+    /// What an editor plugin can act on, such as `gridpnt.run` finding no
+    /// gridpnt running.
+    data: Option<Json>,
+}
+
+impl From<(i64, String)> for Failure {
+    fn from((code, message): (i64, String)) -> Self {
+        Failure {
+            code,
+            message,
+            data: None,
+        }
+    }
+}
 
 /// One open document as a request sees it.
 pub(super) struct Snapshot {
@@ -275,7 +305,7 @@ fn answer<W: Write>(
             match service.rename(&q, at, new_name) {
                 Ok(edits) if edits.is_empty() => Json::Null,
                 Ok(edits) => json!({ "changes": { snapshot.document.uri.clone(): snapshot.edits(&edits) } }),
-                Err(reason) => return Err((rpc::REQUEST_FAILED, reason)),
+                Err(reason) => return Err((rpc::REQUEST_FAILED, reason).into()),
             }
         }
         "textDocument/codeAction" => code_actions(&snapshot, &q, params),
@@ -568,25 +598,6 @@ fn symbol_kind(kind: crate::backend::NodeKind) -> features::SymbolKind {
     }
 }
 
-/// A catalog object has no file; its location is a `gridpnt:` URI naming
-/// the connection and path, for an editor plugin to open.
-fn catalog_uri(connection: &str, path: &[String]) -> String {
-    let encode = |part: &str| {
-        part.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-                _ => format!("%{b:02X}"),
-            })
-            .collect::<String>()
-    };
-    let mut uri = format!("gridpnt://catalog/{}", encode(connection));
-    for part in path {
-        uri.push('/');
-        uri.push_str(&encode(part));
-    }
-    uri
-}
-
 fn execute<W: Write>(shared: &Shared, outbox: &Outbox<W>, params: &Json, snapshot: Option<Snapshot>) -> Answer {
     let command = params.get("command").and_then(Json::as_str).unwrap_or("");
     let arguments = params
@@ -595,7 +606,8 @@ fn execute<W: Write>(shared: &Shared, outbox: &Outbox<W>, params: &Json, snapsho
         .cloned()
         .unwrap_or_default();
     let uri = arguments.first().and_then(Json::as_str).unwrap_or("").to_string();
-    let invalid = |message: String| Err((rpc::INVALID_PARAMS, message));
+    let invalid = |message: String| Err(Failure::from((rpc::INVALID_PARAMS, message)));
+    let failed = |message: &str| Err(Failure::from((rpc::REQUEST_FAILED, message.to_string())));
     match command {
         commands::USE_CONNECTION => {
             let mut names: Vec<String> = shared.catalogs.infos().into_iter().map(|c| c.name).collect();
@@ -606,7 +618,10 @@ fn execute<W: Write>(shared: &Shared, outbox: &Outbox<W>, params: &Json, snapsho
                 names.push(launch.name.clone());
             }
             let Some(name) = arguments.get(1).and_then(Json::as_str) else {
-                return Ok(json!({ "connections": names }));
+                let current = snapshot
+                    .as_ref()
+                    .and_then(|s| s.context.connection_name().map(str::to_string));
+                return Ok(json!({ "connections": names, "current": current }));
             };
             if !names.iter().any(|n| n == name) {
                 return invalid(format!("no connection is called `{name}`; known: {}", names.join(", ")));
@@ -616,50 +631,105 @@ fn execute<W: Write>(shared: &Shared, outbox: &Outbox<W>, params: &Json, snapsho
             if let (Some(source), Some(opener)) = (shared.catalogs.source(name), &shared.catalogs.opener) {
                 source.allow_opening(Arc::clone(opener));
             }
-            choose(shared, outbox, &uri, |choice| {
+            let directive = choose(shared, outbox, &uri, |choice| {
                 choice.connection = Some(name.to_string());
             });
-            Ok(Json::Null)
+            Ok(json!({ "directive": directive }))
         }
         commands::USE_DIALECT => {
             let Some(name) = arguments.get(1).and_then(Json::as_str) else {
-                return Ok(json!({ "dialects": commands::dialect_names() }));
+                let current = snapshot.as_ref().map(|s| s.context.dialect.id);
+                return Ok(json!({ "dialects": commands::dialect_names(), "current": current }));
             };
             let Some(dialect) = dialect::by_name(name) else {
                 return invalid(format!("no dialect is called `{name}`"));
             };
-            choose(shared, outbox, &uri, |choice| choice.dialect = Some(dialect));
-            Ok(Json::Null)
+            let directive = choose(shared, outbox, &uri, |choice| choice.dialect = Some(dialect));
+            Ok(json!({ "directive": directive }))
         }
         commands::RUN => {
             let Some(snapshot) = snapshot else {
                 return invalid(format!("{uri} is not open"));
             };
-            let at = snapshot.offset(arguments.get(1)).unwrap_or(snapshot.context.body_start);
-            let Some(statement) = snapshot.analysis.statement_at(&snapshot.document.text, at) else {
-                return Err((rpc::REQUEST_FAILED, "there is no statement here to run".into()));
+            let text = &snapshot.document.text;
+            let argument = arguments.get(1);
+            // A range runs what it covers, as a selection in the editor
+            // does; a position runs the statement there.
+            let statement = match argument.filter(|value| value.get("start").is_some()) {
+                Some(range) => {
+                    let Some(range) = snapshot.byte_range(Some(range)) else {
+                        return invalid("the range has no valid start and end".into());
+                    };
+                    match commands::selection(text, range, snapshot.context.body_start) {
+                        Some(selected) => selected.to_string(),
+                        None => return failed("there is nothing to run in the selection"),
+                    }
+                }
+                None => {
+                    let at = snapshot.offset(argument).unwrap_or(snapshot.context.body_start);
+                    match snapshot.analysis.statement_at(text, at) {
+                        Some(statement) => statement.text.to_string(),
+                        None => return failed("there is no statement here to run"),
+                    }
+                }
             };
-            match commands::run(
-                &statement.text,
-                snapshot.context.connection_name(),
-                shared.run_dir.as_deref(),
-            ) {
-                Ok(()) => Ok(json!({ "sent": true })),
-                Err(reason) => Err((rpc::REQUEST_FAILED, reason)),
+            // Both answers name the connection the statement was for, so a
+            // plugin can show that gridpnt, or, when `data` says none was
+            // running, offer to open one.
+            let connection = snapshot.context.connection_name();
+            match commands::run(&statement, connection, shared.run_dir.as_deref()) {
+                Ok(()) => Ok(json!({ "sent": true, "connection": connection })),
+                Err(not_sent) => Err(Failure {
+                    code: rpc::REQUEST_FAILED,
+                    message: not_sent.reason,
+                    data: Some(json!({ "running": !not_sent.nothing_running, "connection": connection })),
+                }),
+            }
+        }
+        commands::DESCRIBE => {
+            let Some((connection, path)) = catalog_path(&uri) else {
+                return invalid(format!("`{uri}` is not a gridpnt://catalog/ URI"));
+            };
+            let Some(source) = shared.catalogs.source(&connection) else {
+                return invalid(format!("no connection is called `{connection}`"));
+            };
+            match commands::describe(&source.view(), &connection, source.dialect(), &path) {
+                Some(found) => Ok(json!({
+                    "connection": connection,
+                    "name": found.name,
+                    "markdown": found.markdown,
+                })),
+                None => invalid(format!("`{uri}` names a connection but no object in it")),
             }
         }
         other => invalid(format!("unknown command `{other}`")),
     }
 }
 
-/// Record a choice for a document and check it again under its new context.
-fn choose<W: Write>(shared: &Shared, outbox: &Outbox<W>, uri: &str, update: impl FnOnce(&mut Choice)) {
+/// Record a choice for a document and check it again under its new
+/// context. Answers the edit, as LSP's `TextEdit`, that writes the
+/// document's choices into its directive, or null when it is not open.
+fn choose<W: Write>(shared: &Shared, outbox: &Outbox<W>, uri: &str, update: impl FnOnce(&mut Choice)) -> Json {
     let mut state = write(&shared.state);
-    update(state.choices.entry(uri.to_string()).or_default());
+    let choice = state.choices.entry(uri.to_string()).or_default();
+    update(choice);
+    let choice = choice.clone();
+    let mut directive = Json::Null;
     if let Some(document) = state.documents.get(uri) {
         let entry = new_entry(shared, &state, &document, None);
+        if let Some(edit) = commands::directive_edit(&document.text, &choice, &entry.context) {
+            let at = |offset: usize| {
+                let p = document.position(offset, state.encoding);
+                json!({ "line": p.line, "character": p.character })
+            };
+            directive = json!({
+                "range": { "start": at(edit.range.start), "end": at(edit.range.end) },
+                "newText": edit.new_text,
+            });
+        }
         state.entries.insert(uri.to_string(), entry);
     }
     drop(state);
     publish(shared, uri, outbox);
+    directive
 }
