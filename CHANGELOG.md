@@ -7,6 +7,22 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Grafana Loki and VictoriaLogs** (DB-044): LogQL and LogsQL, each with
+  its own guard written corpus-first, over an allowlist of read endpoints;
+  log lines and metric results as rows capped one past the limit, labels or
+  stream fields in the catalog, tokens or passwords from the environment, and
+  tenant headers.
+- **Amazon CloudWatch Logs Insights** (DB-045): queries through StartQuery
+  and GetQueryResults (StopQuery on cancel), signed with AWS SigV4, refused
+  once with a cost warning before they run; log groups and their fields in
+  the catalog. The refuse-once warning is now one shared mechanism, which
+  DynamoDB's scan warning and Cassandra's `ALLOW FILTERING` warning also use.
+- **Azure Monitor Logs** (DB-043): Log Analytics workspaces (Microsoft
+  Sentinel's included) and Application Insights apps, queried with KQL
+  through the Logs query API and the existing KQL guard, capped one row past
+  the limit, with tables and columns from the metadata API and an Entra
+  token from `az` (or `AZURE_MONITOR_TOKEN`) sent only to Azure Monitor's
+  hosts.
 - **TLS for managed clouds** (DB-039): the PostgreSQL, MySQL, SQL Server,
   Cassandra, MongoDB and Redis clients take a CA file (`ssl_ca`, or
   `sslrootcert`) to trust instead of the OS store and a `tls_server_name`;

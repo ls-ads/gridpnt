@@ -31,6 +31,7 @@ use items::Grid;
 
 use super::enterprise::Operation;
 use super::enterprise::http;
+use super::refuse_once::RefuseOnce;
 use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet};
 use crate::config;
 use crate::guard;
@@ -62,7 +63,7 @@ pub struct DynamoDb {
     epoch: Arc<AtomicU64>,
     keys: HashMap<String, Keys>,
     /// The statement last refused with the scan warning.
-    warned: Option<String>,
+    warned: RefuseOnce,
 }
 
 impl DynamoDb {
@@ -73,7 +74,7 @@ impl DynamoDb {
             pins: pins.to_vec(),
             epoch: Arc::default(),
             keys: HashMap::new(),
-            warned: None,
+            warned: RefuseOnce::default(),
         }
     }
 
@@ -356,11 +357,11 @@ impl Backend for DynamoDb {
             return Err(format!("refused (read-only): {}", verdict.reason));
         }
         let (keys, scans) = self.plan(text);
-        if scans && self.warned.as_deref() != Some(text) {
-            self.warned = Some(text.to_string());
-            return Err(SCAN_WARNING.into());
+        if scans {
+            self.warned.check(text, SCAN_WARNING)?;
+        } else {
+            self.warned.forget();
         }
-        self.warned = None;
         let op = Operation::new(&self.epoch, limits.timeout);
         self.execute(text.to_string(), keys, limits.row_cap, &op, false)
     }

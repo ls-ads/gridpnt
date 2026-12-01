@@ -3,9 +3,11 @@ use std::process::ExitCode;
 
 use gridpnt::audit::AuditLog;
 use gridpnt::backend::athena::{self, Athena};
+use gridpnt::backend::azuremonitor::AzureMonitor;
 use gridpnt::backend::bigquery::{self, BigQuery};
 use gridpnt::backend::cassandra::Cassandra;
 use gridpnt::backend::clickhouse::{self, ClickHouse};
+use gridpnt::backend::cloudwatchlogs::CloudWatchLogs;
 use gridpnt::backend::cosmos::Cosmos;
 use gridpnt::backend::couchbase::Couchbase;
 use gridpnt::backend::d1::D1;
@@ -20,6 +22,7 @@ use gridpnt::backend::hive::Hive;
 use gridpnt::backend::influxdb::InfluxDb;
 use gridpnt::backend::kusto::Kusto;
 use gridpnt::backend::libsql::{self, LibSql};
+use gridpnt::backend::loki::Loki;
 use gridpnt::backend::mongodb::MongoDb;
 use gridpnt::backend::mssql::Mssql;
 use gridpnt::backend::mysql::Mysql;
@@ -37,6 +40,7 @@ use gridpnt::backend::spanner::Spanner;
 use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::trino::{self, Trino};
 use gridpnt::backend::vector::VectorStore;
+use gridpnt::backend::victorialogs::VictoriaLogs;
 use gridpnt::backend::{Backend, db2, hana, oracle, teradata};
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::{self, AgentPolicy, Connection, Kind};
@@ -234,6 +238,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::DynamoDb(settings) => Box::new(DynamoDb::from_config(name.clone(), &settings)?),
         Kind::D1(settings) => Box::new(D1::from_config(name.clone(), &settings)?),
         Kind::Kusto(settings) => Box::new(Kusto::from_config(name.clone(), &settings)?),
+        Kind::AzureMonitor(settings) => Box::new(AzureMonitor::from_config(name.clone(), &settings)?),
         Kind::Cosmos(settings) => Box::new(Cosmos::from_config(name.clone(), &settings)?),
         Kind::Spanner(settings) => Box::new(Spanner::from_config(name.clone(), &settings)?),
         Kind::Firestore(settings) => Box::new(Firestore::from_config(name.clone(), &settings)?),
@@ -242,6 +247,9 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::Dremio(settings) => Box::new(Dremio::from_config(name.clone(), &settings)?),
         Kind::Hive(settings) => Box::new(Hive::from_config(name.clone(), &settings)?),
         Kind::Prometheus(settings) => Box::new(Prometheus::from_config(name.clone(), &settings)?),
+        Kind::Loki(settings) => Box::new(Loki::from_config(name.clone(), &settings)?),
+        Kind::VictoriaLogs(settings) => Box::new(VictoriaLogs::from_config(name.clone(), &settings)?),
+        Kind::CloudWatchLogs(settings) => Box::new(CloudWatchLogs::from_config(name.clone(), &settings)?),
         Kind::QuestDb(settings) => Box::new(QuestDb::from_config(name.clone(), &settings)?),
         Kind::InfluxDb(settings) => Box::new(InfluxDb::from_config(name.clone(), &settings)?),
         Kind::Documents(settings) => Box::new(DocStore::from_config(name.clone(), &settings)?),

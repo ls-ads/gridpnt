@@ -232,7 +232,7 @@ impl Client {
 }
 
 /// Percent-encode a query-string value.
-pub(super) fn encode(value: &str) -> String {
+pub(in crate::backend) fn encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
@@ -244,8 +244,9 @@ pub(super) fn encode(value: &str) -> String {
     out
 }
 
-/// A query result as a table of at most `cap` rows.
-pub(super) fn table(data: &Json, cap: usize) -> Result<ResultSet> {
+/// A query result as a table of at most `cap` rows. Loki's metric queries
+/// answer in the same shape, so its backend uses this too.
+pub(in crate::backend) fn table(data: &Json, cap: usize) -> Result<ResultSet> {
     let result = &data["result"];
     match data["resultType"].as_str() {
         Some("vector") => series(result, cap, false),

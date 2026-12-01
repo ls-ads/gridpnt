@@ -33,6 +33,10 @@ pub(crate) mod firestore;
 mod influxql;
 pub(crate) mod json;
 pub(crate) mod kql;
+pub mod logql;
+pub mod logs;
+mod logs_insights;
+pub mod logsql;
 pub mod mango;
 pub(crate) mod mql;
 mod partiql;
@@ -120,6 +124,12 @@ pub enum QueryLanguage {
     Mango,
     /// A vector database read, as one JSON object. (DB-037)
     Vector,
+    /// Grafana Loki's LogQL. (DB-044)
+    LogQl,
+    /// VictoriaLogs' LogsQL. (DB-044)
+    LogsQl,
+    /// The CloudWatch Logs Insights query language. (DB-045)
+    LogsInsights,
 }
 
 /// Classify `text` written in `language`. A language without a classifier
@@ -141,6 +151,9 @@ pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
         QueryLanguage::Aql => aql::classify(text),
         QueryLanguage::Mango => mango::classify(text),
         QueryLanguage::Vector => vector::classify(text),
+        QueryLanguage::LogQl => logql::classify(text),
+        QueryLanguage::LogsQl => logsql::classify(text),
+        QueryLanguage::LogsInsights => logs_insights::classify(text),
     }
 }
 

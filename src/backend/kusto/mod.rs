@@ -19,7 +19,7 @@
 //!   config. (SAFE-009)
 
 mod client;
-mod rows;
+pub(crate) mod rows;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

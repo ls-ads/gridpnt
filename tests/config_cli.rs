@@ -980,6 +980,69 @@ fn prometheus_and_victoriametrics_choices_never_offer_writes() {
 }
 
 #[test]
+fn log_store_choices_ask_for_their_settings_and_never_offer_writes() {
+    let dir = Dir::new("logs-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // host, user, tenant, pins, then env and privacy.
+    let out = call(
+        cfg.clone(),
+        &["add", "l1"],
+        "68\nhttp://localhost:3100\n\nteam-a\nservice_name\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("68) loki") && out.contains("70) cloudwatchlogs"), "{out}");
+    assert!(out.contains("Type (1-70 or name)"), "{out}");
+    assert!(
+        out.contains("type = loki") && out.contains("tenant = team-a") && out.contains("pin = service_name"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("LOKI_TOKEN"),
+        "{out}"
+    );
+    let out = call(
+        cfg.clone(),
+        &["add", "v1"],
+        "69\nhttp://localhost:9428\n\n12:34\n\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("type = victorialogs") && out.contains("tenant = 12:34"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    // region, profile, log groups, pins, then env and privacy.
+    let out = call(
+        cfg.clone(),
+        &["add", "c1"],
+        "cloudwatch\nus-east-1\n\n/aws/lambda/api, /ecs/web\n/aws/\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("type = cloudwatchlogs") && out.contains("log_groups = /aws/lambda/api, /ecs/web"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode") && out.contains("billed"), "{out}");
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "c2",
+            "--type",
+            "logs-insights",
+            "--region",
+            "eu-west-1",
+            "--log-groups",
+            "/ecs/web",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(flags.contains("log_groups = /ecs/web"), "{flags}");
+}
+
+#[test]
 fn questdb_choice_asks_for_a_url_and_never_offers_writes() {
     let dir = Dir::new("questdb-cli");
     fs::create_dir_all(&dir.0).unwrap();
@@ -1329,4 +1392,31 @@ fn managed_redis_logins_ask_for_the_cache_name() {
     ] {
         assert!(out.contains(expected), "{expected}: {out}");
     }
+}
+
+#[test]
+fn azure_monitor_choice_takes_a_workspace_or_an_app() {
+    let dir = Dir::new("azuremonitor-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "logs"],
+        "67\n00000000-1111-2222-3333-444444444444\nP1D\n\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("67) azuremonitor") && out.contains("type = azuremonitor"),
+        "{out}"
+    );
+    assert!(
+        out.contains("workspace = 00000000-1111-2222-3333-444444444444") && out.contains("timespan = P1D"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("AZURE_MONITOR_TOKEN"),
+        "{out}"
+    );
+    let out = call(cfg, &["add", "web"], "67\napp:abc-123\n\n\n\n\n").unwrap();
+    assert!(out.contains("app = abc-123"), "{out}");
 }

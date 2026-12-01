@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -38,7 +38,9 @@ Common flags for `gridpnt config add NAME`:
   --database NAME    database name
   --namespace NAME   SurrealDB namespace
   --collection NAME  vector database collection for queries that name none
-  --tenant NAME      Chroma tenant, or the X-Scope-OrgID for a multi-tenant Prometheus
+  --tenant NAME      Chroma tenant, the X-Scope-OrgID for a multi-tenant Prometheus or Loki,
+                     or AccountID[:ProjectID] for VictoriaLogs
+  --log-groups LIST  CloudWatch log groups a query reads when it names none (comma-separated)
   --ssl-ca FILE      PEM file of CA certificates to trust instead of the OS store
   --cache-name NAME  ElastiCache or MemoryDB cache whose IAM token to mint
   --tls-server-name NAME  name the server's certificate must carry, if not the host
@@ -173,6 +175,18 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
     (64, "dragonfly", "Dragonfly (RESP)"),
     (65, "garnet", "Microsoft Garnet (RESP)"),
     (66, "kvrocks", "Apache Kvrocks (RESP, port 6666)"),
+    (
+        67,
+        "azuremonitor",
+        "Azure Monitor Logs: Log Analytics, Sentinel, App Insights (KQL)",
+    ),
+    (68, "loki", "Grafana Loki (LogQL over HTTP/HTTPS)"),
+    (69, "victorialogs", "VictoriaLogs (LogsQL over HTTP/HTTPS)"),
+    (
+        70,
+        "cloudwatchlogs",
+        "Amazon CloudWatch Logs Insights (HTTPS, AWS SigV4)",
+    ),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -481,6 +495,7 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "bucket" => Some("bucket"),
         "collection" => Some("collection"),
         "tenant" => Some("tenant"),
+        "log-groups" | "log_groups" => Some("log_groups"),
         "ssl-ca" | "ssl_ca" => Some("ssl_ca"),
         "cache-name" | "cache_name" => Some("cache_name"),
         "sslrootcert" => Some("sslrootcert"),
@@ -578,7 +593,9 @@ fn interactive_add(
     for (number, kind, desc) in BACKEND_CHOICES {
         writeln!(out, "  {number}) {kind:<11} {desc}").map_err(|e| e.to_string())?;
     }
-    let raw_type = prompt_required(input, out, &format!("Type (1-{} or name)", BACKEND_CHOICES.len()))?;
+    // The highest number, since the list may skip one.
+    let last = BACKEND_CHOICES.iter().map(|(number, ..)| *number).max().unwrap_or(1);
+    let raw_type = prompt_required(input, out, &format!("Type (1-{last} or name)"))?;
     let backend = parse_backend_choice(&raw_type)?;
 
     let mut entries = vec![("type".to_string(), backend.to_string())];
@@ -1331,6 +1348,62 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
+        "loki" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Loki URL (e.g. https://logs.example.com or http://localhost:3100)",
+                )?,
+            ));
+            for (key, question) in [
+                (
+                    "user",
+                    "User for HTTP Basic auth [optional; password from LOKI_PASSWORD]",
+                ),
+                ("tenant", "Tenant sent as X-Scope-OrgID [optional]"),
+                ("pin", "Label names to list (e.g. service_name, namespace) [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "victorialogs" => {
+            entries.push((
+                "host".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "VictoriaLogs URL (e.g. https://logs.example.com or http://localhost:9428)",
+                )?,
+            ));
+            for (key, question) in [
+                (
+                    "user",
+                    "User for HTTP Basic auth [optional; password from VICTORIALOGS_PASSWORD]",
+                ),
+                ("tenant", "Tenant as AccountID[:ProjectID] (e.g. 12:34) [optional]"),
+                ("pin", "Stream field names to list (e.g. app, namespace) [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "cloudwatchlogs" => {
+            for (key, question) in [
+                (
+                    "region",
+                    "AWS region (e.g. us-east-1) [optional; from AWS_REGION or ~/.aws/config]",
+                ),
+                ("profile", "AWS profile [optional]"),
+                (
+                    "log_groups",
+                    "Log groups a query reads when it names none (comma-separated) [optional]",
+                ),
+                ("pin", "Log group name prefixes to list (e.g. /aws/lambda/) [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
         "teradata" => {
             entries.push((
                 "host".into(),
@@ -1577,6 +1650,31 @@ fn interactive_add(
                 )?,
             );
         }
+        "azuremonitor" => {
+            let target = prompt_required(
+                input,
+                out,
+                "Log Analytics workspace ID (or `app:<id>` for Application Insights)",
+            )?;
+            match target.strip_prefix("app:") {
+                Some(app) => entries.push(("app".into(), app.trim().to_string())),
+                None => entries.push(("workspace".into(), target)),
+            }
+            push_opt(
+                &mut entries,
+                "timespan",
+                prompt_optional(
+                    input,
+                    out,
+                    "Time span every query covers (ISO 8601, e.g. P1D) [optional]",
+                )?,
+            );
+            push_opt(
+                &mut entries,
+                "pin",
+                prompt_optional(input, out, "Table pins [optional]")?,
+            );
+        }
         "kusto" => {
             entries.push((
                 "host".into(),
@@ -1665,6 +1763,9 @@ fn interactive_add(
             | "questdb"
             | "prometheus"
             | "victoriametrics"
+            | "loki"
+            | "victorialogs"
+            | "cloudwatchlogs"
             | "surrealdb"
             | "arangodb"
             | "couchdb"
@@ -1676,6 +1777,7 @@ fn interactive_add(
             | "milvus"
             | "zilliz"
             | "pinecone"
+            | "azuremonitor"
             | "kusto"
             | "cosmos"
             | "spanner"
@@ -1731,6 +1833,9 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "elastic" | "es" => Ok("elasticsearch"),
         "scylla" => Ok("scylladb"),
         "adx" | "eventhouse" => Ok("kusto"),
+        "loganalytics" | "log-analytics" | "sentinel" | "appinsights" | "applicationinsights" | "azure-monitor" => {
+            Ok("azuremonitor")
+        }
         "cosmosdb" => Ok("cosmos"),
         "surreal" => Ok("surrealdb"),
         "arango" => Ok("arangodb"),
@@ -1742,9 +1847,10 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "aurora-dsql" => Ok("dsql"),
         "dragonflydb" => Ok("dragonfly"),
         "chromadb" => Ok("chroma"),
+        "cloudwatch" | "logs-insights" => Ok("cloudwatchlogs"),
         other => Err(format!(
             "unknown backend `{other}` (choose 1-{} from the menu or enter a backend name)",
-            BACKEND_CHOICES.len()
+            BACKEND_CHOICES.iter().map(|(number, ..)| *number).max().unwrap_or(1)
         )),
     }
 }
@@ -2052,6 +2158,9 @@ fn kind_name(kind: &Kind) -> &'static str {
             config::PromFlavor::Prometheus => "prometheus",
             config::PromFlavor::VictoriaMetrics => "victoriametrics",
         },
+        Kind::Loki(_) => "loki",
+        Kind::VictoriaLogs(_) => "victorialogs",
+        Kind::CloudWatchLogs(_) => "cloudwatchlogs",
         Kind::Hive(h) => match h.flavor {
             config::HiveFlavor::Hive => "hive",
             config::HiveFlavor::Spark => "spark",
@@ -2064,6 +2173,7 @@ fn kind_name(kind: &Kind) -> &'static str {
         },
         Kind::Neo4j(_) => "neo4j",
         Kind::Kusto(_) => "kusto",
+        Kind::AzureMonitor(_) => "azuremonitor",
         Kind::Cosmos(_) => "cosmos",
         Kind::Postgres(_) => "postgres",
         Kind::Mssql(_) => "mssql",
@@ -2211,6 +2321,26 @@ fn summary(kind: &Kind) -> String {
             Some(port) => format!("{}:{port}", p.host.trim_end_matches('/')),
             None => p.host.trim_end_matches('/').to_string(),
         },
+        Kind::Loki(l) => match l.port {
+            Some(port) => format!("{}:{port}", l.host.trim_end_matches('/')),
+            None => l.host.trim_end_matches('/').to_string(),
+        },
+        Kind::VictoriaLogs(v) => match v.port {
+            Some(port) => format!("{}:{port}", v.host.trim_end_matches('/')),
+            None => v.host.trim_end_matches('/').to_string(),
+        },
+        Kind::CloudWatchLogs(c) => {
+            let target = match (&c.host, &c.region) {
+                (Some(host), _) => host.clone(),
+                (None, Some(region)) => format!("logs.{region}"),
+                (None, None) => "logs (default region)".into(),
+            };
+            match c.log_groups.len() {
+                0 => target,
+                1 => format!("{target} ({})", c.log_groups[0]),
+                n => format!("{target} ({n} log groups)"),
+            }
+        }
         Kind::Dremio(d) => {
             let host = match d.port {
                 Some(port) => format!("{}:{port}", d.host.trim_end_matches('/')),
@@ -2267,6 +2397,10 @@ fn summary(kind: &Kind) -> String {
             }
         }
         Kind::Kusto(k) => format!("{}/{}", k.host.trim_end_matches('/'), k.database),
+        Kind::AzureMonitor(m) => match &m.target {
+            config::MonitorTarget::Workspace(id) => format!("workspace {id}"),
+            config::MonitorTarget::App(id) => format!("app {id}"),
+        },
         Kind::Cosmos(c) => {
             let mut target = match c.port {
                 Some(port) => format!("{}:{port}", c.host.trim_end_matches('/')),
@@ -2398,6 +2532,13 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
                 "export VICTORIAMETRICS_TOKEN, or VICTORIAMETRICS_PASSWORD with `user` (none needed without authentication)"
             }
         }),
+        Kind::Loki(_) => Some("export LOKI_TOKEN, or LOKI_PASSWORD with `user` (none needed without authentication)"),
+        Kind::VictoriaLogs(_) => {
+            Some("export VICTORIALOGS_TOKEN, or VICTORIALOGS_PASSWORD with `user` (none needed without authentication)")
+        }
+        Kind::CloudWatchLogs(_) => Some(
+            "AWS credentials from the environment, ~/.aws or `aws sso login`; a policy with only logs:DescribeLogGroups, GetLogGroupFields, StartQuery, GetQueryResults and StopQuery is safest. Every query is billed by the data it scans",
+        ),
         Kind::Hive(h) => Some(match h.flavor {
             config::HiveFlavor::Hive => "export HIVE_PASSWORD for an LDAP `user` (none needed without authentication)",
             config::HiveFlavor::Spark => {
@@ -2414,6 +2555,7 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         }),
         Kind::Neo4j(_) => Some("export NEO4J_PASSWORD or NEO4J_TOKEN (none needed without authentication)"),
         Kind::Kusto(_) => Some("run `az login` or export KUSTO_TOKEN (none needed for the local emulator)"),
+        Kind::AzureMonitor(_) => Some("run `az login` or export AZURE_MONITOR_TOKEN"),
         Kind::Cosmos(_) => {
             Some("export COSMOS_KEY (best: one of the account's read-only keys), or run `az login` for Entra ID")
         }

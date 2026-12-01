@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use client::Client;
 pub use client::{Credentials, Managed};
+pub(in crate::backend) use client::{encode, table};
 use serde_json::Value as Json;
 
 use super::enterprise::{Operation, http};

@@ -16,12 +16,14 @@ OceanBase), **Elasticsearch**,
 **ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey** (and
 Dragonfly, Garnet and Kvrocks), **MongoDB** (and FerretDB),
 **Amazon DynamoDB**, **Azure Cosmos DB** for NoSQL, **Azure Data Explorer**
-(Kusto, including Fabric Eventhouse), **Google Cloud Spanner**, **Firestore**,
+(Kusto, including Fabric Eventhouse), **Azure Monitor Logs** (Log Analytics,
+Microsoft Sentinel and Application Insights), **Google Cloud Spanner**, **Firestore**,
 **Cloudflare D1**, **Apache Druid**, **Apache Pinot**, **Dremio** (Software and
 Cloud), **Apache Hive**, **Spark Thrift Server**, **Apache Impala**,
 **Teradata Vantage**, **InfluxDB** (1.x, 2.x and 3), **QuestDB**,
 **Prometheus** (including Grafana Mimir and the managed services of AWS,
-Google Cloud and Azure), **VictoriaMetrics**, **Couchbase**, **SurrealDB**,
+Google Cloud and Azure), **VictoriaMetrics**, **Grafana Loki**,
+**VictoriaLogs**, **Amazon CloudWatch Logs Insights**, **Couchbase**, **SurrealDB**,
 **ArangoDB**, **Apache CouchDB**, **Amazon Neptune**, **YugabyteDB** (YSQL
 and YCQL), **Amazon DocumentDB**, and the vector databases **Qdrant**,
 **Weaviate**, **Chroma**, **Milvus** (and Zilliz Cloud), and **Pinecone**.
@@ -277,6 +279,23 @@ type = kusto                   ; or adx / eventhouse; KQL over HTTPS
 host = https://mycluster.westeurope.kusto.windows.net
 database = Telemetry           ; queries run here
 ; token from `az login`, or KUSTO_TOKEN; http://localhost:8080 for the emulator
+
+[loki]
+type = loki                    ; LogQL over HTTP(S), port 3100 (victorialogs: LogsQL, port 9428)
+host = https://loki.example.com
+; tenant = team-a              ; sent as X-Scope-OrgID (VictoriaLogs: account[:project])
+; token from LOKI_TOKEN, or `user` with LOKI_PASSWORD
+
+[cloudwatch]
+type = cloudwatchlogs          ; Logs Insights over HTTPS, signed with AWS SigV4
+region = eu-west-1             ; or AWS_REGION / ~/.aws/config
+log_groups = /aws/lambda/api   ; or a first line `-- log groups: a, b` in the query
+
+[logs]
+type = azuremonitor            ; or loganalytics / sentinel / appinsights; KQL over the Logs API
+workspace = 00000000-0000-0000-0000-000000000000   ; or app = <Application Insights app ID>
+; timespan = P1D               ; optional ISO 8601 time span every query covers
+; token from `az login`, or AZURE_MONITOR_TOKEN
 
 [ledger]
 type = spanner                 ; Google Cloud Spanner (GoogleSQL or PostgreSQL dialect)
@@ -619,6 +638,36 @@ socket or loopback.
   instead of fanning the query out. In MCP privacy mode, column names that
   come from stored values (such as `SELECT VALUE` of a nested object) are
   replaced by positional names.
+- **Grafana Loki** is queried with LogQL and **VictoriaLogs** with LogsQL;
+  both languages only read, and their guards still accept one well-formed
+  query and refuse anything that reads like another language. A first line
+  `# range 6h` (optionally `step 5m`) sets the time range, as for PromQL;
+  without it Loki covers the last hour and VictoriaLogs leaves the range to
+  the query's own `_time` filter. Log lines become rows (timestamp, labels or
+  fields, then the line), newest first, at most one past the cap (Loki
+  answers at most 5,000 lines, so its cap stops there); LogQL metric queries
+  become rows as PromQL results do. Only the documented read endpoints are
+  ever called, never their delete or shutdown neighbours. The catalog lists
+  labels (or stream fields) and their values. Tokens come from `LOKI_TOKEN` /
+  `VICTORIALOGS_TOKEN`, or `user` with `LOKI_PASSWORD` /
+  `VICTORIALOGS_PASSWORD`; `tenant` sets the tenant headers.
+- **Amazon CloudWatch Logs Insights** runs its query language through
+  StartQuery and GetQueryResults, signed with AWS SigV4; cancel and timeout
+  send StopQuery. Logs Insights bills by the data each query scans, so a
+  query first returns a warning instead of running; send it again unchanged
+  to run it.
+  The log groups come from a first line `-- log groups: a, b` or the
+  `log_groups` setting, and `# range 6h` sets the time range (one hour by
+  default). The catalog lists log groups and their discovered fields.
+- **Azure Monitor Logs** (Log Analytics workspaces, which include Microsoft
+  Sentinel's, and Application Insights apps) is queried with KQL through the
+  Logs query API, with the same KQL guard as Azure Data Explorer; control
+  commands are refused, since the API runs only queries. gridpnt appends
+  `| take` one row past the cap, and asks the server to stop at its
+  timeout. The catalog lists the workspace's tables and columns. The token
+  comes from `az login` or `AZURE_MONITOR_TOKEN` and goes only to
+  `api.loganalytics.io` / `api.applicationinsights.io` (or a sovereign
+  cloud's equivalent); a reader role such as Log Analytics Reader is enough.
 - **Azure Data Explorer / Fabric Eventhouse** is queried with KQL. Every
   request asks the server to run read-only (`request_readonly`), and the KQL
   guard allows `let` statements and one query built from reading operators;

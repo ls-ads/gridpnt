@@ -3,10 +3,12 @@
 
 pub mod athena;
 pub mod auth_ext;
+pub mod azuremonitor;
 pub mod bigquery;
 pub mod cassandra;
 pub mod clickhouse;
 pub mod cloud_auth;
+pub mod cloudwatchlogs;
 pub mod cosmos;
 pub mod couchbase;
 mod csv;
@@ -29,6 +31,8 @@ pub mod influxdb;
 pub mod json_stream;
 pub mod kusto;
 pub mod libsql;
+mod logs;
+pub mod loki;
 pub mod mongodb;
 pub mod mssql;
 pub mod mysql;
@@ -42,6 +46,7 @@ pub mod prometheus;
 pub mod questdb;
 pub mod redis;
 pub mod redshift;
+mod refuse_once;
 pub mod search;
 pub mod snowflake;
 pub mod spanner;
@@ -50,6 +55,7 @@ pub mod teradata;
 pub mod tls;
 pub mod trino;
 pub mod vector;
+pub mod victorialogs;
 
 use std::time::Duration;
 

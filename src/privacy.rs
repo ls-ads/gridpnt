@@ -104,6 +104,35 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // Azure Monitor errors carry `[AzureMonitor <code>]`, the innermost error
+    // code or `http_<status>`, never the message. (DB-043)
+    if let Some(rest) = raw.strip_prefix("[AzureMonitor ") {
+        return match rest.split_once(']').map(|(code, _)| code) {
+            Some(code) if code.starts_with("Syntax") || code.starts_with("SYN") => {
+                "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)"
+            }
+            Some(code) if code.starts_with("Semantic") || code.starts_with("SEM") => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            Some("BadArgumentError" | "BadRequest" | "http_400") => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            Some("PathNotFoundError" | "WorkspaceNotFoundError" | "ApplicationNotFoundError" | "http_404") => {
+                "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)"
+            }
+            Some("InsufficientAccessError" | "Forbidden" | "http_403") => {
+                "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+            }
+            Some("AuthorizationRequiredError" | "InvalidTokenError" | "TokenExpired" | "http_401") => {
+                "authentication failed (details withheld in privacy mode)"
+            }
+            Some("ThrottledError" | "TooManyRequests" | "http_429") => {
+                "database error: RESOURCE_EXHAUSTED (details withheld in privacy mode)"
+            }
+            Some("GatewayTimeout" | "QueryTimeout" | "http_504") => "query timed out and was cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // Kusto errors carry `[Kusto <code>]`, built from the error's code (the
     // innermost one, such as SEM0100) or `http_<status>`, never its message.
     if let Some(rest) = raw.strip_prefix("[Kusto ") {
@@ -500,6 +529,57 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
             _ => "database error (details withheld in privacy mode)",
         };
+    }
+    // Loki and VictoriaLogs errors carry `[Loki <kind>]` and
+    // `[VictoriaLogs <kind>]`: the reply's `errorType` (Loki's query frontend)
+    // or `http_<status>`, never the message. (DB-044)
+    if let Some(rest) = ["[Loki ", "[VictoriaLogs "].iter().find_map(|p| raw.strip_prefix(p))
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "bad_data" | "http_400" | "http_422" => "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "timeout" | "http_504" => "query timed out and was cancelled",
+            "canceled" | "http_499" => "cancelled",
+            "http_429" | "http_503" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "http_401" => "authentication failed (details withheld in privacy mode)",
+            "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // CloudWatch Logs errors carry `[CloudWatch <name>]`: the exception name
+    // from `__type`, a query's end state (QueryFailed, QueryTimeout,
+    // QueryCancelled) or `http_<status>`. (DB-045)
+    if let Some(rest) = raw.strip_prefix("[CloudWatch ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "MalformedQueryException" | "InvalidParameterException" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "ResourceNotFoundException" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "AccessDeniedException" | "http_403" => {
+                "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+            }
+            "UnrecognizedClientException"
+            | "InvalidSignatureException"
+            | "MissingAuthenticationTokenException"
+            | "ExpiredTokenException"
+            | "IncompleteSignatureException"
+            | "http_401" => "authentication failed (details withheld in privacy mode)",
+            "LimitExceededException" | "ThrottlingException" | "ServiceQuotaExceededException" | "http_429" => {
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)"
+            }
+            "QueryTimeout" => "query timed out and was cancelled",
+            "QueryCancelled" => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
+    // gridpnt's own CloudWatch Logs messages hold no database text.
+    if raw == crate::backend::cloudwatchlogs::NEEDS_LOG_GROUPS {
+        return crate::backend::cloudwatchlogs::NEEDS_LOG_GROUPS;
+    }
+    if raw == crate::backend::cloudwatchlogs::COST_WARNING {
+        return "CloudWatch Logs Insights cost warning: every query is billed by the data it scans; run the query again to go ahead";
     }
     // QuestDB errors carry `[QuestDB <kind>]`: a fixed name read from the
     // shape of the message (QuestDB has no error codes), or `http_<status>`.
@@ -1185,12 +1265,13 @@ impl AgentSession {
             self.record_audit("run_query", sql, verdict.kind, None, false, 0, "refused", Some(&error));
             return Err(error);
         }
-        // Redis, MongoDB and the document stores name their own columns, so
-        // a word such as PIVOT there is data, not a SQL pivot; the document
-        // stores' own ways of naming columns after values are found by
-        // `column_names_from_values`. KQL names columns after values with
-        // its pivot and bag_unpack plugins, and splits text unlike SQL, so it
-        // has a check of its own.
+        // Redis, MongoDB, the document stores and the log stores name their
+        // own columns, so a word such as PIVOT there is data, not a SQL
+        // pivot; their own ways of naming columns after values (a document
+        // store's computed names, a log parser that takes names from the
+        // lines) are found by `column_names_from_values`. KQL names columns
+        // after values with its pivot and bag_unpack plugins, and splits text
+        // unlike SQL, so it has a check of its own.
         let language = self.backend.query_language();
         let mql = language == guard::QueryLanguage::Mql;
         let derived_names = match language {
@@ -1198,7 +1279,10 @@ impl AgentSession {
             | guard::QueryLanguage::Redis
             | guard::QueryLanguage::SurrealQl
             | guard::QueryLanguage::Aql
-            | guard::QueryLanguage::Mango => None,
+            | guard::QueryLanguage::Mango
+            | guard::QueryLanguage::LogQl
+            | guard::QueryLanguage::LogsQl
+            | guard::QueryLanguage::LogsInsights => None,
             guard::QueryLanguage::Kql => guard::kql::names_columns_from_data(sql)
                 .then_some("refused (privacy mode): pivot and bag_unpack name columns after cell values"),
             _ => {

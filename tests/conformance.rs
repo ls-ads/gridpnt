@@ -10,10 +10,14 @@ mod common;
 mod arangodb_mock;
 #[path = "common/athena_mock.rs"]
 mod athena_mock;
+#[path = "common/azuremonitor_mock.rs"]
+mod azuremonitor_mock;
 #[path = "common/bigquery_mock.rs"]
 mod bigquery_mock;
 #[path = "common/clickhouse_mock.rs"]
 mod clickhouse_mock;
+#[path = "common/cloudwatchlogs_mock.rs"]
+mod cloudwatchlogs_mock;
 #[path = "common/cosmos_mock.rs"]
 mod cosmos_mock;
 #[path = "common/couchbase_mock.rs"]
@@ -44,6 +48,8 @@ mod influxdb_mock;
 mod kusto_mock;
 #[path = "common/libsql_mock.rs"]
 mod libsql_mock;
+#[path = "common/loki_mock.rs"]
+mod loki_mock;
 #[path = "common/mongodb_mock.rs"]
 mod mongodb_mock;
 #[path = "common/mssql_mock.rs"]
@@ -78,6 +84,8 @@ mod teradata_mock;
 mod trino_mock;
 #[path = "common/vector_mock.rs"]
 mod vector_mock;
+#[path = "common/victorialogs_mock.rs"]
+mod victorialogs_mock;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -1707,6 +1715,65 @@ fn kusto_passes_conformance() {
 }
 
 // ---------------------------------------------------------------------------
+// Azure Monitor Logs conformance (via a loopback Logs query API) (DB-043)
+// ---------------------------------------------------------------------------
+
+struct AzureMonitorFixture {
+    _server: azuremonitor_mock::FakeMonitor,
+    logs: gridpnt::backend::azuremonitor::AzureMonitor,
+}
+
+impl ConformanceFixture for AzureMonitorFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.logs
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "people | project id, name, score, photo, nothing | where id == 1"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "range x from 1 to 20 step 1"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "range x from 1 to 5 step 1"
+    }
+    fn slow_query(&self) -> &'static str {
+        "slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The Logs API only runs queries, and the backend checks the KQL guard.
+        true
+    }
+    fn health_query(&self) -> &'static str {
+        "print ok = 1"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "['"
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["['we\"ird']"]
+    }
+    fn has_binary_type(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn azure_monitor_passes_conformance() {
+    let server = azuremonitor_mock::FakeMonitor::start();
+    let logs = server.backend();
+    run_conformance(&mut AzureMonitorFixture { _server: server, logs });
+}
+
+// ---------------------------------------------------------------------------
 // Azure Cosmos DB conformance (via a loopback server that checks signatures)
 // ---------------------------------------------------------------------------
 
@@ -2250,6 +2317,264 @@ fn prometheus_passes_conformance() {
     };
     let prom = Prometheus::new("prom-conf".into(), creds, &[]);
     run_conformance(&mut PrometheusFixture { _server: server, prom });
+}
+
+// ---------------------------------------------------------------------------
+// Loki conformance (via loopback Loki HTTP API, DB-044). A relation is a
+// stream selector under a label, so previews, typed rows and the health query
+// are LogQL.
+// ---------------------------------------------------------------------------
+
+struct LokiFixture {
+    _server: loki_mock::FakeLoki,
+    loki: gridpnt::backend::loki::Loki,
+}
+
+impl ConformanceFixture for LokiFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.loki
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["job".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["job".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["job".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "{job=\"typed\"}"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "{job=\"many\"}"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "{job=\"five\"}"
+    }
+    fn slow_query(&self) -> &'static str {
+        "{job=\"slow\"}"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks LogQL itself, and LogQL cannot write.
+        true
+    }
+    fn check_typed_rows(&self, rows: &[Vec<Value>]) {
+        // timestamp, job, level, line; newest first.
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], Value::Text("2023-11-14T22:13:20.000000000Z".into()));
+        assert_eq!(rows[0][2], Value::Text("warn".into()));
+        assert_eq!(rows[0][3], Value::Text("world".into()));
+        assert_eq!(rows[1][3], Value::Text("hello".into()));
+    }
+    fn health_query(&self) -> &'static str {
+        "{job=\"people\"}"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "{job="
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["we\\\"ird"]
+    }
+}
+
+#[test]
+fn loki_passes_conformance() {
+    use gridpnt::backend::loki::{Credentials, Loki};
+
+    let server = loki_mock::FakeLoki::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(loki_mock::TOKEN.into()),
+        tenant: None,
+        trust_server_certificate: false,
+    };
+    let loki = Loki::new("loki-conf".into(), creds, &[]);
+    run_conformance(&mut LokiFixture { _server: server, loki });
+}
+
+// ---------------------------------------------------------------------------
+// VictoriaLogs conformance (via loopback VictoriaLogs HTTP API, DB-044). A
+// relation is a stream filter under a stream field.
+// ---------------------------------------------------------------------------
+
+struct VictoriaLogsFixture {
+    _server: victorialogs_mock::FakeVictoriaLogs,
+    vl: gridpnt::backend::victorialogs::VictoriaLogs,
+}
+
+impl ConformanceFixture for VictoriaLogsFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.vl
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["job".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["job".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["job".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "_stream:{job=\"typed\"}"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "_stream:{job=\"many\"}"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "_stream:{job=\"five\"}"
+    }
+    fn slow_query(&self) -> &'static str {
+        "_stream:{job=\"slow\"}"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks LogsQL itself, and LogsQL cannot write.
+        true
+    }
+    fn check_typed_rows(&self, rows: &[Vec<Value>]) {
+        // _time, _stream, job, level, _msg; newest first.
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], Value::Text("2023-11-14T22:13:20.123456789Z".into()));
+        assert_eq!(rows[0][3], Value::Text("warn".into()));
+        assert_eq!(rows[0][4], Value::Text("world".into()));
+        assert_eq!(rows[1][4], Value::Text("hello".into()));
+    }
+    fn health_query(&self) -> &'static str {
+        "_stream:{job=\"people\"}"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "_stream:{job="
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["we\\\"ird"]
+    }
+}
+
+#[test]
+fn victorialogs_passes_conformance() {
+    use gridpnt::backend::victorialogs::{Credentials, VictoriaLogs};
+
+    let server = victorialogs_mock::FakeVictoriaLogs::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(victorialogs_mock::TOKEN.into()),
+        tenant: None,
+        trust_server_certificate: false,
+    };
+    let vl = VictoriaLogs::new("vl-conf".into(), creds, &[]);
+    run_conformance(&mut VictoriaLogsFixture { _server: server, vl });
+}
+
+// ---------------------------------------------------------------------------
+// CloudWatch Logs Insights conformance (via loopback CloudWatch Logs API,
+// DB-045). Every query is refused once with the cost warning, so the backend
+// under test is wrapped in a person who always runs the query again.
+// ---------------------------------------------------------------------------
+
+struct Confirming(gridpnt::backend::cloudwatchlogs::CloudWatchLogs);
+
+impl Backend for Confirming {
+    fn label(&self) -> String {
+        self.0.label()
+    }
+    fn children(&mut self, path: &[String]) -> gridpnt::backend::Result<Vec<gridpnt::backend::CatalogNode>> {
+        self.0.children(path)
+    }
+    fn relation_sql(&self, path: &[String]) -> Option<String> {
+        self.0.relation_sql(path)
+    }
+    fn preview_sql(&self, path: &[String]) -> Option<String> {
+        self.0.preview_sql(path)
+    }
+    fn query(&mut self, text: &str, limits: &Limits) -> gridpnt::backend::Result<gridpnt::backend::ResultSet> {
+        match self.0.query(text, limits) {
+            Err(warning) if warning == gridpnt::backend::cloudwatchlogs::COST_WARNING => self.0.query(text, limits),
+            other => other,
+        }
+    }
+    fn query_language(&self) -> gridpnt::backend::QueryLanguage {
+        self.0.query_language()
+    }
+    fn canceller(&self) -> gridpnt::backend::Cancel {
+        self.0.canceller()
+    }
+}
+
+struct CloudWatchFixture {
+    _server: cloudwatchlogs_mock::FakeCloudWatch,
+    cw: Confirming,
+}
+
+impl ConformanceFixture for CloudWatchFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.cw
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec![]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        // Log group names hold no quotes; `/ . #` are their odd characters.
+        vec!["/aws/lambda/we.ird#1".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "-- log groups: people\nfields @timestamp, level, @message"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "-- log groups: people\nfields @message | filter @message like /many/"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "-- log groups: people\nfields @message | filter @message like /five/"
+    }
+    fn slow_query(&self) -> &'static str {
+        "-- log groups: people\nfields @message | filter @message like /slow/"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The backend checks the Logs Insights language itself, which cannot write.
+        true
+    }
+    fn people_columns(&self) -> &[&str] {
+        &["level"]
+    }
+    fn check_typed_rows(&self, rows: &[Vec<Value>]) {
+        // @timestamp, level, @message; as Logs Insights sorted them.
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], Value::Text("2023-11-14T22:13:20.000Z".into()));
+        assert_eq!(rows[0][1], Value::Text("warn".into()));
+        assert_eq!(rows[0][2], Value::Text("world".into()));
+        assert_eq!(rows[1][2], Value::Text("hello".into()));
+    }
+    fn health_query(&self) -> &'static str {
+        "-- log groups: people\nfields @message"
+    }
+    fn preview_prefix(&self) -> &'static str {
+        "-- log groups: "
+    }
+    fn quoted_awkward(&self) -> &'static [&'static str] {
+        &["/aws/lambda/we.ird#1"]
+    }
+}
+
+#[test]
+fn cloudwatch_logs_passes_conformance() {
+    use gridpnt::backend::cloudwatchlogs::{CloudWatchLogs, Credentials};
+
+    let server = cloudwatchlogs_mock::FakeCloudWatch::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        region: "us-east-1".into(),
+        aws: AwsCredentials {
+            access_key_id: "AKIDEXAMPLE".into(),
+            secret_access_key: "not-a-real-secret".into(),
+            session_token: None,
+        },
+        trust_server_certificate: false,
+    };
+    let cw = Confirming(CloudWatchLogs::new("cw-conf".into(), creds, &[], &[]));
+    run_conformance(&mut CloudWatchFixture { _server: server, cw });
 }
 
 // ---------------------------------------------------------------------------

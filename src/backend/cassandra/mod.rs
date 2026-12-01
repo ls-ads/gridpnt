@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::refuse_once::RefuseOnce;
 use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, endpoint};
 use crate::config::{self, TlsTrust};
 use crate::guard;
@@ -104,7 +105,7 @@ pub struct Cassandra {
     socket: Arc<Mutex<Option<TcpStream>>>,
     cancelled: Arc<AtomicBool>,
     /// The `ALLOW FILTERING` statement last warned about.
-    warned: Option<String>,
+    warned: RefuseOnce,
 }
 
 impl Cassandra {
@@ -152,7 +153,7 @@ impl Cassandra {
             connection: None,
             socket: Arc::default(),
             cancelled: Arc::default(),
-            warned: None,
+            warned: RefuseOnce::default(),
         }
     }
 
@@ -446,14 +447,15 @@ impl Backend for Cassandra {
         if !verdict.allowed_read_only() {
             return Err(format!("refused (read-only): {}", verdict.reason));
         }
-        if allows_filtering(cql) && self.warned.as_deref() != Some(cql) {
-            self.warned = Some(cql.to_string());
-            return Err(format!(
+        if allows_filtering(cql) {
+            let warning = format!(
                 "ALLOW FILTERING makes every {} node read every partition, which can be slow and load the cluster. Run the query again to go ahead.",
                 self.target.name
-            ));
+            );
+            self.warned.check(cql, &warning)?;
+        } else {
+            self.warned.forget();
         }
-        self.warned = None;
         self.run(cql, limits.row_cap, limits.timeout)
     }
 

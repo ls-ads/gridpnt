@@ -18,7 +18,9 @@
 //! gridpnt never stores a password or token here. Credentials come from the
 //! database vendor's own tooling.
 
+mod azuremonitor;
 mod cassandra;
+mod cloudwatchlogs;
 mod cosmos;
 mod couchbase;
 mod d1;
@@ -31,6 +33,7 @@ mod firestore;
 mod hive;
 mod influxdb;
 mod kusto;
+mod loki;
 mod mongodb;
 mod neo4j;
 mod neptune;
@@ -41,7 +44,10 @@ mod redis;
 mod search;
 mod spanner;
 mod vector;
+pub use azuremonitor::{AzureMonitor, MonitorTarget};
+mod victorialogs;
 pub use cassandra::{Cassandra, CqlFlavor};
+pub use cloudwatchlogs::CloudWatchLogs;
 pub use cosmos::{Cosmos, check_name as check_cosmos_name};
 pub use couchbase::Couchbase;
 pub use d1::D1;
@@ -54,6 +60,7 @@ pub use firestore::Firestore;
 pub use hive::{Hive, HiveFlavor, HiveTransport};
 pub use influxdb::{InfluxDb, InfluxVersion};
 pub use kusto::Kusto;
+pub use loki::Loki;
 pub use mongodb::MongoDb;
 pub use neo4j::Neo4j;
 pub use neptune::Neptune;
@@ -64,6 +71,7 @@ pub use redis::{Redis, RedisAuth, RedisFlavor};
 pub use search::{Search, SearchAuth, SearchEngine};
 pub use spanner::Spanner;
 pub use vector::{Vector, VectorEngine};
+pub use victorialogs::VictoriaLogs;
 
 use std::path::PathBuf;
 
@@ -163,6 +171,7 @@ pub enum Kind {
     DynamoDb(DynamoDb),
     D1(D1),
     Kusto(Kusto),
+    AzureMonitor(AzureMonitor),
     Cosmos(Cosmos),
     Spanner(Spanner),
     Firestore(Firestore),
@@ -171,6 +180,9 @@ pub enum Kind {
     Dremio(Dremio),
     Hive(Hive),
     Prometheus(Prometheus),
+    Loki(Loki),
+    VictoriaLogs(VictoriaLogs),
+    CloudWatchLogs(CloudWatchLogs),
     QuestDb(QuestDb),
     InfluxDb(InfluxDb),
     Documents(Documents),
@@ -769,6 +781,18 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "spark" | "sparksql" | "spark-thrift" => hive::connection(section, HiveFlavor::Spark)?,
         "impala" => hive::connection(section, HiveFlavor::Impala)?,
         "prometheus" => prometheus::connection(section, PromFlavor::Prometheus)?,
+        // Log Analytics (and Sentinel) workspaces and Application Insights. (DB-043)
+        "azuremonitor"
+        | "azure-monitor"
+        | "loganalytics"
+        | "log-analytics"
+        | "sentinel"
+        | "appinsights"
+        | "applicationinsights" => azuremonitor::connection(section)?,
+        // Log stores, each read through its own query language. (DB-044, DB-045)
+        "loki" => loki::connection(section)?,
+        "victorialogs" => victorialogs::connection(section)?,
+        "cloudwatchlogs" | "cloudwatch" | "logs-insights" => cloudwatchlogs::connection(section)?,
         "questdb" => questdb::connection(section)?,
         "influxdb" | "influx" => influxdb::connection(section)?,
         "surrealdb" | "surreal" => documents::connection(section, DocumentStore::SurrealDb)?,
@@ -1054,6 +1078,15 @@ fn connection(section: &Section) -> Result<Connection, String> {
             p.flavor.name()
         ));
     }
+    if write && matches!(kind, Kind::Loki(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Loki"));
+    }
+    if write && matches!(kind, Kind::VictoriaLogs(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from VictoriaLogs"));
+    }
+    if write && matches!(kind, Kind::CloudWatchLogs(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from CloudWatch Logs"));
+    }
     if write && let Kind::Hive(hive) = &kind {
         return Err(format!(
             "connection [{name}]: gridpnt only reads from {}",
@@ -1069,7 +1102,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
     if write && matches!(kind, Kind::Neo4j(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Neo4j"));
     }
-    if write && matches!(kind, Kind::Kusto(_)) {
+    if write && matches!(kind, Kind::Kusto(_) | Kind::AzureMonitor(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Kusto"));
     }
     if write && matches!(kind, Kind::Cosmos(_)) {

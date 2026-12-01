@@ -656,6 +656,21 @@ fn each_language_is_checked_by_its_own_classifier() {
         (QueryLanguage::Mango, "FOR doc IN people RETURN doc"),
         (QueryLanguage::Vector, "SELECT * FROM people"),
         (QueryLanguage::Vector, r#"{"selector": {}}"#),
+        (QueryLanguage::LogQl, "SELECT * FROM people"),
+        (QueryLanguage::LogQl, "people | take 10"),
+        (QueryLanguage::LogQl, "{\"collection\": \"people\"}"),
+        (QueryLanguage::LogQl, "up"),
+        (QueryLanguage::LogQl, "fields @timestamp | sort @timestamp desc"),
+        (QueryLanguage::LogsQl, "SELECT * FROM people"),
+        (QueryLanguage::LogsQl, "rate(http_requests_total[5m])"),
+        (QueryLanguage::LogsQl, "{\"collection\": \"people\"}"),
+        (QueryLanguage::LogsQl, "people | take 10"),
+        (QueryLanguage::LogsQl, "db.people.find({})"),
+        (QueryLanguage::LogsInsights, "SELECT * FROM people"),
+        (QueryLanguage::LogsInsights, "{app=\"api\"} |= \"error\""),
+        (QueryLanguage::LogsInsights, "people | take 10"),
+        (QueryLanguage::LogsInsights, "error | stats count() by (level)"),
+        (QueryLanguage::PromQl, "{app=\"api\"} |= \"error\""),
     ] {
         assert!(
             !classify_in(language, text).allowed_read_only(),
@@ -3010,6 +3025,344 @@ fn vector_refuses_anything_but_one_read() {
         r#"{"collection": "docs"} // note"#,
     ] {
         let verdict = vector(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Log queries (DB-044, DB-045). LogQL, LogsQL and the Logs Insights language
+// cannot write, so their validators are structural and fail closed: one
+// query, no control characters or Unicode line separators, balanced quotes
+// and brackets, a start the language recognises, only the pipeline stages
+// gridpnt knows, and nothing that is plainly another language. Each may
+// open with `# range <duration>`; a CloudWatch query may also name its log
+// groups on a `-- log groups: <name>, ...` line.
+// ---------------------------------------------------------------------------
+
+fn logql(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::LogQl, text)
+}
+
+#[test]
+fn logql_log_and_metric_queries_are_reads() {
+    for text in [
+        "{app=\"api\"}",
+        "{app=\"api\", env=~\"prod|staging\", pod!=\"x\", ns!~\"kube-.*\"}",
+        "{app=\"api\"} |= \"error\"",
+        "{app=\"api\"} |= \"error\" != \"timeout\" |~ \"5\\\\d\\\\d\" !~ `debug|trace`",
+        "{app=\"api\"} |> \"<_> error <_>\" !> \"health\"",
+        "{app=\"api\"} |= \"a\" or \"b\"",
+        "{app=\"api\"} |= ip(\"10.0.0.0/8\")",
+        "{app=\"api\"} | json",
+        "{app=\"api\"} | json status=\"response.status\", path=\"request.path\"",
+        "{app=\"api\"} | logfmt --strict --keep-empty",
+        "{app=\"api\"} | logfmt level, msg=\"message\"",
+        "{app=\"api\"} | regexp `(?P<ip>\\S+) (?P<method>\\w+)`",
+        "{app=\"api\"} | pattern `<ip> - - <_> \"<method> <uri> <_>\" <status> <size>`",
+        "{app=\"api\"} | unpack",
+        "{app=\"api\"} | json | status >= 500 and duration > 1.5s or size < 10KB",
+        "{app=\"api\"} | json | (level=\"error\" or level=\"warn\"), path!~\"/health.*\"",
+        "{app=\"api\"} | json | __error__=\"\"",
+        "{app=\"api\"} | line_format \"{{.level}}: {{.msg}}\"",
+        "{app=\"api\"} | label_format lvl=level, msg=\"{{.message | ToUpper}}\"",
+        "{app=\"api\"} | drop instance, pod=\"p1\" | keep app, level",
+        "{app=\"api\"} | decolorize",
+        "{app=\"api\"} | addr = ip(\"192.168.0.0/16\")",
+        "{app=\"api\"} # a trailing note",
+        "# a note\n{app=\"api\"}",
+        "{app=\"api\"}\n  # between lines\n  |= \"x\"",
+        "{service_name=\"ünïcödé\"} |= \"ошибка\"",
+        "rate({app=\"api\"}[5m])",
+        "count_over_time({app=\"api\"} |= \"error\" [5m])",
+        "sum by (level) (count_over_time({app=\"api\"} | json [1m]))",
+        "sum(rate({app=\"api\"}[5m])) without (pod)",
+        "topk(5, sum by (path) (rate({app=\"api\"} | json [5m])))",
+        "quantile_over_time(0.99, {app=\"api\"} | json | unwrap duration(latency) [5m]) by (path)",
+        "sum_over_time({app=\"api\"} | logfmt | unwrap bytes(size) | __error__=\"\" [1h])",
+        "sum(rate({app=\"a\"}[1m])) / sum(rate({app=\"b\"}[1m])) > 0.5",
+        "sum(count_over_time({app=\"a\"}[1m] offset 1h))",
+        "absent_over_time({app=\"api\"}[10m])",
+        "vector(1)",
+        "label_replace(rate({app=\"api\"}[1m]), \"dst\", \"$1\", \"app\", \"(.*)\")",
+        "(sum(rate({app=\"a\"}[1m])))",
+        "# range 1h\n{app=\"api\"}",
+        "# range 6h step 5m\nsum(rate({app=\"api\"}[5m]))",
+        "# RANGE 30m\ncount_over_time({app=\"x\"}[1m])",
+        "\n  # range 2h\n\n{app=\"api\"}",
+    ] {
+        let verdict = logql(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn logql_refuses_text_that_is_not_one_query() {
+    for text in [
+        "",
+        "   ",
+        "# only a comment",
+        "# range 1h",
+        "SELECT * FROM logs",
+        "DELETE FROM logs",
+        "up",
+        "up{job=\"x\"}",
+        "http_requests_total[5m]",
+        "{app=\"api\"};",
+        "{app=\"api\"}; {app=\"b\"}",
+        "{app=\"api\"} {app=\"b\"}",
+        "{}",
+        "{app}",
+        "{app=api}",
+        "{app=\"api\",}",
+        "{\"collection\": \"people\"}",
+        "{app=\"api\" |= \"x\"}",
+        "{app=\"api\"} | delete",
+        "{app=\"api\"} | drop_all_logs",
+        "{app=\"api\"} |",
+        "{app=\"api\"} | json |",
+        "{app=\"api\"} |=",
+        "{app=\"api\"} |= error",
+        "{app=\"api\"} | logfmt --force",
+        "{app=\"api\"",
+        "{app=\"api\"}}",
+        "rate({app=\"api\"}[5m]",
+        "rate({app=\"api\"}[5m)]",
+        "{app=\"api} |= \"x\"",
+        "{app=`api}",
+        "{app=\"api\"} |= \"x\0\"",
+        "{app=\"api\"} |= \"a\u{2028}\"",
+        "{app=\"api\"}\u{000b}",
+        "{app=\"api\"} \\ 2",
+        "{app=\"api\"} | json $x",
+        "{äpp=\"api\"}",
+        "{app=\"api\"} |= \"x\" @ 1609746000",
+        "{app=\"api\"} |= \"line\nbreak\"",
+        "-- log groups: a\n{app=\"api\"}",
+        "-- a note\n{app=\"api\"}",
+        "# range banana\n{app=\"api\"}",
+        "# range 0s\n{app=\"api\"}",
+        "# range 1h step 1m\n{app=\"api\"}",
+        "# range 1h\n# range 2h\n{app=\"api\"}",
+        "-1 * sum(rate({app=\"a\"}[1m]))",
+        "db.people.find({})",
+        "people | take 10",
+        "MATCH (n) RETURN n",
+    ] {
+        let verdict = logql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+fn logsql(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::LogsQl, text)
+}
+
+#[test]
+fn logsql_filters_and_pipes_are_reads() {
+    for text in [
+        "error",
+        "*",
+        "_time:5m error",
+        "_time:5m AND error OR warning",
+        "_time:1h -debug !info NOT trace",
+        "\"connection refused\"",
+        "'single quoted phrase'",
+        "`backquoted phrase`",
+        "\"say \\\"hi\\\"\"",
+        "_stream:{app=\"nginx\"}",
+        "{app=\"nginx\", env=~\"prod|staging\"}",
+        "{app in (\"a\", \"b\")}",
+        "_time:[2024-01-01Z, 2024-01-02Z)",
+        "_time:[2024-01-01T00:00:00Z, 2024-01-01T01:00:00Z]",
+        "_time:5m offset 1h",
+        "_time:day_range[08:00, 18:00)",
+        "level:error",
+        "level:=\"error\"",
+        "level:~\"err|warn\"",
+        "status:>=500",
+        "status:range(500, 599)",
+        "size:>10KiB",
+        "ip:ipv4_range(\"10.0.0.0/8\")",
+        "user:in(\"alice\", \"bob\")",
+        "user:in(_time:5m | fields user)",
+        "host:i(\"WEB-1\")",
+        "seq(\"connect\", \"refused\")",
+        "_msg:contains_all(\"a\", \"b\")",
+        "error (timeout OR refused)",
+        "NOT(error)",
+        "\"some phrase\"*",
+        "* | stats count() as logs",
+        "* | stats by (level) count() as n | sort by (n desc) | limit 10",
+        "error | fields _time, host, _msg",
+        "error | keep _time, _msg",
+        "error | sort by (_time desc) | head 20",
+        "error | uniq by (host) | top 5 by (host)",
+        "error | extract \"ip=<ip> \" from _msg | filter ip:\"10.\"",
+        "error | unpack_json | where status:>=500",
+        "error | unpack_logfmt fields (level, msg)",
+        "error | delete password, token",
+        "error | rm secret | drop_empty_fields",
+        "error | copy a as b | rename c as d | mv e as f | cp g as h",
+        "error | format \"<host>: <_msg>\" as line",
+        "error | math round(duration / 1000) as secs",
+        "error | replace (\"password=\", \"***\") at _msg",
+        "error | limit 10 | offset 5",
+        "error | join by (user) (_time:1h login | fields user, ip)",
+        "error | union (_time:1h warning)",
+        "error | facets",
+        "error | field_names",
+        "error | stream_context before 5 after 5",
+        "error | collapse_nums | decolorize",
+        "error # a trailing note",
+        "# a note\nerror",
+        "_time:5m error\n# between\n| stats count()",
+        "\"ошибка\"",
+        "# range 1h\nerror",
+        "# RANGE 2d\n* | stats count()",
+    ] {
+        let verdict = logsql(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn logsql_refuses_text_that_is_not_one_query() {
+    for text in [
+        "",
+        "   ",
+        "# only a comment",
+        "SELECT * FROM logs",
+        "select count(*) from logs",
+        "DELETE FROM logs",
+        "WITH x AS (SELECT 1) SELECT * FROM x",
+        "rate(http_requests_total[5m])",
+        "db.people.find({})",
+        "{\"collection\": \"people\"}",
+        "_stream:{app=\"x\" | fields a}",
+        "error;",
+        "error; delete",
+        "error | delete_all_logs",
+        "error | tail",
+        "error |",
+        "error | | fields x",
+        "| stats count()",
+        "\"unterminated",
+        "'unterminated",
+        "`unterminated",
+        "'it\\'s'",
+        "\"line\nbreak\"",
+        "error\0",
+        "error\u{2028}",
+        "error\u{000b}",
+        "ошибка",
+        "error \\ x",
+        "(error",
+        "error)",
+        "_stream:{app=\"x\"",
+        "-- log groups: a\nerror",
+        "# range banana\nerror",
+        "# range 1h step 1m\nerror",
+        "people | take 10",
+        "MATCH (n) RETURN n",
+    ] {
+        let verdict = logsql(text);
+        assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+fn logs_insights(text: &str) -> gridpnt::guard::Verdict {
+    classify_in(QueryLanguage::LogsInsights, text)
+}
+
+#[test]
+fn logs_insights_commands_are_reads() {
+    for text in [
+        "fields @timestamp, @message",
+        "fields @timestamp, @message | sort @timestamp desc | limit 20",
+        "fields @timestamp, @message\n| filter @message like /ERROR/\n| sort @timestamp desc\n| limit 20",
+        "filter @message like /(?i)timeout|refused/ | stats count(*) by bin(5m)",
+        "stats count(*) as n, avg(duration) by level | sort n desc",
+        "fields bytes / 1024 as kb | filter kb > 10",
+        "stats sum(bytes) / 1024 as kb",
+        "parse @message \"user=* action=*\" as user, action | stats count() by action",
+        "parse @message /(?<ip>\\d+\\.\\d+\\.\\d+\\.\\d+)/ | display ip",
+        "filter @logStream = 'web-1' and status >= 500",
+        "filter status in [500, 502, 503]",
+        "filter not ispresent(error)",
+        "filter @message =~ /a\\/b/",
+        "dedup host | display host, @timestamp",
+        "pattern @message",
+        "diff",
+        "unmask @message",
+        "unnest items into item",
+        "fields `my-field`, `@x.y`",
+        "filterIndex requestId = 'abc' | fields @message",
+        "where status = 500",
+        "fields strlen(@message) as n | filter n > 100",
+        "limit 10",
+        "fields \"a|b\" as s",
+        "filter @message like \"x|y\"",
+        "FIELDS @message | SORT @timestamp DESC",
+        "fields @timestamp # a trailing note",
+        "# a note\nfields @message",
+        "-- log groups: /aws/lambda/api\nfields @message",
+        "-- log groups: /aws/lambda/api, /aws/lambda/jobs\n# range 6h\nstats count(*) by bin(1h)",
+        "# range 1h\n-- log groups: app\nfields @message",
+        "-- LOG GROUPS: app#1, my.group_2\nfields @message",
+    ] {
+        let verdict = logs_insights(text);
+        assert!(verdict.allowed_read_only(), "{text:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn logs_insights_refuses_text_that_is_not_one_query() {
+    let fifty_one: Vec<String> = (0..51).map(|i| format!("g{i}")).collect();
+    let too_many = format!("-- log groups: {}\nfields @message", fifty_one.join(", "));
+    for text in [
+        "",
+        "   ",
+        "# only a comment",
+        "-- log groups: app",
+        "SELECT * FROM logs",
+        "DELETE FROM logs",
+        "SOURCE logGroups(namePrefix: ['/aws']) | fields @message",
+        "fields @message | SOURCE logGroups(namePrefix: ['/aws'])",
+        "fields @message | join other on id",
+        "fields @message | lookup users id",
+        "fields @message | estimate",
+        "fields @message;",
+        "fields @message |",
+        "fields @message || sort x",
+        "fields @message | | sort x",
+        "| fields @message",
+        "filter x in (fields y | filter z)",
+        "\"unterminated",
+        "fields 'unterminated",
+        "fields `unterminated",
+        "filter a = \"x\\\"y\"",
+        "filter a = 'x\\'y'",
+        "fields @message\0",
+        "fields @message\u{2028}",
+        "fields ünïcode",
+        "fields @message { x }",
+        "fields (a",
+        "fields a)",
+        "filter @message like /unterminated",
+        "filter @message like /line\nbreak/",
+        "-- log groups: bad name!\nfields @message",
+        "-- log groups:\nfields @message",
+        "-- log groups: a,,b\nfields @message",
+        "-- log groups: a\n-- log groups: b\nfields @message",
+        "-- a note\nfields @message",
+        "# range 1h step 1m\nfields @message",
+        too_many.as_str(),
+        "people | take 10",
+        "rate(x[5m])",
+        "{app=\"x\"}",
+        "MATCH (n) RETURN n",
+    ] {
+        let verdict = logs_insights(text);
         assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
     }
 }

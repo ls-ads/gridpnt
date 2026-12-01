@@ -7,6 +7,10 @@
 
 #[path = "common/arangodb_mock.rs"]
 mod arangodb_mock;
+#[path = "common/azuremonitor_mock.rs"]
+mod azuremonitor_mock;
+#[path = "common/cloudwatchlogs_mock.rs"]
+mod cloudwatchlogs_mock;
 #[path = "common/cosmos_mock.rs"]
 mod cosmos_mock;
 #[path = "common/couchbase_mock.rs"]
@@ -35,6 +39,8 @@ mod http_mock;
 mod influxdb_mock;
 #[path = "common/kusto_mock.rs"]
 mod kusto_mock;
+#[path = "common/loki_mock.rs"]
+mod loki_mock;
 #[path = "common/mongodb_mock.rs"]
 mod mongodb_mock;
 #[path = "common/neo4j_mock.rs"]
@@ -55,6 +61,8 @@ mod surrealdb_mock;
 mod teradata_mock;
 #[path = "common/vector_mock.rs"]
 mod vector_mock;
+#[path = "common/victorialogs_mock.rs"]
+mod victorialogs_mock;
 
 use std::io::Cursor;
 
@@ -2380,4 +2388,303 @@ fn vector_store_agent_sessions_are_shape_only() {
         let name = format!("vector-{}", engine.name().to_lowercase());
         assert_shape_only_queries(backend, &["vault"], queries, vector_mock::SERVER_SECRET, &name);
     }
+}
+
+#[test]
+fn loki_and_victorialogs_errors_depend_only_on_the_kind() {
+    for (raw, expected) in [
+        (
+            format!("[Loki http_400] parse error at line 1, col 2: unexpected {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Loki bad_data] {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[VictoriaLogs http_400] cannot parse query [{CANARY_ERR}]"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Loki timeout] {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (
+            format!("[Loki http_504] {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (
+            format!("[Loki http_401] no org id {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[VictoriaLogs http_403] {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[VictoriaLogs http_503] too many concurrent queries {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Loki bad_reply] {CANARY_ERR} [MySQL 1146]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn cloudwatch_errors_depend_only_on_the_exception_name() {
+    use gridpnt::backend::cloudwatchlogs::{COST_WARNING, NEEDS_LOG_GROUPS};
+    for (raw, expected) in [
+        (
+            format!("[CloudWatch MalformedQueryException] unexpected symbol {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CloudWatch ResourceNotFoundException] log group {CANARY_ERR} does not exist"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CloudWatch AccessDeniedException] user {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CloudWatch UnrecognizedClientException] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CloudWatch LimitExceededException] {CANARY_ERR}"),
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[CloudWatch QueryTimeout] {CANARY_ERR}"),
+            "query timed out and was cancelled",
+        ),
+        (format!("[CloudWatch QueryCancelled] {CANARY_ERR}"), "cancelled"),
+        (
+            format!("[CloudWatch QueryFailed] {CANARY_ERR} [Hive 42S02]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+    let warning = SafeError::from_backend(COST_WARNING, true);
+    assert!(warning.as_str().contains("run the query again"), "{warning}");
+    assert_eq!(
+        SafeError::from_backend(NEEDS_LOG_GROUPS, true).as_str(),
+        NEEDS_LOG_GROUPS
+    );
+}
+
+#[test]
+fn loki_agent_sessions_are_shape_only() {
+    use gridpnt::backend::loki::{Credentials, Loki};
+    let server = loki_mock::FakeLoki::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(loki_mock::TOKEN.into()),
+        tenant: None,
+        trust_server_certificate: false,
+    };
+    let loki = Loki::new("logs".into(), creds, &[]);
+    let queries = ["{job=\"vault\"}", "{job=\"error\"}", "DELETE FROM people"];
+    assert_shape_only_queries(
+        Box::new(loki),
+        &["job", "vault"],
+        queries,
+        loki_mock::SERVER_SECRET,
+        "loki",
+    );
+}
+
+#[test]
+fn victorialogs_agent_sessions_are_shape_only() {
+    use gridpnt::backend::victorialogs::{Credentials, VictoriaLogs};
+    let server = victorialogs_mock::FakeVictoriaLogs::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(victorialogs_mock::TOKEN.into()),
+        tenant: None,
+        trust_server_certificate: false,
+    };
+    let vl = VictoriaLogs::new("logs".into(), creds, &[]);
+    let queries = [
+        "_stream:{job=\"vault\"}",
+        "_stream:{job=\"error\"}",
+        "DELETE FROM people",
+    ];
+    assert_shape_only_queries(
+        Box::new(vl),
+        &["job", "vault"],
+        queries,
+        victorialogs_mock::SERVER_SECRET,
+        "victorialogs",
+    );
+}
+
+/// Names a log parser takes from the lines are data, so privacy mode shows
+/// positional names in their place. (D-024)
+#[test]
+fn log_fields_named_by_the_logs_themselves_become_positional() {
+    use gridpnt::backend::loki::{Credentials, Loki};
+    let server = loki_mock::FakeLoki::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        authorization: Some(loki_mock::TOKEN.into()),
+        tenant: None,
+        trust_server_certificate: false,
+    };
+    let dir = Dir::new("privacy-loki-json");
+    let mut session = AgentSession::with_cache(
+        Box::new(Loki::new("logs".into(), creds, &[])),
+        "logs".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(dir.0.join("audit.jsonl")),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"{job=\"json\"} | json"}}}),
+        ],
+    );
+    let reply: Json = serde_json::from_str(output.lines().next().unwrap()).unwrap();
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("column_1") && !text.contains("user_alice"), "{text}");
+}
+
+#[test]
+fn cloudwatch_agent_sessions_are_warned_once_then_shape_only() {
+    use gridpnt::backend::cloud_auth::AwsCredentials;
+    use gridpnt::backend::cloudwatchlogs::{CloudWatchLogs, Credentials};
+    let server = cloudwatchlogs_mock::FakeCloudWatch::start();
+    let creds = Credentials {
+        base_url: server.url(),
+        region: "us-east-1".into(),
+        aws: AwsCredentials {
+            access_key_id: "AKIDEXAMPLE".into(),
+            secret_access_key: "secret".into(),
+            session_token: None,
+        },
+        trust_server_certificate: false,
+    };
+    let dir = Dir::new("privacy-cloudwatch");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(CloudWatchLogs::new("aws".into(), creds, &[], &[])),
+        "aws".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let read = "-- log groups: vault\nfields @timestamp, secret, @message | filter @message like /vault/";
+    let broken = "-- log groups: vault\nfields @message | filter @message like /boom/";
+    let call = |id: u64, sql: &str| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":sql}}});
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["vault"]}}}),
+            call(2, read),
+            call(3, read),
+            call(4, broken),
+            call(5, broken),
+            call(6, "fields @message"),
+            call(7, "DELETE FROM people"),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("secret"), "{}", text(0));
+    assert!(text(1).contains("run the query again"), "{}", text(1));
+    assert!(
+        text(2).contains("privacy_mode") && text(2).contains("\"secret\""),
+        "{}",
+        text(2)
+    );
+    assert!(text(3).contains("run the query again"), "{}", text(3));
+    assert_eq!(
+        text(4),
+        "database error: INVALID_QUERY (details withheld in privacy mode)"
+    );
+    assert!(text(5).contains("-- log groups:"), "{}", text(5));
+    assert!(text(6).starts_with("refused (read-only)"), "{}", text(6));
+    let server_only = [cloudwatchlogs_mock::SERVER_SECRET];
+    assert_no_canaries(&output, "CloudWatch MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "CloudWatch audit log", &server_only);
+}
+
+#[test]
+fn azure_monitor_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[AzureMonitor SyntaxError] Query could not be parsed at '{CANARY_ERR}'"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[AzureMonitor SemanticError] '{CANARY_ERR}' failed to resolve"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[AzureMonitor WorkspaceNotFoundError] {CANARY_ERR}"),
+            "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[AzureMonitor InsufficientAccessError] principal {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[AzureMonitor http_401] {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[AzureMonitor Unexpected] {CANARY_ERR} Binder Error: x"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn azure_monitor_agent_sessions_are_shape_only_and_refuse_data_named_columns() {
+    let server = azuremonitor_mock::FakeMonitor::start();
+    let dir = Dir::new("privacy-azure-monitor");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(server.backend()),
+        "logs".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["vault"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"vault"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"nosuch | take 1"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"vault | evaluate pivot(secret)"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":".drop table vault"}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("\"secret\""), "{}", text(0));
+    assert!(text(1).contains("privacy_mode"), "{}", text(1));
+    assert_eq!(
+        text(2),
+        "database error: INVALID_QUERY (details withheld in privacy mode)"
+    );
+    assert!(text(3).contains("pivot and bag_unpack"), "{}", text(3));
+    assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
+    let canaries = [azuremonitor_mock::SERVER_SECRET, azuremonitor_mock::CELL_SECRET];
+    assert_no_canaries(&output, "azure monitor MCP output", &canaries);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "azure monitor audit log", &canaries);
 }

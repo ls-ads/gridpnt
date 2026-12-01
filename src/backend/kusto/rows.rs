@@ -75,7 +75,7 @@ pub(super) fn error_text(error: &Json) -> Option<String> {
 
 /// A code made safe to use as a prefix: a `]` or a space in it cannot end
 /// the prefix early, and it stays short.
-pub(super) fn safe_code(code: &str) -> String {
+pub(crate) fn safe_code(code: &str) -> String {
     code.chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
         .take(64)
@@ -454,7 +454,7 @@ impl<'de> Visitor<'de> for V1Table<'_> {
 }
 
 /// One cell, by its column's Kusto type. (DB-024)
-fn value(cell: &Json, kusto_type: &str) -> Value {
+pub(crate) fn value(cell: &Json, kusto_type: &str) -> Value {
     if cell.is_null() {
         return Value::Null;
     }

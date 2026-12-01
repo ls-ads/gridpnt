@@ -10,16 +10,15 @@
 //! privacy mode. (D-024)
 
 use std::collections::BTreeSet;
-use std::fmt;
 use std::io::{BufRead, BufReader, Read};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::Value as Json;
 use ureq::Agent;
 
 use crate::backend::enterprise::rows::BYTE_LIMIT;
+use crate::backend::json_stream::Ordered;
 use crate::backend::{Result, ResultSet, Value, endpoint};
 use crate::config::{self, InfluxVersion};
 
@@ -331,29 +330,6 @@ fn read_influxql(body: impl Read, cap: usize) -> Result<ResultSet> {
         }
     }
     Ok(series.finish())
-}
-
-/// A JSON object with its keys in the order they came.
-struct Ordered(Vec<(String, Json)>);
-
-impl<'de> Deserialize<'de> for Ordered {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct Keys;
-        impl<'de> Visitor<'de> for Keys {
-            type Value = Ordered;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a JSON object")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Ordered, A::Error> {
-                let mut entries = Vec::new();
-                while let Some(entry) = map.next_entry::<String, Json>()? {
-                    entries.push(entry);
-                }
-                Ok(Ordered(entries))
-            }
-        }
-        d.deserialize_map(Keys)
-    }
 }
 
 /// Read JSON lines (one object per row), keeping at most `cap` rows. A
