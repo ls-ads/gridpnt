@@ -89,12 +89,14 @@ pub fn setup(path: &Path, sql: &str) {
 /// `INSTALL`). Tests that need one skip without it, unless
 /// GRIDPNT_REQUIRE_DUCKDB_EXTENSIONS=1.
 pub fn extension(name: &str) -> bool {
+    // Older CLIs (1.2, 1.4) exit 0 after a failed statement unless told to
+    // bail, so a missing extension also shows as an error on stderr.
     let loaded = Command::new("duckdb")
-        .args(["-init", NULL_DEVICE, ":memory:", "-c"])
+        .args(["-init", NULL_DEVICE, "-bail", ":memory:", "-c"])
         .arg(format!("SET autoinstall_known_extensions = false; LOAD {name}"))
         .stdin(Stdio::null())
         .output()
-        .is_ok_and(|output| output.status.success());
+        .is_ok_and(|output| output.status.success() && !String::from_utf8_lossy(&output.stderr).contains("Error"));
     if !loaded {
         let reason = format!("DuckDB's {name} extension is not installed");
         assert!(
