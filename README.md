@@ -11,8 +11,8 @@ Tables and others) and **Delta Sharing** shares, **Databricks**, **Snowflake**, 
 **libSQL / Turso**, **Oracle Database**, **IBM Db2**, **SAP HANA**, **PostgreSQL** (including CockroachDB, TimescaleDB,
 Supabase, Neon, AlloyDB, Greenplum, Materialize, RisingWave, CrateDB, Amazon
 RDS and Aurora, Aurora DSQL, and Cloud SQL), **SQL Server** (including Azure
-SQL, Microsoft Fabric, Synapse, and Microsoft Dataverse), **Microsoft Access**
-files, **MySQL / MariaDB** (including TiDB,
+SQL, Microsoft Fabric, Synapse, and Microsoft Dataverse), **Firebird** (3, 4
+and 5), **Microsoft Access** files, **MySQL / MariaDB** (including TiDB,
 StarRocks, Apache Doris, SingleStore, PlanetScale, Vitess, Dolt, and
 OceanBase), **Elasticsearch**,
 **OpenSearch** (including Amazon OpenSearch Service), **Apache Solr**, **Apache Cassandra**,
@@ -326,6 +326,12 @@ spreadsheet = 1AbC...xyz       ; the spreadsheet's ID; token from the Google cre
 type = salesforce              ; SOQL over the REST API
 org = my-org                   ; an `sf` CLI alias; or SF_ACCESS_TOKEN with instance_url
 
+[fb]
+type = firebird                ; Firebird 3, 4 and 5 over its own wire protocol (port 3050)
+host = db.example.com
+database = employee            ; an alias or a path on the server
+user = READER                  ; or ISC_USER; password from ISC_PASSWORD or FIREBIRD_PASSWORD
+
 [keys]
 type = etcd                    ; key ranges through etcd's JSON gateway (port 2379)
 host = 127.0.0.1
@@ -589,6 +595,21 @@ socket or loopback.
   supplied), cross-platform NTLMv2 (`auth = ntlm` on Linux, macOS, and Windows),
   and Microsoft Entra ID (`auth = entra` via `AZURE_SQL_TOKEN` or `az login`),
   plus named instances (`server\INSTANCE`) via SQL Server Browser (UDP 1434).
+- **Firebird** 3, 4 and 5 is spoken to over its own wire protocol, with no
+  client library: SRP login (Srp256, or Srp) and Firebird's wire encryption
+  (ChaCha64, ChaCha or Arc4, whichever the server offers), all written in
+  gridpnt itself. Encryption is required; `wire_crypt = off` is accepted
+  only on this machine. Every statement runs in its own read-only
+  transaction and must be a plain SELECT; the guard also refuses what a
+  read-only transaction does not stop (`GEN_ID`, `NEXT VALUE FOR`,
+  `RDB$SET_CONTEXT`, `WITH LOCK`, `EXECUTE BLOCK` and the like). Selectable
+  procedures and stored functions are allowed, since their writes fail in a
+  read-only transaction; connect as a user with SELECT only (no EXECUTE on
+  procedures or functions, no USAGE on sequences), so the server refuses
+  what they could still do. DECFLOAT and time-zone types arrive as text on
+  Firebird 4 and 5; text blobs are read up to 32 KiB; a cancelled query
+  drops its connection and the next one opens a fresh one. `role` sets a
+  role.
 - **Microsoft Dataverse** (`type = dataverse`, `host = contoso.crm.dynamics.com`)
   is read through its TDS endpoint: SQL Server's protocol on port 5558, which
   only runs `SELECT`. It signs in with Entra ID only, with a token for the

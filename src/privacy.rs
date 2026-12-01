@@ -337,6 +337,34 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // Firebird errors carry the most specific code of the server's status
+    // vector, `[Firebird <code>]`; the words after it may quote values.
+    // (DB-054)
+    if let Some(rest) = raw.strip_prefix("[Firebird ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "335544580" => "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "335544578" => "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "335544581" | "335544586" | "335544438" => {
+                "database error: UNRESOLVED_ROUTINE (details withheld in privacy mode)"
+            }
+            "335544634" | "335544608" | "335544851" | "335544570" => {
+                "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)"
+            }
+            "335544334" | "335544321" | "335544914" | "335544916" | "335544913" | "335544779" | "335544775" => {
+                "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+            }
+            "335544778" | "335544772" => "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",
+            "335544708" | "336003085" => "database error: AMBIGUOUS_REFERENCE (details withheld in privacy mode)",
+            "335544352" | "335544361" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "335544472" | "335545106" => "authentication failed (details withheld in privacy mode)",
+            "335544381" | "335544676" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "335545127" | "335545128" | "335545129" => "query timed out and was cancelled",
+            "335544794" => "cancelled",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // Neo4j errors carry the server's status code, `[Neo4j Neo.<Class>.<Category>.<Title>]`.
     if let Some(rest) = raw.strip_prefix("[Neo4j ")
         && let Some((code, _)) = rest.split_once(']')

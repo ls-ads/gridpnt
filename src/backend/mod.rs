@@ -29,6 +29,7 @@ pub mod enterprise;
 pub mod etcd;
 pub mod excelonline;
 pub mod firebase;
+pub mod firebird;
 pub mod firestore;
 mod gcp;
 pub mod hana;

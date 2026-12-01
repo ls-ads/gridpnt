@@ -348,7 +348,14 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
                     i = after;
                 }
             }
-            tokens.push(Token::Word(word.to_uppercase()));
+            let word = word.to_uppercase();
+            // Firebird and Oracle read q'{...}' as one string that a lone
+            // quote does not end; elsewhere `q` is a name and the strings
+            // fall in different places. (DB-054)
+            if chars.get(i) == Some(&'\'') && matches!(word.as_str(), "Q" | "NQ") {
+                return Err("q'...' strings are read differently across databases".into());
+            }
+            tokens.push(Token::Word(word));
         } else {
             tokens.push(Token::Other);
             i += 1;
@@ -799,11 +806,14 @@ fn scan_read(tokens: &[Token]) -> Verdict {
             let after_dot = i > 0 && tokens[i - 1] == Token::Dot;
             let advances = match ident.as_str() {
                 "NEXTVAL" => next_is_paren || after_dot,
-                "SETVAL" => next_is_paren,
+                "SETVAL" | "GEN_ID" => next_is_paren,
                 _ => false,
             };
             if advances {
                 return Verdict::new(Kind::Write, "advancing a sequence changes data");
+            }
+            if ident == "RDB$SET_CONTEXT" && next_is_paren {
+                return Verdict::new(Kind::Session, "RDB$SET_CONTEXT() changes session state");
             }
             continue;
         }
@@ -817,8 +827,9 @@ fn scan_read(tokens: &[Token]) -> Verdict {
         }
         // Advancing a sequence is a write: nextval() and setval() (PostgreSQL,
         // DuckDB, MariaDB), NEXT VALUE FOR (standard SQL, SQL Server, Db2,
-        // Couchbase), NEXTVAL FOR (Db2, Couchbase) and s.NEXTVAL (Oracle,
-        // Snowflake, SAP HANA).
+        // Couchbase, Firebird), NEXTVAL FOR (Db2, Couchbase), s.NEXTVAL
+        // (Oracle, Snowflake, SAP HANA) and GEN_ID() (Firebird, where a
+        // read-only transaction does not stop it).
         let next_word = |k: usize| match tokens.get(i + k) {
             Some(Token::Word(w)) => w.as_str(),
             _ => "",
@@ -826,12 +837,35 @@ fn scan_read(tokens: &[Token]) -> Verdict {
         let after_dot = i > 0 && tokens[i - 1] == Token::Dot;
         let advances = match word.as_str() {
             "NEXTVAL" => next_is_paren || after_dot || next_word(1) == "FOR",
-            "SETVAL" => next_is_paren,
+            "SETVAL" | "GEN_ID" => next_is_paren,
             "NEXT" => next_word(1) == "VALUE" && next_word(2) == "FOR",
             _ => false,
         };
         if advances {
             return Verdict::new(Kind::Write, "advancing a sequence changes data");
+        }
+        // Firebird's WITH LOCK locks each row it returns by writing a new
+        // version of it; a common table expression named LOCK is followed
+        // by AS or a column list instead. (DB-054)
+        if word == "WITH"
+            && next_word(1) == "LOCK"
+            && next_word(2) != "AS"
+            && tokens.get(i + 2) != Some(&Token::OpenParen)
+        {
+            return Verdict::new(Kind::Write, "WITH LOCK locks rows by writing to them");
+        }
+        // Firebird: setting a context variable works inside a read-only
+        // transaction (checked live); the profiler writes its own tables in
+        // a transaction of its own; and an autonomous transaction is PSQL
+        // that commits on its own, never part of a read. (DB-054)
+        let firebird_action = (word == "RDB$SET_CONTEXT" && next_is_paren)
+            || word == "RDB$PROFILER"
+            || (word == "AUTONOMOUS" && next_word(1) == "TRANSACTION");
+        if firebird_action {
+            return Verdict::new(
+                Kind::Session,
+                format!("contains {word}, which acts outside a read-only transaction"),
+            );
         }
         // Inside a read, USE KEYS (Couchbase) and USE INDEX (Couchbase,
         // MySQL) are hints, not a change of database, when a value or an

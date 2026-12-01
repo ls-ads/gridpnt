@@ -4927,3 +4927,135 @@ fn sparql_refuses_text_that_is_not_one_query() {
         assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Firebird (DB-054) runs through the shared SQL guard. Its read-only
+// transactions refuse every table write, even from procedures, autonomous
+// transactions and EXECUTE STATEMENT, but not a sequence advancing or a
+// context variable being set, so those are refused wherever they are
+// written; so are its PSQL entry points, the profiler, row locks and its
+// q'...' strings, which the shared lexer would otherwise read differently.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn firebird_reads_are_reads() {
+    check(
+        &[
+            "SELECT FIRST 10 SKIP 5 * FROM PEOPLE",
+            "SELECT * FROM PEOPLE ROWS 1 TO 10",
+            "SELECT * FROM PEOPLE ORDER BY ID OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY",
+            "SELECT RDB$GET_CONTEXT('SYSTEM', 'ENGINE_VERSION') FROM RDB$DATABASE",
+            "SELECT TRIM(RDB$RELATION_NAME) FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0",
+            "SELECT MON$ATTACHMENT_ID, MON$REMOTE_PROCESS FROM MON$ATTACHMENTS",
+            "SELECT CAST(NAME AS VARCHAR(10)) FROM PEOPLE",
+            // Selectable procedures: their writes fail in a read-only transaction.
+            "SELECT * FROM NUMBERS_UPTO(3)",
+            "SELECT X FROM NUMBERS_UPTO(3) WHERE X > 1",
+            "SELECT * FROM RDB$TIME_ZONE_UTIL.TRANSITIONS('America/Sao_Paulo', TIMESTAMP '2017-01-01', TIMESTAMP '2019-01-01')",
+            "SELECT GEN_UUID() FROM RDB$DATABASE",
+            "SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC' FROM RDB$DATABASE",
+            "WITH RECURSIVE R (N) AS (SELECT 1 FROM RDB$DATABASE UNION ALL SELECT N + 1 FROM R WHERE N < 5) SELECT N FROM R",
+            "SELECT _UTF8 'text', x'DEAD' FROM RDB$DATABASE",
+            "SELECT * FROM PEOPLE PLAN (PEOPLE NATURAL)",
+            "SELECT LIST(NAME, ', ') FROM PEOPLE",
+            "SELECT * FROM PEOPLE WHERE NOTE = 'GEN_ID(SEQ1, 1)'",
+            // Names that only look like the refused calls and clauses.
+            "SELECT GEN_ID, GEN_ID_LOG, AUTONOMOUS FROM T",
+            "SELECT \"GEN_ID\", \"RDB$SET_CONTEXT\" FROM T",
+            "SELECT Q, q FROM T WHERE q = 'x'",
+            "SELECT q FROM T WHERE q='x'",
+            "WITH LOCK AS (SELECT 1 AS X FROM RDB$DATABASE) SELECT X FROM LOCK",
+            "WITH lock (x) AS (SELECT 1 FROM RDB$DATABASE) SELECT x FROM lock",
+        ],
+        Kind::Read,
+    );
+}
+
+#[test]
+fn firebird_escapes_from_a_read_only_transaction_are_refused() {
+    // Sequences advance and WITH LOCK writes a new record version to take
+    // its lock (the server refuses the second in a read-only transaction).
+    check(
+        &[
+            "SELECT GEN_ID(SEQ1, 1) FROM RDB$DATABASE",
+            "select gen_id(seq1, 0) from rdb$database",
+            "SELECT GEN_ID (SEQ1, 1) FROM RDB$DATABASE",
+            "SELECT \"GEN_ID\"(SEQ1, 1) FROM RDB$DATABASE",
+            "SELECT * FROM PEOPLE WHERE ID = GEN_ID(SEQ1, 1)",
+            "SELECT NEXT VALUE FOR SEQ1 FROM RDB$DATABASE",
+            "SELECT (SELECT NEXT VALUE FOR SEQ1 FROM RDB$DATABASE) FROM PEOPLE",
+            "SELECT * FROM PEOPLE WITH LOCK",
+            "select * from people where id = 1 with lock skip locked",
+        ],
+        Kind::Write,
+    );
+    // Session state, the profiler (which writes its own tables), and PSQL
+    // run from inside a read.
+    check(
+        &[
+            "SELECT RDB$SET_CONTEXT('USER_SESSION', 'k', 'v') FROM RDB$DATABASE",
+            "select rdb$set_context('USER_TRANSACTION', 'k', 'v') from rdb$database",
+            "SELECT \"RDB$SET_CONTEXT\"('USER_SESSION', 'k', 'v') FROM RDB$DATABASE",
+            "SELECT RDB$SET_CONTEXT ('USER_SESSION', 'k', 'v') FROM RDB$DATABASE",
+            "SELECT RDB$PROFILER.START_SESSION('p') FROM RDB$DATABASE",
+            "SELECT rdb$profiler.start_session('p') FROM rdb$database",
+            "SELECT 1 FROM RDB$DATABASE WHERE 1 = 1 IN AUTONOMOUS TRANSACTION",
+            "SELECT 1 FROM RDB$DATABASE EXECUTE STATEMENT 'DELETE FROM T'",
+            "SELECT 1 FROM RDB$DATABASE EXECUTE PROCEDURE P",
+        ],
+        Kind::Session,
+    );
+    check_refused(&[
+        "EXECUTE BLOCK AS BEGIN DELETE FROM PEOPLE; END",
+        "EXECUTE BLOCK RETURNS (X INTEGER) AS BEGIN X = GEN_ID(SEQ1, 1); SUSPEND; END",
+        "EXECUTE PROCEDURE P_GEN",
+        "EXECUTE STATEMENT 'DELETE FROM PEOPLE'",
+        "IN AUTONOMOUS TRANSACTION DO INSERT INTO AUDIT_LOG VALUES (1, 'x')",
+        "SET GENERATOR SEQ1 TO 0",
+        "ALTER SEQUENCE SEQ1 RESTART WITH 0",
+        "SET BIND OF DECFLOAT TO VARCHAR",
+        "SET TRANSACTION READ WRITE",
+        "SET ROLE RDB$ADMIN",
+        "SET STATEMENT TIMEOUT 0",
+        "ALTER SESSION RESET",
+        "COMMIT RETAIN",
+        "ROLLBACK",
+        "SAVEPOINT S1",
+        "RELEASE SAVEPOINT S1",
+        "RECREATE TABLE T (X INTEGER)",
+        "CREATE OR ALTER PROCEDURE P AS BEGIN END",
+        "DECLARE EXTERNAL FUNCTION F RETURNS INTEGER ENTRY_POINT 'f' MODULE_NAME 'm'",
+        "UPDATE OR INSERT INTO T (ID) VALUES (1) MATCHING (ID)",
+        "MERGE INTO T USING S ON T.ID = S.ID WHEN NOT MATCHED THEN INSERT (ID) VALUES (S.ID)",
+        "INSERT INTO T DEFAULT VALUES RETURNING ID",
+        "DELETE FROM T WHERE ID = 1 RETURNING ID",
+        "SELECT * FROM T FOR UPDATE",
+        "SELECT * FROM T FOR UPDATE OF X WITH LOCK",
+        "GRANT SELECT ON T TO USER U",
+        "COMMENT ON TABLE T IS 'x'",
+        "CREATE GLOBAL TEMPORARY TABLE G (X INTEGER) ON COMMIT PRESERVE ROWS",
+        "CONNECT 'db.fdb'",
+        "SELECT * FROM T; DELETE FROM T",
+        // A character set in a cast stays refused: SQL Server would read
+        // `CHARACTER` as an alias and `SET ...` as a second statement.
+        "SELECT CAST(NAME AS VARCHAR(10) CHARACTER SET UTF8) FROM PEOPLE",
+    ]);
+}
+
+#[test]
+fn firebird_alternative_quoting_is_refused() {
+    // Firebird (and Oracle) read q'{...}' as one string that a lone quote
+    // does not end, so the shared lexer would see strings in different
+    // places; verified live: the first runs GEN_ID on Firebird 5.
+    check(
+        &[
+            "SELECT q'{'}' AS A, GEN_ID(SEQ1, 1) AS V, q'{'}' AS B FROM RDB$DATABASE",
+            "SELECT Q'[it's]' FROM RDB$DATABASE",
+            "SELECT q'!'!' FROM RDB$DATABASE",
+            "SELECT 1 FROM T WHERE NAME = q'<a'b>'",
+            "SELECT nq'{x}' FROM dual",
+            "SELECT NQ'<x>' FROM dual",
+        ],
+        Kind::Unknown,
+    );
+}

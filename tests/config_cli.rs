@@ -992,7 +992,7 @@ fn log_store_choices_ask_for_their_settings_and_never_offer_writes() {
     )
     .unwrap();
     assert!(out.contains("68) loki") && out.contains("70) cloudwatchlogs"), "{out}");
-    assert!(out.contains("Type (1-87 or name)"), "{out}");
+    assert!(out.contains("Type (1-88 or name)"), "{out}");
     assert!(
         out.contains("type = loki") && out.contains("tenant = team-a") && out.contains("pin = service_name"),
         "{out}"
@@ -1791,6 +1791,96 @@ fn tdengine_choice_asks_for_a_url_user_and_database_and_never_offers_writes() {
     )
     .unwrap_err();
     assert!(refused.contains("only reads from TDengine"), "{refused}");
+}
+
+#[test]
+fn firebird_choice_88_asks_for_host_database_and_user_and_never_offers_writes() {
+    let dir = Dir::new("firebird-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // Host, port, database, user, role, pins, then env and privacy.
+    let out = call(
+        cfg.clone(),
+        &["add", "shop"],
+        "88\ndb.example.com\n\n/data/shop.fdb\nreader\nREPORTING\nPEOPLE, ORDERS\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("88) firebird"), "{out}");
+    for line in [
+        "type = firebird",
+        "host = db.example.com",
+        "database = /data/shop.fdb",
+        "user = reader",
+        "role = REPORTING",
+        "pin = PEOPLE, ORDERS",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert!(!out.contains("port ="), "{out}");
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("ISC_PASSWORD"),
+        "{out}"
+    );
+    let listed = call(cfg, &["list"], "").unwrap();
+    assert!(
+        listed.contains("firebird") && listed.contains("db.example.com/3050:/data/shop.fdb"),
+        "{listed}"
+    );
+    // Flags: writes are refused, and so is plain text to another machine.
+    let refused = call(
+        dir.0.join("other.ini"),
+        &[
+            "add",
+            "f2",
+            "--type",
+            "firebird",
+            "--host",
+            "h",
+            "--database",
+            "d",
+            "--write",
+            "on",
+        ],
+        "",
+    )
+    .unwrap_err();
+    assert!(refused.contains("only reads from Firebird"), "{refused}");
+    let refused = call(
+        dir.0.join("other.ini"),
+        &[
+            "add",
+            "f3",
+            "--type",
+            "firebird",
+            "--host",
+            "db.example.com",
+            "--database",
+            "d",
+            "--wire-crypt",
+            "off",
+        ],
+        "",
+    )
+    .unwrap_err();
+    assert!(refused.contains("only for a server on this machine"), "{refused}");
+    let local = call(
+        dir.0.join("other.ini"),
+        &[
+            "add",
+            "f4",
+            "--type",
+            "firebird",
+            "--host",
+            "127.0.0.1",
+            "--database",
+            "d",
+            "--wire-crypt",
+            "off",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(local.contains("wire_crypt = off"), "{local}");
 }
 
 #[test]

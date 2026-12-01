@@ -44,6 +44,8 @@ mod dynamodb_mock;
 mod etcd_mock;
 #[path = "common/firebase_mock.rs"]
 mod firebase_mock;
+#[path = "common/firebird_mock.rs"]
+mod firebird_mock;
 #[path = "common/gcp_mock.rs"]
 mod gcp_mock;
 #[path = "common/hive_mock.rs"]
@@ -1328,6 +1330,76 @@ fn elasticsearch_passes_conformance() {
 #[test]
 fn opensearch_passes_conformance() {
     run_conformance(&mut SearchFixture::start(SearchEngine::OpenSearch));
+}
+
+// ---------------------------------------------------------------------------
+// Firebird conformance (via a loopback server speaking its wire protocol,
+// SRP login and ChaCha wire encryption included) (DB-054)
+// ---------------------------------------------------------------------------
+
+struct FirebirdFixture {
+    _server: firebird_mock::FakeFirebird,
+    fb: gridpnt::backend::firebird::Firebird,
+}
+
+impl ConformanceFixture for FirebirdFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.fb
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        "SELECT typed_sample"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT many_rows"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT exact_five"
+    }
+    fn slow_query(&self) -> &'static str {
+        "SELECT slow_query"
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // Read-only transactions, the server's statement type, and the
+        // guard run again by the backend itself.
+        true
+    }
+    fn people_columns(&self) -> &[&str] {
+        &["ID"]
+    }
+    fn health_query(&self) -> &'static str {
+        "SELECT 1 FROM RDB$DATABASE"
+    }
+}
+
+#[test]
+fn firebird_passes_conformance() {
+    let server = firebird_mock::FakeFirebird::start();
+    let cfg = gridpnt::config::Firebird {
+        host: "127.0.0.1".into(),
+        port: server.port,
+        database: "/data/shop.fdb".into(),
+        user: None,
+        role: None,
+        wire_crypt: true,
+        pins: Vec::new(),
+    };
+    let fb = gridpnt::backend::firebird::Firebird::connect_with_password(
+        "fb-conf".into(),
+        &cfg,
+        Some(firebird_mock::USER),
+        Some(firebird_mock::PASSWORD),
+    )
+    .unwrap();
+    run_conformance(&mut FirebirdFixture { _server: server, fb });
 }
 
 // ---------------------------------------------------------------------------

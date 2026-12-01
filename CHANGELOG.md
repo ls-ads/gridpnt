@@ -7,6 +7,11 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Firebird 3, 4 and 5** (DB-054): its own wire protocol with SRP login and
+  wire encryption (ChaCha64, ChaCha, Arc4) written in-house, read-only
+  transactions, typed rows including INT128, DECFLOAT and time zones, and a
+  guard that refuses what a read-only transaction does not stop (sequences,
+  context variables, `WITH LOCK`). Checked live on Firebird 3.0, 4.0 and 5.0.
 - **etcd, Azure Table Storage, TDengine, rqlite and Meilisearch** (DB-052):
   each through only its documented read requests, with a fail-closed guard
   for every new query form (etcd ranges, OData table filters, Meilisearch
@@ -101,6 +106,13 @@ This project follows [Semantic Versioning](https://semver.org/).
   gcloud`, through `gcloud sql generate-login-token`), and managed Prometheus
   on AWS (SigV4 for `aps`), Google Cloud and Azure, plus a `tenant` sent as
   `X-Scope-OrgID` for Grafana Mimir and Cortex.
+
+### Changed
+
+- The SQL guard refuses `q'...'` and `nq'...'` strings for every database:
+  Firebird and Oracle read them as one string that a lone quote does not
+  end, while other dialects split them elsewhere, so a read could hide a
+  write. Write such strings with doubled quotes instead.
 
 ### Fixed
 

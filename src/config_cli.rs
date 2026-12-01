@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | splunk | solr | iceberg | ducklake | deltasharing | sheets | excelonline | salesforce | firebase | dataverse | access | etcd | azuretable | tdengine | rqlite | meilisearch | sparql | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | splunk | solr | iceberg | ducklake | deltasharing | sheets | excelonline | salesforce | firebase | dataverse | access | etcd | azuretable | tdengine | rqlite | meilisearch | sparql | firebird | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account), or Azure storage account
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -79,7 +79,8 @@ Common flags for `gridpnt config add NAME`:
   --schema NAME      schema name
   --user USER        database username
   --warehouse ID     warehouse id (Databricks) or name (Snowflake)
-  --role ROLE        Snowflake role
+  --role ROLE        Snowflake or Firebird role
+  --wire-crypt on|off  Firebird wire encryption (default on; off only for a server on this machine)
   --service NAME     es | aoss: AWS signing service for OpenSearch with --auth aws
   --auth MODE        backend auth mode (e.g. pat, keypair, oauth, azure, aws, windows, ntlm)
   --path FILE        file path (SQLite, DuckDB, Parquet, CSV, TSV, JSON)
@@ -251,6 +252,7 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
         "sparql",
         "SPARQL endpoint: Fuseki, GraphDB, Stardog, Virtuoso, AllegroGraph, QLever, Oxigraph, Neptune",
     ),
+    (88, "firebird", "Firebird 3, 4 and 5 (its own wire protocol, encrypted)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -590,6 +592,7 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "user" => Some("user"),
         "warehouse" => Some("warehouse"),
         "role" => Some("role"),
+        "wire-crypt" | "wire_crypt" => Some("wire_crypt"),
         "auth-source" | "auth_source" => Some("auth_source"),
         "replica-set" | "replica_set" => Some("replica_set"),
         "keyspace" => Some("keyspace"),
@@ -1756,6 +1759,31 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
+        "firebird" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Host (e.g. db.example.com or 127.0.0.1)")?,
+            ));
+            push_opt(&mut entries, "port", prompt_optional(input, out, "Port [3050]")?);
+            entries.push((
+                "database".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Database path on the server, or its alias (e.g. /var/lib/firebird/data/shop.fdb)",
+                )?,
+            ));
+            for (key, question) in [
+                (
+                    "user",
+                    "User [optional: else ISC_USER; password from ISC_PASSWORD or FIREBIRD_PASSWORD]",
+                ),
+                ("role", "SQL role [optional]"),
+                ("pin", "Tables and views to list [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
         "firebase" => {
             entries.push((
                 "database".into(),
@@ -2200,6 +2228,7 @@ fn interactive_add(
             | "excelonline"
             | "salesforce"
             | "firebase"
+            | "firebird"
             | "iceberg"
             | "ducklake"
             | "deltasharing"
@@ -2629,6 +2658,7 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::ExcelOnline(_) => "excelonline",
         Kind::Salesforce(_) => "salesforce",
         Kind::Firebase(_) => "firebase",
+        Kind::Firebird(_) => "firebird",
         Kind::Hive(h) => match h.flavor {
             config::HiveFlavor::Hive => "hive",
             config::HiveFlavor::Spark => "spark",
@@ -2843,6 +2873,11 @@ fn summary(kind: &Kind) -> String {
             },
             (None, None) => "firebase".into(),
         },
+        Kind::Firebird(f) => {
+            let crypt = if f.wire_crypt { "" } else { " (unencrypted)" };
+            // Firebird's own spelling: host/port:database.
+            format!("{}/{}:{}{crypt}", f.host, f.port, f.database)
+        }
         Kind::Etcd(e) => match e.port {
             Some(port) => format!("{}:{port}", e.host.trim_end_matches('/')),
             None => e.host.trim_end_matches('/').to_string(),
@@ -3122,6 +3157,9 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
         ),
         Kind::Firebase(_) => Some(
             "a service account JSON (credentials_file or GOOGLE_APPLICATION_CREDENTIALS) holding only the Firebase Realtime Database Viewer role, or export FIREBASE_DATABASE_TOKEN",
+        ),
+        Kind::Firebird(_) => Some(
+            "export ISC_PASSWORD (or FIREBIRD_PASSWORD) for `user` or ISC_USER; a user granted only SELECT on what it reads, with no EXECUTE on procedures or functions and no USAGE on sequences, is safest",
         ),
         Kind::Etcd(_) => Some(
             "export ETCD_PASSWORD with `user` (none needed without authentication); a user whose role has only `read` on the keys it needs is safest",

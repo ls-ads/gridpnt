@@ -34,6 +34,7 @@ mod enterprise;
 mod etcd;
 mod excelonline;
 mod firebase;
+mod firebird;
 mod firestore;
 mod hive;
 mod influxdb;
@@ -75,6 +76,7 @@ pub use enterprise::{Db2, Enterprise, Hana, Oracle, Teradata};
 pub use etcd::Etcd;
 pub use excelonline::{ExcelOnline, Workbook};
 pub use firebase::Firebase;
+pub use firebird::Firebird;
 pub use firestore::Firestore;
 pub use hive::{Hive, HiveFlavor, HiveTransport};
 pub use influxdb::{InfluxDb, InfluxVersion};
@@ -243,6 +245,8 @@ pub enum Kind {
     ExcelOnline(ExcelOnline),
     Salesforce(Salesforce),
     Firebase(Firebase),
+    /// Firebird 3 to 5, spoken to directly over TCP. (DB-054)
+    Firebird(Firebird),
     QuestDb(QuestDb),
     InfluxDb(InfluxDb),
     Documents(Documents),
@@ -902,6 +906,8 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "excelonline" | "excel-online" => excelonline::connection(section)?,
         "salesforce" | "sfdc" => salesforce::connection(section)?,
         "firebase" | "rtdb" | "firebase-rtdb" => firebase::connection(section)?,
+        // Firebird 3 to 5, spoken to directly with no client library. (DB-054)
+        "firebird" => firebird::connection(section)?,
         // Lakehouse catalogs attached read-only in DuckDB. (DB-048)
         "ducklake" => lakehouse::ducklake(section)?,
         "iceberg" | "iceberg-rest" => lakehouse::iceberg(section)?,
@@ -1263,6 +1269,9 @@ fn connection(section: &Section) -> Result<Connection, String> {
         return Err(format!(
             "connection [{name}]: gridpnt only reads from the Firebase Realtime Database"
         ));
+    }
+    if write && matches!(kind, Kind::Firebird(_)) {
+        return Err(format!("connection [{name}]: gridpnt only reads from Firebird"));
     }
     let rest_store = match &kind {
         Kind::Etcd(_) => Some("etcd"),

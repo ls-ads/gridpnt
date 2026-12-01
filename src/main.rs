@@ -23,6 +23,7 @@ use gridpnt::backend::dynamodb::DynamoDb;
 use gridpnt::backend::etcd::Etcd;
 use gridpnt::backend::excelonline::ExcelOnline;
 use gridpnt::backend::firebase::Firebase;
+use gridpnt::backend::firebird::Firebird;
 use gridpnt::backend::firestore::Firestore;
 use gridpnt::backend::hive::Hive;
 use gridpnt::backend::influxdb::InfluxDb;
@@ -285,6 +286,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         Kind::ExcelOnline(settings) => Box::new(ExcelOnline::from_config(name.clone(), &settings)?),
         Kind::Salesforce(settings) => Box::new(Salesforce::from_config(name.clone(), &settings)?),
         Kind::Firebase(settings) => Box::new(Firebase::from_config(name.clone(), &settings)?),
+        Kind::Firebird(settings) => Box::new(Firebird::connect(name.clone(), &settings)?),
         Kind::QuestDb(settings) => Box::new(QuestDb::from_config(name.clone(), &settings)?),
         Kind::InfluxDb(settings) => Box::new(InfluxDb::from_config(name.clone(), &settings)?),
         Kind::Documents(settings) => Box::new(DocStore::from_config(name.clone(), &settings)?),

@@ -35,6 +35,8 @@ mod dynamodb_mock;
 mod etcd_mock;
 #[path = "common/firebase_mock.rs"]
 mod firebase_mock;
+#[path = "common/firebird_mock.rs"]
+mod firebird_mock;
 #[path = "common/gcp_mock.rs"]
 mod gcp_mock;
 #[path = "common/hive_mock.rs"]
@@ -701,6 +703,115 @@ fn elasticsearch_agent_sessions_are_shape_only_and_never_profile() {
     assert_no_canaries(&output, "Elasticsearch MCP output", &server_only);
     let audit = std::fs::read_to_string(&audit_file).unwrap();
     assert_no_canaries(&audit, "Elasticsearch audit log", &server_only);
+}
+
+#[test]
+fn firebird_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[Firebird 335544580] Dynamic SQL error; table unknown; {CANARY_ERR} [MySQL 1054]"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Firebird 335544578] Dynamic SQL error; column unknown; {CANARY_ERR}"),
+            "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Firebird 335544634] unexpected token at line 1, column 8; {CANARY_ERR}"),
+            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Firebird 335544334] cannot convert the string \"{CANARY_ERR}\""),
+            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Firebird 335544778] arithmetic error; integer division by zero {CANARY_ERR}"),
+            "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Firebird 335544352] no SELECT permission on TABLE {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[Firebird 335544472] the user name or password is not valid {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            "[Firebird 335544794] the operation was cancelled".to_string(),
+            "cancelled",
+        ),
+        (
+            format!("[Firebird 335544517] exception E_SECRET; {CANARY_ERR} [Cassandra 2000] syntax error"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn firebird_agent_sessions_are_shape_only() {
+    use gridpnt::backend::firebird::Firebird;
+
+    let server = firebird_mock::FakeFirebird::start();
+    let cfg = gridpnt::config::Firebird {
+        host: "127.0.0.1".into(),
+        port: server.port,
+        database: "/data/shop.fdb".into(),
+        user: None,
+        role: None,
+        wire_crypt: true,
+        pins: Vec::new(),
+    };
+    let fb = Firebird::connect_with_password(
+        "shop".into(),
+        &cfg,
+        Some(firebird_mock::USER),
+        Some(firebird_mock::PASSWORD),
+    )
+    .unwrap();
+    let dir = Dir::new("privacy-firebird");
+    let audit_file = dir.0.join("audit.jsonl");
+    let mut session = AgentSession::with_cache(
+        Box::new(fb),
+        "shop".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["PEOPLE"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT typed_sample"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT nope"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT blob_rows"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT bad_cast"}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT GEN_ID(SEQ1, 1) FROM RDB$DATABASE"}}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":[]}}}),
+        ],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(0).contains("INTEGER pk not null"), "{}", text(0));
+    assert!(text(1).contains("\"NAME\"") && !text(1).contains("Ada"), "{}", text(1));
+    assert_eq!(
+        text(2),
+        "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)"
+    );
+    assert!(text(3).contains("\"row_count\":150"), "{}", text(3));
+    assert_eq!(
+        text(4),
+        "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+    );
+    assert!(text(5).starts_with("refused (read-only)"), "{}", text(5));
+    // Without `agent_comments = on` the table's comment is left out.
+    assert!(!text(6).contains("who we know"), "{}", text(6));
+    let server_only = [firebird_mock::SERVER_SECRET, "Ada", "who we know"];
+    assert_no_canaries(&output, "Firebird MCP output", &server_only);
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert_no_canaries(&audit, "Firebird audit log", &server_only);
 }
 
 #[test]
