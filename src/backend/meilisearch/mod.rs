@@ -11,7 +11,9 @@
 //!   at `maxTotalHits` (1,000 unless the index says otherwise) whatever the
 //!   limit, so a search that got fewer hits than it asked for while the
 //!   reply counts more is cut off too. (SAFE-005)
-//! - Cancel and timeout stop waiting and close the connection.
+//! - Cancel only stops gridpnt waiting: the request runs on until
+//!   Meilisearch answers or the timeout passes. A timeout ends the request
+//!   and closes its connection.
 //! - Credentials: `MEILISEARCH_API_KEY`, as a bearer token. (SAFE-009)
 //!
 //! Hits become rows, their fields as columns in the order Meilisearch sent

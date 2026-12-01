@@ -13,7 +13,9 @@
 //! - Consistency: `level = none` by default, which reads the node asked
 //!   without going through the leader; `weak`, `linearizable` or `strong`
 //!   when the connection says so.
-//! - Cancel and timeout stop waiting and close the connection.
+//! - Cancel only stops gridpnt waiting: the request runs on until rqlite
+//!   answers or the timeout passes. A timeout ends the request and closes
+//!   its connection.
 //! - Credentials: `user` with `RQLITE_PASSWORD`, as HTTP Basic. (SAFE-009)
 //!
 //! It is SQLite, so SQLite's quoting applies, and the catalog comes from

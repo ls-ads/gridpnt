@@ -71,6 +71,15 @@ security plugin's built-in `readall` role.
 For Amazon OpenSearch Service. `auth = aws` (also `iam` or `sigv4`) signs
 every request with your AWS credentials, so no password is involved.
 
+gridpnt signs only for Amazon's own endpoints: `host` must be an HTTPS
+address under `amazonaws.com` (or `amazonaws.com.cn` in China), such as a
+domain's or a Serverless collection's endpoint, or a test server on this
+machine. For any other host, a custom domain endpoint included, the
+connection does not open (`refusing to sign requests for HOST`), so give
+the domain's own endpoint under `amazonaws.com`. The host is checked when
+you open the connection, before any AWS credential is read.
+`gridpnt config check` reads only the file, so it does not report this.
+
 - `service` is the service to sign for: `es` (the default) for a managed
   domain, `aoss` for OpenSearch Serverless.
 - The region is `region`, else `AWS_REGION` or `AWS_DEFAULT_REGION`, else
@@ -126,7 +135,7 @@ Environment variables gridpnt reads for OpenSearch:
 | Setting | What it does | Default |
 |---|---|---|
 | `type` | `opensearch` | required |
-| `host` | A host name, or an `https://` (or `http://`) URL, which may include a path for a cluster behind a proxy | required |
+| `host` | A host name, or an `https://` (or `http://`) URL, which may include a path for a cluster behind a proxy. With `auth = aws`, an HTTPS address under `amazonaws.com` | required |
 | `port` | Port, when `host` has none | 9200 for a bare name; the scheme's own for a URL |
 | `user` | User for a password | `OPENSEARCH_USER`, `OPENSEARCH_USERNAME`, then `admin` |
 | `auth` | `auto`, `basic`, `aws`, `bearer`, `apikey` or `none` (see [Sign-in methods](#sign-in-methods)) | `auto` |

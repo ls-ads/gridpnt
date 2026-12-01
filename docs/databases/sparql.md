@@ -57,6 +57,7 @@ wizard offers only `sparql`, so add a preset with flags, such as
 
 ## Sign-in methods
 
+Unless it signs for Amazon Neptune ([below](#aws-iam-amazon-neptune)),
 gridpnt uses `SPARQL_TOKEN` when it is set, otherwise `user` with
 `SPARQL_PASSWORD`, otherwise nothing. It signs in with HTTP Basic or a
 bearer token only, so an endpoint that asks for another scheme, such as
@@ -89,12 +90,17 @@ a public endpoint expects.
 
 ### AWS IAM (Amazon Neptune)
 
-`auth = iam` signs each request with AWS Signature Version 4, using your
-AWS credentials, `region` and `profile`. gridpnt signs only for Neptune's
-own HTTPS hosts (`*.neptune.amazonaws.com`) and refuses any other. Even
-with the `neptune-sparql` preset, requests are signed only when
-`auth = iam` is set. The preset is described with the rest of
-[Amazon Neptune](neptune.md).
+`auth = iam` (or `aws`) signs each request with AWS Signature Version 4,
+using your AWS credentials, `region` and `profile`, and sends no token or
+password. gridpnt signs only for Neptune's own endpoints: `https://` hosts
+under `neptune.amazonaws.com` (or `neptune.amazonaws.com.cn`), or a test
+server on this machine. For any other host the connection does not open,
+and gridpnt reads no AWS credentials for it.
+
+The `neptune-sparql` preset signs by default, as `type = neptune` does;
+`auth = none` (or `basic` or `token`) turns that off. `type = sparql` and
+the other presets sign only with `auth = iam` (or `aws`). The preset is
+described with the rest of [Amazon Neptune](neptune.md).
 
 ## Settings
 
@@ -104,8 +110,8 @@ with the `neptune-sparql` preset, requests are signed only when
 | `endpoint` | The query endpoint's URL | required for `sparql`; a preset builds it from `host` |
 | `port` | Port, when the URL has none | the scheme's own |
 | `user` | User for HTTP Basic sign-in, with `SPARQL_PASSWORD` | none |
-| `auth` | `iam` (or `aws`) signs requests for Amazon Neptune; `basic`, `token` and `none` are accepted and change nothing | none |
-| `region`, `profile` | AWS region and profile, with `auth = iam` | the AWS environment |
+| `auth` | `iam` (or `aws`) signs requests for Amazon Neptune; `basic`, `token` and `none` do not sign, and otherwise change nothing. Any other value is refused | none; `iam` for `neptune-sparql` |
+| `region`, `profile` | AWS region and profile, used when signing | the AWS environment |
 | `sslmode` | `disable` allows plain HTTP to an endpoint on another machine; `require` makes a bare name use HTTPS even on this one | HTTPS, except for this machine |
 | `trust_server_certificate` | `on` accepts any certificate, for a test server only | `off` |
 | `pin` | Comma-separated class IRIs: the only classes the catalog lists | the classes the store holds |
@@ -113,7 +119,9 @@ with the `neptune-sparql` preset, requests are signed only when
 | `write` | Refused: gridpnt only sends SPARQL queries, never updates | `off` |
 | `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
 
-`password`, `token` and `bearer` lines are refused. Certificates are
+`password`, `token` and `bearer` lines are refused, and `neptune-sparql`
+refuses AWS key settings as well
+([Amazon Neptune](neptune.md#without-iam-authentication)). Certificates are
 checked against your operating system's trust store
 ([TLS](../connections.md#tls)), and proxy variables such as `HTTPS_PROXY`
 are honoured ([Proxies](../connections.md#proxies)). The URL may not hold

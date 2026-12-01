@@ -91,7 +91,7 @@ A query is one JSON object, with these keys:
 | `vector` | Search: the records nearest this vector, best score first |
 | `ids` | Fetch these records, by id |
 | `filter` | Pinecone's metadata filter, such as `{"genre": {"$eq": "drama"}}`; with `vector` only |
-| `limit` | How many records to return (`topK` for a search); never more than one past the row cap, nor more than 10,000 |
+| `limit` | How many records to return (`topK` for a search); never more than one past the row cap, and for a search never more than 10,000 |
 | `fields` | Which metadata fields to show; all of them when left out |
 | `namespace` | The namespace to read; the default namespace when left out |
 | `include_vectors` | `true` adds each record's values to the row |
@@ -130,9 +130,13 @@ Pinecone to embed text. See
 
 ## Notes
 
-- **Rows.** A read asks for at most one record past the row cap (10,000)
-  and never more than 10,000, Pinecone's largest `topK`. Fetches and
-  listings go 100 ids at a time. An index's preview reads 100 records.
+- **Rows.** A read asks for at most one record past the row cap (10,000),
+  so a longer answer shows as TRUNCATED. A fetch by id and a scan go 100
+  ids at a time, as far as one past the cap. A search asks for no more
+  than 10,000, Pinecone's largest `topK`, so a search that returns 10,000
+  records is marked TRUNCATED, as there may have been more, unless its own
+  `limit` asked for no more than 10,000. An index's preview reads 100
+  records.
 - **Cancel.** `Ctrl-c` and the 10-minute timeout stop gridpnt waiting; the
   request is not withdrawn from Pinecone.
 - **Values.** A vector shows as `<vector 1536d>`; a record's sparse values

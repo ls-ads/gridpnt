@@ -16,7 +16,10 @@
 //! ```
 //!
 //! Secrets never live here: `SPARQL_TOKEN`, or `user` with
-//! `SPARQL_PASSWORD`; Neptune signs with the AWS environment (`auth = iam`).
+//! `SPARQL_PASSWORD`. `neptune-sparql` signs with IAM from the AWS
+//! environment unless `auth = none`, as `type = neptune` does, and refuses
+//! the same stored credentials; any other store signs only with
+//! `auth = iam`, and only for Neptune's hosts.
 
 use super::druid::port;
 use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
@@ -75,7 +78,8 @@ pub struct Sparql {
     /// The port the preset's endpoint uses, when the host names none.
     pub port: Option<u16>,
     pub user: Option<String>,
-    /// Sign requests with AWS SigV4 for `neptune-db` (Neptune IAM).
+    /// Sign requests with AWS SigV4 for `neptune-db` (Neptune IAM): on by
+    /// default for `neptune-sparql`, off for the other stores.
     pub iam: bool,
     pub region: Option<String>,
     pub profile: Option<String>,
@@ -104,7 +108,10 @@ fn segment(name: &str, key: &str, value: &str) -> Result<String, String> {
 pub(super) fn connection(section: &Section, flavor: SparqlFlavor) -> Result<Kind, String> {
     let name = &section.name;
     let setting = |key: &str| section.get(key).filter(|v| !v.is_empty()).map(str::to_string);
-    if ["password", "token", "bearer"].iter().any(|key| setting(key).is_some()) {
+    if flavor == SparqlFlavor::Neptune {
+        // The same settings `type = neptune` refuses.
+        super::neptune::refuse_credentials(section)?;
+    } else if ["password", "token", "bearer"].iter().any(|key| setting(key).is_some()) {
         return Err(format!(
             "connection [{name}] must not store secrets in connections.ini; use SPARQL_TOKEN or SPARQL_PASSWORD"
         ));
@@ -139,12 +146,14 @@ pub(super) fn connection(section: &Section, flavor: SparqlFlavor) -> Result<Kind
         }
     };
     let iam = match setting("auth").map(|a| a.to_ascii_lowercase()).as_deref() {
-        None => false,
+        // Neptune signs with IAM unless told otherwise, as `type = neptune`
+        // does; other stores only when asked.
+        None => flavor == SparqlFlavor::Neptune,
         Some("iam" | "aws") => true,
         Some("none" | "basic" | "token") => false,
         Some(other) => {
             return Err(format!(
-                "connection [{name}] has an unknown `auth = {other}` (iam, basic or token)"
+                "connection [{name}] has an unknown `auth = {other}` (use iam, aws, basic, token or none)"
             ));
         }
     };

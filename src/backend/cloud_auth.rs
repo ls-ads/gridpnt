@@ -471,6 +471,16 @@ pub fn is_google_api(base_url: &str) -> bool {
         && (host == "googleapis.com" || host.ends_with(".googleapis.com"))
 }
 
+/// Whether `host` (a name, no port) is one of AWS's own: under
+/// amazonaws.com, or amazonaws.com.cn in China. An AWS signature goes to no
+/// other host. (SAFE-009)
+pub fn is_aws_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && (host.ends_with(".amazonaws.com") || host.ends_with(".amazonaws.com.cn"))
+}
+
 /// Resolve GCP OAuth token source (and optional default project ID) from the
 /// connection's own `credentials_file` first (so a least-privilege service
 /// account is never overridden by the environment), then
@@ -916,6 +926,27 @@ mod tests {
             "https://x.googleapis.com?.evil",
         ] {
             assert!(!is_google_api(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn aws_signatures_go_only_to_amazonaws_hosts() {
+        use super::is_aws_host;
+        for ok in [
+            "logs.eu-west-1.amazonaws.com",
+            "vpce-1.logs.cn-north-1.amazonaws.com.cn",
+            "Search-X.US-East-1.ES.AmazonAWS.com",
+        ] {
+            assert!(is_aws_host(ok), "{ok}");
+        }
+        for refused in [
+            "amazonaws.com.evil.example",
+            "evilamazonaws.com",
+            "amazonaws.com",
+            "evil.example#.amazonaws.com",
+            "evil.example",
+        ] {
+            assert!(!is_aws_host(refused), "{refused}");
         }
     }
 

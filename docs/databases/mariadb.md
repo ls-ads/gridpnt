@@ -56,7 +56,8 @@ host = /run/mysqld/mysqld.sock
 
 ### AWS IAM for Amazon RDS
 
-Amazon RDS for MariaDB takes IAM tokens: `auth = aws`
+Amazon RDS for MariaDB takes IAM tokens: `auth = aws`. The token goes
+only over TLS, so leave `sslmode` unset or set it to `require`
 ([details](mysql.md#aws-iam-for-amazon-rds-and-aurora)).
 
 ## Settings

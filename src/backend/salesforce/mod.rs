@@ -10,8 +10,10 @@
 //!   a page is left unread once it has given the records wanted, and
 //!   `nextRecordsUrl` is followed only while more are wanted and only when
 //!   it is a later page of the same query on the same org. (SAFE-005)
-//! - Cancel and timeout stop waiting and close the connection; Salesforce
-//!   frees the query's cursor itself.
+//! - Cancel stops gridpnt waiting and asks for no further page, but a page
+//!   already asked for runs on until Salesforce answers or the timeout
+//!   passes. A timeout ends the request and closes its connection.
+//!   Salesforce frees the query's cursor itself.
 //! - Credentials: the Salesforce CLI's token for `org`, or `SF_ACCESS_TOKEN`
 //!   with `instance_url`; a token from the CLI is fetched again after a
 //!   401. (SAFE-009)

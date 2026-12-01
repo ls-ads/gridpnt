@@ -132,8 +132,11 @@ Weaviate to embed text. See
 ## Notes
 
 - **Rows.** A read asks for at most one object past the row cap (10,000)
-  and never more than 10,000, Weaviate's usual `QUERY_MAXIMUM_RESULTS`. A
-  class's preview reads 100 objects.
+  and never more than 10,000, Weaviate's usual `QUERY_MAXIMUM_RESULTS`.
+  Since Weaviate gives no more than that to any one read, a search, scan
+  or fetch that returns 10,000 objects is marked TRUNCATED, as there may
+  have been more, unless the query's own `limit` asked for no more than
+  10,000. A class's preview reads 100 objects.
 - **Cross-references.** Without `fields`, gridpnt asks for every property
   by name. GraphQL cannot return a cross-reference that way, so on a class
   that has one, list the plain properties you want in `fields`.

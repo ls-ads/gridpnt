@@ -4,8 +4,8 @@ Amazon Neptune is AWS's managed graph database. gridpnt queries property
 graphs with openCypher over HTTPS (`type = neptune`), signing each request
 with AWS Signature Version 4 unless you say the cluster has no IAM
 authentication. With `type = neptune-sparql`, it sends SPARQL to the same
-cluster's RDF endpoint instead, and signs only when you ask it to. The two
-types sign in differently; see [Sign-in methods](#sign-in-methods).
+cluster's RDF endpoint instead, signed the same way. See
+[Sign-in methods](#sign-in-methods).
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@ types sign in differently; see [Sign-in methods](#sign-in-methods).
 | Default port | 8182 |
 | Read-only on the server | No: use an IAM policy that allows only `neptune-db:ReadDataViaQuery`, or the cluster's reader endpoint. SPARQL connections only ever send queries, never updates |
 | Write mode | Not available: gridpnt only reads from Neptune |
-| Wizard | `gridpnt config add`, then choose `neptune`; or `gridpnt config add NAME --type neptune --host ENDPOINT --region REGION`. For SPARQL: `gridpnt config add NAME --type neptune-sparql --host ENDPOINT --auth iam --region REGION` |
+| Wizard | `gridpnt config add`, then choose `neptune`; or `gridpnt config add NAME --type neptune --host ENDPOINT --region REGION`. For SPARQL: `gridpnt config add NAME --type neptune-sparql --host ENDPOINT --region REGION` |
 
 ## Quick start
 
@@ -39,42 +39,45 @@ For SPARQL on the same cluster:
 [neptune_rdf]
 type = neptune-sparql
 host = db.cluster-ro-abc.us-east-1.neptune.amazonaws.com   ; https://...:8182/sparql
-auth = iam                 ; needed: this type does not sign without it
 region = us-east-1
 ```
 
 ## Sign-in methods
 
-The two connection types sign in differently:
+Both types sign every request with AWS Signature Version 4 for the
+`neptune-db` service, which is Neptune's IAM database authentication,
+unless you set `auth = none`. They take different `auth` values, and send
+different things without IAM:
 
 | | `type = neptune` (openCypher) | `type = neptune-sparql` (SPARQL) |
 |---|---|---|
-| IAM signing | On unless `auth = none` | Off unless `auth = iam` (or `aws`) |
-| `auth` values | `iam` (the default) or `none`; anything else, `aws` included, is refused | `iam` or `aws` sign; `none`, `basic` and `token` do not; anything else is refused |
-| Hosts it signs for | Whatever `host` names | Only `https://` hosts whose name ends in `.neptune.amazonaws.com` |
+| IAM signing | On unless `auth = none` | On unless `auth = none` (or `basic` or `token`) |
+| `auth` values | `iam` (the default) or `none`; anything else, `aws` included, is refused | `iam` (the default) or `aws` sign; `none`, `basic` and `token` do not; anything else is refused |
 | Without IAM | Sends no credentials | Sends `SPARQL_TOKEN`, or `user` with `SPARQL_PASSWORD`, when set |
 
-### IAM on an openCypher connection
+### IAM signing
 
-`type = neptune` signs every request with AWS Signature Version 4 for the
-`neptune-db` service unless you set `auth = none`: the queries, the
-graph-summary read behind the catalog, and the status calls that cancel
-makes. When the credentials carry a session token, it goes with each
-request. gridpnt signs for whatever `host` names and does not check it,
-so point `host` only at your cluster's own endpoints.
+On an openCypher connection, gridpnt signs the queries, the graph-summary
+read behind the catalog, and the status calls that cancel makes. On a
+SPARQL connection, it signs each query and sends no `SPARQL_TOKEN` or
+password. When the credentials carry a session token, it goes with each
+request.
 
-If no AWS credentials can be found, the connection does not open, and the
-error suggests `auth = none` for a cluster without IAM authentication.
+gridpnt signs only for Neptune's own endpoints: an `https://` host whose
+name ends in `.neptune.amazonaws.com` (or `.neptune.amazonaws.com.cn` in
+China), or a test server on this machine. For any other host, such as a
+proxy or a name of your own in front of the cluster, the connection does
+not open (`refusing to sign requests for HOST`), and the error suggests
+`auth = none` for a server without IAM. The host is checked when you open
+the connection, before any AWS credential is read. `gridpnt config check`
+reads only the file, so it does not report this.
 
-### IAM on a SPARQL connection
+If no AWS credentials can be found, the connection does not open either,
+and the error suggests `auth = none` for a cluster without IAM
+authentication.
 
-`type = neptune-sparql` signs only when you set `auth = iam` (or `aws`).
-It then signs each query with Signature Version 4 for `neptune-db`, using
-`region` and `profile` as below, and sends no `SPARQL_TOKEN` or password.
-It signs only for an `https://` endpoint whose host name ends in
-`.neptune.amazonaws.com`; for any other host it refuses to sign, and the
-connection does not open. A `type = sparql` connection with `auth = iam`
-and a Neptune `endpoint` signs in the same way.
+A `type = sparql` connection with `auth = iam` (or `aws`) signs by the same
+rules, so it too signs only for Neptune's own endpoints.
 
 ### AWS credentials and region
 
@@ -107,27 +110,26 @@ A cluster without IAM database authentication takes unsigned requests.
 
 - `type = neptune`: set `auth = none`. No credentials of any kind are
   sent.
-- `type = neptune-sparql`: leave `auth` out (or set `none`). The
-  connection then acts as any [SPARQL endpoint](sparql.md) does: it sends
-  `SPARQL_TOKEN` as a bearer token, or `user` with `SPARQL_PASSWORD` over
-  HTTP Basic, when they are set, and nothing otherwise. Neptune itself
-  does not use them.
+- `type = neptune-sparql`: set `auth = none` (`basic` and `token` do the
+  same). The connection then acts as any [SPARQL endpoint](sparql.md)
+  does: it sends `SPARQL_TOKEN` as a bearer token, or `user` with
+  `SPARQL_PASSWORD` over HTTP Basic, when they are set, and nothing
+  otherwise. Neptune itself does not use them.
 
-Both types refuse secrets in `connections.ini`: `password`, `token`,
-`aws_secret_access_key`, `aws_session_token` and their short spellings.
-`type = neptune` also refuses `aws_access_key_id` (and `access_key_id`),
-and `type = neptune-sparql` also refuses `bearer`. See
-[Credentials](../connections.md#credentials).
+Both types refuse the same credential settings in `connections.ini`:
+`aws_access_key_id`, `access_key_id`, `aws_secret_access_key`,
+`secret_access_key`, `aws_session_token`, `session_token`, `bearer`,
+`password` and `token`. See [Credentials](../connections.md#credentials).
 
 ## Settings
 
 | Setting | What it does | Default |
 |---|---|---|
 | `type` | `neptune` or `neptune-sparql` | required |
-| `host` | The cluster, reader or instance endpoint, to which port 8182 is added; or an `https://` URL, which keeps its own port (443 if it names none). `neptune-sparql` adds the `/sparql` path | required |
+| `host` | The cluster, reader or instance endpoint, to which port 8182 is added; or an `https://` URL, which keeps its own port (443 if it names none). `neptune-sparql` adds the `/sparql` path. With IAM, an HTTPS host under `neptune.amazonaws.com` | required |
 | `endpoint` | `neptune-sparql` only: the full query URL, instead of `host` | none |
 | `port` | TCP port | 8182 |
-| `auth` | `neptune`: `iam` or `none`. `neptune-sparql`: `iam` (also `aws`) signs; `none`, `basic` and `token` do not. See [Sign-in methods](#sign-in-methods) | `neptune`: `iam` (signed); `neptune-sparql`: unsigned |
+| `auth` | `neptune`: `iam` or `none`. `neptune-sparql`: `iam` (also `aws`) signs; `none`, `basic` and `token` do not. See [Sign-in methods](#sign-in-methods) | `iam` (signed), for both types |
 | `region` | AWS region, used when signing | `AWS_REGION`, `AWS_DEFAULT_REGION`, else the profile's region |
 | `profile` | AWS profile in `~/.aws`, used when signing | `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`, else `default` |
 | `user` | `neptune-sparql` without IAM only: user for HTTP Basic, with `SPARQL_PASSWORD` | none |

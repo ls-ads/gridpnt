@@ -95,8 +95,8 @@ well. See [Safety](../safety.md).
 - **Rows.** A query with no `LIMIT` of its own gets `LIMIT` one past the
   row cap, on a line of its own; the reply is read as it arrives and
   dropped one row past the cap.
-- **Cancel.** `Ctrl-c` and the timeout stop gridpnt waiting and close the
-  connection.
+- **Cancel.** `Ctrl-c` stops gridpnt waiting at once; the request itself
+  goes on until rqlite answers or the timeout closes its connection.
 - **Values.** Binary values, which rqlite sends as base64, show as
   `<blob N bytes>`.
 - **The catalog is remembered** between runs. Press `R` on a table to

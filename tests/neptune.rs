@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use gridpnt::backend::cloud_auth::AwsCredentials;
 use gridpnt::backend::neptune::{Credentials, Neptune};
+use gridpnt::backend::sparql::Credentials as SparqlCredentials;
 use gridpnt::backend::{Backend, Limits, NodeKind, Value};
 use gridpnt::config;
 use gridpnt::exec;
@@ -221,4 +222,72 @@ fn connections_parse_and_refuse_secrets_and_writes() {
     );
     refused("[g]\ntype = neptune\nhost = h\nauth = password\n", "iam or none");
     refused("[g]\ntype = neptune\nhost = h\nwrite = on\n", "only reads");
+}
+
+/// The credentials for a Neptune connection of either type, or why not.
+/// The profile exists nowhere, so a host refused before any credential is
+/// read fails differently from one refused after. (SAFE-009)
+fn neptune_credentials(ty: &str, host: &str, extra: &str) -> Result<(), String> {
+    let text =
+        format!("[g]\ntype = {ty}\nhost = {host}\nregion = us-east-1\nprofile = gridpnt-test-no-such-profile\n{extra}");
+    let parsed = config::connections(&config::parse_ini(&text)).unwrap();
+    match &parsed[0].kind {
+        config::Kind::Neptune(cfg) => Credentials::from_config(cfg).map(|_| ()),
+        config::Kind::Sparql(cfg) => SparqlCredentials::from_config(cfg).map(|_| ()),
+        other => panic!("not a Neptune connection: {other:?}"),
+    }
+}
+
+#[test]
+fn iam_signing_goes_only_to_neptunes_own_hosts_checked_before_credentials() {
+    for ty in ["neptune", "neptune-sparql"] {
+        for (host, extra) in [
+            ("https://graph.example.com", ""),
+            ("https://db.cluster-x.us-east-1.neptune.amazonaws.com.evil.example", ""),
+            (
+                "http://db.cluster-x.us-east-1.neptune.amazonaws.com",
+                "sslmode = disable\n",
+            ),
+        ] {
+            let error = neptune_credentials(ty, host, extra).unwrap_err();
+            assert!(
+                error.starts_with("refusing to sign requests for") && error.contains("auth = none"),
+                "{ty} {host}: {error}"
+            );
+        }
+        // Without IAM nothing is signed, so any host will do.
+        neptune_credentials(ty, "https://graph.example.com", "auth = none\n").unwrap();
+    }
+}
+
+#[test]
+fn both_neptune_types_sign_by_default_and_say_how_to_stop_without_credentials() {
+    for ty in ["neptune", "neptune-sparql"] {
+        let error = neptune_credentials(ty, "db.cluster-ro-x.us-east-1.neptune.amazonaws.com", "").unwrap_err();
+        assert!(
+            error.starts_with("Neptune IAM authentication needs AWS credentials: ") && error.contains("`auth = none`"),
+            "{ty}: {error}"
+        );
+    }
+}
+
+#[test]
+fn both_neptune_types_refuse_the_same_stored_credentials() {
+    for ty in ["neptune", "neptune-sparql"] {
+        for key in [
+            "aws_access_key_id",
+            "access_key_id",
+            "aws_secret_access_key",
+            "secret_access_key",
+            "aws_session_token",
+            "session_token",
+            "bearer",
+            "password",
+            "token",
+        ] {
+            let text = format!("[g]\ntype = {ty}\nhost = h\n{key} = x\n");
+            let error = config::connections(&config::parse_ini(&text)).unwrap_err();
+            assert!(error.contains("must not store AWS credentials"), "{ty} {key}: {error}");
+        }
+    }
 }

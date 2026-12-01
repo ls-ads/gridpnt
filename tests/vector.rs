@@ -138,6 +138,41 @@ fn reads_stop_one_record_past_the_cap() {
     }
 }
 
+/// Weaviate answers at most 10,000 records at once, a Pinecone search
+/// 10,000 and Milvus 16,384, so a reply that fills such a ceiling may not be
+/// everything. Every other read asks for one record past the cap, as
+/// `reads_stop_one_record_past_the_cap` shows for all five. (SAFE-005)
+#[test]
+fn a_reply_that_fills_a_stores_ceiling_counts_as_cut_off() {
+    let server = FakeVector::start();
+    let run = |engine: VectorEngine, text: &str, row_cap: usize| {
+        let mut store = open(&server, engine, KEY);
+        let result = exec::run_within(&mut store, text, &limits(row_cap)).unwrap();
+        (result.rows.len(), result.truncated)
+    };
+    let search = r#""vector": [0.1, 0.2, 0.3]"#;
+    for (engine, text) in [
+        (VectorEngine::Weaviate, r#"{"collection": "Many"}"#.to_string()),
+        (VectorEngine::Weaviate, format!(r#"{{"collection": "Many", {search}}}"#)),
+        (VectorEngine::Pinecone, format!(r#"{{"collection": "many", {search}}}"#)),
+    ] {
+        assert_eq!(run(engine, &text, 10_000), (10_000, true), "{engine:?} {text}");
+    }
+    // A Pinecone scan lists and fetches page by page, so it can go one past
+    // the cap, as most stores do.
+    assert_eq!(
+        run(VectorEngine::Pinecone, r#"{"collection": "many"}"#, 10_000),
+        (10_000, true)
+    );
+    assert_eq!(
+        run(VectorEngine::Milvus, r#"{"collection": "many"}"#, 20_000),
+        (16_384, true)
+    );
+    // A query's own limit within the ceiling is all it asked for.
+    let exact = r#"{"collection": "Many", "limit": 10000}"#;
+    assert_eq!(run(VectorEngine::Weaviate, exact, 10_000), (10_000, false));
+}
+
 #[test]
 fn filters_reach_each_store_in_its_own_form() {
     let server = FakeVector::start();

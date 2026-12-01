@@ -12,7 +12,9 @@
 //!   the service allows), with `$top` set to what is still wanted, until one
 //!   past the cap (or the query's own `top`) or the end of the table.
 //!   (SAFE-005)
-//! - Cancel and timeout stop waiting between pages and close the connection.
+//! - Cancel stops gridpnt waiting and asks for no further page, but a page
+//!   already asked for runs on until the service answers or the timeout
+//!   passes. A timeout ends the request and closes its connection.
 //! - Credentials: see `client`. (SAFE-009)
 //!
 //! Entities become rows, their properties as columns in the order the

@@ -10,7 +10,8 @@
 //!
 //! Credentials never live here. They come from the environment
 //! (`ELASTIC_API_KEY`, `ELASTIC_TOKEN`, `ELASTIC_PASSWORD`, or the
-//! `OPENSEARCH_` equivalents) or from AWS for `auth = aws`.
+//! `OPENSEARCH_` equivalents) or, for OpenSearch with `auth = aws`, from AWS.
+//! Elasticsearch has no `auth = aws`: Amazon's managed service has no ES|QL.
 
 use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
 
@@ -106,6 +107,14 @@ pub(super) fn connection(section: &Section, engine: SearchEngine) -> Result<Kind
             ));
         }
     };
+    // AWS signs only for Amazon OpenSearch Service, whose domains run
+    // OpenSearch or Elasticsearch 7.10 at most: none has the ES|QL that
+    // `type = elasticsearch` queries with (8.11 and later).
+    if engine == SearchEngine::Elasticsearch && auth == SearchAuth::Aws {
+        return Err(format!(
+            "connection [{name}]: `auth = aws` is for Amazon OpenSearch Service, which has no ES|QL (its domains run OpenSearch, or Elasticsearch 7.10 at most); for an OpenSearch domain or OpenSearch Serverless, use `type = opensearch` with `auth = aws`"
+        ));
+    }
     let aws_service = setting("service").unwrap_or_else(|| "es".into()).to_ascii_lowercase();
     if !matches!(aws_service.as_str(), "es" | "aoss") {
         return Err(format!(

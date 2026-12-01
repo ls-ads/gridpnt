@@ -63,8 +63,8 @@ the type, then only what that type needs, an environment label, write mode
 and privacy mode. With options, `NAME` must come first, nothing is asked,
 and an existing connection is replaced only with `--force`.
 
-Either way, it checks the connection with the same rules gridpnt uses to
-open it, saves it without touching the rest of the file, and prints the
+Either way, it checks the connection as `gridpnt config check` would,
+saves it without touching the rest of the file, and prints the
 new section, how to open it and where its credentials come from. `new`
 and `set` are other names for `add`.
 

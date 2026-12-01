@@ -6,7 +6,10 @@
 //! - Supports `mysql_native_password`, `caching_sha2_password`,
 //!   `sha256_password`, `mysql_clear_password` (TLS/Unix only), `unix_socket` /
 //!   `auth_socket`, plus cloud token borrowing (`auth = azure` via `az` CLI,
-//!   `auth = aws` via `aws` CLI).
+//!   `auth = aws` via `aws` CLI, `auth = gcloud` via `gcloud`). A token login
+//!   to a server that is neither on this machine nor a Unix socket needs
+//!   `sslmode = require` (the default there), checked before a token is
+//!   minted.
 //! - Borrows credentials from `MYSQL_PWD` / `~/.my.cnf` (never stored in
 //!   `connections.ini`, `SAFE-009`).
 //! - Enforces read-only at both session (`SET SESSION transaction_read_only = 1`
@@ -28,8 +31,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::backend::auth_ext;
 use crate::backend::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use crate::backend::{auth_ext, endpoint};
 use crate::config::{self, MysqlAuth, SslMode};
 use wire::{Client, ConnectConfig};
 
@@ -55,6 +58,16 @@ impl Mysql {
     }
 
     fn connect_with_write(name: String, cfg: &config::Mysql, write_enabled: bool) -> Result<Self> {
+        // A token travels as the password, so it never crosses a network
+        // without TLS; this is checked before one is minted, as PostgreSQL
+        // does.
+        let sslmode = cfg.sslmode.unwrap_or_else(|| default_sslmode(&cfg.host));
+        let remote = !cfg.host.starts_with('/') && !endpoint::is_loopback(&cfg.host);
+        if cfg.auth != MysqlAuth::Standard && remote && sslmode != SslMode::Require {
+            return Err(
+                "token logins (`auth = aws`, `azure` or `gcloud`) send the token as the password, so they need TLS: set `sslmode = require` (or leave it unset)".into(),
+            );
+        }
         let user = auth::resolve_user(cfg.user.as_deref());
         let password = match cfg.auth {
             MysqlAuth::Standard => auth::resolve_password(),

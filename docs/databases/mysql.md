@@ -111,8 +111,11 @@ CLI.
 
 - The account is created with
   `IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'`.
-- The server takes the token as a clear-text password, which gridpnt sends
-  only over TLS. An unset `sslmode` means `require` on a remote host.
+- The server takes the token as a clear-text password, so it needs TLS.
+  On a host that is neither this machine nor a Unix socket, `sslmode`
+  must be `require`, which is what an unset `sslmode` means there.
+  `prefer` or `disable` is refused there before gridpnt asks for a token,
+  whether or not `MYSQL_PWD` holds one.
 - RDS certificates come from Amazon's own certificate authorities. Download
   Amazon's certificate bundle and name it in `ssl_ca`.
 
@@ -134,19 +137,20 @@ Run `az login` first. gridpnt runs
 az account get-access-token --resource-type oss-rdbms
 ```
 
-and sends the token as the password; as a clear-text password, it goes
-only over TLS. Set `user` to the Entra user or group name the server knows.
-If `MYSQL_PWD` is set, gridpnt sends that as the token instead.
+and sends the token as the password. Set `user` to the Entra user or group
+name the server knows. If `MYSQL_PWD` is set, gridpnt sends that as the
+token instead. The token needs TLS, as for AWS.
 
 ### Google Cloud SQL IAM
 
 `auth = gcloud` (or `google`, `cloudsql`) signs in to Cloud SQL for MySQL
 with an IAM database login. Sign in to the `gcloud` CLI first; gridpnt runs
 `gcloud sql generate-login-token` and sends the token as the password. If
-`MYSQL_PWD` is set, gridpnt sends that as the token instead. To check the
-server's certificate, save the instance's server CA certificate as a PEM
-file and name it in `ssl_ca`; when you connect by IP address, put the name
-the certificate carries in `tls_server_name`.
+`MYSQL_PWD` is set, gridpnt sends that as the token instead. The token
+needs TLS, as for AWS. To check the server's certificate, save the
+instance's server CA certificate as a PEM file and name it in `ssl_ca`;
+when you connect by IP address, put the name the certificate carries in
+`tls_server_name`.
 
 ## Settings
 
@@ -223,7 +227,8 @@ server's request to read a file from your machine is refused too. See
 - **No TLS on the server.** A remote server without TLS needs
   `sslmode = disable`. `mysql_native_password` works then, and
   `caching_sha2_password` only while the server still has your password
-  cached; gridpnt never sends the password itself over plain TCP.
+  cached; gridpnt never sends the password itself over plain TCP. Token
+  logins (`auth = aws`, `azure` or `gcloud`) are refused then.
 - **Older servers.** MySQL 5.6 and early 5.7 get their read-only session
   through `tx_read_only`, chosen automatically. Pre-4.1 passwords
   (`old_password`) are not supported. Some MySQL 5.7 builds lack the modern

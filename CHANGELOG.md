@@ -116,6 +116,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `neptune-sparql` signs with IAM by default, like `neptune`, and both refuse
+  the same credentials in connections.ini. Elasticsearch `auth = aws` and
+  VictoriaMetrics' managed-cloud `auth` values, which could never work, are
+  refused when the configuration loads.
 - The README is now a short landing page; the per-database settings moved to
   `docs/`. Tests keep the docs in step with the code: every connection type
   needs a page and a grid row, every `config add` flag must appear in the
@@ -129,6 +133,17 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Where signed requests go:** OpenSearch `auth = aws` and both Neptune
+  types now sign only for AWS's own HTTPS hosts (or this machine), checked
+  before any credentials are read; any host named in the configuration used
+  to receive signed requests.
+- **MySQL token logins** (`auth = aws`, `azure` or `gcloud`) are refused
+  without TLS before a token is fetched, as PostgreSQL already was.
+- **Cut-off results:** a Weaviate, Pinecone or Milvus reply that fills the
+  store's own ceiling is now marked cut off; Pinecone scans and fetches by
+  id page past 10,000 rows instead of stopping there.
+- Azure Monitor and Application Insights name the right service when
+  refusing `write = on`.
 - **Sequences in the SQL guard:** `nextval()`, `setval()`, `NEXT VALUE FOR`,
   `NEXTVAL FOR` and `s.NEXTVAL` advance a sequence and are now writes in
   every SQL dialect. `USE KEYS` and `USE INDEX` hints inside a read are no

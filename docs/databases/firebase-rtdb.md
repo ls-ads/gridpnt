@@ -137,8 +137,9 @@ rules; without one the database refuses the query.
   lowering but never raising its own limit, and ordered by key unless it
   names an order. A reply larger than 64 MiB is refused rather than read.
 - **Timeout and cancel.** Each request carries `timeout`, so the database
-  stops reading at gridpnt's time limit. `Ctrl-c` stops waiting and closes
-  the connection.
+  stops reading at gridpnt's time limit. `Ctrl-c` stops gridpnt waiting at
+  once; the request itself goes on until the database answers or that time
+  limit passes.
 - **Rows.** Each child is a row: `$key`, then `$value` when the child is a
   plain value, then the fields of children that are objects, in name
   order. Nested objects show as JSON. Rows are sorted as the database

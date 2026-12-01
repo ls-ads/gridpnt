@@ -135,6 +135,35 @@ fn connections_parse_and_refuse_secrets_and_writes() {
     );
 }
 
+/// A cloud's managed Prometheus is never a VictoriaMetrics server, so its
+/// sign-in is refused when the connection is read, not on first use.
+#[test]
+fn victoriametrics_refuses_a_managed_services_auth() {
+    let parse = |text: &str| config::connections(&config::parse_ini(text));
+    for auth in ["aws", "sigv4", "google", "azure"] {
+        let error = parse(&format!(
+            "[vm]\ntype = victoriametrics\nhost = https://vm.example.com\nauth = {auth}\n"
+        ))
+        .unwrap_err();
+        assert!(
+            error.starts_with(&format!("connection [vm]: `auth = {auth}` is for"))
+                && error.contains("type = prometheus"),
+            "{auth}: {error}"
+        );
+        // Prometheus itself keeps every managed service.
+        parse(&format!(
+            "[p]\ntype = prometheus\nhost = https://p.example.com\nauth = {auth}\n"
+        ))
+        .unwrap();
+    }
+    for auth in ["standard", "token", "basic"] {
+        parse(&format!(
+            "[vm]\ntype = victoriametrics\nhost = https://vm.example.com\nauth = {auth}\n"
+        ))
+        .unwrap();
+    }
+}
+
 #[test]
 fn a_tenant_header_and_sigv4_for_managed_prometheus_ride_on_each_request() {
     use gridpnt::backend::cloud_auth::AwsCredentials;

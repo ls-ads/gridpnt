@@ -11,8 +11,9 @@
 //!   1` on a line of its own, and every reply is read as it arrives and
 //!   dropped one row past the cap, which also bounds `SHOW` and `DESCRIBE`,
 //!   which take no limit. (SAFE-005)
-//! - Cancel and timeout stop waiting and close the connection; TDengine ends
-//!   a query whose client went away.
+//! - Cancel only stops gridpnt waiting: the request runs on until TDengine
+//!   answers or the timeout passes. A timeout ends the request and closes
+//!   its connection, and TDengine ends a query whose client went away.
 //! - Credentials: `user` with `TDENGINE_PASSWORD`, as HTTP Basic. (SAFE-009)
 //!
 //! The catalog lists databases (not the two system ones unless pinned);

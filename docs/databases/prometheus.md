@@ -39,7 +39,9 @@ export PROMETHEUS_TOKEN='your-token'
 `auth` picks between your own server's credentials (the default) and a
 managed service's own sign-in. Each cloud's credential goes only to that
 cloud's own hosts, over HTTPS; with any other `host`, gridpnt refuses to
-connect rather than send it.
+connect rather than send it. The managed-service sign-ins are for
+`type = prometheus` only: [VictoriaMetrics](victoriametrics.md) refuses
+them when `connections.ini` is read.
 
 ### Token or password (`auth = standard`)
 

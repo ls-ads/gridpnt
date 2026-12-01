@@ -87,9 +87,14 @@ please report it (see [Reporting a problem](#reporting-a-problem)).
 
 - A result keeps at most 10,000 rows. When there were more, the status line
   says `TRUNCATED`, so a cut-off result is never mistaken for a whole one.
+  Some databases stop at a limit of their own without saying whether there
+  was more; a result that fills such a limit is marked too, even when
+  nothing was left out.
 - A table preview reads up to 1,000 rows.
-- A query is cancelled after 10 minutes. `Ctrl-c` cancels it sooner, and
-  quitting cancels a read that is still running.
+- A query is cancelled after 10 minutes. `Ctrl-c` stops it sooner, and
+  quitting stops a read that is still running. Where the database can
+  cancel a query, gridpnt cancels it there too; over plain HTTP APIs it can
+  only stop waiting, and each database page says which applies.
 - A query that would cost money or load the server badly is refused once,
   with a warning; run it again to go ahead. That happens before a query
   would start a stopped Databricks or Snowflake warehouse, before a

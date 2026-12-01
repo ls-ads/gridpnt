@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use serde_json::{Value as Json, json};
 
-use super::{Client, Records, collection, encode, failure, field_name, no_filter_with_ids, vector_cell, wanted};
+use super::{
+    Client, Records, collection, encode, failure, field_name, full_at_ceiling, no_filter_with_ids, vector_cell, wanted,
+};
 use crate::backend::{CatalogNode, NodeKind, Result};
 use crate::guard::vector::{Search, VectorQuery};
 
@@ -118,7 +120,8 @@ pub(super) fn read(
     timeout: Duration,
 ) -> Result<Records> {
     no_filter_with_ids(query)?;
-    let limit = wanted(query, cap).min(MAX_RESULTS);
+    let want = wanted(query, cap);
+    let limit = want.min(MAX_RESULTS);
     let class = name(class)?;
     let selected: Vec<String> = match &query.fields {
         Some(fields) => fields.clone(),
@@ -192,6 +195,8 @@ pub(super) fn read(
         }
         records.push(keys);
     }
+    // Weaviate gives no more than its maximum to any one query.
+    records.cut = full_at_ceiling(want, MAX_RESULTS, records.rows.len());
     Ok(records)
 }
 

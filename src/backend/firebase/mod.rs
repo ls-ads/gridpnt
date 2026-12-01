@@ -14,7 +14,8 @@
 //!   an order; a reply larger than 64 MiB is refused rather than read.
 //!   (SAFE-005)
 //! - Timeout: each request carries `timeout`, so the database stops reading
-//!   at gridpnt's deadline; cancel stops waiting and closes the connection.
+//!   at gridpnt's deadline. Cancel only stops gridpnt waiting: the request
+//!   runs on until the database answers or that deadline passes.
 //! - Credentials: a service-account or ADC file (asked for the database and
 //!   email scopes), `FIREBASE_DATABASE_TOKEN`, `GOOGLE_OAUTH_ACCESS_TOKEN`
 //!   or `gcloud`; see `client` for where a token may go. (SAFE-009)

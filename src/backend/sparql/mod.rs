@@ -15,8 +15,10 @@
 //! - Results: SELECT bindings as rows under the query's variables, typed by
 //!   their XSD datatype; ASK as one `ask` row; CONSTRUCT and DESCRIBE as
 //!   `subject`, `predicate`, `object` rows read from N-Triples.
-//! - Credentials: `SPARQL_TOKEN`, or `user` with `SPARQL_PASSWORD`; Neptune
-//!   signs with SigV4 from the AWS environment, only to its own hosts.
+//! - Credentials: `SPARQL_TOKEN`, or `user` with `SPARQL_PASSWORD`. Neptune
+//!   signs with SigV4 from the AWS environment (by default for
+//!   `neptune-sparql`, unless `auth = none`), only to its own HTTPS hosts or
+//!   a test server on this machine, by the same rule as `type = neptune`.
 //!   (SAFE-009)
 //!
 //! The catalog lists the classes the store's subjects have (`?s a ?class`)
@@ -34,7 +36,9 @@ use super::cloud_auth::{self, AwsCredentials};
 use super::enterprise::{Operation, http};
 use super::json_stream::{self, Shape};
 use super::prometheus::encode;
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, endpoint};
+use super::{
+    Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, endpoint, neptune,
+};
 use crate::config;
 use crate::guard::{self, sparql};
 
@@ -55,19 +59,14 @@ pub struct Credentials {
 impl Credentials {
     pub fn from_config(cfg: &config::Sparql) -> Result<Self> {
         let endpoint = endpoint::base_url("SPARQL", &cfg.endpoint, cfg.port, cfg.sslmode, 443)?;
+        // Signed by the same rule as `type = neptune`: only for Neptune's own
+        // hosts, checked before any credential is read.
         let aws = if cfg.iam {
-            let host = endpoint
-                .split_once("://")
-                .map_or("", |(_, rest)| rest.split(['/', ':']).next().unwrap_or(""));
-            if !endpoint.starts_with("https://") || !host.ends_with(".neptune.amazonaws.com") {
-                return Err(format!(
-                    "refusing to sign requests for `{host}`: IAM signing is for Neptune's own HTTPS hosts"
-                ));
-            }
-            Some(
-                cloud_auth::resolve_aws_from_system(cfg.profile.as_deref(), cfg.region.as_deref())
-                    .map_err(|e| format!("Neptune IAM signing needs AWS credentials: {e}"))?,
-            )
+            Some(neptune::iam_credentials(
+                &endpoint,
+                cfg.profile.as_deref(),
+                cfg.region.as_deref(),
+            )?)
         } else {
             None
         };

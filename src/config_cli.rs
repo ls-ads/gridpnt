@@ -1215,8 +1215,14 @@ fn interactive_add(
                 "user",
                 prompt_optional(input, out, "User for a password [optional]")?,
             );
-            let auth = prompt_optional(input, out, "Auth (auto / basic / apikey / bearer / aws / none) [auto]")?;
-            let aws = auth.as_deref().is_some_and(|a| a.eq_ignore_ascii_case("aws"));
+            // AWS signing is for Amazon OpenSearch Service, which has no ES|QL.
+            let question = if backend == "opensearch" {
+                "Auth (auto / basic / apikey / bearer / aws / none) [auto]"
+            } else {
+                "Auth (auto / basic / apikey / bearer / none) [auto]"
+            };
+            let auth = prompt_optional(input, out, question)?;
+            let aws = backend == "opensearch" && auth.as_deref().is_some_and(|a| a.eq_ignore_ascii_case("aws"));
             push_opt(&mut entries, "auth", auth.filter(|a| !a.eq_ignore_ascii_case("auto")));
             if aws {
                 push_opt(
@@ -1502,18 +1508,20 @@ fn interactive_add(
                 "VictoriaMetrics URL (e.g. https://vm.example.com or http://localhost:8428)"
             };
             entries.push(("host".into(), prompt_required(input, out, example)?));
-            for (key, question) in [
-                (
-                    "user",
-                    "User for HTTP Basic auth [optional; password from the environment]",
-                ),
-                (
+            let mut questions = vec![(
+                "user",
+                "User for HTTP Basic auth [optional; password from the environment]",
+            )];
+            // The managed services run Prometheus, never VictoriaMetrics.
+            if backend == "prometheus" {
+                questions.push((
                     "auth",
                     "Managed service auth (aws / google / azure) [optional; standard]",
-                ),
-                ("tenant", "Tenant sent as X-Scope-OrgID (Mimir, Cortex) [optional]"),
-                ("pin", "Metric name prefixes to list (e.g. http_, node_) [optional]"),
-            ] {
+                ));
+            }
+            questions.push(("tenant", "Tenant sent as X-Scope-OrgID (Mimir, Cortex) [optional]"));
+            questions.push(("pin", "Metric name prefixes to list (e.g. http_, node_) [optional]"));
+            for (key, question) in questions {
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }

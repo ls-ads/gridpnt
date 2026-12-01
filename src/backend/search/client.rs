@@ -11,6 +11,7 @@ use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::backend::cloud_auth::{self, AwsCredentials};
+use crate::backend::gcp::host_name;
 use crate::backend::{Result, endpoint};
 use crate::config::{self, SearchAuth, SearchEngine};
 
@@ -74,6 +75,9 @@ impl Credentials {
             SearchAuth::ApiKey => api_key(&env("API_KEY").ok_or_else(|| needs("API_KEY"))?),
             SearchAuth::Bearer => Auth::Header(format!("Bearer {}", env("TOKEN").ok_or_else(|| needs("TOKEN"))?)),
             SearchAuth::Aws => {
+                // The host is checked first, so nothing is read for one that
+                // may not have a signature.
+                check_signing_host(&base_url)?;
                 let (creds, region) =
                     cloud_auth::resolve_aws_from_system(cfg.profile.as_deref(), cfg.region.as_deref())?;
                 Auth::Aws {
@@ -96,6 +100,20 @@ impl Credentials {
             trust_server_certificate: cfg.trust_server_certificate,
         })
     }
+}
+
+/// An AWS signature goes only to Amazon OpenSearch Service (`es`) and
+/// OpenSearch Serverless (`aoss`), whose hosts are under amazonaws.com (or
+/// amazonaws.com.cn) and reached over HTTPS, or to a test server on this
+/// machine, as Prometheus and CloudWatch Logs signatures do. (SAFE-009)
+fn check_signing_host(base_url: &str) -> Result<()> {
+    let host = host_name(base_url).to_ascii_lowercase();
+    if endpoint::is_loopback(&host) || (base_url.starts_with("https://") && cloud_auth::is_aws_host(&host)) {
+        return Ok(());
+    }
+    Err(format!(
+        "refusing to sign requests for `{host}`: `auth = aws` is for Amazon OpenSearch Service and OpenSearch Serverless, which are reached over HTTPS under amazonaws.com"
+    ))
 }
 
 /// Elasticsearch hands out an API key already encoded; an `id:key` pair is
@@ -357,6 +375,32 @@ mod tests {
         assert_eq!(encode_path("/_resolve/index/logs-%2A"), "/_resolve/index/logs-%252A");
         assert_eq!(split_base("https://h.example:443/prefix"), ("h.example:443", "/prefix"));
         assert_eq!(split_base("http://127.0.0.1:9200"), ("127.0.0.1:9200", ""));
+    }
+
+    #[test]
+    fn aws_signatures_go_only_to_amazon_hosts_over_https_or_this_machine() {
+        for ok in [
+            "https://search-logs-abc.us-east-1.es.amazonaws.com",
+            "https://abc123.eu-west-1.aoss.amazonaws.com:443",
+            "https://search-logs-abc.cn-north-1.es.amazonaws.com.cn",
+            "http://127.0.0.1:9200",
+            "http://localhost:9200",
+            "https://[::1]:9200",
+        ] {
+            assert!(check_signing_host(ok).is_ok(), "{ok}");
+        }
+        for refused in [
+            "https://search.example.com:9200",
+            "http://search-logs-abc.us-east-1.es.amazonaws.com",
+            "https://amazonaws.com.evil.example",
+            "https://evilamazonaws.com",
+        ] {
+            let error = check_signing_host(refused).unwrap_err();
+            assert!(
+                error.starts_with("refusing to sign requests for `"),
+                "{refused}: {error}"
+            );
+        }
     }
 
     #[test]

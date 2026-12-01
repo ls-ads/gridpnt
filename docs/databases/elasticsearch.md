@@ -44,6 +44,14 @@ then `ELASTIC_PASSWORD`; with none of them set it sends no credentials.
 When `auth` names a method, gridpnt uses that one only, and for `apikey`,
 `bearer` and `basic` its variable must be set.
 
+There is no AWS signing for this type. `auth = aws` (also `iam` or
+`sigv4`) is refused when `connections.ini` is read, so
+`gridpnt config check` and `gridpnt config add` report it too, and the
+wizard does not offer it. AWS signing is for Amazon OpenSearch Service,
+whose domains run OpenSearch, or Elasticsearch 7.10 at most: none of them
+has ES|QL. For an OpenSearch domain or OpenSearch Serverless, use
+[OpenSearch](opensearch.md) with `auth = aws`.
+
 Credentials travel only in the `Authorization` header, and gridpnt follows
 no redirects, so they never reach another host. Whichever method you use,
 give gridpnt a role that can only read: Elasticsearch's `read` and
@@ -75,14 +83,6 @@ give gridpnt a role that can only read: Elasticsearch's `read` and
 For a local cluster with security turned off. gridpnt sends no
 `Authorization` header.
 
-### AWS Signature Version 4 (`auth = aws`)
-
-`auth = aws` (also `iam` or `sigv4`) signs every request with your AWS
-credentials, for Amazon OpenSearch Service. It is accepted for this type
-too, but Amazon's managed domains run OpenSearch, or Elasticsearch 7.10 at
-most, which have no ES|QL. Use [OpenSearch](opensearch.md) for them; its
-page describes `region`, `profile` and `service`.
-
 Environment variables gridpnt reads for Elasticsearch:
 
 | Variable | Use |
@@ -100,8 +100,7 @@ Environment variables gridpnt reads for Elasticsearch:
 | `host` | A host name, or an `https://` (or `http://`) URL, which may include a path for a cluster behind a proxy | required |
 | `port` | Port, when `host` has none | 9200 for a bare name; the scheme's own for a URL |
 | `user` | User for a password | `ELASTIC_USER`, `ELASTIC_USERNAME`, then `elastic` |
-| `auth` | `auto`, `basic`, `apikey`, `bearer`, `none` or `aws` (see [Sign-in methods](#sign-in-methods)) | `auto` |
-| `region`, `profile`, `service` | For `auth = aws` only, as on the [OpenSearch](opensearch.md#settings) page | from your AWS setup; `es` |
+| `auth` | `auto`, `basic`, `apikey`, `bearer` or `none` (see [Sign-in methods](#sign-in-methods)); `aws` is refused | `auto` |
 | `sslmode` | `disable` allows plain HTTP to a server on another machine; `require` makes a bare host name use HTTPS even on this machine. `prefer` and `verify-full` are accepted too | HTTPS, except a bare host name on this machine |
 | `trust_server_certificate` | `on` accepts any certificate, for a test server only | `off` |
 | `pin` | Comma-separated index, alias or data stream names, patterns such as `logs-*` allowed: the only ones the catalog lists | everything except names that start with `.` |

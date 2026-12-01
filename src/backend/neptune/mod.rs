@@ -5,8 +5,10 @@
 //!   `neptune-db:ReadDataViaQuery`, or a reader endpoint (`cluster-ro-`),
 //!   which refuses writes. (SAFE-002, SAFE-004)
 //! - Requests are signed with SigV4 for `neptune-db` when IAM authentication
-//!   is on, with AWS credentials from the environment, `~/.aws` or the AWS
-//!   CLI. (SAFE-009)
+//!   is on (the default; `auth = none` turns it off), with AWS credentials
+//!   from the environment, `~/.aws` or the AWS CLI, and only for Neptune's
+//!   own HTTPS hosts or a test server on this machine, checked before any
+//!   credential is read. `neptune-sparql` signs by the same rule. (SAFE-009)
 //! - Caps: results are read as they arrive, only to one row past the cap,
 //!   and the rest of the reply is dropped. (SAFE-005)
 //! - Timeout and cancel: each query starts with Neptune's
@@ -55,21 +57,52 @@ pub struct Credentials {
 
 impl Credentials {
     pub fn from_config(cfg: &config::Neptune) -> Result<Self> {
+        let base_url = endpoint::base_url(ENGINE, &cfg.host, cfg.port, cfg.sslmode, 8182)?;
         let aws = if cfg.iam {
-            let found =
-                cloud_auth::resolve_aws_from_system(cfg.profile.as_deref(), cfg.region.as_deref()).map_err(|e| {
-                    format!("Neptune IAM authentication needs AWS credentials: {e} (or `auth = none` without IAM)")
-                })?;
-            Some(found)
+            Some(iam_credentials(
+                &base_url,
+                cfg.profile.as_deref(),
+                cfg.region.as_deref(),
+            )?)
         } else {
             None
         };
         Ok(Credentials {
-            base_url: endpoint::base_url(ENGINE, &cfg.host, cfg.port, cfg.sslmode, 8182)?,
+            base_url,
             aws,
             trust_server_certificate: cfg.trust_server_certificate,
         })
     }
+}
+
+/// AWS credentials and region to sign requests to `base_url` with, for
+/// `type = neptune` and `type = neptune-sparql` alike. A signature goes only
+/// to Neptune's own HTTPS hosts, or to a test server on this machine, and
+/// the host is checked before any credential is read. (SAFE-009)
+pub(super) fn iam_credentials(
+    base_url: &str,
+    profile: Option<&str>,
+    region: Option<&str>,
+) -> Result<(AwsCredentials, String)> {
+    check_signing_host(base_url)?;
+    cloud_auth::resolve_aws_from_system(profile, region)
+        .map_err(|e| format!("Neptune IAM authentication needs AWS credentials: {e} (or `auth = none` without IAM)"))
+}
+
+/// Whether IAM signing may go to `base_url`: an HTTPS host under
+/// neptune.amazonaws.com (or neptune.amazonaws.com.cn in China), or this
+/// machine.
+fn check_signing_host(base_url: &str) -> Result<()> {
+    let host = super::gcp::host_name(base_url).to_ascii_lowercase();
+    let neptune = base_url.starts_with("https://")
+        && cloud_auth::is_aws_host(&host)
+        && (host.ends_with(".neptune.amazonaws.com") || host.ends_with(".neptune.amazonaws.com.cn"));
+    if neptune || endpoint::is_loopback(&host) {
+        return Ok(());
+    }
+    Err(format!(
+        "refusing to sign requests for `{host}`: IAM signing is for Neptune's own HTTPS hosts (under neptune.amazonaws.com); use `auth = none` for any other server"
+    ))
 }
 
 #[derive(Clone)]
@@ -423,5 +456,35 @@ impl Backend for Neptune {
         Box::new(move || {
             epoch.fetch_add(1, Ordering::SeqCst);
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iam_signatures_go_only_to_neptune_hosts_over_https_or_this_machine() {
+        for ok in [
+            "https://db.cluster-ro-abc.us-east-1.neptune.amazonaws.com:8182",
+            "https://db.cluster-abc.cn-north-1.neptune.amazonaws.com.cn:8182/sparql",
+            "http://127.0.0.1:8182",
+            "http://localhost:8182/sparql",
+        ] {
+            assert!(check_signing_host(ok).is_ok(), "{ok}");
+        }
+        for refused in [
+            "https://graph.example.com:8182",
+            "http://db.cluster-abc.us-east-1.neptune.amazonaws.com:8182",
+            "https://db.cluster-abc.us-east-1.neptune.amazonaws.com.evil.example",
+            "https://logs.us-east-1.amazonaws.com",
+            "https://evilneptune.amazonaws.com",
+        ] {
+            let error = check_signing_host(refused).unwrap_err();
+            assert!(
+                error.starts_with("refusing to sign requests for `"),
+                "{refused}: {error}"
+            );
+        }
     }
 }

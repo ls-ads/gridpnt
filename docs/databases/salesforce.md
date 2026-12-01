@@ -166,8 +166,10 @@ string. See [the read-only check](../safety.md#the-read-only-check).
   points to a later page of the same query on the same org.
 - **API limits.** Each page, object list and describe is one API request,
   which counts towards your org's daily allowance.
-- **Cancel.** `Ctrl-c` and the 10-minute timeout stop gridpnt waiting and
-  close the connection; Salesforce frees the query's cursor itself.
+- **Cancel.** `Ctrl-c` stops gridpnt waiting at once and asks for no
+  further page; a page already asked for goes on until Salesforce answers
+  or the 10-minute timeout closes its connection. Salesforce frees the
+  query's cursor itself.
 - **Values** keep the types Salesforce sends: numbers as numbers, `true`
   and `false`, and dates and times as text.
 - **Errors** start with `[Salesforce CODE]`, Salesforce's own error code,

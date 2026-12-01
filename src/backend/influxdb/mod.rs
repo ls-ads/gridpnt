@@ -7,8 +7,9 @@
 //!   (SAFE-002, SAFE-004)
 //! - Caps: InfluxQL replies are read chunk by chunk and SQL replies line by
 //!   line, and both stop one row past the cap. (SAFE-005)
-//! - Cancel and timeout stop waiting and close the connection, which ends a
-//!   streamed query on the server.
+//! - Cancel only stops gridpnt waiting: the request runs on until InfluxDB
+//!   answers or the timeout passes. A timeout ends the request and closes
+//!   its connection, which ends a streamed query on the server.
 //! - Credentials: `INFLUX_TOKEN`, or `INFLUX_PASSWORD` for `user`. (SAFE-009)
 //!
 //! With InfluxQL the catalog is databases, measurements, then the time,

@@ -13,7 +13,10 @@
 //! - Cancel and timeout: each query carries an `X-Opaque-Id`. Cancel stops
 //!   its root task through the tasks API (where the user may manage tasks);
 //!   a timeout closes the connection, which stops the query as well.
-//! - Credentials come from the environment or AWS, never the config. (SAFE-009)
+//! - Credentials come from the environment or AWS, never the config. An AWS
+//!   signature (OpenSearch's `auth = aws`) goes only to an HTTPS host under
+//!   amazonaws.com, or to a test server on this machine, and that is checked
+//!   before any AWS credential is read. (SAFE-009)
 
 mod client;
 mod mapping;

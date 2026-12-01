@@ -16,8 +16,9 @@
 //! Amazon Managed Service for Prometheus (`region`, `profile`); `auth =
 //! google` sends a Google token to Google Cloud Managed Service for
 //! Prometheus (`credentials_file`); `auth = azure` sends an Entra token from
-//! `az` to Azure Monitor's managed Prometheus. `tenant` sets `X-Scope-OrgID`
-//! for Grafana Mimir, Cortex and other multi-tenant servers.
+//! `az` to Azure Monitor's managed Prometheus. These are for `type =
+//! prometheus` only; VictoriaMetrics refuses them. `tenant` sets
+//! `X-Scope-OrgID` for Grafana Mimir, Cortex and other multi-tenant servers.
 
 use super::druid::port;
 use std::path::PathBuf;
@@ -97,7 +98,8 @@ pub(super) fn connection(section: &Section, flavor: PromFlavor) -> Result<Kind, 
         ));
     }
     let host = setting("host").ok_or_else(|| format!("connection [{name}] needs `host = ...`"))?;
-    let auth = match setting("auth").map(|a| a.to_ascii_lowercase()).as_deref() {
+    let raw_auth = setting("auth").map(|a| a.to_ascii_lowercase());
+    let auth = match raw_auth.as_deref() {
         None | Some("standard" | "token" | "basic") => PromAuth::Standard,
         Some("aws" | "sigv4" | "amp") => PromAuth::Aws,
         Some("google" | "gcp" | "gmp") => PromAuth::Google,
@@ -108,6 +110,15 @@ pub(super) fn connection(section: &Section, flavor: PromFlavor) -> Result<Kind, 
             ));
         }
     };
+    // Each managed service's sign-in goes only to that cloud's own Prometheus
+    // hosts, where no VictoriaMetrics server lives, so it could never work.
+    if flavor == PromFlavor::VictoriaMetrics && auth != PromAuth::Standard {
+        let (password, token) = flavor.variables();
+        return Err(format!(
+            "connection [{name}]: `auth = {}` is for a cloud's managed Prometheus, never a VictoriaMetrics server; use `type = prometheus` for the managed service, or {token} (or `user` with {password}) for VictoriaMetrics",
+            raw_auth.as_deref().unwrap_or_default()
+        ));
+    }
     Ok(Kind::Prometheus(Prometheus {
         flavor,
         host,

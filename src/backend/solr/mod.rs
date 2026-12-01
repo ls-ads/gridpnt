@@ -14,7 +14,9 @@
 //!   the cap either way. (SAFE-005)
 //! - Timeout: a JSON request carries `timeAllowed`, so Solr stops searching
 //!   at the timeout and says the results are partial, which counts as cut
-//!   off. Cancel and timeout stop waiting and close the connection.
+//!   off; gridpnt's own timeout also ends the request and closes its
+//!   connection. Cancel only stops gridpnt waiting: the request runs on
+//!   until Solr answers or the timeout passes.
 //! - Credentials: `SOLR_TOKEN`, or `user` with `SOLR_PASSWORD`. (SAFE-009)
 //!
 //! A JSON request's documents become rows, their fields as columns in the

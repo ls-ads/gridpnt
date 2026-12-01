@@ -42,7 +42,7 @@ Name it in one of four ways:
 | Settings | Workbook |
 |---|---|
 | `path` | A file in your own OneDrive, by its path, such as `/Reports/Q3.xlsx` |
-| `site` and `path` | A file in a SharePoint site's default document library, by its path within the library |
+| `site` and `path` | A file in a SharePoint site's default document library, by its path from the library's root, such as `/Reports/Q3.xlsx`, without `/Shared Documents` |
 | `site` and `item` | A file in a SharePoint site's default document library, by its item ID |
 | `drive` and `item` | A file in any drive, by the drive's ID and the item's ID |
 
@@ -95,7 +95,7 @@ is used as it is and not renewed.
 | Setting | What it does | Default |
 |---|---|---|
 | `type` | `excelonline` or `excel-online` | required |
-| `path` | The workbook's path: in your OneDrive, or with `site` in the site's library | one way of naming the workbook is required |
+| `path` | The workbook's path: in your OneDrive, or with `site` from the root of the site's library | one way of naming the workbook is required |
 | `site` | A SharePoint site's ID, with `path` or `item` | none |
 | `drive` | A drive's ID, with `item` | none |
 | `item` | The workbook's item ID, with `drive` or `site` | none |

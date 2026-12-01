@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use serde_json::{Value as Json, json};
 
-use super::{Client, Records, collection, failure, field_name, no_filter_with_ids, vector_cell, wanted};
+use super::{
+    Client, Records, collection, failure, field_name, full_at_ceiling, no_filter_with_ids, vector_cell, wanted,
+};
 use crate::backend::{CatalogNode, NodeKind, Result};
 use crate::guard::vector::{Search, VectorQuery};
 
@@ -129,7 +131,8 @@ pub(super) fn fields(client: &Client, name: &str, timeout: Duration) -> Result<V
 
 pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize, timeout: Duration) -> Result<Records> {
     no_filter_with_ids(query)?;
-    let limit = wanted(query, cap).min(MAX_LIMIT);
+    let want = wanted(query, cap);
+    let limit = want.min(MAX_LIMIT);
     let schema = describe(client, name, timeout)?;
     let primary = schema.iter().find(|f| f.primary).map(|f| f.name.clone());
     let vectors: Vec<&str> = schema
@@ -213,5 +216,7 @@ pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize,
         }
         records.push(keys);
     }
+    // Milvus (and Zilliz) give no more than `MAX_LIMIT` to any one read.
+    records.cut = full_at_ceiling(want, MAX_LIMIT, records.rows.len());
     Ok(records)
 }

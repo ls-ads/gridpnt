@@ -362,12 +362,21 @@ fn search_choices_never_offer_writes_and_keep_aws_settings() {
     );
     assert!(!out.contains("Guarded write mode"), "{out}");
     assert!(out.contains("ELASTIC_API_KEY"), "{out}");
+    // Elasticsearch is never offered AWS signing; OpenSearch is.
+    assert!(
+        out.contains("Auth (auto / basic / apikey / bearer / none) [auto]"),
+        "{out}"
+    );
     let out = call(
         cfg.clone(),
         &["add", "aws"],
         "18\nhttps://x.eu-west-1.es.amazonaws.com\n\n\naws\neu-west-1\n\naoss\n\n\n\n\n",
     )
     .unwrap();
+    assert!(
+        out.contains("Auth (auto / basic / apikey / bearer / aws / none) [auto]"),
+        "{out}"
+    );
     assert!(
         out.contains("type = opensearch") && out.contains("auth = aws") && out.contains("service = aoss"),
         "{out}"
@@ -395,6 +404,48 @@ fn search_choices_never_offer_writes_and_keep_aws_settings() {
     )
     .unwrap_err();
     assert!(err.contains("refused") && !err.contains("test-only"), "{err}");
+}
+
+/// `config check` reports sign-in settings that could never work, each with
+/// why and what to use instead.
+#[test]
+fn config_check_reports_auth_that_cannot_work() {
+    let dir = Dir::new("check-auth");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    for (body, why, instead) in [
+        (
+            "type = elasticsearch\nhost = https://search-x.us-east-1.es.amazonaws.com\nauth = aws",
+            "no ES|QL",
+            "use `type = opensearch` with `auth = aws`",
+        ),
+        (
+            "type = victoriametrics\nhost = https://vm.example.com\nauth = aws",
+            "never a VictoriaMetrics server",
+            "VICTORIAMETRICS_TOKEN",
+        ),
+        (
+            "type = victoriametrics\nhost = https://vm.example.com\nauth = google",
+            "never a VictoriaMetrics server",
+            "type = prometheus",
+        ),
+        (
+            "type = victoriametrics\nhost = https://vm.example.com\nauth = azure",
+            "never a VictoriaMetrics server",
+            "type = prometheus",
+        ),
+    ] {
+        fs::write(
+            &cfg,
+            format!("[ok]\ntype = sqlite\npath = /tmp/a.db\n\n[bad]\n{body}\n"),
+        )
+        .unwrap();
+        let err = call(cfg.clone(), &["check"], "").unwrap_err();
+        assert!(
+            err.contains("connection [bad]") && err.contains(why) && err.contains(instead),
+            "{body}: {err}"
+        );
+    }
 }
 
 #[test]
@@ -962,12 +1013,16 @@ fn prometheus_and_victoriametrics_choices_never_offer_writes() {
     let dir = Dir::new("prometheus-cli");
     fs::create_dir_all(&dir.0).unwrap();
     let cfg = dir.0.join("connections.ini");
-    for (choice, name, ty) in [("40", "m1", "prometheus"), ("41", "m2", "victoriametrics")] {
+    for (choice, name, ty, answers) in [
+        // user, managed auth, tenant, then pins.
+        ("40", "m1", "prometheus", "\n\n\nhttp_"),
+        // VictoriaMetrics is never a managed service: user, tenant, pins.
+        ("41", "m2", "victoriametrics", "\n\nhttp_"),
+    ] {
         let out = call(
             cfg.clone(),
             &["add", name],
-            // user, managed auth, tenant, then pins.
-            &format!("{choice}\nhttp://localhost:9090\n\n\n\nhttp_\n\n\n\n"),
+            &format!("{choice}\nhttp://localhost:9090\n{answers}\n\n\n\n"),
         )
         .unwrap();
         assert!(out.contains(&format!("{choice}) {ty}")), "{out}");
@@ -976,6 +1031,7 @@ fn prometheus_and_victoriametrics_choices_never_offer_writes() {
             "{out}"
         );
         assert!(!out.contains("Guarded write mode"), "{out}");
+        assert_eq!(out.contains("Managed service auth"), ty == "prometheus", "{out}");
     }
 }
 

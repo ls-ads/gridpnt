@@ -1355,8 +1355,15 @@ fn connection(section: &Section) -> Result<Connection, String> {
     if write && matches!(kind, Kind::Neo4j(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Neo4j"));
     }
-    if write && matches!(kind, Kind::Kusto(_) | Kind::AzureMonitor(_)) {
+    if write && matches!(kind, Kind::Kusto(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Kusto"));
+    }
+    if write && let Kind::AzureMonitor(monitor) = &kind {
+        let service = match monitor.target {
+            MonitorTarget::Workspace(_) => "Azure Monitor Logs",
+            MonitorTarget::App(_) => "Application Insights",
+        };
+        return Err(format!("connection [{name}]: gridpnt only reads from {service}"));
     }
     if write && matches!(kind, Kind::Cosmos(_)) {
         return Err(format!("connection [{name}]: gridpnt only reads from Cosmos DB"));

@@ -155,3 +155,20 @@ fn connection_settings_name_a_workspace_or_an_app_and_keep_tokens_on_azure() {
         .unwrap();
     assert!(error.contains("refusing to send"), "{error}");
 }
+
+#[test]
+fn a_write_refusal_names_the_service_being_read() {
+    for (target, service) in [
+        ("type = loganalytics\nworkspace = a", "Azure Monitor Logs"),
+        ("type = sentinel\nworkspace = a", "Azure Monitor Logs"),
+        ("type = appinsights\napp = b", "Application Insights"),
+    ] {
+        let text = format!("[logs]\n{target}\nwrite = on\n");
+        let error = config::connections(&config::parse_ini(&text)).unwrap_err();
+        assert_eq!(
+            error,
+            format!("connection [logs]: gridpnt only reads from {service}"),
+            "{target}"
+        );
+    }
+}

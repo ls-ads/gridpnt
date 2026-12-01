@@ -45,7 +45,7 @@ impl Credentials {
         // A signature goes only to AWS's own hosts.
         if let Some(url) = &custom
             && !local
-            && !(url.starts_with("https://") && is_aws_host(host_name(url)))
+            && !(url.starts_with("https://") && cloud_auth::is_aws_host(host_name(url)))
         {
             return Err(format!(
                 "refusing to sign requests for `{}`: CloudWatch Logs is under amazonaws.com",
@@ -86,11 +86,6 @@ impl Credentials {
             trust_server_certificate: cfg.trust_server_certificate,
         })
     }
-}
-
-fn is_aws_host(host: &str) -> bool {
-    let host = host.to_ascii_lowercase();
-    host.ends_with(".amazonaws.com") || host.ends_with(".amazonaws.com.cn")
 }
 
 /// The actions gridpnt calls.
@@ -237,7 +232,5 @@ mod tests {
         let reply = json!({"__type": "ResourceNotFoundException]x y"});
         assert!(error_message(400, &reply, b"").starts_with("[CloudWatch ResourceNotFoundExceptionxy]"));
         assert_eq!(error_message(503, &Json::Null, b"down"), "[CloudWatch http_503] down");
-        assert!(is_aws_host("logs.eu-west-1.amazonaws.com") && is_aws_host("vpce-1.logs.cn-north-1.amazonaws.com.cn"));
-        assert!(!is_aws_host("amazonaws.com.evil.example") && !is_aws_host("evilamazonaws.com"));
     }
 }

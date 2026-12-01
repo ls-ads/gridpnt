@@ -120,6 +120,32 @@ fn refuses_cleartext_auth_on_plain_tcp_and_enforces_sslmode_require() {
     assert!(err.contains("does not support TLS"), "{err}");
 }
 
+/// A cloud token travels as the password, so a remote server must be
+/// reached over TLS; this is refused before a token is minted, as for
+/// PostgreSQL.
+#[test]
+fn token_logins_need_tls_and_are_refused_before_a_token_is_minted() {
+    for auth in [MysqlAuth::Aws, MysqlAuth::Azure, MysqlAuth::Gcloud] {
+        for sslmode in [Some(SslMode::Prefer), Some(SslMode::Disable)] {
+            let cfg = MysqlConfig {
+                host: "db.example.com".into(),
+                port: 3306,
+                database: Some("app".into()),
+                user: Some("alice".into()),
+                auth,
+                sslmode,
+                sslcert: None,
+                sslkey: None,
+                trust_server_certificate: false,
+                tls: Default::default(),
+                pins: Vec::new(),
+            };
+            let error = Mysql::connect("mytest".into(), &cfg).err().unwrap();
+            assert!(error.contains("need TLS"), "{auth:?} {sslmode:?}: {error}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn unix_socket_supports_passwordless_auth_and_cleartext_tokens() {

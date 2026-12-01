@@ -128,8 +128,9 @@ service would not accept. See [Safety](../safety.md).
 - **Limits.** Entities come a page at a time (up to 1,000 each), with
   `$top` set to what is still wanted, until one past the row cap (10,000
   rows, a preview 1,000) or the query's own `top`.
-- **Cancel.** `Ctrl-c` stops waiting between pages and closes the
-  connection.
+- **Cancel.** `Ctrl-c` stops gridpnt waiting at once and asks for no
+  further page; a page already asked for goes on until the service answers
+  or the timeout closes its connection.
 - **Values.** `PartitionKey`, `RowKey` and `Timestamp` come first, then
   the other properties in the order the service sent them. 64-bit numbers
   keep every digit; binary values show by their size.

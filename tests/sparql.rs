@@ -181,9 +181,20 @@ fn presets_build_each_stores_endpoint() {
             "[x]\ntype = sparql\nendpoint = https://q.example.org/sparql\nwrite = on\n",
             "never updates",
         ),
+        // Every value the parser takes, and no other.
+        (
+            "[x]\ntype = sparql\nendpoint = https://q.example.org/sparql\nauth = kerberos\n",
+            "unknown `auth = kerberos` (use iam, aws, basic, token or none)",
+        ),
     ] {
         let error = parse(text).unwrap_err();
         assert!(error.contains(expected), "{text}: {error}");
+    }
+    for value in ["iam", "aws", "basic", "token", "none", "IAM"] {
+        parse(&format!(
+            "[k]\ntype = sparql\nendpoint = https://q.example.org/sparql\nauth = {value}\n"
+        ))
+        .unwrap();
     }
     // IAM signing goes only to Neptune's own hosts.
     let parsed = parse("[k]\ntype = sparql\nendpoint = https://kg.example.com/sparql\nauth = iam\n").unwrap();
@@ -196,6 +207,29 @@ fn presets_build_each_stores_endpoint() {
             .unwrap()
             .contains("refusing to sign")
     );
+}
+
+/// `neptune-sparql` signs with IAM unless `auth = none` says otherwise, as
+/// `type = neptune` does; other stores sign only when asked.
+#[test]
+fn neptune_sparql_signs_with_iam_unless_told_not_to() {
+    let parse = |text: &str| {
+        let parsed = config::connections(&config::parse_ini(text)).unwrap();
+        let config::Kind::Sparql(cfg) = &parsed[0].kind else {
+            panic!("not a SPARQL connection")
+        };
+        cfg.clone()
+    };
+    let host = "db.cluster-ro-x.us-east-1.neptune.amazonaws.com";
+    assert!(parse(&format!("[k]\ntype = neptune-sparql\nhost = {host}\n")).iam);
+    assert!(parse(&format!("[k]\ntype = neptune-sparql\nhost = {host}\nauth = iam\n")).iam);
+    let unsigned = parse(&format!("[k]\ntype = neptune-sparql\nhost = {host}\nauth = none\n"));
+    assert!(!unsigned.iam);
+    let creds = Credentials::from_config(&unsigned).unwrap();
+    assert!(creds.aws.is_none());
+    assert_eq!(creds.endpoint, format!("https://{host}:8182/sparql"));
+    assert!(!parse("[k]\ntype = sparql\nendpoint = https://q.example.org/sparql\n").iam);
+    assert!(!parse("[k]\ntype = fuseki\nhost = localhost\ndataset = ds\n").iam);
 }
 
 /// Virtuoso refuses a sorted LIMIT above 10,000, so its appended limit stops

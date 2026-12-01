@@ -4,6 +4,7 @@
 //!
 //! - `people`: Ada (age 36) and Grace;
 //! - `numbers`: ten records, `n` = 1..10;
+//! - `many`: `MANY` records, `n` = 1.., more than any store answers at once;
 //! - `typed`: one record of each JSON type;
 //! - `vault`: one record whose `secret` only the server knows;
 //! - `slow`: any read waits ten seconds.
@@ -16,31 +17,43 @@
 
 #![allow(dead_code)]
 
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
 use super::http_mock::wait_until;
 pub use super::http_mock::{Request, Response, Server};
 use serde_json::{Value as Json, json};
 
 pub const SERVER_SECRET: &str = "CANARY_VECTOR_SERVER_SIDE_42";
 pub const KEY: &str = "test-key";
+/// Records in `many`: past Weaviate's and Pinecone's 10,000 and Milvus's 16,384.
+pub const MANY: i64 = 16_500;
 
+#[derive(Clone)]
 struct Record {
     id: i64,
     payload: Json,
     vector: [f64; 3],
 }
 
-fn records(collection: &str) -> Option<Vec<Record>> {
+fn records(collection: &str) -> Option<Cow<'static, [Record]>> {
     let record = |id: i64, payload: Json| Record {
         id,
         payload,
         vector: [id as f64 / 10.0, 0.2, 0.3],
     };
-    Some(match collection.to_ascii_lowercase().as_str() {
+    Some(Cow::Owned(match collection.to_ascii_lowercase().as_str() {
         "people" => vec![
             record(1, json!({"age": 36, "name": "Ada"})),
             record(2, json!({"name": "Grace"})),
         ],
         "numbers" => (1..=10).map(|n| record(n, json!({ "n": n }))).collect(),
+        // Built once: a scan of it takes hundreds of requests.
+        "many" => {
+            static MANY_RECORDS: OnceLock<Vec<Record>> = OnceLock::new();
+            let all = MANY_RECORDS.get_or_init(|| (1..=MANY).map(|n| record(n, json!({ "n": n }))).collect());
+            return Some(Cow::Borrowed(all));
+        }
         "typed" => vec![record(
             1,
             json!({"flag": true, "name": "Ada", "nested": {"a": [1, 2]}, "nothing": null, "score": 9.5}),
@@ -52,10 +65,10 @@ fn records(collection: &str) -> Option<Vec<Record>> {
         }
         "we\"ird" => Vec::new(),
         _ => return None,
-    })
+    }))
 }
 
-const COLLECTIONS: [&str; 6] = ["numbers", "people", "slow", "typed", "vault", "we\"ird"];
+const COLLECTIONS: [&str; 7] = ["many", "numbers", "people", "slow", "typed", "vault", "we\"ird"];
 
 pub struct FakeVector {
     pub server: Server,
@@ -199,13 +212,13 @@ fn weaviate(request: &Request, path: &str) -> Response {
                 json!({"name": "name", "dataType": ["text"]}),
                 json!({"name": "age", "dataType": ["int"]}),
             ],
-            "Numbers" => vec![json!({"name": "n", "dataType": ["int"]})],
+            "Numbers" | "Many" => vec![json!({"name": "n", "dataType": ["int"]})],
             "Vault" => vec![json!({"name": "secret", "dataType": ["text"]})],
             _ => vec![],
         };
         json!({"class": name, "properties": properties})
     };
-    let classes = ["Numbers", "People", "Slow", "Typed", "Vault"];
+    let classes = ["Many", "Numbers", "People", "Slow", "Typed", "Vault"];
     if path == "/v1/schema" {
         let all: Vec<Json> = classes.iter().map(|c| class(c)).collect();
         return Response::json(200, &json!({ "classes": all }));
@@ -473,23 +486,38 @@ fn pinecone(request: &Request, path: &str) -> Response {
             Response::json(200, &json!({"matches": matches, "namespace": body["namespace"]}))
         }
         "vectors/list" => {
-            let limit: usize = params
-                .iter()
-                .find(|(k, _)| k == "limit")
-                .and_then(|(_, v)| v.parse().ok())
-                .unwrap_or(100);
+            let number = |key: &str, default: usize| {
+                params
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .and_then(|(_, v)| v.parse().ok())
+                    .unwrap_or(default)
+            };
+            // The token is where the next page starts.
+            let (limit, start) = (number("limit", 100), number("paginationToken", 0));
             let ids: Vec<Json> = records
                 .iter()
+                .skip(start)
                 .take(limit)
                 .map(|r| json!({"id": r.id.to_string()}))
                 .collect();
-            Response::json(200, &json!({"vectors": ids}))
+            let mut reply = json!({ "vectors": ids });
+            if start + limit < records.len() {
+                reply["pagination"] = json!({"next": (start + limit).to_string()});
+            }
+            Response::json(200, &reply)
         }
         "vectors/fetch" => {
-            let ids: Vec<&String> = params.iter().filter(|(k, _)| k == "ids").map(|(_, v)| v).collect();
+            // Sorted, so each record is looked up quickly in a large collection.
+            let mut ids: Vec<i64> = params
+                .iter()
+                .filter(|(k, _)| k == "ids")
+                .filter_map(|(_, v)| v.parse().ok())
+                .collect();
+            ids.sort_unstable();
             let found: serde_json::Map<String, Json> = records
                 .iter()
-                .filter(|r| ids.contains(&&r.id.to_string()))
+                .filter(|r| ids.binary_search(&r.id).is_ok())
                 .map(|r| (r.id.to_string(), vector(r, None)))
                 .collect();
             Response::json(200, &json!({ "vectors": found }))

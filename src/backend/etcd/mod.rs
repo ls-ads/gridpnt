@@ -9,8 +9,9 @@
 //!   `etcdctl user grant-role gridpnt reader`. (SAFE-002, SAFE-004)
 //! - Caps: a read asks for one key past the cap (its `limit` lowered, never
 //!   raised), and keys are read as they arrive. (SAFE-005)
-//! - Cancel and timeout stop waiting and close the connection; a range read
-//!   is one short request on the server.
+//! - Cancel only stops gridpnt waiting: the request runs on until etcd
+//!   answers or the timeout passes. A timeout ends the request and closes
+//!   its connection. A range read is one short request on the server.
 //! - Credentials: `user` with `ETCD_PASSWORD`, exchanged at the gateway's
 //!   `auth/authenticate` for a token, which is sent as `Authorization` and
 //!   fetched again when etcd says it has expired. (SAFE-009)

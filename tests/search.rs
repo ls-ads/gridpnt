@@ -244,11 +244,50 @@ fn connections_parse_and_refuse_secrets_and_writes() {
         ("type = elasticsearch\nhost = h\napikey = x", "secrets"),
         ("type = elasticsearch\nhost = h\nwrite = on", "only reads"),
         ("type = elasticsearch\nhost = h\nauth = kerberos", "invalid `auth`"),
+        // AWS's managed service has no ES|QL, so signing for it cannot work.
+        (
+            "type = elasticsearch\nhost = https://search-x.us-east-1.es.amazonaws.com\nauth = aws",
+            "no ES|QL",
+        ),
+        (
+            "type = elasticsearch\nhost = h\nauth = sigv4",
+            "use `type = opensearch` with `auth = aws`",
+        ),
         ("type = opensearch\nhost = h\nservice = s3", "invalid `service`"),
         ("type = elasticsearch", "needs `host"),
     ] {
         let error = parse(body).unwrap_err();
         assert!(error.contains(needle), "{body}: {error}");
+    }
+}
+
+/// AWS signatures go only to Amazon OpenSearch Service and OpenSearch
+/// Serverless over HTTPS (or a test server on this machine), and the host is
+/// checked before any credential is read: the profile named here exists
+/// nowhere, so reading credentials first would fail differently. (SAFE-009)
+#[test]
+fn aws_signing_goes_only_to_amazon_hosts_checked_before_credentials() {
+    let credentials = |host: &str, extra: &str| {
+        let text = format!(
+            "[s]\ntype = opensearch\nhost = {host}\nauth = aws\nregion = eu-west-1\nprofile = gridpnt-test-no-such-profile\n{extra}"
+        );
+        let parsed = config::connections(&config::parse_ini(&text)).unwrap();
+        let config::Kind::Search(cfg) = &parsed[0].kind else {
+            panic!("not a search connection: {:?}", parsed[0].kind)
+        };
+        Credentials::from_config(cfg).map(|_| ())
+    };
+    for (host, extra) in [
+        ("https://search.example.com", ""),
+        ("https://search-x.us-east-1.es.amazonaws.com.evil.example", ""),
+        ("https://evilamazonaws.com", ""),
+        ("http://search-x.us-east-1.es.amazonaws.com", "sslmode = disable\n"),
+    ] {
+        let error = credentials(host, extra).unwrap_err();
+        assert!(
+            error.starts_with("refusing to sign requests for") && error.contains("amazonaws.com"),
+            "{host}: {error}"
+        );
     }
 }
 

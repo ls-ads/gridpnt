@@ -64,7 +64,9 @@ The rules:
 
 If any connection in the file is wrong, gridpnt stops with the error rather
 than guess, even when you open a file. `gridpnt config check` reports what
-is wrong.
+is wrong. A few checks need more than the file, such as whether a cloud
+credential may be sent to the `host`, so they run only when you open the
+connection, and `gridpnt config check` cannot report them.
 
 ### Settings every connection takes
 
@@ -122,10 +124,10 @@ lists every flag and the databases that read it. A few settings have no
 flag, such as `workspace` for Azure Monitor and `version` for InfluxDB;
 add those with `gridpnt config edit`.
 
-Either way, gridpnt checks the new connection with the same rules it uses
-to open it before it saves anything. It keeps the rest of the file as it
-was, comments included, and replaces the file in one step. Then it prints
-the new section, how to open it, and where its credentials will come from.
+Either way, gridpnt checks the new connection before it saves anything, as
+`gridpnt config check` would. It keeps the rest of the file as it was,
+comments included, and replaces the file in one step. Then it prints the
+new section, how to open it, and where its credentials will come from.
 
 ### Managing connections
 

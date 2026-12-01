@@ -58,10 +58,17 @@ With neither set, gridpnt sends no credentials.
 
 The password and token never come from `connections.ini`: `password`,
 `token` and `bearer` settings are refused
-([Credentials](../connections.md#credentials)). `auth = aws`, `google` and
-`azure` are accepted, as on the [Prometheus](prometheus.md#sign-in-methods)
-page, but each sends its credential only to that cloud's managed
-Prometheus hosts, so they do not apply here.
+([Credentials](../connections.md#credentials)).
+
+The managed-service sign-ins on the
+[Prometheus](prometheus.md#sign-in-methods) page are for a cloud's
+managed Prometheus, which is never a VictoriaMetrics server, so this type
+refuses them. `auth = aws`, `google` or `azure` (or their other names
+`sigv4`, `amp`, `gcp`, `gmp` and `entra`) stops `connections.ini` from
+loading, and `gridpnt config check` and `gridpnt config add` report it
+too; the wizard does not ask for one. Use `type = prometheus` for a
+managed service. `auth = standard` (also `token` or `basic`) is accepted
+and changes nothing.
 
 ## Settings
 
@@ -71,6 +78,7 @@ Prometheus hosts, so they do not apply here.
 | `host` | The server's URL, which may include a path such as a cluster tenant's, or a bare host name | required |
 | `port` | Port, when `host` has none | 8428 for a bare name; the scheme's own for a URL |
 | `user` | User for HTTP Basic sign-in | none |
+| `auth` | `standard` (also `token` or `basic`), which changes nothing; a managed service's `aws`, `google` or `azure` is refused (see [Sign-in methods](#sign-in-methods)) | `standard` |
 | `tenant` | Sent as the `X-Scope-OrgID` header, for a proxy that reads it | none |
 | `sslmode` | `disable` allows plain HTTP to a server on another machine; `require` makes a bare host name use HTTPS even on this machine. `prefer` and `verify-full` are accepted too | HTTPS, except a bare host name on this machine |
 | `trust_server_certificate` | `on` accepts any certificate, for a test server only | `off` |

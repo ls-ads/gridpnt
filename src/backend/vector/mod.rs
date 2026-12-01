@@ -5,7 +5,11 @@
 //!   can name only reads, and each store is asked only through its read
 //!   endpoints; a read-only API key is the server-side layer where the store
 //!   has one (Qdrant, Pinecone). (SAFE-002, SAFE-004)
-//! - Caps: each read asks for at most one record past the cap. (SAFE-005)
+//! - Caps: each read asks for at most one record past the cap. A store that
+//!   answers no more than a fixed number at once (Weaviate 10,000, a
+//!   Pinecone search 10,000, Milvus and Zilliz 16,384) is asked for that
+//!   many when more are wanted, and a reply that fills it counts as cut off.
+//!   (SAFE-005)
 //! - Cancel and timeout: gridpnt stops waiting; Qdrant is told the timeout.
 //! - Credentials: the store's API key or token from the environment.
 //!   (SAFE-009)
@@ -144,6 +148,8 @@ impl Client {
 pub(super) struct Records {
     pub rows: Vec<Json>,
     pub order: Vec<String>,
+    /// The store's own ceiling may have left records out (see `full_at_ceiling`).
+    pub cut: bool,
 }
 
 impl Records {
@@ -178,6 +184,14 @@ pub(super) fn vector_cell(value: &Json) -> Json {
 pub(super) fn wanted(query: &VectorQuery, cap: usize) -> usize {
     let cap = cap.saturating_add(1);
     query.limit.map_or(cap, |limit| (limit as usize).min(cap))
+}
+
+/// Whether a store that answers at most `ceiling` records at once may have
+/// left some out: more were `wanted` than it would give, and it gave all it
+/// would. One record past the cap cannot be asked for there, so a full
+/// reply counts as cut off, as Virtuoso's does. (SAFE-005)
+pub(super) fn full_at_ceiling(wanted: usize, ceiling: usize, got: usize) -> bool {
+    wanted > ceiling && got >= ceiling
 }
 
 /// Whether the query asked for payload field `key`, for stores that return
@@ -332,7 +346,9 @@ impl Backend for VectorStore {
             VectorEngine::Milvus | VectorEngine::Zilliz => milvus::read(client, &collection, &query, cap, timeout),
             VectorEngine::Pinecone => pinecone::read(client, &collection, &query, cap, timeout),
         })?;
-        Ok(documents::table(&records.rows, &records.order, cap))
+        let mut result = documents::table(&records.rows, &records.order, cap);
+        result.truncated |= records.cut;
+        Ok(result)
     }
 
     fn query_language(&self) -> QueryLanguage {
@@ -396,4 +412,20 @@ pub(super) fn no_filter_with_ids(query: &VectorQuery) -> Result<()> {
         return Err("a filter applies to a scan or a vector search, not to `ids`".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::full_at_ceiling;
+
+    #[test]
+    fn only_a_full_reply_to_a_lowered_request_counts_as_cut_off() {
+        // One past a 10,000 cap was wanted; the store gave its 10,000.
+        assert!(full_at_ceiling(10_001, 10_000, 10_000));
+        // It gave fewer than it could: that was everything.
+        assert!(!full_at_ceiling(10_001, 10_000, 9_999));
+        // No more than the ceiling was wanted, so nothing was lowered.
+        assert!(!full_at_ceiling(10_000, 10_000, 10_000));
+        assert!(!full_at_ceiling(6, 10_000, 6));
+    }
 }

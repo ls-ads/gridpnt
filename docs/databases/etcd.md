@@ -118,7 +118,8 @@ refused. See [Safety](../safety.md).
 - **Limits.** A read asks for one key past the row cap (10,000 rows, a
   preview 1,000), lowering but never raising its own `limit`, and reads
   the reply as it arrives.
-- **Cancel.** `Ctrl-c` stops waiting and closes the connection; a range
+- **Cancel.** `Ctrl-c` stops gridpnt waiting at once; the request itself
+  goes on until etcd answers or the timeout closes its connection. A range
   read is one short request on the server.
 - **Versions.** etcd 3.4 and later serve the JSON gateway at `/v3/`.
 - **The catalog is remembered** between runs. Press `R` to re-read it.

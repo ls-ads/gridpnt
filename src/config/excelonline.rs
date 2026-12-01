@@ -6,7 +6,8 @@
 //! type = excelonline
 //! path = /Reports/Q3.xlsx       ; a workbook in your own OneDrive
 //! ; or: drive = <drive id> with item = <item id>
-//! ; or: site = <site id> with path = /Shared Documents/Q3.xlsx, or item = <item id>
+//! ; or: site = <site id> with item = <item id>, or with path = /Reports/Q3.xlsx
+//! ;     (from the root of the site's document library, so without /Shared Documents)
 //! header = on                   ; optional: `off` names columns A, B, C ...
 //! pin = Summary, Detail         ; optional worksheet names to list
 //! ; host = https://graph.microsoft.us   for a national cloud
@@ -23,7 +24,8 @@ pub enum Workbook {
     OneDrive { path: String },
     /// An item in a drive, by ids.
     Drive { drive: String, item: String },
-    /// A path in a SharePoint site's default document library.
+    /// A path in a SharePoint site's default document library, from the
+    /// library's root (such as `/Reports/Q3.xlsx`).
     SitePath { site: String, path: String },
     /// An item in a SharePoint site's default document library.
     SiteItem { site: String, item: String },

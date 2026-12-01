@@ -104,8 +104,10 @@ named. See [the read-only check](../safety.md#the-read-only-check).
 ## Notes
 
 - **Rows.** A read asks for at most one entity past the row cap (10,000),
-  so a longer answer shows as TRUNCATED. A collection's preview reads 100
-  entities.
+  so a longer answer shows as TRUNCATED. The cluster gives at most 16,384
+  entities to any one read, as Milvus does, which is more than that, so
+  its own limit never cuts a result short. A collection's preview reads
+  100 entities.
 - **Cancel.** `Ctrl-c` and the 10-minute timeout stop gridpnt waiting; the
   request is not withdrawn from the cluster.
 - **Values.** A vector shows as `<vector 768d>` and a sparse vector as

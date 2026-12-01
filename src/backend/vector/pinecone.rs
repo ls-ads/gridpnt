@@ -13,8 +13,8 @@ use std::time::Duration;
 use serde_json::{Value as Json, json};
 
 use super::{
-    Client, Records, SAMPLE, collection, encode, failure, field_name, no_filter_with_ids, sampled_fields, selected,
-    vector_cell, wanted,
+    Client, Records, SAMPLE, collection, encode, failure, field_name, full_at_ceiling, no_filter_with_ids,
+    sampled_fields, selected, vector_cell, wanted,
 };
 use crate::backend::{CatalogNode, NodeKind, Result, endpoint};
 use crate::guard::vector::{Search, VectorQuery};
@@ -177,7 +177,10 @@ pub(super) fn fields(client: &Client, name: &str, timeout: Duration) -> Result<V
 
 pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize, timeout: Duration) -> Result<Records> {
     no_filter_with_ids(query)?;
-    let limit = wanted(query, cap).min(MAX_TOP_K);
+    // Only a search stops at `topK`; ids are fetched, and a scan listed,
+    // page by page, so they can go one past the cap.
+    let limit = wanted(query, cap);
+    let top_k = limit.min(MAX_TOP_K);
     let (url, _) = index_url(client, name, timeout)?;
     let namespace = namespace_param(query);
     let ids = |values: &[Json]| -> Vec<String> {
@@ -190,7 +193,7 @@ pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize,
         Search::Nearest(vector) => {
             let mut body = json!({
                 "vector": vector,
-                "topK": limit,
+                "topK": top_k,
                 "includeMetadata": true,
                 "includeValues": query.include_vectors,
             });
@@ -236,6 +239,9 @@ pub(super) fn read(client: &Client, name: &str, query: &VectorQuery, cap: usize,
             keys.push(("vector".into(), vector_cell(&vector["values"])));
         }
         records.push(keys);
+    }
+    if matches!(query.search, Search::Nearest(_)) {
+        records.cut = full_at_ceiling(limit, MAX_TOP_K, records.rows.len());
     }
     Ok(records)
 }

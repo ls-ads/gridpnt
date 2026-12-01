@@ -11,7 +11,8 @@
 //!
 //! Credentials never live here: requests are signed (SigV4, `neptune-db`)
 //! with credentials from the AWS environment variables, `~/.aws`, or the AWS
-//! CLI. Plain HTTP goes only to this machine unless `sslmode = disable`.
+//! CLI, and only for Neptune's own HTTPS hosts (or a test server on this
+//! machine). Plain HTTP goes only to this machine unless `sslmode = disable`.
 
 use super::druid::port;
 use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
@@ -31,24 +32,39 @@ pub struct Neptune {
     pub pins: Vec<String>,
 }
 
+/// Settings that would hold a credential. Neptune signs with credentials from
+/// the AWS environment, so `type = neptune` and `type = neptune-sparql` both
+/// refuse every one of these.
+const CREDENTIALS: [&str; 9] = [
+    "aws_access_key_id",
+    "access_key_id",
+    "aws_secret_access_key",
+    "secret_access_key",
+    "aws_session_token",
+    "session_token",
+    "bearer",
+    "password",
+    "token",
+];
+
+/// Refuse a Neptune connection, of either type, that stores a credential.
+pub(super) fn refuse_credentials(section: &Section) -> Result<(), String> {
+    if CREDENTIALS
+        .iter()
+        .any(|key| section.get(key).is_some_and(|v| !v.is_empty()))
+    {
+        return Err(format!(
+            "connection [{}] must not store AWS credentials in connections.ini; use the AWS environment variables, ~/.aws, or `profile = ...`",
+            section.name
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn connection(section: &Section) -> Result<Kind, String> {
     let name = &section.name;
     let setting = |key: &str| section.get(key).filter(|v| !v.is_empty()).map(str::to_string);
-    let secrets = [
-        "aws_secret_access_key",
-        "secret_access_key",
-        "aws_access_key_id",
-        "access_key_id",
-        "aws_session_token",
-        "session_token",
-        "password",
-        "token",
-    ];
-    if secrets.iter().any(|key| setting(key).is_some()) {
-        return Err(format!(
-            "connection [{name}] must not store AWS credentials in connections.ini; use the AWS environment variables, ~/.aws, or `profile = ...`"
-        ));
-    }
+    refuse_credentials(section)?;
     let host =
         setting("host").ok_or_else(|| format!("connection [{name}] needs `host = ...` (the cluster endpoint)"))?;
     let iam = match setting("auth").map(|a| a.to_ascii_lowercase()).as_deref() {

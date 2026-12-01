@@ -72,7 +72,7 @@ token otherwise.
 | `trust_server_certificate` | `on` skips certificate checks, for a test server only | `off` |
 | `pin` | Comma-separated table names: the only tables gridpnt lists | every table |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
-| `write` | `on` is refused: gridpnt only reads from Azure Monitor | `off` |
+| `write` | `on` is refused: gridpnt only reads from Azure Monitor Logs (or, with `app`, from Application Insights) | `off` |
 | `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
 
 Certificates are checked against your operating system's trust store; see

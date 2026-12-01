@@ -65,7 +65,7 @@ impl Credentials {
         let managed = match cfg.auth {
             PromAuth::Standard => None,
             PromAuth::Aws => {
-                if !https || !(host.ends_with(".amazonaws.com") || host.ends_with(".amazonaws.com.cn")) {
+                if !https || !cloud_auth::is_aws_host(&host) {
                     return Err(format!(
                         "refusing to sign requests for `{host}`: Amazon Managed Service for Prometheus is under amazonaws.com"
                     ));
