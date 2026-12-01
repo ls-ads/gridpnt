@@ -33,6 +33,10 @@ pub struct Range {
     pub keys_only: bool,
 }
 
+/// The keys an etcd read may hold. The language server offers exactly
+/// these.
+pub const KEYS: &[&str] = &["key", "prefix", "limit", "revision", "keys_only"];
+
 pub(super) fn classify(text: &str) -> Verdict {
     match parse(text) {
         Ok(_) => Verdict::new(Kind::Read, "read"),
@@ -51,6 +55,11 @@ pub fn parse(text: &str) -> Result<Range, String> {
     let mut revision = None;
     let mut keys_only = false;
     for (name, value) in &pairs {
+        if !KEYS.contains(&name.as_str()) {
+            return Err(format!(
+                "`{name}` is not part of an etcd read (name `key` or `prefix`, with `limit`, `revision` or `keys_only`)"
+            ));
+        }
         match (name.as_str(), value) {
             ("key", Json::String(k)) if !k.is_empty() => key = Some(k.clone()),
             ("key", _) => return Err("`key` names one key, a string that is not empty".into()),

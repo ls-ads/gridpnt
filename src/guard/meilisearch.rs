@@ -30,6 +30,46 @@ pub struct Search {
     pub body: Map<String, Value>,
 }
 
+/// The keys a search may hold: Meilisearch's search parameters that only
+/// read, and gridpnt's own `index`. The language server offers exactly
+/// these.
+pub const KEYS: &[&str] = &[
+    "index",
+    "q",
+    "filter",
+    "sort",
+    "limit",
+    "offset",
+    "facets",
+    "distinct",
+    "attributesToRetrieve",
+    "attributesToCrop",
+    "cropLength",
+    "cropMarker",
+    "attributesToHighlight",
+    "highlightPreTag",
+    "highlightPostTag",
+    "showMatchesPosition",
+    "matchingStrategy",
+    "showRankingScore",
+    "showRankingScoreDetails",
+    "rankingScoreThreshold",
+    "attributesToSearchOn",
+    "locales",
+    "retrieveVectors",
+];
+
+/// Search parameters refused because an embedder may call an outside
+/// service, and bill for it, on every query.
+pub const EMBEDDER_KEYS: &[&str] = &["hybrid", "vector", "media"];
+
+/// Page-numbered paging, refused because a page cannot be capped without
+/// changing which page it is.
+pub const PAGE_KEYS: &[&str] = &["page", "hitsPerPage"];
+
+/// The values `matchingStrategy` takes.
+pub const MATCHING_STRATEGIES: &[&str] = &["last", "all", "frequency"];
+
 pub(super) fn classify(text: &str) -> Verdict {
     match parse(text) {
         Ok(_) => Verdict::new(Kind::Read, "read"),
@@ -46,6 +86,21 @@ pub fn parse(text: &str) -> Result<Search, String> {
     let mut body = Map::new();
     for (key, value) in &pairs {
         let ok = match key.as_str() {
+            name if EMBEDDER_KEYS.contains(&name) => {
+                return Err(format!(
+                    "`{key}` is not allowed: an embedder search may call an outside service for every query"
+                ));
+            }
+            name if PAGE_KEYS.contains(&name) => {
+                return Err(format!(
+                    "`{key}` is not allowed: use `limit` and `offset`, which gridpnt can cap without changing the page"
+                ));
+            }
+            name if !KEYS.contains(&name) => {
+                return Err(format!(
+                    "`{key}` is not a Meilisearch search parameter (use q, filter, sort, limit, offset, facets, attributesToRetrieve ... or index)"
+                ));
+            }
             "index" => {
                 let Json::String(uid) = value else {
                     return Err("`index` is an index name".into());
@@ -77,23 +132,13 @@ pub fn parse(text: &str) -> Result<Search, String> {
                 matches!(value, Json::Bool(_))
             }
             "matchingStrategy" => {
-                matches!(value, Json::String(s) if ["last", "all", "frequency"].contains(&s.as_str()))
+                matches!(value, Json::String(s) if MATCHING_STRATEGIES.contains(&s.as_str()))
             }
             "rankingScoreThreshold" => match value {
                 Json::Integer(n) => (0..=1).contains(n),
                 Json::Double(x) => (0.0..=1.0).contains(x),
                 _ => false,
             },
-            "hybrid" | "vector" | "media" => {
-                return Err(format!(
-                    "`{key}` is not allowed: an embedder search may call an outside service for every query"
-                ));
-            }
-            "page" | "hitsPerPage" => {
-                return Err(format!(
-                    "`{key}` is not allowed: use `limit` and `offset`, which gridpnt can cap without changing the page"
-                ));
-            }
             _ => {
                 return Err(format!(
                     "`{key}` is not a Meilisearch search parameter (use q, filter, sort, limit, offset, facets, attributesToRetrieve ... or index)"

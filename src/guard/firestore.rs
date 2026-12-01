@@ -94,6 +94,52 @@ enum Literal {
     Array(Vec<Literal>),
 }
 
+// The allowlists below are data so that the language server offers exactly
+// what this guard accepts (EDIT-005): it reads the same lists.
+
+/// The keys a query may hold.
+pub(crate) const KEYS: &[&str] = &[
+    "collection",
+    "collectionGroup",
+    "parent",
+    "select",
+    "where",
+    "orderBy",
+    "limit",
+    "offset",
+];
+
+/// Operators that compare a field with a value, as written and as the
+/// REST API names them.
+pub(crate) const BINARY_OPERATORS: &[(&str, &str)] = &[
+    ("==", "EQUAL"),
+    ("!=", "NOT_EQUAL"),
+    ("<", "LESS_THAN"),
+    ("<=", "LESS_THAN_OR_EQUAL"),
+    (">", "GREATER_THAN"),
+    (">=", "GREATER_THAN_OR_EQUAL"),
+    ("in", "IN"),
+    ("not-in", "NOT_IN"),
+    ("array-contains", "ARRAY_CONTAINS"),
+    ("array-contains-any", "ARRAY_CONTAINS_ANY"),
+];
+
+/// Operators that test a field alone.
+pub(crate) const UNARY_OPERATORS: &[(&str, &str)] = &[
+    ("is-null", "IS_NULL"),
+    ("is-not-null", "IS_NOT_NULL"),
+    ("is-nan", "IS_NAN"),
+    ("is-not-nan", "IS_NOT_NAN"),
+];
+
+/// The object values a condition may compare with: `{"timestamp": ...}`
+/// and the like.
+pub(crate) const VALUE_TYPES: &[&str] = &["timestamp", "reference", "bytes"];
+
+/// The directions `orderBy` takes, as written and as the REST API names
+/// them.
+pub(crate) const DIRECTIONS: &[(&str, &str)] = &[("asc", "ASCENDING"), ("desc", "DESCENDING")];
+
 pub(super) fn classify(text: &str) -> Verdict {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.trim_matches([' ', '\t', '\n', '\r']).is_empty() {
@@ -127,6 +173,11 @@ pub(crate) fn parse(text: &str) -> Result<Query, String> {
     };
     // The reader has already refused repeated keys.
     for (key, value) in pairs {
+        if !KEYS.contains(&key.as_str()) {
+            return Err("a Firestore query may use only collection, collectionGroup, parent, \
+                        select, where, orderBy, limit and offset"
+                .into());
+        }
         match key.as_str() {
             "collection" => collection = Some(id(string(value, "collection")?, "a collection id")?),
             "collectionGroup" => group = Some(id(string(value, "collectionGroup")?, "a collection id")?),
@@ -467,29 +518,17 @@ fn condition(item: Json) -> Result<Filter, String> {
 }
 
 fn unary_op(op: &str) -> Option<&'static str> {
-    Some(match op {
-        "is-null" => "IS_NULL",
-        "is-not-null" => "IS_NOT_NULL",
-        "is-nan" => "IS_NAN",
-        "is-not-nan" => "IS_NOT_NAN",
-        _ => return None,
-    })
+    UNARY_OPERATORS
+        .iter()
+        .find(|(written, _)| *written == op)
+        .map(|(_, name)| *name)
 }
 
 fn binary_op(op: &str) -> Option<&'static str> {
-    Some(match op {
-        "==" => "EQUAL",
-        "!=" => "NOT_EQUAL",
-        "<" => "LESS_THAN",
-        "<=" => "LESS_THAN_OR_EQUAL",
-        ">" => "GREATER_THAN",
-        ">=" => "GREATER_THAN_OR_EQUAL",
-        "in" => "IN",
-        "not-in" => "NOT_IN",
-        "array-contains" => "ARRAY_CONTAINS",
-        "array-contains-any" => "ARRAY_CONTAINS_ANY",
-        _ => return None,
-    })
+    BINARY_OPERATORS
+        .iter()
+        .find(|(written, _)| *written == op)
+        .map(|(_, name)| *name)
 }
 
 /// Type one written value. `in_list` is true for the items of a list,
@@ -519,6 +558,9 @@ fn typed(pairs: Vec<(String, Json)>) -> Result<Literal, String> {
     let (Some((kind, Json::String(text))), None) = (pairs.next(), pairs.next()) else {
         return Err(KINDS.into());
     };
+    if !VALUE_TYPES.contains(&kind.as_str()) {
+        return Err(KINDS.into());
+    }
     match kind.as_str() {
         "timestamp" if is_timestamp(&text) => Ok(Literal::Timestamp(text)),
         "timestamp" => Err("a timestamp is RFC 3339 text, such as 2024-01-01T00:00:00Z".into()),
@@ -598,10 +640,8 @@ fn orders(value: Json) -> Result<Vec<(String, &'static str)>, String> {
             else {
                 return Err(SHAPE.to_string());
             };
-            let direction = match direction.as_str() {
-                "asc" => "ASCENDING",
-                "desc" => "DESCENDING",
-                _ => return Err(SHAPE.to_string()),
+            let Some(&(_, direction)) = DIRECTIONS.iter().find(|(written, _)| *written == direction) else {
+                return Err(SHAPE.to_string());
             };
             Ok((field_path(field)?, direction))
         })

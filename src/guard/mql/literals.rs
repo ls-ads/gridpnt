@@ -4,6 +4,38 @@ use crate::backend::mongodb::scalar;
 
 const INVALID: &str = "invalid or unsupported BSON literal";
 
+/// The constructors the shell form may call for a value. `new Date(...)`
+/// is read as `ISODate(...)`.
+pub(crate) const HELPERS: &[&str] = &[
+    "ObjectId",
+    "ISODate",
+    "NumberLong",
+    "NumberInt",
+    "NumberDecimal",
+    "UUID",
+    "Timestamp",
+];
+
+/// The Extended JSON wrappers read as typed values: an object with one of
+/// these as its only key.
+pub(crate) const EXTENDED_JSON: &[&str] = &[
+    "$oid",
+    "$date",
+    "$numberInt",
+    "$numberLong",
+    "$numberDouble",
+    "$numberDecimal",
+    "$timestamp",
+    "$regularExpression",
+    "$binary",
+    "$minKey",
+    "$maxKey",
+    "$undefined",
+    "$symbol",
+    "$dbPointer",
+    "$uuid",
+];
+
 fn int(v: &Bson) -> Option<i64> {
     v.integer().or_else(|| v.text()?.parse().ok())
 }
@@ -31,6 +63,9 @@ pub(super) fn regex(pattern: String, flags: &str) -> Result<Bson> {
 }
 
 pub(super) fn helper(name: &str, args: &[Bson]) -> Result<Bson> {
+    if !HELPERS.contains(&name) {
+        return Err(INVALID);
+    }
     let value = match (name, args) {
         ("ObjectId", [Bson::String(s)]) => scalar::hex(s).map(Bson::ObjectId),
         ("ISODate", [Bson::String(s)]) => scalar::date(s).map(Bson::Date),
@@ -53,6 +88,9 @@ pub(super) fn extended(doc: Document) -> Result<Bson> {
     let [(key, v)] = doc.0.as_slice() else {
         return Ok(Bson::Doc(doc));
     };
+    if !EXTENDED_JSON.contains(&key.as_str()) {
+        return Ok(Bson::Doc(doc));
+    }
     let result = match key.as_str() {
         "$oid" => Bson::ObjectId(scalar::hex(v.text().ok_or(INVALID)?).ok_or(INVALID)?),
         "$date" => Bson::Date(match v {

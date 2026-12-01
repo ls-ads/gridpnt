@@ -35,6 +35,12 @@ pub struct Query {
 /// Parentheses and `not`s deeper than this are refused.
 const MAX_DEPTH: usize = 32;
 
+/// The keys a query may hold. The language server offers exactly these.
+pub const KEYS: &[&str] = &["table", "filter", "select", "top"];
+
+/// The value types a typed literal may name, as in `datetime'...'`.
+pub const TYPED_LITERALS: &[&str] = &["datetime", "guid", "X", "binary"];
+
 pub(super) fn classify(text: &str) -> Verdict {
     match parse(text) {
         Ok(_) => Verdict::new(Kind::Read, "read"),
@@ -54,6 +60,11 @@ pub fn parse(text: &str) -> Result<Query, String> {
         top: None,
     };
     for (key, value) in &pairs {
+        if !KEYS.contains(&key.as_str()) {
+            return Err(format!(
+                "`{key}` is not part of an Azure Table query (use table, filter, select or top)"
+            ));
+        }
         match (key.as_str(), value) {
             ("table", Json::String(name)) => {
                 check_table(name)?;
@@ -156,8 +167,11 @@ impl Token {
     }
 }
 
-const OPERATORS: &[&str] = &["eq", "ne", "gt", "ge", "lt", "le"];
-const KEYWORDS: &[&str] = &["and", "or", "not", "eq", "ne", "gt", "ge", "lt", "le"];
+/// The comparison operators a filter may use.
+pub const OPERATORS: &[&str] = &["eq", "ne", "gt", "ge", "lt", "le"];
+/// The words a property may not be called, since the filter reads them
+/// as its own.
+pub const KEYWORDS: &[&str] = &["and", "or", "not", "eq", "ne", "gt", "ge", "lt", "le"];
 
 fn lex(filter: &str) -> Result<Vec<Token>, String> {
     let bytes = filter.as_bytes();
@@ -281,6 +295,9 @@ fn number(bytes: &[u8], start: usize) -> Result<usize, String> {
 
 /// A typed literal's content: a datetime, a guid, or binary as hex digits.
 fn typed(kind: &str, content: &str) -> Result<(), String> {
+    if !TYPED_LITERALS.contains(&kind) {
+        return Err(format!("`{kind}'...'` is not a value type the Table service knows"));
+    }
     let hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
     let valid = match kind {
         "datetime" => {

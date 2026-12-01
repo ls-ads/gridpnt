@@ -20,6 +20,100 @@ pub(crate) struct Command {
     pub output: Output,
 }
 
+// The allowlists below are data so that the language server offers exactly
+// what this guard accepts (EDIT-005): it reads the same lists.
+
+/// The read commands a command document may name (its first key), each
+/// with the options it takes.
+pub(crate) const COMMANDS: &[(&str, &[&str])] = &[
+    (
+        "find",
+        &[
+            "filter",
+            "projection",
+            "sort",
+            "skip",
+            "limit",
+            "hint",
+            "collation",
+            "let",
+        ],
+    ),
+    ("aggregate", &["pipeline", "cursor", "hint", "collation", "let"]),
+    ("count", &["query", "skip", "limit", "hint", "collation"]),
+    ("distinct", &["key", "query", "collation"]),
+    ("listCollections", &["filter", "nameOnly", "authorizedCollections", "cursor"]),
+    ("listIndexes", &["cursor"]),
+    ("dbStats", &["scale", "freeStorage"]),
+    ("collStats", &["scale"]),
+];
+
+/// The key with which a command document names its database.
+pub(crate) const DATABASE_KEY: &str = "$db";
+
+/// Pipeline stages that only read. `$facet`, `$lookup` and `$unionWith`
+/// hold pipelines of their own, which are checked the same way.
+pub(crate) const STAGES: &[&str] = &[
+    "$match",
+    "$project",
+    "$addFields",
+    "$set",
+    "$unset",
+    "$group",
+    "$sort",
+    "$limit",
+    "$skip",
+    "$unwind",
+    "$graphLookup",
+    "$bucket",
+    "$bucketAuto",
+    "$count",
+    "$sortByCount",
+    "$sample",
+    "$replaceRoot",
+    "$replaceWith",
+    "$densify",
+    "$fill",
+    "$setWindowFields",
+    "$geoNear",
+    "$redact",
+    "$facet",
+    "$lookup",
+    "$unionWith",
+];
+
+/// Operators refused wherever they stand, in any case: they run
+/// JavaScript, write output, or reach MongoDB's internals.
+pub(crate) const REFUSED_OPERATORS: &[&str] = &[
+    "$where",
+    "$function",
+    "$accumulator",
+    "$code",
+    "$scope",
+    "mapreduce",
+    "$mapreduce",
+    "$out",
+    "$merge",
+];
+
+/// Prefixes of MongoDB's internal operators, refused as written.
+pub(crate) const REFUSED_PREFIXES: &[&str] = &["$_", "$internal"];
+
+/// The shell methods a collection may be read with.
+pub(crate) const SHELL_METHODS: &[&str] = &["find", "aggregate", "countDocuments", "distinct"];
+
+/// The one shell method of `db` itself.
+pub(crate) const COLLECTION_NAMES: &str = "getCollectionNames";
+
+/// The methods that may follow `find(...)`, each at most once.
+pub(crate) const FIND_MODIFIERS: &[&str] = &["sort", "projection", "limit", "skip"];
+
+/// Whether `key` is an operator refused wherever it stands.
+pub(crate) fn is_refused_operator(key: &str) -> bool {
+    REFUSED_OPERATORS.contains(&key.to_ascii_lowercase().as_str())
+        || REFUSED_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
+}
+
 pub(super) fn classify(text: &str) -> Verdict {
     match parse(text) {
         Ok(_) => Verdict::new(Kind::Read, "read"),
@@ -50,7 +144,7 @@ fn shell(p: &mut Parser<'_>) -> Result<Command> {
     }
     p.expect('.')?;
     let mut collection = p.ident()?.to_owned();
-    if collection == "getCollectionNames" && !p.rest.trim_start().starts_with('.') {
+    if collection == COLLECTION_NAMES && !p.rest.trim_start().starts_with('.') {
         if !p.args(0)?.is_empty() {
             return Err("getCollectionNames takes no arguments");
         }
@@ -67,6 +161,9 @@ fn shell(p: &mut Parser<'_>) -> Result<Command> {
         op = p.ident()?;
     }
     let args = p.args(0)?;
+    if !SHELL_METHODS.contains(&op) {
+        return Err("unsupported MongoDB call or arguments");
+    }
     let mut output = Output::Documents;
     let body = match (op, args.as_slice()) {
         ("find", [] | [Bson::Doc(_)] | [Bson::Doc(_), Bson::Doc(_)]) => {
@@ -79,6 +176,9 @@ fn shell(p: &mut Parser<'_>) -> Result<Command> {
                 let mut args = p.args(0)?;
                 if args.len() != 1 || cmd.get(key).is_some() {
                     return Err("invalid or repeated find modifier");
+                }
+                if !FIND_MODIFIERS.contains(&key) {
+                    return Err("unsupported find modifier");
                 }
                 let val = args.remove(0);
                 match (key, &val) {
@@ -113,25 +213,8 @@ fn shell(p: &mut Parser<'_>) -> Result<Command> {
 
 fn check(d: &Document) -> Result<()> {
     let name = d.name();
-    let keys: &[&str] = match name {
-        "find" => &[
-            "filter",
-            "projection",
-            "sort",
-            "skip",
-            "limit",
-            "hint",
-            "collation",
-            "let",
-        ],
-        "aggregate" => &["pipeline", "cursor", "hint", "collation", "let"],
-        "count" => &["query", "skip", "limit", "hint", "collation"],
-        "distinct" => &["key", "query", "collation"],
-        "listCollections" => &["filter", "nameOnly", "authorizedCollections", "cursor"],
-        "listIndexes" => &["cursor"],
-        "dbStats" => &["scale", "freeStorage"],
-        "collStats" => &["scale"],
-        _ => return Err("unrecognized MongoDB read command"),
+    let Some(&(_, keys)) = COMMANDS.iter().find(|(command, _)| *command == name) else {
+        return Err("unrecognized MongoDB read command");
     };
     let target = d.get(name).ok_or("missing command")?;
     let valid = if matches!(name, "dbStats" | "listCollections") {
@@ -143,7 +226,7 @@ fn check(d: &Document) -> Result<()> {
         return Err("invalid MongoDB command target");
     }
     for (k, v) in d.0.iter().skip(1) {
-        if k == "$db" {
+        if k == DATABASE_KEY {
             if !v
                 .text()
                 .is_some_and(|s| !s.is_empty() && !s.contains(['\0', '.', '/', '\\']))
@@ -178,20 +261,7 @@ fn safe_value(value: &Bson) -> Result<()> {
     match value {
         Bson::Doc(doc) => {
             for (key, value) in &doc.0 {
-                if matches!(
-                    key.to_ascii_lowercase().as_str(),
-                    "$where"
-                        | "$function"
-                        | "$accumulator"
-                        | "$code"
-                        | "$scope"
-                        | "mapreduce"
-                        | "$mapreduce"
-                        | "$out"
-                        | "$merge"
-                ) || key.starts_with("$_")
-                    || key.starts_with("$internal")
-                {
+                if is_refused_operator(key) {
                     return Err("JavaScript, output and internal operators are refused");
                 }
                 safe_value(value)?;
@@ -215,9 +285,6 @@ fn pipeline(value: &Bson) -> Result<()> {
             return Err("each stage needs exactly one operator");
         };
         match name.as_str() {
-            "$match" | "$project" | "$addFields" | "$set" | "$unset" | "$group" | "$sort" | "$limit" | "$skip"
-            | "$unwind" | "$graphLookup" | "$bucket" | "$bucketAuto" | "$count" | "$sortByCount" | "$sample"
-            | "$replaceRoot" | "$replaceWith" | "$densify" | "$fill" | "$setWindowFields" | "$geoNear" | "$redact" => {}
             "$facet" => {
                 for (_, sub) in &argument.document().ok_or("expected facet pipelines")?.0 {
                     pipeline(sub)?;
@@ -230,6 +297,7 @@ fn pipeline(value: &Bson) -> Result<()> {
                     pipeline(sub)?;
                 }
             }
+            stage if STAGES.contains(&stage) => {}
             _ => return Err("unrecognized read-only pipeline stage"),
         }
     }

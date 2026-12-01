@@ -35,7 +35,7 @@ pub struct Request {
 /// of this server. `xmlparser` is missing on purpose (it resolved external
 /// entities in old releases), as are plugins such as `ltr` and `switch`,
 /// whose parameters cannot be listed in advance.
-const PARSERS: &[&str] = &[
+pub const PARSERS: &[&str] = &[
     "lucene",
     "edismax",
     "dismax",
@@ -71,7 +71,7 @@ const PARSERS: &[&str] = &[
 
 /// Local parameters of those parsers. `zkHost` and `solrUrl`, with which a
 /// cross-collection join reaches another cluster, are missing on purpose.
-const LOCAL_PARAMS: &[&str] = &[
+pub const LOCAL_PARAMS: &[&str] = &[
     // Any parser.
     "type",
     "v",
@@ -185,7 +185,7 @@ const LOCAL_PARAMS: &[&str] = &[
 /// rest of a search (query, filters, fields, sort, paging) has its own
 /// top-level key, and everything else (`qt`, `wt`, `shards`, `stream.*`,
 /// `json.*`, `expandMacros` ...) is refused.
-const PARAMS: &[&str] = &[
+pub const PARAMS: &[&str] = &[
     "df",
     "q.op",
     "sow",
@@ -213,9 +213,32 @@ const PARAMS: &[&str] = &[
 /// Result transformers that only describe the documents found. Missing on
 /// purpose: `[subquery]`, which runs a query of its own per document, and
 /// `[features]`, which runs a model.
-const TRANSFORMERS: &[&str] = &[
+pub const TRANSFORMERS: &[&str] = &[
     "docid", "shard", "explain", "child", "json", "xml", "value", "elevated", "excluded", "geo",
 ];
+
+/// The keys a JSON request may hold: the JSON Request API's search keys,
+/// and gridpnt's own `collection`. The language server offers exactly
+/// these.
+pub const KEYS: &[&str] = &[
+    "collection",
+    "query",
+    "filter",
+    "fields",
+    "sort",
+    "limit",
+    "offset",
+    "facet",
+    "params",
+    "queries",
+];
+
+/// Keys refused wherever they stand, in any case, because they send a
+/// request to another host, handler, writer or file.
+pub const REACHING_OUT: &[&str] = &["zkhost", "solrurl", "shards", "qt", "wt", "expandmacros"];
+
+/// Prefixes of keys refused for the same reason.
+pub const REACHING_OUT_PREFIXES: &[&str] = &["stream.", "shards."];
 
 pub(super) fn classify(text: &str) -> Verdict {
     if !is_json(text) {
@@ -242,6 +265,11 @@ pub fn parse(text: &str) -> Result<Request, String> {
     let mut collection = None;
     let mut body = Map::new();
     for (key, value) in pairs {
+        if !KEYS.contains(&key.as_str()) {
+            return Err(format!(
+                "`{key}` is not part of a Solr JSON query (use query, filter, fields, sort, limit, offset, facet, params, queries or collection)"
+            ));
+        }
         match key.as_str() {
             "collection" => {
                 let Json::String(name) = value else {
@@ -329,11 +357,10 @@ fn plain_strings(value: &Json) -> Result<(), String> {
 /// listed one by one.
 fn reaches_out(key: &str) -> Result<(), String> {
     let lower = key.to_ascii_lowercase();
-    let refused = matches!(
-        lower.as_str(),
-        "zkhost" | "solrurl" | "shards" | "qt" | "wt" | "expandmacros"
-    ) || lower.starts_with("stream.")
-        || lower.starts_with("shards.");
+    let refused = REACHING_OUT.contains(&lower.as_str())
+        || REACHING_OUT_PREFIXES
+            .iter()
+            .any(|prefix| lower.starts_with(prefix));
     if refused {
         Err(format!("`{key}` is not allowed anywhere in a Solr request"))
     } else {

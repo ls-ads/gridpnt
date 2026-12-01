@@ -72,6 +72,21 @@ pub struct Query {
     pub limit: Option<Limit>,
 }
 
+/// The keys a query may hold: `path` and the REST API's documented
+/// filters. The language server offers exactly these.
+pub const KEYS: &[&str] = &[
+    "path",
+    "orderBy",
+    "startAt",
+    "endAt",
+    "equalTo",
+    "limitToFirst",
+    "limitToLast",
+];
+
+/// What `orderBy` may name besides a child path.
+pub const ORDER_BY_SPECIAL: &[&str] = &["$key", "$value", "$priority"];
+
 pub(super) fn classify(text: &str) -> Verdict {
     match parse(text) {
         Ok(_) => Verdict::new(Kind::Read, "read"),
@@ -94,6 +109,11 @@ pub fn parse(text: &str) -> Result<Query, String> {
     };
     let mut named_path = false;
     for (key, value) in &pairs {
+        if !KEYS.contains(&key.as_str()) {
+            return Err(format!(
+                "`{key}` is not part of a Realtime Database query (use path, orderBy, startAt, endAt, equalTo, limitToFirst or limitToLast)"
+            ));
+        }
         match key.as_str() {
             "path" => {
                 let Json::String(path) = value else {
@@ -173,9 +193,11 @@ fn parse_path(path: &str) -> Result<Vec<String>, String> {
 
 fn parse_order(order: &str) -> Result<Order, String> {
     match order {
-        "$key" => Ok(Order::Key),
-        "$value" => Ok(Order::Value),
-        "$priority" => Ok(Order::Priority),
+        special if ORDER_BY_SPECIAL.contains(&special) => Ok(match special {
+            "$key" => Order::Key,
+            "$value" => Order::Value,
+            _ => Order::Priority,
+        }),
         "" => Err("`orderBy` cannot be empty".into()),
         child => {
             let path = parse_path(child)?;

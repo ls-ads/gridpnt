@@ -44,6 +44,20 @@ pub struct VectorQuery {
     pub include_vectors: bool,
 }
 
+/// The keys a vector query may hold. The language server offers exactly
+/// these.
+pub const KEYS: &[&str] = &[
+    "collection",
+    "vector",
+    "ids",
+    "filter",
+    "limit",
+    "fields",
+    "namespace",
+    "using",
+    "include_vectors",
+];
+
 pub(super) fn classify(text: &str) -> Verdict {
     match parse(text) {
         Ok(_) => Verdict::new(Kind::Read, "read"),
@@ -79,6 +93,9 @@ pub fn parse(text: &str) -> Result<VectorQuery, String> {
             return Err(format!("`{key}` is given twice"));
         }
         seen.push(key);
+        if !KEYS.contains(&key.as_str()) {
+            return Err(format!("`{key}` is not part of a vector query"));
+        }
         match key.as_str() {
             "collection" => query.collection = Some(name(key, value)?),
             "namespace" => query.namespace = Some(name(key, value)?),

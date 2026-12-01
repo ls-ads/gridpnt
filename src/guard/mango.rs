@@ -19,6 +19,25 @@ pub struct Find {
     pub body: Value,
 }
 
+/// The keys a Mango query may hold: CouchDB's read options for `_find`,
+/// and gridpnt's own `database`. The language server offers exactly these.
+pub const KEYS: &[&str] = &[
+    "selector",
+    "fields",
+    "sort",
+    "limit",
+    "skip",
+    "use_index",
+    "bookmark",
+    "r",
+    "stale",
+    "update",
+    "stable",
+    "execution_stats",
+    "conflicts",
+    "database",
+];
+
 pub(super) fn classify(text: &str) -> Verdict {
     match parse(text) {
         Ok(_) => Verdict::new(Kind::Read, "read"),
@@ -39,6 +58,9 @@ pub fn parse(text: &str) -> Result<Find, String> {
             return Err(format!("`{key}` is given twice"));
         }
         seen.push(key);
+        if !KEYS.contains(&key.as_str()) {
+            return Err(format!("`{key}` is not a Mango find option"));
+        }
         let ok = match key.as_str() {
             "database" => {
                 let Json::String(name) = value else {
