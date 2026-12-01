@@ -83,6 +83,12 @@ A refusal names the reason, such as
 refused, rewrite it as a plain read; if you believe the refusal is wrong,
 please report it (see [Reporting a problem](#reporting-a-problem)).
 
+Your editor shows the same verdict before anything runs. The language
+server checks each statement with this check, as you type, and marks the
+ones the connection would refuse, with the reason; see
+[Your editor](editor.md#what-each-language-gets). It is a preview, not
+another layer: the statement is checked again wherever it runs.
+
 ## Limits
 
 - A result keeps at most 10,000 rows. When there were more, the status line
@@ -110,8 +116,9 @@ type the connection's name in a confirmation that shows the statement and
 its environment, and `UPDATE` or `DELETE` without `WHERE` asks for
 `ALL ROWS` as well. Multiple statements, session commands and anything
 unrecognised stay refused. Agents and the language server never write,
-whatever the setting. [Write mode](connections.md#write-mode) has the
-details.
+whatever the setting: a statement you run from your editor goes to the
+grid, which asks as above. [Write mode](connections.md#write-mode) has
+the details.
 
 ## Privacy mode
 
@@ -185,6 +192,9 @@ Besides your settings, gridpnt writes a few files of its own:
   reached over the network, so the catalog appears at once the next time.
   It holds names, types and comments, never query results. SQLite, DuckDB
   and Access files have none.
+- **Function lists**, which the language server keeps beside a
+  connection's catalog cache once it has read the database's functions:
+  their names, arguments and descriptions, never query results.
 - **The audit log** and **agent proposals**, described above and in
   [AI agents](agents.md). On Linux and macOS only you can read them.
 - **A file for `gridpnt run`** while the grid is open, holding the port it

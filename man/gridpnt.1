@@ -21,7 +21,7 @@ gridpnt \- one safe, fast door to every database
 .I target
 .br
 .B gridpnt lsp
-.I target
+.RI [ target ]
 .br
 .B gridpnt run
 .RB [ \-\-to
@@ -35,8 +35,8 @@ gridpnt \- one safe, fast door to every database
 .B gridpnt
 is one safe, fast door to every database: in your terminal, in your
 editor, and for your AI agent.
-It opens a connection in a keyboard-driven grid, serves the same
-connection to an editor as a language server or to an AI agent as an MCP
+It opens a connection in a keyboard-driven grid, serves your connections
+to an editor as a language server and one to an AI agent as an MCP
 server, and accepts SQL sent from an editor.
 .PP
 Every connection is read-only unless its section in
@@ -164,10 +164,26 @@ on unless the connection turns it off.
 Every statement an agent runs, proposes or has refused goes to the audit
 log.
 .TP
-\fBgridpnt lsp\fR \fItarget\fR
-Run a Language Server Protocol server on standard input and output, which
-completes and describes the names in the catalog.
-For a named connection it starts even when the database cannot be
+\fBgridpnt lsp\fR [\fItarget\fR]
+Run the language server on standard input and output, for every query
+language
+.B gridpnt
+connects to.
+It marks the statements
+.B gridpnt
+would refuse, outlines and completes queries, and hands a statement to a
+running
+.B gridpnt
+when you run it from the editor.
+A document uses the connection you choose for it from the editor, or
+else the one a
+.B gridpnt:
+comment on its first line names, or else
+.I target
+when the document is in the target's query language.
+When
+.I target
+is a connection, the server starts even if the database cannot be
 reached, and answers from the catalog cache.
 .TP
 \fBgridpnt run\fR [\fB\-\-to\fR \fItarget\fR] [\fIfile\fR]
@@ -633,6 +649,15 @@ or
 On Windows,
 .I %LOCALAPPDATA%\(rsgridpnt\(rs
 .TP
+.I functions\-NAME.json
+The function list of the connection called
+.IR NAME ,
+which
+.B gridpnt lsp
+keeps beside its catalog cache, with
+.I NAME
+written the same way.
+.TP
 .I audit.jsonl
 The audit log of everything agents run, propose or have refused:
 .br
@@ -797,6 +822,14 @@ Serve the connection to an AI agent, or to an editor:
 .EX
 gridpnt mcp shop
 gridpnt lsp shop
+.EE
+.RE
+.PP
+Serve every connection to an editor, each document choosing its own:
+.PP
+.RS 4
+.EX
+gridpnt lsp
 .EE
 .RE
 .SH SEE ALSO

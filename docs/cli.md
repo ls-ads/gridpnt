@@ -10,7 +10,7 @@ gridpnt CONNECTION
 gridpnt FILE
 gridpnt config [COMMAND] [ARGUMENTS]
 gridpnt mcp TARGET
-gridpnt lsp TARGET
+gridpnt lsp [TARGET]
 gridpnt run [--to TARGET] [FILE]
 gridpnt --help
 gridpnt --version
@@ -20,8 +20,8 @@ gridpnt --version
 
 gridpnt is one safe, fast door to every database: in your terminal, in your
 editor, and for your AI agent. It opens a connection in a keyboard-driven
-grid, serves the same connection to an editor as a language server or to
-an AI agent as an MCP server, and accepts SQL sent from an editor.
+grid, serves your connections to an editor as a language server and one
+to an AI agent as an MCP server, and accepts SQL sent from an editor.
 
 Every connection is read-only unless its section in `connections.ini` says
 `write = on`, and even then each write waits for you to type the
@@ -110,10 +110,16 @@ or has refused goes to the audit log. See [AI agents](agents.md).
 
 ### `gridpnt lsp`
 
-`gridpnt lsp TARGET` runs a Language Server Protocol server on standard
-input and output, which completes and describes the names in the catalog.
-For a named connection it starts even when the database cannot be reached,
-and answers from the catalog cache. See [Your editor](editor.md).
+`gridpnt lsp [TARGET]` runs the language server on standard input and
+output, for every query language gridpnt connects to. It marks the
+statements gridpnt would refuse, outlines and completes queries, and
+hands a statement to a running gridpnt when you run it from the editor.
+A document uses the connection you choose for it from the editor, or else
+the one a `gridpnt:` comment on its first line names, or else `TARGET`
+when the document is in the target's query language. When `TARGET` is a
+connection, the server starts even if the database cannot be reached, and
+answers from the catalog cache. See
+[Your editor](editor.md#the-language-server).
 
 ### `gridpnt run`
 
@@ -299,15 +305,16 @@ Add them with `gridpnt config edit`.
 | Connections | `$XDG_CONFIG_HOME/gridpnt/connections.ini`, by default `~/.config/gridpnt/connections.ini` | `%APPDATA%\gridpnt\connections.ini` |
 | Colours | `colors.ini` beside `connections.ini` | `%APPDATA%\gridpnt\colors.ini` |
 | Catalog cache | `$XDG_CACHE_HOME/gridpnt/catalog-NAME.json`, by default in `~/.cache/gridpnt` | `%LOCALAPPDATA%\gridpnt\catalog-NAME.json` |
+| Function lists, for `gridpnt lsp` | `functions-NAME.json` beside the catalog cache | `%LOCALAPPDATA%\gridpnt\functions-NAME.json` |
 | Audit log | `$XDG_STATE_HOME/gridpnt/audit.jsonl`, by default in `~/.local/state/gridpnt` | `%LOCALAPPDATA%\gridpnt\audit.jsonl` |
 | Agent proposals | `proposals.jsonl` beside the audit log | `%LOCALAPPDATA%\gridpnt\proposals.jsonl` |
 | Running grids, for `gridpnt run` | `$XDG_RUNTIME_DIR/gridpnt/PID.ini`, or `run/PID.ini` in the cache folder when `XDG_RUNTIME_DIR` is not set | `%LOCALAPPDATA%\gridpnt\run\PID.ini` |
 
-In a cache file's name, `NAME` is the connection's name with every
-character other than a letter, a digit, `-` or `_` replaced by `_`. On
-Linux and macOS, the audit log, proposals and running-grid files are
-readable only by you. [Safety](safety.md#files-gridpnt-keeps) says what
-each one holds.
+In the name of a catalog cache or function list, `NAME` is the
+connection's name with every character other than a letter, a digit, `-`
+or `_` replaced by `_`. On Linux and macOS, the audit log, proposals and
+running-grid files are readable only by you.
+[Safety](safety.md#files-gridpnt-keeps) says what each one holds.
 
 ## Environment
 
@@ -352,6 +359,7 @@ gridpnt shop                       # open it
 gridpnt run --to shop query.sql    # send a file of SQL to it
 gridpnt mcp shop                   # serve it to an AI agent
 gridpnt lsp shop                   # serve it to an editor
+gridpnt lsp                        # serve every connection to an editor
 ```
 
 ## See also

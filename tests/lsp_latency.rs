@@ -1,5 +1,5 @@
-//! The language server's speed (EDIT-009): completion with 100,000 tables
-//! in the catalog, and diagnostics after an edit in a 5,000-line document.
+//! The language server's speed (EDIT-009): completion over a 100,000-table
+//! catalog, and diagnostics after editing a file of 5,000 lines.
 //!
 //! The targets are 20 ms (p95) and 50 ms. The bounds asserted here are far
 //! looser, so a slow CI machine running a debug build does not fail; the

@@ -7,6 +7,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **A language server for every query language** (M5, first wave): `gridpnt
+  lsp` now serves all 27 query languages, with or without a target. Each
+  document's connection and dialect come from an editor command, a first-line
+  `gridpnt:` directive, the launch target or the file extension. Every
+  language gets the read-only check's verdict as diagnostics, an outline,
+  folding, selection ranges, highlighting, a Run lens that hands the statement
+  to the gridpnt beside the editor, and catalog search across every
+  connection. SQL also gets completion, hover and signature help with
+  function lists read from the engine itself. Completion stays within 20 ms
+  with 100,000 tables.
 - **Documentation for every database** (ENG-010): one page per database in
   `docs/databases/`, each covering every sign-in method and setting gridpnt
   supports, and a compact support grid generated from `docs/databases.json`.

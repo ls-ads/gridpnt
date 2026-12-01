@@ -273,8 +273,8 @@ With `write = on`:
   session commands such as `BEGIN`, `COMMIT`, `SET` and `USE`,
   administrative commands, and anything the read-only check does not
   recognise.
-- SQL sent with `gridpnt run`, and statements from the agent review queue,
-  go through the same confirmation.
+- SQL sent with `gridpnt run` or your editor's Run lens, and statements
+  from the agent review queue, go through the same confirmation.
 - `gridpnt mcp` and `gridpnt lsp` never write, whatever this setting says.
 
 Write mode is there for many SQL databases, among them SQLite, PostgreSQL,

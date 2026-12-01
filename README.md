@@ -7,9 +7,8 @@ editor, and for your AI agent.
 
 - **In your terminal**: a keyboard-driven grid. Browse the catalog, preview
   tables and run queries, then sort, filter, copy and export the results.
-- **In your editor**: `gridpnt run` sends the SQL under your cursor to the
-  gridpnt beside it, and `gridpnt lsp` completes and describes the names in
-  your catalog.
+- **In your editor**: `gridpnt lsp` checks and completes queries in every
+  query language gridpnt speaks, and runs them in the gridpnt beside it.
 - **For your AI agent**: `gridpnt mcp` lets an agent explore the catalog,
   profile tables and run read-only queries. By default it sees the shape of
   each result, never a cell value.

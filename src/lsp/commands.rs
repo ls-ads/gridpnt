@@ -41,7 +41,10 @@ pub fn run(statement: &str, connection: Option<&str>, dir: Option<&Path>) -> Res
     };
     sent.map_err(|reason| {
         if reason.starts_with("no running gridpnt") {
-            format!("{reason} The language server does not run statements itself; Run hands them to a gridpnt pane.")
+            format!(
+                "{}. The language server does not run statements itself; Run hands them to a gridpnt pane.",
+                reason.trim_end_matches('.')
+            )
         } else {
             reason
         }

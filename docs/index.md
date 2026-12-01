@@ -26,9 +26,12 @@ long can be cancelled with `Ctrl-c`. Start with
 
 `gridpnt run` sends the SQL under your cursor to the gridpnt running beside
 your editor, which runs it as if you had typed it. `gridpnt lsp` is a
-language server: it completes and describes catalogs, schemas, tables,
-columns, aliases and common table expressions from the catalog gridpnt has
-already read. See [Your editor](editor.md).
+language server for every query language gridpnt connects to. As you
+type, it marks each statement the read-only check would refuse, completes
+names from the catalog gridpnt has already read, and outlines and folds
+your queries. A Run lens above each statement sends it to the gridpnt
+beside your editor, and a comment on a file's first line can say which
+connection and dialect the file uses. See [Your editor](editor.md).
 
 ## AI agents over MCP
 
