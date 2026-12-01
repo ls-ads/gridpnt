@@ -7,6 +7,12 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Cypher, KQL and the metrics and log languages in the language server**
+  (M5, wave L7): Cypher, KQL, PromQL and MetricsQL, LogQL, LogsQL and
+  CloudWatch Logs Insights each get a parser of their own, completion from
+  the catalog and from what the query has built so far, hover, signature
+  help, type and arity checks, formatting, quick fixes, and rename for the
+  names a query gives (variables, `let` names, fields made in a pipeline).
 - **JSON query languages in the language server** (M5, wave L6): MongoDB
   (including the mongosh-style shell form), CouchDB Mango, Firestore, the
   vector stores, Solr JSON, etcd, Azure Table (with its OData filter),
