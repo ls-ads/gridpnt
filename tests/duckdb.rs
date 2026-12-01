@@ -176,6 +176,33 @@ fn other_file_is_refused(backend: &mut DuckDb, other: &Path) {
     assert!(error.starts_with("Permission Error:"), "{error}");
 }
 
+/// DuckDB lets a statement write to the paths it is allowed to read, so for a
+/// data file only the single-SELECT wrapper keeps the file itself unchanged.
+#[test]
+fn a_data_file_cannot_be_written_through_its_own_allowed_path() {
+    let Some(dir) = cli::workspace("self-write") else {
+        return;
+    };
+    let data = dir.0.join("victim.csv");
+    fs::write(&data, "k\nkeep\n").unwrap();
+    let mut backend = DuckDb::open(&data).unwrap();
+    let copy_sql = format!(
+        "COPY (SELECT 'pwned' AS k) TO {} (FORMAT CSV, USE_TMP_FILE false)",
+        literal(&data)
+    );
+    for smuggled in [
+        copy_sql.clone(),
+        format!("SELECT 1; {copy_sql}"),
+        format!("SELECT 1 -- x\u{2028}'\n; {copy_sql}; -- '"),
+    ] {
+        assert!(backend.query(&smuggled, &LIMITS).is_err(), "{smuggled}");
+        assert_eq!(fs::read_to_string(&data).unwrap(), "k\nkeep\n");
+    }
+    // Reading it still works.
+    let rows = exec::run(&mut backend, "SELECT k FROM victim").unwrap();
+    assert_eq!(rows.rows, [vec![Value::Text("keep".into())]]);
+}
+
 #[test]
 fn engine_refuses_writes_and_external_reads() {
     let Some(dir) = cli::workspace("safety") else { return };
