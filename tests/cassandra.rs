@@ -32,6 +32,7 @@ fn settings(server: &FakeCql, pins: &[&str]) -> config::Cassandra {
         keyspace: None,
         sslmode: None,
         trust_server_certificate: false,
+        tls: Default::default(),
         pins: pins.iter().map(|p| p.to_string()).collect(),
     }
 }

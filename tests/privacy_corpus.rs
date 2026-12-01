@@ -1746,6 +1746,8 @@ fn prometheus_agent_sessions_are_shape_only() {
         engine: "Prometheus",
         base_url: server.url(),
         authorization: Some(prometheus_mock::TOKEN.into()),
+        managed: None,
+        tenant: None,
         trust_server_certificate: false,
         series_limit: true,
     };

@@ -35,6 +35,7 @@ fn connect_mock(
         sslcert: None,
         sslkey: None,
         trust_server_certificate: false,
+        tls: Default::default(),
         pins,
     };
     Mysql::connect_with_options(
@@ -69,6 +70,7 @@ fn native_caching_sha2_auth_switch_and_legacy_readonly_fallback_work() {
         auth_mode: MysqlAuthMode::CachingSha2Fast,
         password: "sha2-pw".into(),
         legacy_tx_read_only: false,
+        vitess: false,
     });
     let mut c_sha2 = connect_mock(sha2.port, Some("sha2-pw"), Some(SslMode::Disable), Vec::new(), false).unwrap();
     assert_eq!(exec::run(&mut c_sha2, "SELECT 1").unwrap().rows, [[Value::Integer(1)]]);
@@ -78,6 +80,7 @@ fn native_caching_sha2_auth_switch_and_legacy_readonly_fallback_work() {
         auth_mode: MysqlAuthMode::AuthSwitchToNative,
         password: "switch-pw".into(),
         legacy_tx_read_only: false,
+        vitess: false,
     });
     let mut c_sw = connect_mock(sw.port, Some("switch-pw"), Some(SslMode::Disable), Vec::new(), false).unwrap();
     assert_eq!(exec::run(&mut c_sw, "SELECT 1").unwrap().rows, [[Value::Integer(1)]]);
@@ -87,6 +90,7 @@ fn native_caching_sha2_auth_switch_and_legacy_readonly_fallback_work() {
         auth_mode: MysqlAuthMode::NativePassword,
         password: "pw".into(),
         legacy_tx_read_only: true,
+        vitess: false,
     });
     let mut c_legacy = connect_mock(legacy.port, Some("pw"), Some(SslMode::Disable), Vec::new(), false).unwrap();
     assert!(legacy.saw_tx_read_only_fallback());
@@ -102,6 +106,7 @@ fn refuses_cleartext_auth_on_plain_tcp_and_enforces_sslmode_require() {
         auth_mode: MysqlAuthMode::ClearPassword,
         password: "tok".into(),
         legacy_tx_read_only: false,
+        vitess: false,
     });
     let err = connect_mock(clear.port, Some("tok"), Some(SslMode::Disable), Vec::new(), false)
         .err()
@@ -122,6 +127,7 @@ fn unix_socket_supports_passwordless_auth_and_cleartext_tokens() {
         auth_mode: MysqlAuthMode::UnixSocket,
         password: String::new(),
         legacy_tx_read_only: false,
+        vitess: false,
     });
     let sock_str = sock_srv.socket_path.as_ref().unwrap().to_string_lossy().to_string();
     let cfg = MysqlConfig {
@@ -134,6 +140,7 @@ fn unix_socket_supports_passwordless_auth_and_cleartext_tokens() {
         sslcert: None,
         sslkey: None,
         trust_server_certificate: false,
+        tls: Default::default(),
         pins: Vec::new(),
     };
     let mut my = Mysql::connect_with_options("my-unix".into(), &cfg, "root".into(), None, false).unwrap();
@@ -144,6 +151,7 @@ fn unix_socket_supports_passwordless_auth_and_cleartext_tokens() {
         auth_mode: MysqlAuthMode::ClearPassword,
         password: "local-token".into(),
         legacy_tx_read_only: false,
+        vitess: false,
     });
     let clear_cfg = MysqlConfig {
         host: clear_srv.socket_path.as_ref().unwrap().to_string_lossy().to_string(),
@@ -331,4 +339,15 @@ fn mcp_privacy_scrubs_mysql_errors_and_profiles_json_and_spatial_safely() {
     assert_eq!(cols[0]["distinct_count"], 10); // id
     assert!(cols[3]["distinct_count"].is_null()); // meta (json)
     assert!(cols[4]["distinct_count"].is_null()); // loc (point)
+}
+
+#[test]
+fn vitess_lists_its_keyspaces_not_a_tablets_databases() {
+    let server = FakeMysql::start_with(MockOptions {
+        vitess: true,
+        ..MockOptions::default()
+    });
+    let mut db = connect_mock(server.port, Some("pw"), Some(SslMode::Disable), Vec::new(), false).unwrap();
+    let names: Vec<String> = db.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
+    assert_eq!(names, ["app"]);
 }

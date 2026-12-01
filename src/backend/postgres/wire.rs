@@ -15,14 +15,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls_platform_verifier::BuilderVerifierExt;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use super::auth::{self, ScramClient};
 use super::types;
 use crate::backend::ResultSet;
 use crate::backend::auth_ext::SecurityExchange;
-use crate::config::SslMode;
+use crate::backend::tls;
+use crate::config::{SslMode, TlsTrust};
 
 const PROTOCOL_VERSION_3: i32 = 196_608; // 3 << 16
 const SSL_REQUEST_CODE: i32 = 80_877_103;
@@ -39,6 +39,8 @@ pub struct ConnectConfig {
     pub sslmode: SslMode,
     pub sslcert: Option<PathBuf>,
     pub sslkey: Option<PathBuf>,
+    pub trust_server_certificate: bool,
+    pub tls: TlsTrust,
     pub spn: Option<String>,
 }
 
@@ -150,13 +152,7 @@ impl Client {
                 .map_err(|e| format!("cannot determine PostgreSQL peer address: {e}"))?;
             let _ = tcp.set_read_timeout(Some(CONNECT_TIMEOUT));
             let _ = tcp.set_write_timeout(Some(CONNECT_TIMEOUT));
-            let transport = negotiate_tls(
-                tcp,
-                &cfg.host,
-                cfg.sslmode,
-                cfg.sslcert.as_deref(),
-                cfg.sslkey.as_deref(),
-            )?;
+            let transport = negotiate_tls(tcp, cfg)?;
             (transport, CancelAddr::Tcp(peer_addr))
         };
 
@@ -682,13 +678,9 @@ fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
     ))
 }
 
-fn negotiate_tls(
-    mut tcp: TcpStream,
-    host: &str,
-    sslmode: SslMode,
-    sslcert: Option<&Path>,
-    sslkey: Option<&Path>,
-) -> Result<Transport, String> {
+fn negotiate_tls(mut tcp: TcpStream, cfg: &ConnectConfig) -> Result<Transport, String> {
+    let (host, sslmode) = (cfg.host.as_str(), cfg.sslmode);
+    let (sslcert, sslkey) = (cfg.sslcert.as_deref(), cfg.sslkey.as_deref());
     if sslmode == SslMode::Disable {
         return Ok(Transport::Plain(tcp));
     }
@@ -706,12 +698,7 @@ fn negotiate_tls(
 
     match reply[0] {
         b'S' => {
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            let builder = rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .map_err(|e| format!("TLS setup failed: {e}"))?
-                .with_platform_verifier()
-                .map_err(|e| format!("OS trust store setup failed: {e}"))?;
+            let builder = tls::verifier(cfg.trust_server_certificate, &cfg.tls)?;
 
             let cert_path = sslcert.map(Path::to_path_buf).or_else(|| {
                 std::env::var_os("PGSSLCERT")
@@ -747,8 +734,7 @@ fn negotiate_tls(
                 (None, None) => builder.with_no_client_auth(),
             };
 
-            let server_name = ServerName::try_from(host.to_string())
-                .map_err(|e| format!("invalid PostgreSQL TLS host `{host}`: {e}"))?;
+            let server_name = tls::server_name(host, &cfg.tls)?;
             let conn = rustls::ClientConnection::new(Arc::new(tls_config), server_name)
                 .map_err(|e| format!("TLS handshake setup failed: {e}"))?;
             Ok(Transport::Tls(Box::new(rustls::StreamOwned::new(conn, tcp))))

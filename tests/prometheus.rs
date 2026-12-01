@@ -18,6 +18,8 @@ fn open_with(server: &FakePrometheus, auth: &str, series_limit: bool, pins: &[&s
         engine: if series_limit { "Prometheus" } else { "VictoriaMetrics" },
         base_url: server.url(),
         authorization: Some(auth.to_string()),
+        managed: None,
+        tenant: None,
         trust_server_certificate: false,
         series_limit,
     };
@@ -131,4 +133,97 @@ fn connections_parse_and_refuse_secrets_and_writes() {
             .unwrap_err()
             .contains("only reads")
     );
+}
+
+#[test]
+fn a_tenant_header_and_sigv4_for_managed_prometheus_ride_on_each_request() {
+    use gridpnt::backend::cloud_auth::AwsCredentials;
+    use gridpnt::backend::prometheus::Managed;
+
+    let server = FakePrometheus::start();
+    let mut prom = Prometheus::new(
+        "mimir".into(),
+        Credentials {
+            engine: "Prometheus",
+            base_url: server.url(),
+            authorization: Some(prometheus_mock::TOKEN.into()),
+            managed: None,
+            tenant: Some("team-a".into()),
+            trust_server_certificate: false,
+            series_limit: true,
+        },
+        &[],
+    );
+    exec::run(&mut prom, "up").unwrap();
+    let last = server.requests().pop().unwrap();
+    assert_eq!(last.header("x-scope-orgid"), Some("team-a"));
+
+    let mut amp = Prometheus::new(
+        "amp".into(),
+        Credentials {
+            engine: "Prometheus",
+            base_url: server.url(),
+            authorization: None,
+            managed: Some(Managed::Aws {
+                creds: AwsCredentials {
+                    access_key_id: "AKIDEXAMPLE".into(),
+                    secret_access_key: "not-a-real-secret".into(),
+                    session_token: Some("session-token".into()),
+                },
+                region: "us-west-2".into(),
+            }),
+            tenant: None,
+            trust_server_certificate: false,
+            series_limit: true,
+        },
+        &[],
+    );
+    exec::run(&mut amp, "up").unwrap();
+    let last = server.requests().pop().unwrap();
+    let authorization = last.header("authorization").unwrap();
+    assert!(
+        authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/")
+            && authorization.contains("/us-west-2/aps/aws4_request"),
+        "{authorization}"
+    );
+    assert_eq!(last.header("x-amz-security-token"), Some("session-token"));
+    assert!(last.header("x-amz-date").is_some() && last.header("x-scope-orgid").is_none());
+}
+
+#[test]
+fn cloud_credentials_go_only_to_their_own_cloud() {
+    let sections = gridpnt::config::parse_ini(
+        "[amp]
+         type = prometheus
+         host = https://prometheus.evil.example
+         auth = aws
+
+         [gmp]
+         type = prometheus
+         host = https://evil.example/v1/projects/p/location/global/prometheus
+         auth = google
+
+         [azure]
+         type = prometheus
+         host = https://evil.example
+         auth = azure
+
+         [azure_ok]
+         type = prometheus
+         host = https://ws-abc.eastus.prometheus.monitor.azure.com
+         auth = azure",
+    );
+    let conns = gridpnt::config::connections(&sections).unwrap();
+    let creds = |i: usize| {
+        let gridpnt::config::Kind::Prometheus(cfg) = &conns[i].kind else {
+            panic!("not prometheus")
+        };
+        Credentials::from_config(cfg)
+    };
+    for i in 0..3 {
+        let error = creds(i).err().unwrap();
+        assert!(error.contains("refusing"), "{error}");
+    }
+    // Azure's token is fetched on the first request, not here.
+    assert!(creds(3).is_ok());
 }

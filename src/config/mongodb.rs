@@ -1,5 +1,5 @@
 //! MongoDB connection settings and seed addresses. (DB-008)
-use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode, secret_key};
+use super::{Kind, Section, SslMode, TlsTrust, optional_bool, parse_pins, parse_sslmode, secret_key};
 use std::net::{IpAddr, Ipv6Addr};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +11,7 @@ pub struct MongoDb {
     pub replica_set: Option<String>,
     pub sslmode: Option<SslMode>,
     pub trust_server_certificate: bool,
+    pub tls: TlsTrust,
     pub pins: Vec<String>,
 }
 
@@ -84,6 +85,7 @@ pub(super) fn connection(section: &Section) -> Result<Kind, String> {
         replica_set: setting("replica_set"),
         sslmode: parse_sslmode(&section.name, setting("sslmode"))?,
         trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+        tls: super::tls_trust(section)?,
         pins: parse_pins(section.get("pin")),
     }))
 }

@@ -7,17 +7,21 @@ databases (plus local or remote `https://`/`s3://` Parquet, CSV, TSV, and JSON
 files), **Databricks**, **Snowflake**, **ClickHouse**, **Google BigQuery**,
 **Trino / Presto**, **Amazon Athena**, **Amazon Redshift** (Data API & wire),
 **libSQL / Turso**, **Oracle Database**, **IBM Db2**, **SAP HANA**, **PostgreSQL** (including CockroachDB, TimescaleDB,
-Supabase, Neon, AlloyDB, and Greenplum), **SQL Server** (including Azure SQL,
-Microsoft Fabric, and Synapse), **MySQL / MariaDB** (including TiDB,
-StarRocks, Apache Doris, SingleStore, and PlanetScale), **Elasticsearch**,
+Supabase, Neon, AlloyDB, Greenplum, Materialize, RisingWave, CrateDB, Amazon
+RDS and Aurora, Aurora DSQL, and Cloud SQL), **SQL Server** (including Azure
+SQL, Microsoft Fabric, and Synapse), **MySQL / MariaDB** (including TiDB,
+StarRocks, Apache Doris, SingleStore, PlanetScale, Vitess, Dolt, and
+OceanBase), **Elasticsearch**,
 **OpenSearch** (including Amazon OpenSearch Service), **Apache Cassandra**,
-**ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey**, **MongoDB**,
+**ScyllaDB**, **Neo4j** (including Aura), **Redis**, **Valkey** (and
+Dragonfly, Garnet and Kvrocks), **MongoDB** (and FerretDB),
 **Amazon DynamoDB**, **Azure Cosmos DB** for NoSQL, **Azure Data Explorer**
 (Kusto, including Fabric Eventhouse), **Google Cloud Spanner**, **Firestore**,
 **Cloudflare D1**, **Apache Druid**, **Apache Pinot**, **Dremio** (Software and
 Cloud), **Apache Hive**, **Spark Thrift Server**, **Apache Impala**,
 **Teradata Vantage**, **InfluxDB** (1.x, 2.x and 3), **QuestDB**,
-**Prometheus**, **VictoriaMetrics**, **Couchbase**, **SurrealDB**,
+**Prometheus** (including Grafana Mimir and the managed services of AWS,
+Google Cloud and Azure), **VictoriaMetrics**, **Couchbase**, **SurrealDB**,
 **ArangoDB**, **Apache CouchDB**, **Amazon Neptune**, **YugabyteDB** (YSQL
 and YCQL), **Amazon DocumentDB**, and the vector databases **Qdrant**,
 **Weaviate**, **Chroma**, **Milvus** (and Zilliz Cloud), and **Pinecone**.
@@ -375,11 +379,13 @@ region = us-east-1             ; or AWS_REGION / ~/.aws/config
 ; auth = none                  ; for a cluster without IAM authentication
 
 [pg_prod]
-type = postgres                ; also accepts `cockroachdb` (port 26257), `yugabytedb` (YSQL, port 5433), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`
+type = postgres                ; also accepts `cockroachdb` (port 26257), `yugabytedb` (YSQL, port 5433), `timescaledb`, `supabase`, `neon`, `alloydb`, `greenplum`, `materialize` (6875), `risingwave` (4566), `cratedb`, `paradedb`, `dsql`
 host = db.example.com          ; or a Unix socket dir such as /var/run/postgresql (peer/trust auth)
 database = analytics
 user = readonly                ; optional (falls back to PGUSER / USER)
-; auth = standard | azure | aws ; `azure` borrows an Entra token via `az`, `aws` via `aws rds`
+; auth = standard | azure | aws | dsql | gcloud ; tokens via `az`, `aws rds`, `aws dsql` or `gcloud sql`
+; sslrootcert = ~/rds-global-bundle.pem ; optional CA file to trust instead of the OS store (also `ssl_ca`)
+; tls_server_name = db.internal  ; optional name the certificate must carry, when not the host
 ; sslcert = /path/to/client.crt ; optional mTLS client cert & key (or PGSSLCERT / PGSSLKEY)
 ; sslkey = /path/to/client.key
 ; spn = postgres/db.example.com ; optional SPN override for Windows SSPI / Kerberos
@@ -398,12 +404,13 @@ pin = dbo, sales               ; optional schemas or schema.table pins
 env = prod
 
 [mysql_prod]
-type = mysql                   ; also accepts `mariadb`, `tidb` (port 4000), `starrocks`/`doris` (port 9030), `singlestore`, `planetscale`
+type = mysql                   ; also accepts `mariadb`, `tidb` (port 4000), `starrocks`/`doris` (port 9030), `singlestore`, `planetscale`, `vitess`, `dolt`, `oceanbase` (2881)
 host = db.example.com          ; or a Unix socket path such as /run/mysqld/mysqld.sock
 ; port = 3306                  ; default 3306
 ; database = app               ; optional default schema
 user = readonly                ; optional (falls back to MYSQL_USER / ~/.my.cnf / USER)
-; auth = standard | azure | aws ; `azure` borrows an Entra token via `az`, `aws` via `aws rds`
+; auth = standard | azure | aws | gcloud ; tokens via `az`, `aws rds` or `gcloud sql`
+; ssl_ca = /path/to/server-ca.pem ; optional CA file to trust instead of the OS store
 ; sslcert = /path/to/client.crt ; optional mTLS client cert & key (or MYSQL_SSL_CERT / MYSQL_SSL_KEY / ~/.my.cnf)
 ; sslkey = /path/to/client.key
 ; trust_server_certificate = on ; opt-in only for internal/dev self-signed certificates (default off)
@@ -455,6 +462,15 @@ endpoint requires explicit `sslmode = disable`. The optional
 identity with read-only privileges for browsing and agent access. CLI
 transports require the corresponding vendor program on the host. Credentials
 are passed to those programs through stdin or an existing userstore key.
+
+The PostgreSQL, MySQL, SQL Server, Cassandra, MongoDB and Redis clients also
+take `ssl_ca` (PostgreSQL's `sslrootcert` works too): a PEM file of CA
+certificates to trust instead of the OS store, such as Amazon RDS's
+`global-bundle.pem`, a Cloud SQL instance's `server-ca.pem` or an Aiven
+project's CA. `tls_server_name` names the certificate's host when you
+connect by address or through a tunnel. Token logins (`auth = aws`, `azure`,
+`dsql` or `gcloud`) and clear-text passwords are sent only over TLS, a Unix
+socket or loopback.
 
 - **PostgreSQL:** negotiates `SCRAM-SHA-256-PLUS` (TLS channel binding),
   `SCRAM-SHA-256`, `md5`, cleartext, `trust`, `peer` (over Unix domain sockets),
@@ -681,7 +697,11 @@ are passed to those programs through stdin or an existing userstore key.
   `# range 1h step 1m` (the step is optional). Each series becomes a row (one
   per sample in a range query) with its labels as columns, then `timestamp`
   and `value`. The catalog lists metric names (with their type) and each
-  metric's labels.
+  metric's labels. Managed services take `auth = aws` (SigV4 for Amazon
+  Managed Service for Prometheus; `region`, `profile`), `auth = google` (a
+  Google token for Google Cloud's managed Prometheus) or `auth = azure` (an
+  Entra token from `az` for Azure Monitor); each goes only to its own cloud's
+  hosts. `tenant = ...` sends `X-Scope-OrgID` for Grafana Mimir and Cortex.
 - **Couchbase** runs SQL++ (N1QL) on the query service, and every request
   carries `readonly: true`, so Couchbase itself refuses writes, sequences
   and `EXECUTE FUNCTION`. Results are read as they arrive and stop at the

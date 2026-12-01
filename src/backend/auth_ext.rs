@@ -536,6 +536,63 @@ pub fn aws_rds_auth_token(host: &str, port: u16, user: &str) -> Result<String, S
     Ok(token)
 }
 
+/// Run a cloud command-line tool that prints a login token, and return it.
+fn cli_token(program: &str, args: &[&str], what: &str, instead: &str) -> Result<String, String> {
+    let output = Command::new(program).args(args).output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("`{program}` was not found on PATH; install it or pass a token via {instead}")
+        } else {
+            format!("could not run `{program}`: {e}")
+        }
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("{program}: {}", stderr.trim()));
+    }
+    let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if token.is_empty() {
+        return Err(format!("{program} returned an empty {what}"));
+    }
+    Ok(token)
+}
+
+/// The AWS region in an Aurora DSQL host name (`<id>.dsql.<region>.on.aws`).
+pub fn dsql_region(host: &str) -> Option<&str> {
+    let mut parts = host.split('.');
+    parts.find(|part| *part == "dsql")?;
+    parts.next().filter(|region| !region.is_empty())
+}
+
+/// An Aurora DSQL login token for `user` (DB-041): the `admin` role gets an
+/// admin token, any other role the ordinary one. The region comes from the
+/// host when it names one, else from the AWS configuration.
+pub fn aws_dsql_auth_token(host: &str, user: &str) -> Result<String, String> {
+    let program = if cfg!(windows) { "aws.cmd" } else { "aws" };
+    let action = if user == "admin" {
+        "generate-db-connect-admin-auth-token"
+    } else {
+        "generate-db-connect-auth-token"
+    };
+    let mut args = vec!["dsql", action, "--hostname", host];
+    if let Some(region) = dsql_region(host) {
+        args.extend(["--region", region]);
+    }
+    cli_token(program, &args, "Aurora DSQL auth token", "PGPASSWORD")
+}
+
+/// A Cloud SQL IAM database login token from `gcloud sql
+/// generate-login-token` (DB-041); `instead` names the variable that may
+/// hold one instead.
+pub fn gcloud_sql_login_token(instead: &str) -> Result<String, String> {
+    let program = if cfg!(windows) { "gcloud.cmd" } else { "gcloud" };
+    cli_token(
+        program,
+        &["sql", "generate-login-token"],
+        "Cloud SQL login token",
+        instead,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Explicit opt-in TLS certificate bypass (`trust_server_certificate = on`)
 // ---------------------------------------------------------------------------

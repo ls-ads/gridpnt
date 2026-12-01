@@ -106,6 +106,7 @@ impl FakeRedis {
             database: 0,
             sslmode: None,
             trust_server_certificate: false,
+            tls: Default::default(),
             pins: Vec::new(),
         }
     }

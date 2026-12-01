@@ -827,3 +827,122 @@ fn enterprise_sql_transports_are_selected_and_validated() {
         assert!(parse(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn wire_connections_take_a_ca_file_and_a_server_name() {
+    let sections = parse_ini(
+        "[rds]
+         type = postgres
+         host = mydb.abc123.eu-west-1.rds.amazonaws.com
+         database = app
+         sslrootcert = /etc/ssl/rds/global-bundle.pem
+
+         [cloudsql]
+         type = mysql
+         host = 10.0.0.7
+         ssl_ca = /keys/server-ca.pem
+         tls_server_name = my-project:europe-west1:db
+
+         [cassandra]
+         type = cassandra
+         host = 10.1.2.3
+         tls_server_name = node1.cassandra.example.com
+
+         [selfsigned]
+         type = postgres
+         host = pg.test
+         database = dev
+         trust_server_certificate = on",
+    );
+    let conns = config::connections(&sections).unwrap();
+    let Kind::Postgres(rds) = &conns[0].kind else {
+        panic!("not postgres")
+    };
+    assert_eq!(
+        rds.tls.ca_file.as_deref(),
+        Some(std::path::Path::new("/etc/ssl/rds/global-bundle.pem"))
+    );
+    assert!(!rds.trust_server_certificate);
+    let Kind::Mysql(cloudsql) = &conns[1].kind else {
+        panic!("not mysql")
+    };
+    assert_eq!(
+        cloudsql.tls.ca_file.as_deref(),
+        Some(std::path::Path::new("/keys/server-ca.pem"))
+    );
+    assert_eq!(cloudsql.tls.server_name.as_deref(), Some("my-project:europe-west1:db"));
+    let Kind::Cassandra(cassandra) = &conns[2].kind else {
+        panic!("not cassandra")
+    };
+    assert_eq!(
+        cassandra.tls.server_name.as_deref(),
+        Some("node1.cassandra.example.com")
+    );
+    assert_eq!(cassandra.tls.ca_file, None);
+    let Kind::Postgres(selfsigned) = &conns[3].kind else {
+        panic!("not postgres")
+    };
+    assert!(selfsigned.trust_server_certificate);
+
+    let both = parse_ini(
+        "[x]
+         type = redis
+         host = cache.example.com
+         ssl_ca = a.pem
+         sslrootcert = b.pem",
+    );
+    let error = config::connections(&both).unwrap_err();
+    assert!(error.contains("both `ssl_ca` and `sslrootcert`"), "{error}");
+}
+
+#[test]
+fn aurora_dsql_and_cloud_sql_logins_parse_with_their_defaults() {
+    let sections = parse_ini(
+        "[dsql]
+         type = dsql
+         host = abc123.dsql.us-east-1.on.aws
+
+         [dsql_reader]
+         type = aurora-dsql
+         host = abc123.dsql.us-east-1.on.aws
+         user = reader
+
+         [cloudsql_pg]
+         type = postgres
+         host = 10.20.0.3
+         database = app
+         user = me@example.com
+         auth = gcloud
+
+         [cloudsql_mysql]
+         type = mysql
+         host = 10.20.0.4
+         user = me
+         auth = cloudsql",
+    );
+    let conns = config::connections(&sections).unwrap();
+    let Kind::Postgres(dsql) = &conns[0].kind else {
+        panic!("not postgres")
+    };
+    assert_eq!(dsql.auth, PostgresAuth::Dsql);
+    assert_eq!(dsql.database, "postgres");
+    assert_eq!(dsql.user.as_deref(), Some("admin"));
+    assert_eq!(dsql.port, 5432);
+    let Kind::Postgres(reader) = &conns[1].kind else {
+        panic!("not postgres")
+    };
+    assert_eq!(reader.user.as_deref(), Some("reader"));
+    let Kind::Postgres(pg) = &conns[2].kind else {
+        panic!("not postgres")
+    };
+    assert_eq!(pg.auth, PostgresAuth::Gcloud);
+    let Kind::Mysql(my) = &conns[3].kind else {
+        panic!("not mysql")
+    };
+    assert_eq!(my.auth, MysqlAuth::Gcloud);
+    assert_eq!(
+        gridpnt::backend::auth_ext::dsql_region("abc123.dsql.eu-west-2.on.aws"),
+        Some("eu-west-2")
+    );
+    assert_eq!(gridpnt::backend::auth_ext::dsql_region("db.example.com"), None);
+}

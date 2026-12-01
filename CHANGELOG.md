@@ -5,6 +5,27 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **TLS for managed clouds** (DB-039): the PostgreSQL, MySQL, SQL Server,
+  Cassandra, MongoDB and Redis clients take a CA file (`ssl_ca`, or
+  `sslrootcert`) to trust instead of the OS store and a `tls_server_name`;
+  PostgreSQL gains `trust_server_certificate` like the others; token logins
+  are refused without TLS before a token is minted.
+- **Protocol-compatible engines** (DB-040), each checked against a live
+  server: Materialize, RisingWave and CrateDB over PostgreSQL; Dolt,
+  OceanBase (MySQL mode) and Vitess over MySQL; FerretDB over MongoDB;
+  Dragonfly, Garnet and Kvrocks over RESP. Each is a connection type with its
+  own default port and a wizard choice. Materialize's, RisingWave's and
+  OceanBase's own catalogs stay hidden, Vitess lists its keyspaces rather
+  than one tablet's databases, and FerretDB's catalog works without
+  `authorizedDatabases`.
+- **Cloud logins** (DB-041): Aurora DSQL (`type = dsql`, or `auth = dsql`,
+  through `aws dsql`), Cloud SQL IAM for PostgreSQL and MySQL (`auth =
+  gcloud`, through `gcloud sql generate-login-token`), and managed Prometheus
+  on AWS (SigV4 for `aps`), Google Cloud and Azure, plus a `tenant` sent as
+  `X-Scope-OrgID` for Grafana Mimir and Cortex.
+
 ### Fixed
 
 - **Sequences in the SQL guard:** `nextval()`, `setval()`, `NEXT VALUE FOR`,

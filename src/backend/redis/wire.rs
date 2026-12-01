@@ -7,12 +7,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustls::pki_types::ServerName;
-use rustls_platform_verifier::BuilderVerifierExt;
-
 use super::resp::{self, BYTE_LIMIT, Error, Group, Reply, Result, invalid};
-use crate::backend::{Cancel, ResultSet, auth_ext::TrustAnyServerCert, endpoint};
-use crate::config::{Redis, SslMode};
+use crate::backend::{Cancel, ResultSet, endpoint};
+use crate::config::{Redis, SslMode, TlsTrust};
 
 #[derive(Default)]
 struct Active {
@@ -147,23 +144,12 @@ fn requires_tls(host: &str, peer: IpAddr, mode: Option<SslMode>) -> bool {
     }
 }
 
-fn tls(host: &str, trust: bool, mut socket: TimedSocket) -> Result<Stream> {
+fn tls(host: &str, trust_any: bool, trust: &TlsTrust, mut socket: TimedSocket) -> Result<Stream> {
     let setup = |e: &dyn std::fmt::Display| Error::Broken(format!("Redis TLS setup failed: {e}"));
-    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| setup(&e))?;
-    let config = if trust {
-        builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(TrustAnyServerCert))
-            .with_no_client_auth()
-    } else {
-        builder
-            .with_platform_verifier()
-            .map_err(|e| setup(&e))?
-            .with_no_client_auth()
-    };
-    let name = ServerName::try_from(host.to_string()).map_err(|e| setup(&e))?;
+    let config = crate::backend::tls::verifier(trust_any, trust)
+        .map_err(|e| setup(&e))?
+        .with_no_client_auth();
+    let name = crate::backend::tls::server_name(host, trust).map_err(|e| setup(&e))?;
     let mut conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| setup(&e))?;
     while conn.is_handshaking() {
         conn.complete_io(&mut socket)
@@ -189,7 +175,7 @@ impl Connection {
             deadline: op.deadline,
         };
         let stream = if use_tls {
-            tls(&cfg.host, cfg.trust_server_certificate, timed)?
+            tls(&cfg.host, cfg.trust_server_certificate, &cfg.tls, timed)?
         } else {
             Stream::Plain(timed)
         };

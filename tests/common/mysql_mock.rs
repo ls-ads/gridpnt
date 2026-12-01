@@ -48,6 +48,8 @@ pub struct MockOptions {
     pub auth_mode: MysqlAuthMode,
     pub password: String,
     pub legacy_tx_read_only: bool,
+    /// Report a Vitess version and answer `SHOW DATABASES` with keyspaces.
+    pub vitess: bool,
 }
 
 impl Default for MockOptions {
@@ -56,6 +58,7 @@ impl Default for MockOptions {
             auth_mode: MysqlAuthMode::NativePassword,
             password: "pw".into(),
             legacy_tx_read_only: false,
+            vitess: false,
         }
     }
 }
@@ -217,7 +220,7 @@ fn handle_client<S: Read + Write>(mut stream: S, state: Arc<SharedState>) -> std
         MysqlAuthMode::ClearPassword => "mysql_clear_password",
         MysqlAuthMode::UnixSocket => "unix_socket",
     };
-    let hs = build_handshake_v10(conn_id, initial_plugin);
+    let hs = build_handshake_v10(conn_id, initial_plugin, state.opts.vitess);
     write_packet(&mut stream, 0, &hs)?;
 
     // 2. Read HandshakeResponse41 (seq 1)
@@ -444,6 +447,20 @@ fn handle_client<S: Read + Write>(mut stream: S, state: Arc<SharedState>) -> std
             continue;
         }
 
+        if upper.trim() == "SHOW DATABASES" && state.opts.vitess {
+            write_resultset(
+                &mut stream,
+                cmd_seq + 1,
+                &[col_def("Database", types::TYPE_VAR_STRING, 45, 0)],
+                &[
+                    vec![Some(b"app".as_slice())],
+                    vec![Some(b"_vt".as_slice())],
+                    vec![Some(b"information_schema".as_slice())],
+                ],
+            )?;
+            continue;
+        }
+
         if upper.contains("FROM INFORMATION_SCHEMA.SCHEMATA") {
             write_resultset(
                 &mut stream,
@@ -597,7 +614,7 @@ fn handle_client<S: Read + Write>(mut stream: S, state: Arc<SharedState>) -> std
     Ok(())
 }
 
-fn build_handshake_v10(conn_id: u32, plugin: &str) -> Vec<u8> {
+fn build_handshake_v10(conn_id: u32, plugin: &str, vitess: bool) -> Vec<u8> {
     let caps = CAP_LONG_PASSWORD
         | CAP_LONG_FLAG
         | CAP_CONNECT_WITH_DB
@@ -608,7 +625,7 @@ fn build_handshake_v10(conn_id: u32, plugin: &str) -> Vec<u8> {
         | CAP_PLUGIN_AUTH_LENENC;
     let mut buf = Vec::new();
     buf.push(10); // protocol v10
-    buf.extend_from_slice(b"8.4.0-mock\0");
+    buf.extend_from_slice(if vitess { b"8.0.40-Vitess\0" } else { b"8.4.0-mock\0" });
     buf.extend_from_slice(&conn_id.to_le_bytes());
     buf.extend_from_slice(&SCRAMBLE[..8]);
     buf.push(0); // filler

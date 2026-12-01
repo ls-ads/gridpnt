@@ -11,9 +11,32 @@
 //! (`VICTORIAMETRICS_TOKEN`), or `user` with `PROMETHEUS_PASSWORD`
 //! (`VICTORIAMETRICS_PASSWORD`). Plain HTTP goes only to this machine unless
 //! `sslmode = disable`.
+//!
+//! Managed services (DB-041): `auth = aws` signs requests with SigV4 for
+//! Amazon Managed Service for Prometheus (`region`, `profile`); `auth =
+//! google` sends a Google token to Google Cloud Managed Service for
+//! Prometheus (`credentials_file`); `auth = azure` sends an Entra token from
+//! `az` to Azure Monitor's managed Prometheus. `tenant` sets `X-Scope-OrgID`
+//! for Grafana Mimir, Cortex and other multi-tenant servers.
 
 use super::druid::port;
+use std::path::PathBuf;
+
 use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
+
+/// How requests prove who is asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PromAuth {
+    /// A bearer token or a password from the environment, or nothing.
+    #[default]
+    Standard,
+    /// SigV4 for `aps`: Amazon Managed Service for Prometheus.
+    Aws,
+    /// A Google token: Google Cloud Managed Service for Prometheus.
+    Google,
+    /// An Entra token from `az`: Azure Monitor's managed Prometheus.
+    Azure,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromFlavor {
@@ -52,6 +75,12 @@ pub struct Prometheus {
     pub host: String,
     pub port: Option<u16>,
     pub user: Option<String>,
+    pub auth: PromAuth,
+    pub region: Option<String>,
+    pub profile: Option<String>,
+    pub credentials_file: Option<PathBuf>,
+    /// The tenant sent as `X-Scope-OrgID` (Mimir, Cortex, Loki and kin).
+    pub tenant: Option<String>,
     pub sslmode: Option<SslMode>,
     pub trust_server_certificate: bool,
     /// Metric name prefixes to list instead of every metric.
@@ -68,11 +97,27 @@ pub(super) fn connection(section: &Section, flavor: PromFlavor) -> Result<Kind, 
         ));
     }
     let host = setting("host").ok_or_else(|| format!("connection [{name}] needs `host = ...`"))?;
+    let auth = match setting("auth").map(|a| a.to_ascii_lowercase()).as_deref() {
+        None | Some("standard" | "token" | "basic") => PromAuth::Standard,
+        Some("aws" | "sigv4" | "amp") => PromAuth::Aws,
+        Some("google" | "gcp" | "gmp") => PromAuth::Google,
+        Some("azure" | "entra") => PromAuth::Azure,
+        Some(other) => {
+            return Err(format!(
+                "connection [{name}] has invalid `auth` value `{other}` (use `standard`, `aws`, `google`, or `azure`)"
+            ));
+        }
+    };
     Ok(Kind::Prometheus(Prometheus {
         flavor,
         host,
         port: port(name, setting("port"))?,
         user: setting("user"),
+        auth,
+        region: setting("region"),
+        profile: setting("profile"),
+        credentials_file: setting("credentials_file").map(PathBuf::from),
+        tenant: setting("tenant"),
         sslmode: parse_sslmode(name, setting("sslmode"))?,
         trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
         pins: parse_pins(section.get("pin")),

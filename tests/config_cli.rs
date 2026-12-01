@@ -965,7 +965,8 @@ fn prometheus_and_victoriametrics_choices_never_offer_writes() {
         let out = call(
             cfg.clone(),
             &["add", name],
-            &format!("{choice}\nhttp://localhost:9090\n\nhttp_\n\n\n\n"),
+            // user, managed auth, tenant, then pins.
+            &format!("{choice}\nhttp://localhost:9090\n\n\n\nhttp_\n\n\n\n"),
         )
         .unwrap();
         assert!(out.contains(&format!("{choice}) {ty}")), "{out}");
@@ -1255,4 +1256,55 @@ fn vector_database_choices_ask_for_a_url_and_never_offer_writes() {
     )
     .unwrap();
     assert!(flags.contains("collection = Article"), "{flags}");
+}
+
+#[test]
+fn protocol_compatible_engines_and_managed_clouds_have_their_own_choices() {
+    let dir = Dir::new("compatible-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let out = call(
+        cfg.clone(),
+        &["add", "mz"],
+        "56\nlocalhost\n\nmaterialize\nmaterialize\n\n\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("56) materialize") && out.contains("66) kvrocks"), "{out}");
+    assert!(
+        out.contains("type = materialize") && out.contains("Port [6875]"),
+        "{out}"
+    );
+    let out = call(
+        cfg.clone(),
+        &["add", "dsql"],
+        "59\nabc123.dsql.us-east-1.on.aws\n\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("type = dsql") && !out.contains("user ="), "{out}");
+    let out = call(cfg.clone(), &["add", "kv"], "66\nlocalhost\n\n\n\n\n\n\n\n\n").unwrap();
+    assert!(out.contains("type = kvrocks") && out.contains("Port [6666]"), "{out}");
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "rds",
+            "--type",
+            "postgres",
+            "--host",
+            "db.example.com",
+            "--database",
+            "app",
+            "--ssl-ca",
+            "/etc/ssl/rds-bundle.pem",
+            "--tls-server-name",
+            "db.internal",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("ssl_ca = /etc/ssl/rds-bundle.pem") && flags.contains("tls_server_name = db.internal"),
+        "{flags}"
+    );
 }

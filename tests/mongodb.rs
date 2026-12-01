@@ -386,3 +386,22 @@ fn the_server_observes_disconnect_on_cancel_and_deadline() {
     exec::run(&mut db, "db.people.find()").unwrap();
     assert_eq!(server.connections(), 3);
 }
+#[test]
+fn ferretdb_lists_databases_without_authorized_databases() {
+    let server = FakeMongo::with(Options {
+        ferretdb: true,
+        ..Options::default()
+    });
+    let mut db = server.backend();
+    let nodes = db.children(&[]).unwrap();
+    assert_eq!(nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["shop"]);
+    // The first request asked for authorized databases; the retry did not.
+    let lists: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|(name, _)| name == "listDatabases")
+        .collect();
+    assert_eq!(lists.len(), 2);
+    assert!(lists[0].1.get("authorizedDatabases").is_some());
+    assert!(lists[1].1.get("authorizedDatabases").is_none());
+}

@@ -1,8 +1,6 @@
 //! One outstanding OP_MSG at a time. The operation owns the socket from TLS
 //! negotiation through the last reply, so cancellation can interrupt any read.
 
-use rustls::pki_types::ServerName;
-use rustls_platform_verifier::BuilderVerifierExt;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
@@ -14,12 +12,10 @@ use super::{
     codec,
 };
 use crate::backend::{
-    Result,
-    auth_ext::TrustAnyServerCert,
-    endpoint,
+    Result, endpoint,
     enterprise::{Operation, http::Job},
 };
-use crate::config::{MongoDb, SslMode};
+use crate::config::{MongoDb, SslMode, TlsTrust};
 
 trait Transport: Read + Write + Send {}
 impl<T: Read + Write + Send> Transport for T {}
@@ -134,7 +130,7 @@ impl Connection {
             let stream: Box<dyn Transport> = if plain {
                 Box::new(copy)
             } else {
-                Box::new(tls(copy, host, cfg.trust_server_certificate)?)
+                Box::new(tls(copy, host, cfg.trust_server_certificate, &cfg.tls)?)
             };
             return Ok(Self {
                 stream,
@@ -241,22 +237,14 @@ fn track(socket: &TcpStream, job: &Job) -> Result<()> {
 fn tls(
     mut socket: TcpStream,
     host: &str,
-    trust: bool,
+    trust_any: bool,
+    trust: &TlsTrust,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>> {
     let err = |e: &dyn std::fmt::Display| format!("MongoDB TLS setup failed: {e}");
-    let base = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| err(&e))?;
-    let config = if trust {
-        base.dangerous()
-            .with_custom_certificate_verifier(Arc::new(TrustAnyServerCert))
-            .with_no_client_auth()
-    } else {
-        base.with_platform_verifier()
-            .map_err(|e| err(&e))?
-            .with_no_client_auth()
-    };
-    let name = ServerName::try_from(host.to_owned()).map_err(|e| err(&e))?;
+    let config = crate::backend::tls::verifier(trust_any, trust)
+        .map_err(|e| err(&e))?
+        .with_no_client_auth();
+    let name = crate::backend::tls::server_name(host, trust).map_err(|e| err(&e))?;
     let mut client = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| err(&e))?;
     while client.is_handshaking() {
         client

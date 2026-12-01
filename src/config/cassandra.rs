@@ -12,7 +12,7 @@
 //! The password never lives here. Plain TCP goes only to this machine unless
 //! `sslmode = disable`; anything else uses TLS, as the HTTP backends do.
 
-use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
+use super::{Kind, Section, SslMode, TlsTrust, optional_bool, parse_pins, parse_sslmode};
 
 /// The two speak the same protocol; the flavour only names the environment
 /// variables and the messages.
@@ -53,6 +53,7 @@ pub struct Cassandra {
     pub keyspace: Option<String>,
     pub sslmode: Option<SslMode>,
     pub trust_server_certificate: bool,
+    pub tls: TlsTrust,
     /// `keyspace` or `keyspace.table` names to list instead of everything.
     pub pins: Vec<String>,
 }
@@ -81,6 +82,7 @@ pub(super) fn connection(section: &Section, flavor: CqlFlavor) -> Result<Kind, S
         keyspace: setting("keyspace"),
         sslmode: parse_sslmode(name, setting("sslmode"))?,
         trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+        tls: super::tls_trust(section)?,
         pins: parse_pins(section.get("pin")),
     }))
 }

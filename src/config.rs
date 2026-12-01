@@ -58,7 +58,7 @@ pub use mongodb::MongoDb;
 pub use neo4j::Neo4j;
 pub use neptune::Neptune;
 pub use pinot::Pinot;
-pub use prometheus::{PromFlavor, Prometheus};
+pub use prometheus::{PromAuth, PromFlavor, Prometheus};
 pub use questdb::QuestDb;
 pub use redis::{Redis, RedisFlavor};
 pub use search::{Search, SearchAuth, SearchEngine};
@@ -199,6 +199,50 @@ pub enum PostgresAuth {
     Azure,
     /// Borrow a short-lived AWS RDS IAM token via `aws` CLI.
     Aws,
+    /// Borrow an Aurora DSQL token via `aws dsql`. (DB-041)
+    Dsql,
+    /// Borrow a Cloud SQL IAM login token via `gcloud sql`. (DB-041)
+    Gcloud,
+}
+
+/// Trust for a TLS server beyond the OS store. (DB-039)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TlsTrust {
+    /// A PEM file of CA certificates to trust instead of the OS store
+    /// (`ssl_ca`, or PostgreSQL's `sslrootcert`), such as Amazon RDS's bundle.
+    pub ca_file: Option<PathBuf>,
+    /// The name the server's certificate must carry when it differs from the
+    /// host connected to (`tls_server_name`).
+    pub server_name: Option<String>,
+}
+
+/// Read `ssl_ca` (or `sslrootcert`) and `tls_server_name`.
+pub(crate) fn tls_trust(section: &Section) -> Result<TlsTrust, String> {
+    let setting = |key: &str| section.get(key).map(str::trim).filter(|v| !v.is_empty());
+    let ca_file = match (setting("ssl_ca"), setting("sslrootcert")) {
+        (Some(_), Some(_)) => {
+            return Err(format!(
+                "connection [{}] sets both `ssl_ca` and `sslrootcert`; they name the same file, so keep one",
+                section.name
+            ));
+        }
+        (Some(path), None) | (None, Some(path)) => Some(expand_home(path)),
+        (None, None) => None,
+    };
+    Ok(TlsTrust {
+        ca_file,
+        server_name: setting("tls_server_name").map(str::to_string),
+    })
+}
+
+/// A path with a leading `~/` taken from the home directory.
+fn expand_home(path: &str) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map_or_else(|| PathBuf::from(path), |home| PathBuf::from(home).join(rest)),
+        None => PathBuf::from(path),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +255,9 @@ pub struct Postgres {
     pub sslmode: Option<SslMode>,
     pub sslcert: Option<PathBuf>,
     pub sslkey: Option<PathBuf>,
+    /// Skip certificate verification, for self-signed test servers only.
+    pub trust_server_certificate: bool,
+    pub tls: TlsTrust,
     pub auth: PostgresAuth,
     /// Optional SPN override for Kerberos / SSPI (defaults to `postgres/<host>`).
     pub spn: Option<String>,
@@ -247,6 +294,7 @@ pub struct Mssql {
     /// Explicit opt-in to skip TLS certificate chain verification for internal/dev
     /// self-signed SQL Server certificates. Defaults to `false`.
     pub trust_server_certificate: bool,
+    pub tls: TlsTrust,
     /// Optional `schema` or `schema.table` pins. Empty means list all user schemas.
     pub pins: Vec<String>,
 }
@@ -262,6 +310,8 @@ pub enum MysqlAuth {
     Azure,
     /// Borrow a short-lived AWS RDS IAM token via `aws` CLI.
     Aws,
+    /// Borrow a Cloud SQL IAM login token via `gcloud sql`. (DB-041)
+    Gcloud,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,6 +330,7 @@ pub struct Mysql {
     /// Explicit opt-in to skip TLS certificate chain verification for internal/dev
     /// self-signed MySQL/MariaDB certificates. Defaults to `false`.
     pub trust_server_certificate: bool,
+    pub tls: TlsTrust,
     /// Optional `schema` or `schema.table` pins. Empty means list all user schemas.
     pub pins: Vec<String>,
 }
@@ -699,9 +750,14 @@ fn connection(section: &Section) -> Result<Connection, String> {
         ty @ ("oracle" | "db2" | "hana" | "saphana" | "teradata" | "vantage") => enterprise::connection(section, ty)?,
         "elasticsearch" | "elastic" | "es" => search::connection(section, SearchEngine::Elasticsearch)?,
         "opensearch" => search::connection(section, SearchEngine::OpenSearch)?,
-        "redis" => redis::connection(section, RedisFlavor::Redis)?,
-        "valkey" => redis::connection(section, RedisFlavor::Valkey)?,
-        "mongodb" => mongodb::connection(section)?,
+        // Dragonfly, Garnet, KeyDB and Kvrocks speak RESP. (DB-040)
+        "redis" | "dragonfly" | "dragonflydb" | "garnet" | "keydb" => {
+            redis::connection(section, RedisFlavor::Redis, 6379)?
+        }
+        "kvrocks" => redis::connection(section, RedisFlavor::Redis, 6666)?,
+        "valkey" => redis::connection(section, RedisFlavor::Valkey, 6379)?,
+        // FerretDB speaks the MongoDB protocol. (DB-040)
+        "mongodb" | "ferretdb" => mongodb::connection(section)?,
         "dynamodb" => dynamodb::connection(section)?,
         "d1" | "cloudflare-d1" => d1::connection(section)?,
         "spanner" => spanner::connection(section)?,
@@ -783,7 +839,8 @@ fn connection(section: &Section) -> Result<Connection, String> {
             })
         }
         ty @ ("postgres" | "postgresql" | "cockroachdb" | "cockroach" | "timescaledb" | "supabase" | "neon"
-        | "alloydb" | "greenplum" | "yugabytedb" | "yugabyte" | "ysql") => {
+        | "alloydb" | "greenplum" | "yugabytedb" | "yugabyte" | "ysql" | "materialize" | "risingwave"
+        | "cratedb" | "crate" | "paradedb" | "dsql" | "aurora-dsql") => {
             if section.get("password").is_some_and(|v| !v.is_empty()) {
                 return Err(format!(
                     "connection [{name}] must not store `password` in connections.ini; use PGPASSWORD or ~/.pgpass"
@@ -793,11 +850,18 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 "cockroachdb" | "cockroach" => 26257,
                 // YugabyteDB's YSQL listens on 5433. (DB-036)
                 "yugabytedb" | "yugabyte" | "ysql" => 5433,
+                // PostgreSQL-protocol engines on their own ports. (DB-040)
+                "materialize" => 6875,
+                "risingwave" => 4566,
                 _ => 5432,
             };
             let port = parse_port(name, optional("port"), default_port)?;
             let sslmode = parse_sslmode(name, optional("sslmode"))?;
+            // Aurora DSQL logs in with its own IAM token, as the `admin` role
+            // unless told otherwise, to the one `postgres` database. (DB-041)
+            let dsql = matches!(ty, "dsql" | "aurora-dsql");
             let auth = match optional("auth") {
+                None if dsql => PostgresAuth::Dsql,
                 None => PostgresAuth::Standard,
                 Some(raw) => match raw.to_ascii_lowercase().as_str() {
                     "standard" | "password" | "scram" | "cert" | "peer" | "integrated" | "kerberos" | "sspi" => {
@@ -805,21 +869,31 @@ fn connection(section: &Section) -> Result<Connection, String> {
                     }
                     "azure" | "entra" | "aad" => PostgresAuth::Azure,
                     "aws" | "iam" => PostgresAuth::Aws,
+                    "dsql" => PostgresAuth::Dsql,
+                    "gcloud" | "google" | "cloudsql" => PostgresAuth::Gcloud,
                     _ => {
                         return Err(format!(
-                            "connection [{name}] has invalid `auth` value `{raw}` (use `standard`, `azure`, or `aws`)"
+                            "connection [{name}] has invalid `auth` value `{raw}` (use `standard`, `azure`, `aws`, `dsql`, or `gcloud`)"
                         ));
                     }
                 },
             };
+            let database = match optional("database") {
+                Some(database) => database,
+                None if dsql => "postgres".into(),
+                None => required("database")?.to_string(),
+            };
+            let user = optional("user").or_else(|| dsql.then(|| "admin".to_string()));
             Kind::Postgres(Postgres {
                 host: required("host")?.to_string(),
                 port,
-                database: required("database")?.to_string(),
-                user: optional("user"),
+                database,
+                user,
                 sslmode,
                 sslcert: optional("sslcert").map(PathBuf::from),
                 sslkey: optional("sslkey").map(PathBuf::from),
+                trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+                tls: tls_trust(section)?,
                 auth,
                 spn: optional("spn"),
                 pins: parse_pins(section.get("pin")),
@@ -859,10 +933,12 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 spn: optional("spn"),
                 sslmode,
                 trust_server_certificate,
+                tls: tls_trust(section)?,
                 pins: parse_pins(section.get("pin")),
             })
         }
-        ty @ ("mysql" | "mariadb" | "tidb" | "singlestore" | "starrocks" | "doris" | "planetscale") => {
+        ty @ ("mysql" | "mariadb" | "tidb" | "singlestore" | "starrocks" | "doris" | "planetscale" | "dolt"
+        | "vitess" | "oceanbase") => {
             if section.get("password").is_some_and(|v| !v.is_empty()) {
                 return Err(format!(
                     "connection [{name}] must not store `password` in connections.ini; use MYSQL_PWD or ~/.my.cnf"
@@ -871,6 +947,8 @@ fn connection(section: &Section) -> Result<Connection, String> {
             let default_port = match ty {
                 "tidb" => 4000,
                 "starrocks" | "doris" => 9030,
+                // OceanBase's MySQL mode listens on 2881. (DB-040)
+                "oceanbase" => 2881,
                 _ => 3306,
             };
             let port = parse_port(name, optional("port"), default_port)?;
@@ -881,9 +959,10 @@ fn connection(section: &Section) -> Result<Connection, String> {
                     "standard" | "password" | "native" | "sha2" | "cert" | "socket" => MysqlAuth::Standard,
                     "azure" | "entra" | "aad" => MysqlAuth::Azure,
                     "aws" | "iam" => MysqlAuth::Aws,
+                    "gcloud" | "google" | "cloudsql" => MysqlAuth::Gcloud,
                     _ => {
                         return Err(format!(
-                            "connection [{name}] has invalid `auth` value `{raw}` (use `standard`, `azure`, or `aws`)"
+                            "connection [{name}] has invalid `auth` value `{raw}` (use `standard`, `azure`, `aws`, or `gcloud`)"
                         ));
                     }
                 },
@@ -899,6 +978,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 sslcert: optional("sslcert").map(PathBuf::from),
                 sslkey: optional("sslkey").map(PathBuf::from),
                 trust_server_certificate,
+                tls: tls_trust(section)?,
                 pins: parse_pins(section.get("pin")),
             })
         }

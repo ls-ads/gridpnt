@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -38,7 +38,9 @@ Common flags for `gridpnt config add NAME`:
   --database NAME    database name
   --namespace NAME   SurrealDB namespace
   --collection NAME  vector database collection for queries that name none
-  --tenant NAME      Chroma tenant
+  --tenant NAME      Chroma tenant, or the X-Scope-OrgID for a multi-tenant Prometheus
+  --ssl-ca FILE      PEM file of CA certificates to trust instead of the OS store
+  --tls-server-name NAME  name the server's certificate must carry, if not the host
   --bucket NAME      Couchbase bucket (with --bucket-scope: where names in queries resolve)
   --bucket-scope NAME  Couchbase scope in that bucket
   --auth-level LEVEL  root | namespace | database: where a SurrealDB user is defined
@@ -159,6 +161,17 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
     (53, "milvus", "Milvus (vector search over HTTP/HTTPS)"),
     (54, "zilliz", "Zilliz Cloud (managed Milvus)"),
     (55, "pinecone", "Pinecone (vector search over HTTPS)"),
+    (56, "materialize", "Materialize (PostgreSQL protocol, port 6875)"),
+    (57, "risingwave", "RisingWave (PostgreSQL protocol, port 4566)"),
+    (58, "cratedb", "CrateDB (PostgreSQL protocol)"),
+    (59, "dsql", "Amazon Aurora DSQL (PostgreSQL protocol, IAM token)"),
+    (60, "dolt", "Dolt (MySQL protocol)"),
+    (61, "oceanbase", "OceanBase, MySQL mode (port 2881)"),
+    (62, "vitess", "Vitess (MySQL protocol)"),
+    (63, "ferretdb", "FerretDB (MongoDB protocol)"),
+    (64, "dragonfly", "Dragonfly (RESP)"),
+    (65, "garnet", "Microsoft Garnet (RESP)"),
+    (66, "kvrocks", "Apache Kvrocks (RESP, port 6666)"),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -467,6 +480,9 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "bucket" => Some("bucket"),
         "collection" => Some("collection"),
         "tenant" => Some("tenant"),
+        "ssl-ca" | "ssl_ca" => Some("ssl_ca"),
+        "sslrootcert" => Some("sslrootcert"),
+        "tls-server-name" | "tls_server_name" => Some("tls_server_name"),
         "bucket-scope" | "bucket_scope" => Some("scope"),
         "auth-level" | "auth_level" => Some("auth_level"),
         "container" => Some("container"),
@@ -666,20 +682,28 @@ fn interactive_add(
                 )?,
             );
         }
-        "postgres" | "yugabytedb" => {
+        "dsql" => {
+            entries.push((
+                "host".into(),
+                prompt_required(input, out, "Cluster endpoint (e.g. abc123.dsql.us-east-1.on.aws)")?,
+            ));
+            push_opt(&mut entries, "user", prompt_optional(input, out, "Role [admin]")?);
+        }
+        "postgres" | "yugabytedb" | "materialize" | "risingwave" | "cratedb" => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host (or Unix socket directory)")?,
             ));
-            let port = if backend == "yugabytedb" {
-                "Port [5433]"
-            } else {
-                "Port [5432]"
+            let port = match backend {
+                "yugabytedb" => "Port [5433]",
+                "materialize" => "Port [6875]",
+                "risingwave" => "Port [4566]",
+                _ => "Port [5432]",
             };
             push_opt(&mut entries, "port", prompt_optional(input, out, port)?);
             entries.push(("database".into(), prompt_required(input, out, "Database")?));
             push_opt(&mut entries, "user", prompt_optional(input, out, "User [optional]")?);
-            let auth = prompt_optional(input, out, "Auth (standard / azure / aws) [standard]")?;
+            let auth = prompt_optional(input, out, "Auth (standard / azure / aws / gcloud) [standard]")?;
             if let Some(a) = auth
                 && !a.eq_ignore_ascii_case("standard")
             {
@@ -731,19 +755,24 @@ fn interactive_add(
                 prompt_optional(input, out, "Schema pins (e.g. dbo, sales) [optional]")?,
             );
         }
-        "mysql" => {
+        "mysql" | "dolt" | "oceanbase" | "vitess" => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host (or Unix socket path)")?,
             ));
-            push_opt(&mut entries, "port", prompt_optional(input, out, "Port [3306]")?);
+            let port = if backend == "oceanbase" {
+                "Port [2881]"
+            } else {
+                "Port [3306]"
+            };
+            push_opt(&mut entries, "port", prompt_optional(input, out, port)?);
             push_opt(
                 &mut entries,
                 "database",
                 prompt_optional(input, out, "Default database/schema [optional]")?,
             );
             push_opt(&mut entries, "user", prompt_optional(input, out, "User [optional]")?);
-            let auth = prompt_optional(input, out, "Auth (standard / azure / aws) [standard]")?;
+            let auth = prompt_optional(input, out, "Auth (standard / azure / aws / gcloud) [standard]")?;
             if let Some(a) = auth
                 && !a.eq_ignore_ascii_case("standard")
             {
@@ -1029,12 +1058,17 @@ fn interactive_add(
                 prompt_optional(input, out, "Index, alias or data stream pins (e.g. logs-*) [optional]")?,
             );
         }
-        "redis" | "valkey" => {
+        "redis" | "valkey" | "dragonfly" | "garnet" | "kvrocks" => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host (e.g. localhost or rediss://cache.example.com)")?,
             ));
-            push_opt(&mut entries, "port", prompt_optional(input, out, "Port [6379]")?);
+            let port = if backend == "kvrocks" {
+                "Port [6666]"
+            } else {
+                "Port [6379]"
+            };
+            push_opt(&mut entries, "port", prompt_optional(input, out, port)?);
             push_opt(
                 &mut entries,
                 "user",
@@ -1265,6 +1299,11 @@ fn interactive_add(
                     "user",
                     "User for HTTP Basic auth [optional; password from the environment]",
                 ),
+                (
+                    "auth",
+                    "Managed service auth (aws / google / azure) [optional; standard]",
+                ),
+                ("tenant", "Tenant sent as X-Scope-OrgID (Mimir, Cortex) [optional]"),
                 ("pin", "Metric name prefixes to list (e.g. http_, node_) [optional]"),
             ] {
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
@@ -1420,7 +1459,7 @@ fn interactive_add(
                 )?,
             );
         }
-        "mongodb" | "documentdb" => {
+        "mongodb" | "documentdb" | "ferretdb" => {
             entries.push((
                 "host".into(),
                 prompt_required(input, out, "Host or comma-separated host:port seeds")?,
@@ -1586,6 +1625,10 @@ fn interactive_add(
             | "neo4j"
             | "redis"
             | "valkey"
+            | "dragonfly"
+            | "garnet"
+            | "kvrocks"
+            | "ferretdb"
             | "mongodb"
             | "documentdb"
             | "dynamodb"
@@ -1673,6 +1716,9 @@ fn parse_backend_choice(raw: &str) -> Result<&'static str, String> {
         "cb" | "n1ql" => Ok("couchbase"),
         "yugabyte" | "ysql" => Ok("yugabytedb"),
         "docdb" => Ok("documentdb"),
+        "crate" => Ok("cratedb"),
+        "aurora-dsql" => Ok("dsql"),
+        "dragonflydb" => Ok("dragonfly"),
         "chromadb" => Ok("chroma"),
         other => Err(format!(
             "unknown backend `{other}` (choose 1-{} from the menu or enter a backend name)",

@@ -19,13 +19,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use rustls::pki_types::ServerName;
-use rustls_platform_verifier::BuilderVerifierExt;
-
 use super::types::{self, ColumnMeta, Cursor};
-use crate::backend::auth_ext::{SecurityExchange, TrustAnyServerCert};
-use crate::backend::{ResultSet, Value};
-use crate::config::SslMode;
+use crate::backend::auth_ext::SecurityExchange;
+use crate::backend::{ResultSet, Value, tls};
+use crate::config::{SslMode, TlsTrust};
 
 const TDS_VERSION_7_4: u32 = 0x7400_0004;
 const DEFAULT_PACKET_SIZE: usize = 4096;
@@ -106,6 +103,7 @@ pub struct ConnectConfig {
     pub auth: MssqlWireAuth,
     pub sslmode: SslMode,
     pub trust_server_certificate: bool,
+    pub tls: TlsTrust,
     pub read_only_intent: bool,
 }
 
@@ -230,7 +228,7 @@ impl Client {
                 .map_err(|e| format!("failed to send SQL Server login: {e}"))?;
             Transport::Plain(tcp)
         } else {
-            let mut tls_conn = handshake_tls_over_prelogin(&mut tcp, host, cfg.trust_server_certificate)?;
+            let mut tls_conn = handshake_tls_over_prelogin(&mut tcp, host, cfg.trust_server_certificate, &cfg.tls)?;
             let encrypt_session = client_enc == ENC_ON || matches!(server_enc, ENC_ON | ENC_REQ);
             if encrypt_session {
                 let mut stream = rustls::StreamOwned::new(tls_conn, tcp);
@@ -1145,22 +1143,10 @@ fn handshake_tls_over_prelogin(
     tcp: &mut TcpStream,
     host: &str,
     trust_server_certificate: bool,
+    trust: &TlsTrust,
 ) -> Result<rustls::ClientConnection, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let tls_cfg = if trust_server_certificate {
-        rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(TrustAnyServerCert))
-            .with_no_client_auth()
-    } else {
-        rustls::ClientConfig::builder()
-            .with_platform_verifier()
-            .map_err(|e| format!("cannot initialize OS TLS trust store: {e}"))?
-            .with_no_client_auth()
-    };
-
-    let server_name =
-        ServerName::try_from(host.to_string()).map_err(|_| format!("invalid TLS server name `{host}`"))?;
+    let tls_cfg = tls::verifier(trust_server_certificate, trust)?.with_no_client_auth();
+    let server_name = tls::server_name(host, trust)?;
     let mut conn = rustls::ClientConnection::new(Arc::new(tls_cfg), server_name)
         .map_err(|e| format!("cannot start SQL Server TLS session: {e}"))?;
 

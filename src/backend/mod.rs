@@ -47,6 +47,7 @@ pub mod snowflake;
 pub mod spanner;
 pub mod sqlite;
 pub mod teradata;
+pub mod tls;
 pub mod trino;
 pub mod vector;
 

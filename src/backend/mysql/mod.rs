@@ -66,6 +66,10 @@ impl Mysql {
                 Some(tok) => Some(tok),
                 None => Some(auth_ext::aws_rds_auth_token(&cfg.host, cfg.port, &user)?),
             },
+            MysqlAuth::Gcloud => match std::env::var("MYSQL_PWD").ok().filter(|v| !v.is_empty()) {
+                Some(tok) => Some(tok),
+                None => Some(auth_ext::gcloud_sql_login_token("MYSQL_PWD")?),
+            },
         };
         Self::connect_with_options(name, cfg, user, password, write_enabled)
     }
@@ -93,6 +97,7 @@ impl Mysql {
             sslcert: cfg.sslcert.clone(),
             sslkey: cfg.sslkey.clone(),
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })?;
         Ok(Mysql {
             name,
@@ -122,10 +127,17 @@ impl Mysql {
                 .collect());
         }
 
-        let sql = "SELECT SCHEMA_NAME \
-                   FROM information_schema.SCHEMATA \
-                   WHERE SCHEMA_NAME NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
-                   ORDER BY SCHEMA_NAME";
+        // Vitess (and PlanetScale's MySQL) passes `information_schema.SCHEMATA`
+        // to one tablet, which names its own databases (`vt_<keyspace>_0`,
+        // `_vt`); `SHOW DATABASES` lists the keyspaces queries use. (DB-040)
+        let sql = if self.client.server_version.contains("Vitess") {
+            "SHOW DATABASES"
+        } else {
+            "SELECT SCHEMA_NAME \
+             FROM information_schema.SCHEMATA \
+             WHERE SCHEMA_NAME NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
+             ORDER BY SCHEMA_NAME"
+        };
         let rs = self
             .client
             .query(sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
@@ -137,6 +149,9 @@ impl Mysql {
                 if matches!(
                     name.to_ascii_lowercase().as_str(),
                     "information_schema" | "mysql" | "performance_schema" | "sys" | "metrics_schema" | "_statistics_"
+                        // OceanBase's and Vitess's own system databases. (DB-040)
+                        | "oceanbase"
+                        | "_vt"
                 ) {
                     return None;
                 }

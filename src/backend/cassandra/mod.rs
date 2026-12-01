@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, endpoint};
-use crate::config;
+use crate::config::{self, TlsTrust};
 use crate::guard;
 use wire::{Connection, Failure, Target};
 
@@ -130,6 +130,7 @@ impl Cassandra {
             port: cfg.port,
             tls,
             trust_server_certificate: cfg.trust_server_certificate,
+            trust: cfg.tls.clone(),
             user: cfg
                 .user
                 .clone()
@@ -163,6 +164,7 @@ impl Cassandra {
             port,
             tls: false,
             trust_server_certificate: false,
+            trust: TlsTrust::default(),
             user: user.unwrap_or_default().into(),
             password: password.map(String::from),
             password_var: "CASSANDRA_PASSWORD".into(),
@@ -509,6 +511,7 @@ mod tls_policy {
             keyspace: None,
             sslmode,
             trust_server_certificate: false,
+            tls: Default::default(),
             pins: Vec::new(),
         };
         Cassandra::from_config("t".into(), &cfg).unwrap().target.tls

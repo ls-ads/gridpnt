@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use client::Client;
-pub use client::Credentials;
+pub use client::{Credentials, Managed};
 use serde_json::Value as Json;
 
 use super::enterprise::{Operation, http};

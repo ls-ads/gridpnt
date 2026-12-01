@@ -95,7 +95,11 @@ fn numbered(name: &str, n: usize) -> Vec<(Json, &'static str)> {
 }
 
 fn answer(request: &Request) -> Response {
-    if request.header("authorization") != Some(TOKEN) {
+    // The fixed token, or any SigV4 signature (the test checks its parts).
+    let signed = request
+        .header("authorization")
+        .is_some_and(|a| a.starts_with("AWS4-HMAC-SHA256 Credential="));
+    if request.header("authorization") != Some(TOKEN) && !signed {
         return Response::text(401, "text/plain", "Unauthorized");
     }
     let path = request.path.split_once('?').map_or(request.path.as_str(), |(p, _)| p);

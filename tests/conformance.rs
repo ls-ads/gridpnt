@@ -416,6 +416,8 @@ fn postgres_passes_conformance() {
         sslmode: Some(SslMode::Prefer),
         sslcert: None,
         sslkey: None,
+        trust_server_certificate: false,
+        tls: Default::default(),
         auth: gridpnt::config::PostgresAuth::Standard,
         spn: None,
         pins: Vec::new(),
@@ -656,6 +658,7 @@ fn mssql_passes_conformance() {
         spn: None,
         sslmode: Some(SslMode::Prefer),
         trust_server_certificate: false,
+        tls: Default::default(),
         pins: Vec::new(),
     };
     let ms = Mssql::connect_with_password("ms-conf".into(), &cfg, "ms-secret".into()).unwrap();
@@ -715,6 +718,7 @@ fn mysql_passes_conformance() {
         sslcert: None,
         sslkey: None,
         trust_server_certificate: false,
+        tls: Default::default(),
         pins: Vec::new(),
     };
     let my = Mysql::connect_with_password("my-conf".into(), &cfg, Some("my-secret".into())).unwrap();
@@ -2239,6 +2243,8 @@ fn prometheus_passes_conformance() {
         engine: "Prometheus",
         base_url: server.url(),
         authorization: Some(prometheus_mock::TOKEN.into()),
+        managed: None,
+        tenant: None,
         trust_server_certificate: false,
         series_limit: true,
     };

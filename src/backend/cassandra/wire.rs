@@ -14,12 +14,10 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustls::pki_types::ServerName;
-use rustls_platform_verifier::BuilderVerifierExt;
-
 use super::frame::{self, Reader};
 use super::types::CqlType;
-use crate::backend::auth_ext::TrustAnyServerCert;
+use crate::backend::tls;
+use crate::config::TlsTrust;
 
 const REQUEST_VERSION: u8 = 0x04;
 const RESPONSE_VERSION: u8 = 0x84;
@@ -46,6 +44,8 @@ pub(super) struct Target {
     pub port: u16,
     pub tls: bool,
     pub trust_server_certificate: bool,
+    /// A CA file and server name beyond the OS trust store. (DB-039)
+    pub trust: TlsTrust,
     pub user: String,
     pub password: Option<String>,
     /// The environment variable that holds the password, for messages.
@@ -370,20 +370,10 @@ fn tls(
     deadline: Instant,
 ) -> Outcome<rustls::StreamOwned<rustls::ClientConnection, TcpStream>> {
     let setup = |e: &dyn std::fmt::Display| Failure::Broken(format!("{} TLS setup failed: {e}", target.name));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let base = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| setup(&e))?;
-    let config = if target.trust_server_certificate {
-        base.dangerous()
-            .with_custom_certificate_verifier(Arc::new(TrustAnyServerCert))
-            .with_no_client_auth()
-    } else {
-        base.with_platform_verifier()
-            .map_err(|e| setup(&e))?
-            .with_no_client_auth()
-    };
-    let server_name = ServerName::try_from(target.host.clone()).map_err(|e| setup(&e))?;
+    let config = tls::verifier(target.trust_server_certificate, &target.trust)
+        .map_err(|e| setup(&e))?
+        .with_no_client_auth();
+    let server_name = tls::server_name(&target.host, &target.trust).map_err(|e| setup(&e))?;
     let mut conn = rustls::ClientConnection::new(Arc::new(config), server_name).map_err(|e| setup(&e))?;
     let wait = remaining(deadline)?;
     socket.set_read_timeout(Some(wait)).map_err(io_failure)?;

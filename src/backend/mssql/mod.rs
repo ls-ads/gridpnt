@@ -95,6 +95,7 @@ impl Mssql {
             auth,
             sslmode,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
             read_only_intent: !write_enabled,
         })?;
         Ok(Mssql {

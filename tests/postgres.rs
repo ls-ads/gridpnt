@@ -27,6 +27,8 @@ fn connect_mock(port: u16, sslmode: Option<SslMode>, pins: Vec<String>) -> Resul
         sslmode,
         sslcert: None,
         sslkey: None,
+        trust_server_certificate: false,
+        tls: Default::default(),
         auth: PostgresAuth::Standard,
         spn: None,
         pins,
@@ -52,6 +54,8 @@ fn startup_sets_read_only_and_authenticates_trust_cleartext_md5_and_scram() {
             sslmode: SslMode::Prefer,
             sslcert: None,
             sslkey: None,
+            trust_server_certificate: false,
+            tls: Default::default(),
             spn: None,
         })
         .expect("auth handshake should succeed");
@@ -75,6 +79,8 @@ fn startup_sets_read_only_and_authenticates_trust_cleartext_md5_and_scram() {
         sslmode: SslMode::Disable,
         sslcert: None,
         sslkey: None,
+        trust_server_certificate: false,
+        tls: Default::default(),
         spn: None,
     })
     .err()
@@ -273,6 +279,8 @@ fn postgres_connects_over_unix_domain_socket() {
         sslmode: SslMode::Disable,
         sslcert: None,
         sslkey: None,
+        trust_server_certificate: false,
+        tls: Default::default(),
         spn: None,
     })
     .expect("Unix socket startup should succeed");
@@ -280,4 +288,28 @@ fn postgres_connects_over_unix_domain_socket() {
     drop(client);
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn token_logins_need_tls_and_are_refused_before_a_token_is_minted() {
+    for auth in [PostgresAuth::Aws, PostgresAuth::Azure] {
+        for sslmode in [Some(SslMode::Prefer), Some(SslMode::Disable)] {
+            let cfg = PgConfig {
+                host: "db.example.com".into(),
+                port: 5432,
+                database: "app".into(),
+                user: Some("alice".into()),
+                sslmode,
+                sslcert: None,
+                sslkey: None,
+                trust_server_certificate: false,
+                tls: Default::default(),
+                auth,
+                spn: None,
+                pins: Vec::new(),
+            };
+            let error = Postgres::connect("pgtest".into(), &cfg).err().unwrap();
+            assert!(error.contains("need TLS"), "{error}");
+        }
+    }
 }

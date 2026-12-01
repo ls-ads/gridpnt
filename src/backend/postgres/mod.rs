@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::backend::auth_ext;
 use crate::backend::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use crate::backend::{auth_ext, endpoint};
 use crate::config::{Postgres as PostgresConfig, PostgresAuth, SslMode};
 use wire::{CancelAddr, Client, ConnectConfig};
 
@@ -35,6 +35,15 @@ pub struct Postgres {
 
 impl Postgres {
     pub fn connect(name: String, settings: &PostgresConfig) -> Result<Self> {
+        let sslmode = settings.sslmode.unwrap_or_else(|| default_sslmode(&settings.host));
+        // A token travels as the password, so it never crosses a network
+        // without TLS; this is checked before one is minted. (DB-039)
+        let remote = !settings.host.starts_with('/') && !endpoint::is_loopback(&settings.host);
+        if settings.auth != PostgresAuth::Standard && remote && sslmode != SslMode::Require {
+            return Err(
+                "token logins (`auth = aws`, `azure`, `dsql` or `gcloud`) send the token as the password, so they need TLS: set `sslmode = require` (or leave it unset)".into(),
+            );
+        }
         let user = auth::resolve_user(settings.user.as_deref())?;
         let password = match settings.auth {
             PostgresAuth::Standard => auth::resolve_password(&settings.host, settings.port, &settings.database, &user),
@@ -46,8 +55,15 @@ impl Postgres {
                 Some(tok) => Some(tok),
                 None => Some(auth_ext::aws_rds_auth_token(&settings.host, settings.port, &user)?),
             },
+            PostgresAuth::Dsql => match std::env::var("PGPASSWORD").ok().filter(|v| !v.is_empty()) {
+                Some(tok) => Some(tok),
+                None => Some(auth_ext::aws_dsql_auth_token(&settings.host, &user)?),
+            },
+            PostgresAuth::Gcloud => match std::env::var("PGPASSWORD").ok().filter(|v| !v.is_empty()) {
+                Some(tok) => Some(tok),
+                None => Some(auth_ext::gcloud_sql_login_token("PGPASSWORD")?),
+            },
         };
-        let sslmode = settings.sslmode.unwrap_or_else(|| default_sslmode(&settings.host));
 
         let client = Client::connect(&ConnectConfig {
             host: settings.host.clone(),
@@ -58,6 +74,8 @@ impl Postgres {
             sslmode,
             sslcert: settings.sslcert.clone(),
             sslkey: settings.sslkey.clone(),
+            trust_server_certificate: settings.trust_server_certificate,
+            tls: settings.tls.clone(),
             spn: settings.spn.clone(),
         })?;
 
@@ -398,18 +416,22 @@ impl Backend for Postgres {
 }
 
 fn is_dialect_system_schema(name: &str) -> bool {
-    matches!(
-        name,
-        "crdb_internal"
-            | "pg_extension"
-            | "pg_internal"
-            | "catalog_history"
-            | "pg_automv"
-            | "_timescaledb_internal"
-            | "_timescaledb_catalog"
-            | "_timescaledb_config"
-            | "_timescaledb_cache"
-    )
+    // Materialize's catalogs are `mz_catalog`, `mz_internal`, `mz_introspection`
+    // and the like; RisingWave's is `rw_catalog`. (DB-040)
+    name.starts_with("mz_")
+        || matches!(
+            name,
+            "crdb_internal"
+                | "rw_catalog"
+                | "pg_extension"
+                | "pg_internal"
+                | "catalog_history"
+                | "pg_automv"
+                | "_timescaledb_internal"
+                | "_timescaledb_catalog"
+                | "_timescaledb_config"
+                | "_timescaledb_cache"
+        )
 }
 
 fn default_sslmode(host: &str) -> SslMode {

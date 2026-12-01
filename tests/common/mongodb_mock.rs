@@ -29,6 +29,8 @@ pub struct Options {
     pub extra_exchange: bool,
     pub tls: bool,
     pub message_limit: Option<i32>,
+    /// Answer like FerretDB, which does not know `authorizedDatabases`.
+    pub ferretdb: bool,
 }
 #[derive(Default)]
 struct State {
@@ -85,6 +87,7 @@ impl FakeMongo {
             replica_set: None,
             sslmode: None,
             trust_server_certificate: false,
+            tls: Default::default(),
             pins: vec![],
         }
     }
@@ -166,6 +169,9 @@ fn serve(stream: TcpStream, state: &State, opts: Options) -> io::Result<()> {
                 hi
             }
             "saslStart" | "saslContinue" => login.answer(&cmd, &opts),
+            "listDatabases" if opts.ferretdb && cmd.get("authorizedDatabases").is_some() => {
+                json!({"ok":0,"code":2,"codeName":"BadValue","errmsg":"authorizedDatabases is an unknown field"})
+            }
             _ if !opts.mechanism.is_empty() && !login.authenticated => json!({"ok":0,"code":13,"errmsg":SERVER_SECRET}),
             "find" if cmd["find"] == "slow" => {
                 let mut byte = [0];

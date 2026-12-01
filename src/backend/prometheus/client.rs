@@ -8,22 +8,43 @@
 //! privacy mode. (D-024)
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::Value as Json;
 use ureq::Agent;
 
+use crate::backend::cloud_auth::{AwsCredentials, GcpTokenSource};
 use crate::backend::enterprise::rows::BYTE_LIMIT;
-use crate::backend::{Result, ResultSet, Value, cloud_auth, endpoint};
-use crate::config;
+use crate::backend::{Result, ResultSet, Value, auth_ext, cloud_auth, endpoint};
+use crate::config::{self, PromAuth};
 
 const MAX_BODY_BYTES: u64 = 128 * 1024 * 1024;
+/// Google's token for reading Cloud Monitoring.
+const MONITORING_READ_SCOPE: &str = "https://www.googleapis.com/auth/monitoring.read";
+/// The Entra resource for Azure Monitor's managed Prometheus.
+const AZURE_PROMETHEUS_RESOURCE: &str = "https://prometheus.monitor.azure.com";
+/// Google and Entra tokens last an hour; mint a new one well before that.
+const TOKEN_REFRESH: Duration = Duration::from_secs(45 * 60);
+
+/// A managed service's own way of proving who is asking. (DB-041)
+pub enum Managed {
+    /// SigV4 for `aps`: Amazon Managed Service for Prometheus.
+    Aws { creds: AwsCredentials, region: String },
+    /// A Google token: Google Cloud Managed Service for Prometheus.
+    Google(GcpTokenSource),
+    /// An Entra token from `az`: Azure Monitor's managed Prometheus.
+    Azure,
+}
 
 pub struct Credentials {
     pub engine: &'static str,
     pub base_url: String,
     pub authorization: Option<String>,
+    /// Signing or a cloud token in place of `authorization`.
+    pub managed: Option<Managed>,
+    /// The tenant sent as `X-Scope-OrgID`.
+    pub tenant: Option<String>,
     pub trust_server_certificate: bool,
     /// Whether the server takes `limit` (Prometheus does; VictoriaMetrics does not say).
     pub series_limit: bool,
@@ -33,20 +54,76 @@ impl Credentials {
     pub fn from_config(cfg: &config::Prometheus) -> Result<Self> {
         let engine = cfg.flavor.name();
         let (password, token) = cfg.flavor.variables();
+        let base_url = endpoint::base_url(engine, &cfg.host, cfg.port, cfg.sslmode, cfg.flavor.default_port())?;
+        let host = authority(&base_url)
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let https = base_url.starts_with("https://");
+        // Each cloud's credential goes only to that cloud's own hosts.
+        let managed = match cfg.auth {
+            PromAuth::Standard => None,
+            PromAuth::Aws => {
+                if !https || !(host.ends_with(".amazonaws.com") || host.ends_with(".amazonaws.com.cn")) {
+                    return Err(format!(
+                        "refusing to sign requests for `{host}`: Amazon Managed Service for Prometheus is under amazonaws.com"
+                    ));
+                }
+                let from_host = host
+                    .strip_prefix("aps-workspaces.")
+                    .and_then(|rest| rest.split('.').next());
+                let (creds, region) =
+                    cloud_auth::resolve_aws_from_system(cfg.profile.as_deref(), cfg.region.as_deref().or(from_host))?;
+                Some(Managed::Aws { creds, region })
+            }
+            PromAuth::Google => {
+                if !cloud_auth::is_google_api(&base_url) {
+                    return Err(format!(
+                        "refusing to send a Google token to `{host}`: Google's APIs are under googleapis.com"
+                    ));
+                }
+                let (source, _) =
+                    cloud_auth::resolve_gcp_from_system(cfg.credentials_file.as_deref(), MONITORING_READ_SCOPE)?;
+                Some(Managed::Google(source))
+            }
+            PromAuth::Azure => {
+                if !https || !host.ends_with(".prometheus.monitor.azure.com") {
+                    return Err(format!(
+                        "refusing to send an Entra token to `{host}`: Azure Monitor's Prometheus endpoints are under prometheus.monitor.azure.com"
+                    ));
+                }
+                Some(Managed::Azure)
+            }
+        };
+        let authorization = match managed {
+            Some(_) => None,
+            None => endpoint::authorization(engine, cfg.user.as_deref(), password, token)?,
+        };
         Ok(Credentials {
             engine,
-            base_url: endpoint::base_url(engine, &cfg.host, cfg.port, cfg.sslmode, cfg.flavor.default_port())?,
-            authorization: endpoint::authorization(engine, cfg.user.as_deref(), password, token)?,
+            base_url,
+            authorization,
+            managed,
+            tenant: cfg.tenant.clone(),
             trust_server_certificate: cfg.trust_server_certificate,
             series_limit: cfg.flavor == config::PromFlavor::Prometheus,
         })
     }
 }
 
+/// The `host[:port]` of a URL.
+fn authority(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
+}
+
 #[derive(Clone)]
 pub(super) struct Client {
     agent: Agent,
     pub creds: Arc<Credentials>,
+    /// A Google or Entra token and when it was minted.
+    token: Arc<Mutex<Option<(String, Instant)>>>,
 }
 
 impl Client {
@@ -54,7 +131,21 @@ impl Client {
         Client {
             agent: endpoint::agent(creds.trust_server_certificate),
             creds: Arc::new(creds),
+            token: Arc::default(),
         }
+    }
+
+    /// The cached cloud token, minted again once it is 45 minutes old.
+    fn bearer(&self, mint: impl FnOnce() -> Result<String>) -> Result<String> {
+        let mut cached = self.token.lock().unwrap();
+        if let Some((token, minted)) = cached.as_ref()
+            && minted.elapsed() < TOKEN_REFRESH
+        {
+            return Ok(format!("Bearer {token}"));
+        }
+        let token = mint()?;
+        *cached = Some((token.clone(), Instant::now()));
+        Ok(format!("Bearer {token}"))
     }
 
     /// `GET path?params` and return the reply's `data`.
@@ -69,10 +160,43 @@ impl Client {
             .timeout_global(Some(timeout))
             .build()
             .header("Accept", "application/json");
-        let request = match &self.creds.authorization {
-            Some(value) => request.header("Authorization", value),
+        let mut request = match &self.creds.tenant {
+            Some(tenant) => request.header("X-Scope-OrgID", tenant),
             None => request,
         };
+        match &self.creds.managed {
+            None => {
+                if let Some(value) = &self.creds.authorization {
+                    request = request.header("Authorization", value);
+                }
+            }
+            Some(Managed::Aws { creds, region }) => {
+                let host = authority(&url);
+                let path = url[url.find(host).map_or(0, |i| i + host.len())..]
+                    .split('?')
+                    .next()
+                    .unwrap_or("/");
+                let raw: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                let signature =
+                    cloud_auth::sign_aws_v4(creds, region, "aps", "GET", path, &raw, &[("host", host)], b"")?;
+                request = request
+                    .header("Host", host)
+                    .header("X-Amz-Date", &signature.amz_date)
+                    .header("X-Amz-Content-Sha256", &signature.content_sha256)
+                    .header("Authorization", &signature.authorization);
+                if let Some(token) = &signature.session_token {
+                    request = request.header("X-Amz-Security-Token", token);
+                }
+            }
+            Some(Managed::Google(source)) => {
+                let value = self.bearer(|| source.fetch_token(&self.agent))?;
+                request = request.header("Authorization", &value);
+            }
+            Some(Managed::Azure) => {
+                let value = self.bearer(|| auth_ext::az_access_token(&["--resource", AZURE_PROMETHEUS_RESOURCE]))?;
+                request = request.header("Authorization", &value);
+            }
+        }
         let mut response = request.call().map_err(|e| match e {
             // `enterprise::http::run` turns this into the caller's own timeout message.
             ureq::Error::Timeout(_) => "request timed out".to_string(),

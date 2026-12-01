@@ -27,16 +27,27 @@ impl MongoDb {
     }
 
     pub(super) fn catalog(&mut self, path: &[String]) -> Result<Vec<CatalogNode>> {
-        let pins = &self.cfg.pins;
+        let pins = &self.cfg.pins.clone();
         let op = Operation::new(&self.epoch, Duration::from_secs(30));
         match path {
             [] => {
-                let mut cmd = doc!("listDatabases" => 1,"nameOnly" => true,"authorizedDatabases" => true);
-                if !pins.is_empty() {
-                    let names = pins.iter().map(|p| p.split('.').next().unwrap_or(p).into()).collect();
-                    cmd.push("filter", name_filter(names));
-                }
-                let mut nodes = self.list("admin".into(), cmd, &op)?;
+                let command = |authorized: bool| {
+                    let mut cmd = doc!("listDatabases" => 1,"nameOnly" => true);
+                    if authorized {
+                        cmd.push("authorizedDatabases", true);
+                    }
+                    if !pins.is_empty() {
+                        let names = pins.iter().map(|p| p.split('.').next().unwrap_or(p).into()).collect();
+                        cmd.push("filter", name_filter(names));
+                    }
+                    cmd
+                };
+                let mut nodes = match self.list("admin".into(), command(true), &op) {
+                    // FerretDB does not know `authorizedDatabases`, and lists
+                    // what the user may see without it. (DB-040)
+                    Err(e) if e.contains("authorizedDatabases") => self.list("admin".into(), command(false), &op)?,
+                    other => other?,
+                };
                 nodes.retain(|n| self.visible(&n.name, None));
                 Ok(nodes)
             }

@@ -23,14 +23,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls_platform_verifier::BuilderVerifierExt;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use super::auth;
 use super::types::{self, ColumnDef};
-use crate::backend::auth_ext::TrustAnyServerCert;
-use crate::backend::{ResultSet, Value};
-use crate::config::SslMode;
+use crate::backend::{ResultSet, Value, tls};
+use crate::config::{SslMode, TlsTrust};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const KILL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -72,6 +70,7 @@ pub struct ConnectConfig {
     pub sslcert: Option<PathBuf>,
     pub sslkey: Option<PathBuf>,
     pub trust_server_certificate: bool,
+    pub tls: TlsTrust,
 }
 
 enum Transport {
@@ -801,18 +800,7 @@ fn connect_unix(path: &str, _timeout: Duration) -> Result<Transport, String> {
 }
 
 fn upgrade_tls(mut tcp: TcpStream, cfg: &ConnectConfig) -> Result<Transport, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let base = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS setup failed: {e}"))?;
-
-    let wants_client_auth = if cfg.trust_server_certificate {
-        base.dangerous()
-            .with_custom_certificate_verifier(Arc::new(TrustAnyServerCert))
-    } else {
-        base.with_platform_verifier()
-            .map_err(|e| format!("OS trust store setup failed: {e}"))?
-    };
+    let wants_client_auth = tls::verifier(cfg.trust_server_certificate, &cfg.tls)?;
 
     let (cert_path, key_path) = auth::resolve_client_tls(cfg.sslcert.as_deref(), cfg.sslkey.as_deref());
     let tls_config = match (cert_path, key_path) {
@@ -839,8 +827,7 @@ fn upgrade_tls(mut tcp: TcpStream, cfg: &ConnectConfig) -> Result<Transport, Str
         (None, None) => wants_client_auth.with_no_client_auth(),
     };
 
-    let server_name =
-        ServerName::try_from(cfg.host.clone()).map_err(|e| format!("invalid MySQL TLS host `{}`: {e}", cfg.host))?;
+    let server_name = tls::server_name(&cfg.host, &cfg.tls)?;
     let mut conn = rustls::ClientConnection::new(Arc::new(tls_config), server_name)
         .map_err(|e| format!("MySQL TLS setup failed: {e}"))?;
     // Complete TLS handshake immediately so certificate validation fails BEFORE credentials are sent.

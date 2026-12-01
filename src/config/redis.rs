@@ -2,7 +2,7 @@
 
 use std::net::Ipv6Addr;
 
-use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode, secret_key};
+use super::{Kind, Section, SslMode, TlsTrust, optional_bool, parse_pins, parse_sslmode, secret_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedisFlavor {
@@ -35,10 +35,11 @@ pub struct Redis {
     pub database: u32,
     pub sslmode: Option<SslMode>,
     pub trust_server_certificate: bool,
+    pub tls: TlsTrust,
     pub pins: Vec<String>,
 }
 
-pub(super) fn connection(section: &Section, flavor: RedisFlavor) -> Result<Kind, String> {
+pub(super) fn connection(section: &Section, flavor: RedisFlavor, default_port: u16) -> Result<Kind, String> {
     let name = &section.name;
     let secret_hint = || {
         format!(
@@ -111,7 +112,7 @@ pub(super) fn connection(section: &Section, flavor: RedisFlavor) -> Result<Kind,
         .map(parse_port)
         .transpose()?
         .or(uri_port)
-        .unwrap_or(6379);
+        .unwrap_or(default_port);
     let database = section
         .get("database")
         .map(parse_db)
@@ -133,6 +134,7 @@ pub(super) fn connection(section: &Section, flavor: RedisFlavor) -> Result<Kind,
         database,
         sslmode,
         trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+        tls: super::tls_trust(section)?,
         pins: parse_pins(section.get("pin")),
     }))
 }

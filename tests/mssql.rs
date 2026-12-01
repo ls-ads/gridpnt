@@ -28,6 +28,7 @@ fn connect_mock(port: u16, password: &str, sslmode: Option<SslMode>, pins: Vec<S
         spn: None,
         sslmode,
         trust_server_certificate: false,
+        tls: Default::default(),
         pins,
     };
     Mssql::connect_with_password("mstest".into(), &cfg, password.into())
@@ -222,6 +223,7 @@ fn ntlm_and_entra_fedauth_handshakes_authenticate_and_query() {
         spn: None,
         sslmode: Some(SslMode::Disable),
         trust_server_certificate: false,
+        tls: Default::default(),
         pins: Vec::new(),
     };
     let mut ntlm_conn = Mssql::connect_with_password("ms-ntlm".into(), &ntlm_cfg, "S3cret!".into()).unwrap();
@@ -249,6 +251,7 @@ fn ntlm_and_entra_fedauth_handshakes_authenticate_and_query() {
         spn: None,
         sslmode: Some(SslMode::Disable),
         trust_server_certificate: false,
+        tls: Default::default(),
         pins: Vec::new(),
     };
     let mut entra_conn =
