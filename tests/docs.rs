@@ -517,9 +517,10 @@ fn help_commands_and_flags_are_in_the_man_page_and_cli_md() {
 
 #[test]
 fn documented_flags_are_ones_gridpnt_accepts() {
-    // `gridpnt` itself reads `--help`, `--version` and `run --to` (main.rs),
-    // and `config add` reads `--force` before its table.
-    let mut accepted: BTreeSet<String> = ["help", "version", "to", "force"].map(String::from).into();
+    // `gridpnt` itself reads `--help`, `--version`, `run --to` and
+    // `erd --schema` (main.rs), and `config add` reads `--force` before its
+    // table.
+    let mut accepted: BTreeSet<String> = ["help", "version", "to", "schema", "force"].map(String::from).into();
     accepted.extend(add_flags().iter().map(|(name, _)| name.to_string()));
     let mut problems = Vec::new();
     for (name, text) in [

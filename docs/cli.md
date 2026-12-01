@@ -12,6 +12,7 @@ gridpnt config [COMMAND] [ARGUMENTS]
 gridpnt mcp TARGET
 gridpnt lsp [TARGET]
 gridpnt run [--to TARGET] [FILE]
+gridpnt erd TARGET [--schema NAME] [TABLE...]
 gridpnt --help
 gridpnt --version
 ```
@@ -132,6 +133,27 @@ machine. That gridpnt checks it and runs it as if it had been typed at its
 `:` prompt; the results stay on its screen. See
 [Your editor](editor.md#run-sql-from-your-editor).
 
+### `gridpnt erd`
+
+`gridpnt erd TARGET [--schema NAME] [TABLE...]` prints an
+entity-relationship diagram (ERD) of tables as Mermaid `erDiagram` text,
+drawn from the primary and foreign keys the database declares. Name each
+`TABLE` the way the catalog's `y` key copies it, such as `public.orders`;
+with `--schema`, name it inside that schema. With no `TABLE`, it draws
+every table in the schema `--schema` names, or every table of a database
+without schemas, such as a SQLite file. Views are left out unless you
+name them.
+
+Each table lists its columns with their types, with `PK` and `FK` beside
+its keys. Each foreign key between two tables in the diagram is drawn as a
+line; a foreign key to a table left out is noted on its column instead.
+When the tables declare no foreign keys, the diagram has no lines and a
+comment says so. One diagram takes at most 200 tables.
+
+It opens the connection read-only and reads only what the catalog pane
+reads: it runs no query, and describes only the tables in the diagram.
+See [Export an ERD](getting-started.md#export-an-erd).
+
 ## Options
 
 ### General
@@ -150,6 +172,12 @@ name.
 | Option | What it does |
 |---|---|
 | `--to TARGET` | Which running gridpnt to send to: a connection's name (or a file's name), `name:NAME` for a name taken as it is, or `pid:NUMBER` for one process. Without it, the only one running, or the only match in your tmux window. |
+
+### Options for gridpnt erd
+
+| Option | What it does |
+|---|---|
+| `--schema NAME` | The schema to draw, or to find each `TABLE` in: `public`, or `main.sales` when a catalog holds the schema. Also `--schema=NAME`. |
 
 ### Options for gridpnt config add
 
@@ -350,8 +378,9 @@ them.
 - **0**: success. For the grid, you quit.
 - **1**: an error: the connection could not be opened, `connections.ini`
   or `colors.ini` is not valid, `gridpnt run` was refused or found no
-  gridpnt, or the arguments were wrong. `gridpnt` with no arguments prints
-  its usage and exits with 1.
+  gridpnt, `gridpnt erd` found no such table or schema, or the arguments
+  were wrong. `gridpnt` with no arguments prints its usage and exits
+  with 1.
 - `gridpnt lsp` exits with 0 when the editor sends `shutdown` before
   `exit`, or closes its input, and with 1 when `exit` comes without
   `shutdown`.
@@ -365,6 +394,8 @@ gridpnt config add                 # the wizard
 gridpnt config add shop --type postgres --host db.example.com --database shop --user reader --env prod
 gridpnt shop                       # open it
 gridpnt run --to shop query.sql    # send a file of SQL to it
+gridpnt erd shop --schema public   # an ERD of one schema, in Mermaid
+gridpnt erd shop.db > shop.mmd     # every table of a SQLite file
 gridpnt mcp shop                   # serve it to an AI agent
 gridpnt lsp shop                   # serve it to an editor
 gridpnt lsp                        # serve every connection to an editor

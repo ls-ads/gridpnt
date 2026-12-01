@@ -28,6 +28,12 @@ gridpnt \- one safe, fast door to every database
 .IR target ]
 .RI [ file ]
 .br
+.B gridpnt erd
+.I target
+.RB [ \-\-schema
+.IR name ]
+.RI [ table ...]
+.br
 .B gridpnt \-\-help
 .br
 .B gridpnt \-\-version
@@ -206,6 +212,41 @@ That
 checks it and runs it as if it had been typed at its
 .B :
 prompt; the results stay on its screen.
+.TP
+\fBgridpnt erd\fR \fItarget\fR [\fB\-\-schema\fR \fIname\fR] [\fItable\fR ...]
+Print an entity-relationship diagram (ERD) of tables as Mermaid
+.B erDiagram
+text, drawn from the primary and foreign keys the database declares.
+Name each
+.I table
+the way the catalog's
+.B y
+key copies it, such as
+.BR public.orders ;
+with
+.BR \-\-schema ,
+name it inside that schema.
+With no
+.IR table ,
+draw every table in the schema
+.B \-\-schema
+names, or every table of a database without schemas, such as a SQLite
+file.
+Views are left out unless you name them.
+.IP
+Each table lists its columns with their types, with
+.B PK
+and
+.B FK
+beside its keys.
+Each foreign key between two tables in the diagram is drawn as a line; a
+foreign key to a table left out is noted on its column instead.
+When the tables declare no foreign keys, the diagram has no lines and a
+comment says so.
+One diagram takes at most 200 tables.
+.IP
+It opens the connection read-only and reads only what the catalog pane
+reads: it runs no query, and describes only the tables in the diagram.
 .SH OPTIONS
 .SS General
 .TP
@@ -238,6 +279,18 @@ for a name taken as it is, or
 .BI pid: number
 for one process.
 Without it, the only one running, or the only match in your tmux window.
+.SS Options for gridpnt erd
+.TP
+.BI \-\-schema " name"
+The schema to draw, or to find each
+.I table
+in:
+.BR public ,
+or
+.B main.sales
+when a catalog holds the schema.
+Also
+.BI \-\-schema= name .
 .SS Options for gridpnt config add
 Each option sets the connection setting of the same name, with hyphens
 for underscores, unless it says otherwise.
@@ -810,6 +863,8 @@ is not valid,
 .B gridpnt run
 was refused or found no
 .BR gridpnt ,
+.B gridpnt erd
+found no such table or schema,
 or the arguments were wrong.
 .B gridpnt
 with no arguments prints its usage and exits with 1.
@@ -850,6 +905,16 @@ Send SQL to the running grid from another terminal or an editor:
 .EX
 echo \(aqselect 1\(aq | gridpnt run
 gridpnt run \-\-to shop query.sql
+.EE
+.RE
+.PP
+Print an ERD of one schema, or of every table in a SQLite file, as
+Mermaid text:
+.PP
+.RS 4
+.EX
+gridpnt erd shop \-\-schema public
+gridpnt erd shop.db > shop.mmd
 .EE
 .RE
 .PP

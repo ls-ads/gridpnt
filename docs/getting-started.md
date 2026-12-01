@@ -96,6 +96,55 @@ CSV, JSON or Markdown file, chosen by its extension:
 :w ~/customers-by-country.csv
 ```
 
+## Export an ERD
+
+gridpnt can draw how your tables fit together as an entity-relationship
+diagram (ERD) in [Mermaid](https://mermaid.js.org) text, which GitHub,
+GitLab and many documentation tools show as a picture. It is drawn from
+the primary and foreign keys the database declares; gridpnt does not
+guess at relationships nobody declared.
+
+In the catalog, press `E` on a table to copy its diagram, or on a schema
+to copy the diagram of every table in it. From the shell, `gridpnt erd`
+prints one:
+
+```sh
+gridpnt erd shop.db > shop.mmd           # every table of a SQLite file
+gridpnt erd shop --schema public         # every table in one schema
+gridpnt erd shop.db orders customers     # only these tables
+```
+
+The last one prints:
+
+```
+erDiagram
+    %% 1 foreign key points at a table outside this diagram; its column says where.
+    orders {
+        integer id PK
+        integer customer_id FK
+        text region_code FK "-> regions"
+        decimal(10_2) total
+    }
+    customers {
+        integer id PK
+        text email
+        text first_name "first name"
+    }
+    customers ||..o{ orders : "customer_id"
+```
+
+Each foreign key between two tables in the diagram is a line. Read
+`customers ||..o{ orders` as: an order has exactly one customer (`|o` would
+mean at most one), and a customer has any number of orders. The line is
+solid (`--`) when the foreign key is part of its own table's primary key,
+and dashed otherwise. A foreign key to a table you left out is noted on
+its column instead. Names Mermaid cannot take as they are are quoted, or
+spelled with `_` with the real name beside them. Views are left out unless
+you name them, and one diagram takes at most 200 tables.
+
+To show the diagram on GitHub, put it in a Markdown file, in a fenced code
+block marked `mermaid`.
+
 ## Add a connection
 
 The wizard asks for a name, a type, and only the settings that type needs:

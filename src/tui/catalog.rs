@@ -11,6 +11,7 @@ use ratatui::style::{Modifier, Style};
 use super::text;
 use super::theme::Theme;
 use crate::backend::{CatalogNode, NodeKind};
+use crate::erd::Scope;
 
 struct Row {
     /// Names from the root down to this row. Its length is the row's depth.
@@ -96,6 +97,18 @@ impl Catalog {
     pub fn current_relation(&self) -> Option<Vec<String>> {
         let row = self.rows.get(self.cursor)?;
         matches!(row.node.kind, NodeKind::Table | NodeKind::View).then(|| row.path.clone())
+    }
+
+    /// What `E` draws for the row under the cursor: the table or view (a
+    /// column's own table, on a column), or every table in a schema.
+    /// (MODEL-001)
+    pub fn erd_scope(&self) -> Option<Scope> {
+        let row = self.rows.get(self.cursor)?;
+        match row.node.kind {
+            NodeKind::Table | NodeKind::View => Some(Scope::Tables(vec![row.path.clone()])),
+            NodeKind::Column => Some(Scope::Tables(vec![row.path[..row.path.len() - 1].to_vec()])),
+            NodeKind::Schema | NodeKind::Catalog => Some(Scope::Schema(row.path.clone())),
+        }
     }
 
     /// Open the row under the cursor. Returns the path whose children need

@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -65,7 +66,7 @@ use gridpnt::lsp::context as lsp_context;
 use gridpnt::lsp::dialect as lsp_dialect;
 use gridpnt::lsp::{Configured, LspServer};
 use gridpnt::privacy::AgentSession;
-use gridpnt::{config_cli, mcp, remote, tui};
+use gridpnt::{config_cli, erd, mcp, remote, tui};
 
 const USAGE: &str = "\
 gridpnt — one safe, fast door to every database
@@ -79,6 +80,8 @@ Usage:
   gridpnt run [--to TARGET] [FILE]
                          send SQL (from FILE or standard input) to a
                          running gridpnt by connection name or pid:NUMBER
+  gridpnt erd <target> [--schema NAME] [TABLE...]
+                         print a Mermaid ERD of tables from their declared keys
   gridpnt --help         show this help
   gridpnt --version      show the version
 
@@ -118,6 +121,16 @@ fn main() -> ExitCode {
 
     if args.first().is_some_and(|arg| arg == "mcp") {
         return match serve_mcp(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("gridpnt: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if args.first().is_some_and(|arg| arg == "erd") {
+        return match print_erd(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("gridpnt: {error}");
@@ -415,6 +428,51 @@ fn serve_lsp(args: &[String]) -> Result<u8, String> {
         .with_connections(configured, Some(opener))
         .run()
         .map_err(|e| e.to_string())
+}
+
+/// `gridpnt erd <target> [--schema NAME] [TABLE...]`: print a Mermaid
+/// entity-relationship diagram of the tables named, or of every table in a
+/// schema, from the keys the catalog declares. It opens the connection
+/// read-only and reads only the catalog, as the catalog pane does; no query
+/// is run. (MODEL-001)
+fn print_erd(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: gridpnt erd <connection|file> [--schema NAME] [TABLE...]";
+    if matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let Some((target, rest)) = args.split_first().filter(|(target, _)| !target.starts_with('-')) else {
+        return Err(USAGE.into());
+    };
+    let mut schema: Option<String> = None;
+    let mut tables: Vec<String> = Vec::new();
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
+        let value = if arg == "--schema" {
+            rest.next().cloned()
+        } else if let Some(value) = arg.strip_prefix("--schema=") {
+            Some(value.to_string())
+        } else if arg.starts_with('-') {
+            return Err(USAGE.into());
+        } else {
+            tables.push(arg.clone());
+            continue;
+        };
+        match value {
+            Some(value) if !value.is_empty() && schema.is_none() => schema = Some(value),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let mut opened = open(resolve(target)?, false)?;
+    let diagram = erd::from_names(opened.backend.as_mut(), schema.as_deref(), &tables)?;
+    // A reader that stops early, such as `head`, is not an error.
+    let mut out = std::io::stdout().lock();
+    match out.write_all(diagram.text.as_bytes()).and_then(|()| out.flush()) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(format!("cannot write the diagram: {error}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `gridpnt run [--to TARGET] [FILE]`: send SQL to a running gridpnt.

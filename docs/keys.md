@@ -38,6 +38,7 @@ the entries that are listed; in the result, every cell, row by row.
 | `Enter` | Preview the table or view, up to 1,000 rows |
 | `y` | Copy the name |
 | `Y` | Copy a `SELECT` for the table or view |
+| `E` | Copy an ERD of the table, or of every table in the schema, as Mermaid text |
 | `R` | Re-read this part of the catalog from the database |
 
 The `SELECT` that `Y` copies lists the columns and, on most SQL databases,
@@ -45,6 +46,14 @@ asks for the first 100 rows the database's own way: `LIMIT 100`, or
 `TOP 100` on SQL Server and its family and on Teradata, or
 `FETCH FIRST 100 ROWS ONLY` on Oracle, Db2 and Firebird. A database with a
 query language of its own gets a starting query in that language.
+
+`E` copies an entity-relationship diagram (ERD): on a table, or on one of
+its columns, the diagram of that table; on a schema, of every table in it,
+up to 200. It is the Mermaid text [`gridpnt erd`](cli.md#gridpnt-erd)
+prints, drawn from the keys the database declares, and the status line
+says how many tables and relationships it holds. A schema's diagram reads
+the columns of each of its tables, so it runs like a query: `Ctrl-c` stops
+it.
 
 Columns show their type and marks such as `pk`, `not null` and
 `fk -> other_table`. When the entry under the cursor has a comment, the

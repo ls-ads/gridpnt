@@ -7,8 +7,9 @@
 mod common;
 
 use common::TempDb;
-use gridpnt::backend::Backend;
 use gridpnt::backend::sqlite::Sqlite;
+use gridpnt::backend::{Backend, CatalogNode, NodeKind};
+use gridpnt::erd::{Diagram, Scope};
 use gridpnt::tui::App;
 use gridpnt::tui::theme::{ColorDepth, Theme};
 use gridpnt::worker::{self, Request, Response};
@@ -28,7 +29,11 @@ struct Session {
 
 impl Session {
     fn new(rows: usize) -> Self {
-        let db = TempDb::new(rows);
+        Self::open(TempDb::new(rows))
+    }
+
+    /// A session on `db`, with its catalog loaded.
+    fn open(db: TempDb) -> Self {
         let sqlite = Sqlite::open(&db.path).unwrap();
         let mut session = Session {
             app: App::new(sqlite.label(), None),
@@ -54,6 +59,9 @@ impl Session {
                 }
                 Request::Skeleton { path } => Response::Skeleton {
                     result: worker::select_skeleton(&mut self.sqlite, None, &path),
+                },
+                Request::Erd { scope } => Response::Erd {
+                    result: worker::draw_erd(&mut self.sqlite, None, &scope),
                 },
                 Request::Preview { path } => ran(exec::preview(&mut self.sqlite, &path)),
                 Request::Run { sql } => ran(exec::run(&mut self.sqlite, &sql)),
@@ -582,6 +590,108 @@ fn f_filters_rows_live_restores_on_escape_clears_with_shift_f_and_exports_visibl
     assert!(s.status().contains("filter cleared"), "{}", s.status());
     assert!(s.status().contains("row 1/3 ·"), "{}", s.status());
     assert!(s.shows("Li↵nus"));
+}
+
+#[test]
+fn shift_e_copies_an_erd_of_the_table_under_the_cursor() {
+    let db = TempDb::new(0);
+    rusqlite::Connection::open(&db.path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id));",
+        )
+        .unwrap();
+    let mut s = Session::open(db);
+    let diagram = "\
+erDiagram
+    %% 1 foreign key points at a table outside this diagram; its column says where.
+    orders {
+        integer id PK
+        integer customer_id FK \"-> customers.id\"
+    }
+";
+    s.keys("/orders\nE");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some(diagram));
+    assert!(s.status().contains("copied the ERD as Mermaid"));
+    assert!(!s.app.read_in_progress());
+    s.keys("g<");
+    assert!(s.shows("copied the ERD as Mermaid: 1 table, 0 relationships, 1 foreign key"));
+    assert!(s.shows("not shown"));
+    s.keys("q");
+
+    // On a column, it is the column's table.
+    s.keys("lj");
+    assert!(s.shows("▾ orders"));
+    s.keys("E");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some(diagram));
+
+    // The key is in the help.
+    s.keys("?");
+    assert!(s.shows("copy an ERD (Mermaid) of the table, or of a schema's tables"));
+}
+
+#[test]
+fn shift_e_on_a_schema_draws_all_its_tables_like_a_query() {
+    let mut app = App::new("warehouse".into(), None);
+    let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+    let mut status = |app: &mut App| {
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let y = buffer.area.height - 1;
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>()
+    };
+    let shift_e = KeyEvent::new(KeyCode::Char('E'), KeyModifiers::SHIFT);
+    let _ = app.take_requests();
+    app.on_response(Response::Children {
+        path: Vec::new(),
+        result: Ok(vec![CatalogNode {
+            name: "sales".into(),
+            kind: NodeKind::Schema,
+            detail: String::new(),
+            has_children: true,
+        }]),
+    });
+
+    app.on_key(shift_e);
+    assert_eq!(
+        app.take_requests(),
+        [Request::Erd {
+            scope: Scope::Schema(vec!["sales".into()])
+        }]
+    );
+    // It may describe many tables, so it runs like a query: Ctrl-c cancels
+    // it, quitting stops it, and a second waits for the first.
+    assert!(app.read_in_progress());
+    assert!(status(&mut app).contains("running"));
+    app.on_key(shift_e);
+    assert!(app.take_requests().is_empty());
+    assert!(status(&mut app).contains("a query is already running"));
+
+    let refusal = "sales has 250 tables, more than the 200 an ERD takes";
+    app.on_response(Response::Erd {
+        result: Err(refusal.into()),
+    });
+    assert!(!app.read_in_progress());
+    assert!(status(&mut app).contains(refusal));
+    assert!(app.take_clipboard().is_none());
+
+    // A diagram too large for the terminal to copy is not copied.
+    app.on_key(shift_e);
+    let _ = app.take_requests();
+    app.on_response(Response::Erd {
+        result: Ok(Diagram {
+            text: "erDiagram\n".repeat(8_000),
+            tables: 200,
+            relationships: 0,
+            outside: 0,
+            declares_foreign_keys: false,
+        }),
+    });
+    assert!(app.take_clipboard().is_none());
+    assert!(status(&mut app).contains("the ERD is too large to copy through the terminal"));
 }
 
 #[test]

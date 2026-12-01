@@ -17,6 +17,7 @@ use super::catalog::Catalog;
 use super::grid::Grid;
 use super::text;
 use super::theme::Theme;
+use crate::erd::Diagram;
 use crate::export::{self, Format};
 use crate::guard::{self, QueryLanguage};
 use crate::review::{ProposalStatus, ReviewItem, ReviewSource, ReviewStore};
@@ -37,6 +38,7 @@ Everywhere
 Catalog
   l  h           open / close           Enter    preview table
   y  Y           copy name / SELECT     R        re-read from the database
+  E              copy an ERD (Mermaid) of the table, or of a schema's tables
 
 Result
   h l  w b       left / right           0 $      first / last column
@@ -236,6 +238,13 @@ impl App {
                 Ok(sql) => self.yank(sql),
                 Err(error) => self.message = Some((error, true)),
             },
+            Response::Erd { result } => {
+                self.running = false;
+                match result {
+                    Ok(diagram) => self.yank_erd(diagram),
+                    Err(error) => self.message = Some((error, true)),
+                }
+            }
             Response::Ran { result, elapsed } => {
                 self.running = false;
                 match result {
@@ -367,6 +376,13 @@ impl App {
             KeyCode::Char('Y') => {
                 if let Some(path) = self.catalog.current_relation() {
                     self.requests.push(Request::Skeleton { path });
+                }
+            }
+            // A schema's diagram describes each of its tables, so it runs
+            // like a query: one at a time, and Ctrl-c stops it.
+            KeyCode::Char('E') => {
+                if let Some(scope) = self.catalog.erd_scope() {
+                    self.start_query(Request::Erd { scope }, false);
                 }
             }
             KeyCode::Enter => {
@@ -837,6 +853,20 @@ impl App {
         }
         self.message = Some((format!("copied {} characters", content.chars().count()), false));
         self.clipboard = Some(content);
+    }
+
+    /// Copy an entity-relationship diagram, saying what it holds. (MODEL-001)
+    fn yank_erd(&mut self, diagram: Diagram) {
+        if diagram.text.len() > MAX_YANK_BYTES {
+            let size = diagram.text.len();
+            self.message = Some((
+                format!("the ERD is too large to copy through the terminal ({size} bytes); print it with gridpnt erd"),
+                true,
+            ));
+            return;
+        }
+        self.message = Some((format!("copied the ERD as Mermaid: {}", diagram.summary()), false));
+        self.clipboard = Some(diagram.text);
     }
 
     /// `g<`, as in vim: show in full what the status line says after its

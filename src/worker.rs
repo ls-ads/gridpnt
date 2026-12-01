@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::backend::{Backend, Cancel, CatalogNode, NodeKind, QueryLanguage, Result, ResultSet};
 use crate::cache::CatalogCache;
+use crate::erd::{self, Diagram, Scope};
 use crate::export::{self, Format};
 use crate::{exec, guard};
 
@@ -21,6 +22,8 @@ pub enum Request {
     Preview { path: Vec<String> },
     /// Build a runnable `SELECT` skeleton for the table or view at `path`. (EDIT-004)
     Skeleton { path: Vec<String> },
+    /// Draw an entity-relationship diagram of `scope` as Mermaid text. (MODEL-001)
+    Erd { scope: Scope },
     /// Run read-only SQL the user typed.
     Run { sql: String },
     /// Run a single human-confirmed write or DDL statement on a write-enabled
@@ -42,6 +45,9 @@ pub enum Response {
     },
     Skeleton {
         result: Result<String>,
+    },
+    Erd {
+        result: Result<Diagram>,
     },
     Ran {
         result: Result<ResultSet>,
@@ -95,6 +101,9 @@ fn handle(backend: &mut dyn Backend, cache: Option<&mut CatalogCache>, request: 
         Request::Skeleton { path } => Response::Skeleton {
             result: select_skeleton(backend, cache, &path),
         },
+        Request::Erd { scope } => Response::Erd {
+            result: draw_erd(backend, cache, &scope),
+        },
         Request::Preview { path } => timed(|| exec::preview(backend, &path)),
         Request::Run { sql } => timed(|| exec::run(backend, &sql)),
         Request::RunWrite { sql } => timed(|| exec::run_confirmed_write(backend, &sql)),
@@ -139,6 +148,15 @@ pub fn select_skeleton(backend: &mut dyn Backend, cache: Option<&mut CatalogCach
         .map(|n| format_column_ident(backend, &n.name))
         .collect();
     Ok(backend.select_skeleton(&relation, &cols))
+}
+
+/// Draw the entity-relationship diagram of `scope` from the same listings
+/// the catalog pane shows, remembered ones included, so it never reads more
+/// than the tables in it. (MODEL-001)
+pub fn draw_erd(backend: &mut dyn Backend, mut cache: Option<&mut CatalogCache>, scope: &Scope) -> Result<Diagram> {
+    erd::build(scope, &mut |path| {
+        children(&mut *backend, cache.as_deref_mut(), path, false)
+    })
 }
 
 /// Leave plain SQL identifiers unquoted for readability, but quote anything

@@ -18,6 +18,14 @@ This project follows [Semantic Versioning](https://semver.org/).
   Couchbase SQL++, Cosmos DB SQL, CQL, DynamoDB PartiQL, InfluxQL and SOQL)
   get full features. Function lists are read from the engine where it can
   list them, and never start a stopped Databricks or Snowflake warehouse.
+- **ERD export** (MODEL-001): `gridpnt erd` prints an entity-relationship
+  diagram of chosen tables, or of every table in a schema, as Mermaid
+  `erDiagram` text, and `E` in the catalog copies one for the table or
+  schema under the cursor. Columns carry their types and `PK`/`FK` marks,
+  and each declared foreign key between two tables in the diagram is a line
+  with its cardinality; keys to tables left out are noted on their columns.
+  It reads only the catalog, describes only the tables in the diagram, and
+  takes at most 200 tables.
 - **SPL, ES|QL, SPARQL, AQL, SurrealQL, Redis commands and A1 ranges in the
   language server** (M5, wave L8): a parser for each, completion from the
   catalog and from what the query has built so far (pipeline fields,
