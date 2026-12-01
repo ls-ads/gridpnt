@@ -145,7 +145,8 @@ the stream selectors and label values in the catalog above, the stages,
 line filters and durations; a query is checked as Loki checks it, so
 `rate` without a range is an error, with a quick fix that adds `[5m]`;
 and a label a query names, as in `json status="response.status"`, can
-be renamed. On the `# range` line, completion offers durations, and
+be renamed, with its uses in `line_format` and `label_format` templates,
+as `{{.status}}`. On the `# range` line, completion offers durations, and
 `step` for a metric query. See
 [Your editor](../editor.md#logql-logsql-and-logs-insights).
 

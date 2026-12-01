@@ -138,7 +138,9 @@ A query is one JSON object:
 - `where` is a list of conditions that must all hold, each
   `[field, operator, value]`. The operators are `==`, `!=`, `<`, `<=`,
   `>`, `>=`, `in`, `not-in`, `array-contains` and `array-contains-any`.
-  `["nick", "==", null]` asks for a null field.
+  `is-null`, `is-not-null`, `is-nan` and `is-not-nan` take no value:
+  `["nick", "is-null"]` asks for a null field, as `["nick", "==", null]`
+  does, and `["score", "is-nan"]` for a number that is NaN.
 - Values are typed: a whole number is an integer, any other number a
   double; strings, `true`, `false` and `null` are themselves; a list is an
   array; `{"timestamp": "2024-01-01T00:00:00Z"}`,

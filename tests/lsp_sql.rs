@@ -121,6 +121,7 @@ fn doc(dialect_id: &str, marked: &str, catalog: Option<CatalogCache>) -> Doc {
         name: "test".into(),
         dialect,
         write: false,
+        store: None,
     });
     let context = Context {
         connection,
@@ -799,6 +800,26 @@ fn star_expands_into_its_columns() {
         Some(shop()),
     );
     assert!(take_action(&d, "Expand `*`").starts_with("SELECT c.id, c.name, c.email FROM"));
+    // Titles count in words.
+    let mut one = shop();
+    one.put(&path(&["public"]), &[node("tiny", NodeKind::Table, "")]);
+    one.put(&path(&["public", "tiny"]), &[node("id", NodeKind::Column, "bigint")]);
+    let d = doc("postgres", "SELECT *‸ FROM tiny", Some(one));
+    assert!(
+        action_titles(&d).contains(&"Expand `*` into 1 column".to_string()),
+        "{:?}",
+        action_titles(&d)
+    );
+    let d = doc(
+        "postgres",
+        "SELECT name‸ FROM orders o JOIN customers c ON c.id = o.customer_id",
+        Some(shop()),
+    );
+    assert!(
+        action_titles(&d).contains(&"Qualify 1 column name".to_string()),
+        "{:?}",
+        action_titles(&d)
+    );
 }
 
 #[test]
@@ -832,11 +853,11 @@ fn a_row_limit_is_added_and_converted_in_the_dialects_own_syntax() {
     let d = doc("postgres", "SELECT * FROM t‸ LIMIT 5", None);
     assert!(!action_titles(&d).iter().any(|t| t.starts_with("Limit to")));
     assert_eq!(
-        take_action(&d, "Write the limit as FETCH"),
+        take_action(&d, "Write the limit as `FETCH"),
         "SELECT * FROM t FETCH FIRST 5 ROWS ONLY"
     );
     let d = doc("postgres", "SELECT * FROM t‸ FETCH FIRST 5 ROWS ONLY", None);
-    assert_eq!(take_action(&d, "Write the limit as LIMIT"), "SELECT * FROM t LIMIT 5");
+    assert_eq!(take_action(&d, "Write the limit as `LIMIT`"), "SELECT * FROM t LIMIT 5");
     // MySQL has only LIMIT, so there is nothing to convert to.
     let d = doc("mysql", "SELECT * FROM t‸ LIMIT 5", None);
     assert!(!action_titles(&d).iter().any(|t| t.starts_with("Write the limit")));

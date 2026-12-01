@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -277,6 +278,9 @@ pub struct Source {
     shared: Arc<Shared>,
     /// Whether the connection is a local file that answers at once.
     local: bool,
+    /// Whether the connection has `pin`, so it lists only the parts of the
+    /// catalog the pins name.
+    pinned: AtomicBool,
     jobs: Mutex<Option<Sender<Job>>>,
     connection: Mutex<Option<Connection>>,
 }
@@ -323,9 +327,19 @@ impl Source {
         Arc::new(Source {
             shared,
             local,
+            pinned: AtomicBool::new(false),
             jobs: Mutex::new(None),
             connection: Mutex::new(backend.map(Connection::Open)),
         })
+    }
+
+    /// Say whether the connection has `pin` (see `View::complete`).
+    pub fn set_pinned(&self, pinned: bool) {
+        self.pinned.store(pinned, Ordering::Relaxed);
+    }
+
+    pub fn is_pinned(&self) -> bool {
+        self.pinned.load(Ordering::Relaxed)
     }
 
     /// Let this source open its connection when it first needs to fetch.
@@ -647,6 +661,20 @@ impl View {
         self.extra.get(path).or_else(|| self.index.listings.get(path)).cloned()
     }
 
+    /// The cached listing at `path` when it holds every name there is:
+    /// what every check for unknown names judges a name against, so one
+    /// rule decides for every language. It never fetches. A connection
+    /// with `pin` lists only the parts of its catalog the pins name, so
+    /// there a listing of schemas, tables, labels or the like may leave
+    /// names out and does not count; a listing of columns, which pins never
+    /// cut, still does.
+    pub fn complete(&self, path: &[String]) -> Option<Arc<Vec<CatalogNode>>> {
+        let listing = self.cached(path)?;
+        let pinned = self.source.as_ref().is_some_and(|source| source.is_pinned());
+        let columns = |nodes: &[CatalogNode]| !nodes.is_empty() && nodes.iter().all(|n| n.kind == NodeKind::Column);
+        (!pinned || columns(&listing)).then_some(listing)
+    }
+
     /// The listing at `path`: cached, or fetched as `fetch` allows. Shared,
     /// not copied, so a schema of 100,000 tables costs nothing to hand out.
     pub fn listing(&self, path: &[String], fetch: Fetch) -> Option<Arc<Vec<CatalogNode>>> {
@@ -878,6 +906,29 @@ mod tests {
         let (capped, more) = view.search_relations("ord", 2);
         assert_eq!(capped.len(), 2);
         assert!(more);
+    }
+
+    #[test]
+    fn a_pinned_connection_lists_only_its_columns_completely() {
+        let mut cache = CatalogCache::default();
+        cache.put(&[], &[node("sales", NodeKind::Schema)]);
+        cache.put(&["sales".to_string()], &[node("orders", NodeKind::Table)]);
+        cache.put(
+            &["sales".to_string(), "orders".to_string()],
+            &[node("id", NodeKind::Column)],
+        );
+        let source = Source::new("test", super::super::dialect::generic(), cache, None, false);
+        let view = source.view();
+        let schemas: &[String] = &[];
+        let tables = ["sales".to_string()];
+        let columns = ["sales".to_string(), "orders".to_string()];
+        assert!(view.complete(schemas).is_some() && view.complete(&tables).is_some());
+        source.set_pinned(true);
+        let view = source.view();
+        assert!(view.complete(schemas).is_none() && view.complete(&tables).is_none());
+        assert!(view.cached(&tables).is_some());
+        assert_eq!(view.complete(&columns).map(|c| c.len()), Some(1));
+        assert!(View::empty().complete(schemas).is_none());
     }
 
     #[test]

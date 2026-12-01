@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use super::header;
 use super::toolkit::{
     self, ARGUMENTS, ASSIGNMENT, Bindings, CALL, COLLECTION, COMMA, COMMAND, CONSTANT, EXPRESSION, FIELD, FUNCTION,
     Function, KEYWORD, MAX_DEPTH, NAME, NameIndex, OPERATOR, OPTION, PIPE, STAGE, SUBQUERY, cased, closest,
@@ -40,6 +41,7 @@ use crate::lsp::service::{
 };
 use crate::lsp::syntax::parser::{Lexeme, Parser, SyntaxError};
 use crate::lsp::syntax::{Bias, Element, Node, SyntaxKind};
+use crate::lsp::words;
 
 // ---------------------------------------------------------------------------
 // Kinds and tables
@@ -996,6 +998,34 @@ fn is_name_start(c: char) -> bool {
 
 fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The text before the cursor on a `# range` line at the top of a query,
+/// when the cursor is on one. The line is read as a header from its first
+/// word, `range`, so that it completes while still unfinished, before the
+/// guard would read it as one.
+fn range_line_before<'q>(q: &'q Query<'_>, at: usize) -> Option<&'q str> {
+    let text = q.text();
+    let from = q.context.body_start;
+    if at < from || at > text.len() {
+        return None;
+    }
+    let start = text[from..at].rfind('\n').map_or(from, |i| from + i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    if !header::is_range_line(text[start..end].trim()) {
+        return None;
+    }
+    // Only lines at the top count: every line above it, back to an empty
+    // line, is a range line too.
+    for line in text[from..start].lines().rev() {
+        if line.trim().is_empty() {
+            break;
+        }
+        if !header::is_range_line(line.trim()) {
+            return None;
+        }
+    }
+    Some(&text[start..at])
 }
 
 /// Where the header lines (`# range 1h`) end, by the guard's own reading.
@@ -2223,6 +2253,10 @@ impl LanguageService for SplService {
     }
 
     fn completion(&self, q: &Query<'_>, at: usize) -> CompletionList {
+        // A `# range` line takes a duration, and nothing after it.
+        if let Some(before) = range_line_before(q, at) {
+            return completion_list(header::complete_range(before, false));
+        }
         let (prefix_start, prefix) = toolkit::typed_prefix(q.text(), at, completes);
         let mut out = Vec::new();
         let walked = self.walk_at(q, at, Fetch::Always);
@@ -2397,7 +2431,7 @@ impl LanguageService for SplService {
                 let value = field_name(&token.text);
                 if let Some(node) = toolkit::top_node(q.catalog, &value) {
                     let types = q.catalog.children(std::slice::from_ref(&node.name), Fetch::Never);
-                    toolkit::catalog_card("index", &node, &types, "source types")
+                    toolkit::catalog_card("index", &node, &types, ("source type", "source types"))
                 } else {
                     let found = q
                         .catalog
@@ -2501,6 +2535,7 @@ impl LanguageService for SplService {
         let Some((_, _, walk)) = self.walk_at(q, at, Fetch::Never) else {
             return Ok(Vec::new());
         };
+        toolkit::refuse_data_names(&walk.bindings, at)?;
         let name = new_name.trim().trim_matches('\'');
         if name.is_empty() || name.contains(['\'', '"', '|', '[', ']', '\\', '`']) {
             return Err("a field name holds no quotes, `|`, brackets, backslashes or backticks".into());
@@ -2519,7 +2554,7 @@ impl LanguageService for SplService {
 
     fn diagnostics(&self, q: &Query<'_>) -> Vec<Diagnostic> {
         let mut out = syntax_errors(q);
-        let roots = q.catalog.cached(&[]).map(NameIndex::of);
+        let roots = q.catalog.complete(&[]).map(NameIndex::of);
         for statement in &q.analysis.statements {
             if q.cancel.is_cancelled() {
                 break;
@@ -2589,13 +2624,13 @@ impl LanguageService for SplService {
         match token.kind {
             COMMAND if command_doc(&token.text).is_none() => {
                 if let Some(near) = closest(&token.text, COMMANDS.iter().map(|(n, _, _)| *n)) {
-                    out.push(replace(format!("Change to {near}"), near.to_string()));
+                    out.push(replace(words::change_to(near), near.to_string()));
                 }
             }
             FUNCTION if lookup_function(&token.text, true).is_none() => {
                 let names = EVAL_FUNCTIONS.iter().chain(STATS_FUNCTIONS).map(|f| f.name);
                 if let Some(near) = closest(&token.text, names) {
-                    out.push(replace(format!("Change to {near}"), near.to_string()));
+                    out.push(replace(words::change_to(near), near.to_string()));
                 }
             }
             _ => {}
@@ -2835,6 +2870,20 @@ mod tests {
     }
 
     #[test]
+    fn a_range_header_line_completes_only_what_it_takes() {
+        // A duration after `# range`, while the line is still being typed.
+        let f = Fixture::with_catalog("spl", "# range ‸\nindex=web | head 1", SPLUNK);
+        let labels = f.labels();
+        assert!(labels.contains(&"1h".to_string()), "{labels:?}");
+        assert!(!labels.iter().any(|l| l.ends_with('=') || l == "web"), "{labels:?}");
+        let f = Fixture::new("spl", "# range 1‸\nindex=web");
+        assert!(f.labels().iter().all(|l| l.starts_with('1')), "{:?}", f.labels());
+        // A Splunk search takes no step, and nothing comes after the range.
+        let f = Fixture::new("spl", "# range 6h ‸\nindex=web");
+        assert!(f.labels().is_empty(), "{:?}", f.labels());
+    }
+
+    #[test]
     fn fields_follow_the_pipeline() {
         let f = Fixture::with_catalog("spl", "index=web sourcetype=access_combined | table ho‸", SPLUNK);
         assert_eq!(f.labels()[0], "host");
@@ -2888,6 +2937,10 @@ mod tests {
         // Splunk's own fields are not the query's to rename.
         let f = Fixture::new("spl", "index=web | table ho‸st");
         assert!(f.service().prepare_rename(&f.query(), f.cursor).is_none());
+        assert_eq!(
+            f.renamed("server").unwrap_err(),
+            "`host` comes from the data, not from this query, so it cannot be renamed here"
+        );
     }
 
     #[test]
@@ -2937,7 +2990,7 @@ mod tests {
             ]
         );
         let f = Fixture::new("spl", "index=web | stast‸ count");
-        assert_eq!(f.actions()[0].title, "Change to stats");
+        assert_eq!(f.actions()[0].title, "Change to `stats`");
     }
 
     #[test]

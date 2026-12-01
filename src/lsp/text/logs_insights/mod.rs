@@ -102,7 +102,7 @@ impl LogsInsightsService {
     /// arguments, and log groups the catalog cache does not have.
     fn problems(&self, q: &Query<'_>) -> Vec<Problem> {
         let mut out = Vec::new();
-        let groups = support::cached(q.catalog, &[]).filter(|g| g.len() < LISTING_CAP);
+        let groups = support::complete(q.catalog, &[]).filter(|g| g.len() < LISTING_CAP);
         let connection = q.context.connection_name().unwrap_or("this connection");
         for statement in &q.analysis.statements {
             if q.cancel.is_cancelled() {
@@ -124,10 +124,11 @@ impl LogsInsightsService {
                     out.push(problem(
                         range.clone(),
                         format!("{} is an aggregation: it belongs in stats", code(&name)),
+                        support::REFUSED,
                     ));
                 }
                 if let Some(message) = arity(call.item, &name) {
-                    out.push(problem(range, message));
+                    out.push(problem(range, message, support::ARITY));
                 }
             }
             if let Some(groups) = &groups {
@@ -146,6 +147,7 @@ impl LogsInsightsService {
                             message: format!("no log group {} in the catalog cache of `{connection}`", code(name)),
                             severity: Severity::Warning,
                             suggestion,
+                            code: support::UNKNOWN_NAME,
                         }));
                     }
                 }
@@ -155,12 +157,14 @@ impl LogsInsightsService {
     }
 }
 
-fn problem(range: Range<usize>, message: String) -> Problem {
+/// An error that `code` says the kind of.
+fn problem(range: Range<usize>, message: String, code: &'static str) -> Problem {
     Problem::new(Unknown {
         range,
         message,
         severity: Severity::Error,
         suggestion: None,
+        code,
     })
 }
 
@@ -177,12 +181,7 @@ fn arity(call: &Node, name: &str) -> Option<String> {
     if given >= min && max.is_none_or(|max| given <= max) {
         return None;
     }
-    let wanted = match max {
-        Some(max) if max == min => format!("{min}"),
-        Some(max) => format!("{min} to {max}"),
-        None => format!("at least {min}"),
-    };
-    Some(format!("{} takes {wanted} arguments, not {given}", code(doc.name)))
+    Some(support::arity_message(&code(doc.name), min, max, given))
 }
 
 /// The names on a `-- log groups:` line, each with where it stands.

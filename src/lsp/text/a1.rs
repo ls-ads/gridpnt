@@ -25,6 +25,7 @@ use crate::lsp::service::{
 };
 use crate::lsp::syntax::parser::{Lexeme, Parser, SyntaxError};
 use crate::lsp::syntax::{Node, SyntaxKind};
+use crate::lsp::words;
 
 /// A cell, column or row: `B2`, `D`, `5`.
 pub const CELL: SyntaxKind = own_token(0);
@@ -344,6 +345,8 @@ impl LanguageService for A1Service {
     fn diagnostics(&self, q: &Query<'_>) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         let sheets = q.catalog.cached(&[]);
+        // A sheet is called unknown only against a listing of every sheet.
+        let every_sheet = q.catalog.complete(&[]).is_some();
         for statement in &q.analysis.statements {
             // The guard's verdict says what is wrong with a range it refuses.
             let Ok(range) = a1::parse(&statement.text) else {
@@ -356,10 +359,12 @@ impl LanguageService for A1Service {
                 .iter()
                 .find(|n| n.kind == NodeKind::Table && n.name.eq_ignore_ascii_case(&range.sheet));
             let Some(node) = found else {
-                out.push(unknown(
-                    at,
-                    format!("no sheet called `{}` in the cached catalog", range.sheet),
-                ));
+                if every_sheet {
+                    out.push(unknown(
+                        at,
+                        format!("no sheet called `{}` in the cached catalog", range.sheet),
+                    ));
+                }
                 continue;
             };
             if let Some((rows, columns)) = grid(node)
@@ -406,7 +411,7 @@ impl LanguageService for A1Service {
             let name = parts.sheet.trim_end();
             if written(name) != name {
                 out.push(edit(
-                    format!("Quote the sheet name: {}", a1::quote_sheet(name)),
+                    format!("Quote the sheet name: {}", words::code(&a1::quote_sheet(name))),
                     "quickfix",
                     sheet_range.clone(),
                     a1::quote_sheet(name),
@@ -415,7 +420,7 @@ impl LanguageService for A1Service {
         }
         // A sheet the catalog spells differently.
         let name = sheet_name(parts.sheet);
-        if let Some(sheets) = q.catalog.cached(&[])
+        if let Some(sheets) = q.catalog.complete(&[])
             && !sheets.iter().any(|n| n.name.eq_ignore_ascii_case(&name))
             && let Some(near) = closest(
                 &name,
@@ -425,12 +430,7 @@ impl LanguageService for A1Service {
                     .map(|n| n.name.as_str()),
             )
         {
-            out.push(edit(
-                format!("Change to `{near}`"),
-                "quickfix",
-                sheet_range,
-                written(near),
-            ));
+            out.push(edit(words::change_to(near), "quickfix", sheet_range, written(near)));
         }
         // Corners written bottom-right first.
         if let (Ok(parsed), Some((cells, cells_range))) = (a1::parse(text), &parts.cells)
@@ -441,7 +441,7 @@ impl LanguageService for A1Service {
                 && ordered != *cells
             {
                 out.push(edit(
-                    format!("Write the range top-left first: {ordered}"),
+                    format!("Write the range top-left first: {}", words::code(&ordered)),
                     "refactor",
                     start + cells_range.start..start + cells_range.end,
                     ordered,
@@ -542,7 +542,10 @@ fn column_list(columns: &[CatalogNode], first: u32, last: u32) -> String {
         .collect();
     let mut md = shown.iter().take(MAX).cloned().collect::<Vec<_>>().join("\n");
     if shown.len() > MAX {
-        md.push_str(&format!("\n\n*… and {} more columns*", shown.len() - MAX));
+        md.push_str(&format!(
+            "\n\n*… and {}*",
+            words::count(shown.len() - MAX, "more column", "more columns")
+        ));
     }
     md
 }

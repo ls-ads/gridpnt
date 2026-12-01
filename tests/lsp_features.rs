@@ -66,6 +66,8 @@ fn configured(name: &str, dialect_id: &str, write: bool, cache: Option<std::path
         write,
         local: false,
         cache,
+        pinned: false,
+        store: None,
     }
 }
 

@@ -22,6 +22,7 @@ use crate::lsp::service::{
 };
 use crate::lsp::syntax::parser::SyntaxError;
 use crate::lsp::syntax::{Element, Node, SyntaxKind};
+use crate::lsp::words;
 
 /// The service for SQL documents read with one profile.
 pub struct SqlService {
@@ -305,7 +306,7 @@ impl LanguageService for SqlService {
             for (id, cte) in model.ctes.iter().enumerate() {
                 let listed = cte_column_symbols(&statement, &model, id);
                 symbol.children.push(Symbol {
-                    detail: format!("{} columns", listed.len()),
+                    detail: words::count(listed.len(), "column", "columns"),
                     name: cte.name.text.clone(),
                     kind: SymbolKind::Class,
                     range: statement.doc(cte.range.clone()),
@@ -317,7 +318,7 @@ impl LanguageService for SqlService {
                 let Some(last) = name.last() else { continue };
                 let shown: Vec<String> = name.iter().map(|n| n.text.clone()).collect();
                 symbol.children.push(Symbol {
-                    detail: format!("{} columns", columns.len()),
+                    detail: words::count(columns.len(), "column", "columns"),
                     name: shown.join("."),
                     kind: SymbolKind::Class,
                     range: statement.doc(last.range.clone()),

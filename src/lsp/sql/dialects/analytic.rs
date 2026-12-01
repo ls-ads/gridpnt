@@ -1484,7 +1484,7 @@ pub fn top_limit(profile: &Profile, statement: &Stmt<'_>, out: &mut Vec<CodeActi
             let next = tokens.get(top + 2).map_or(count_at + count.text.len(), |(at, _)| *at);
             let end = model::trimmed(query, at).end;
             out.push(action(
-                "Write the limit as LIMIT".into(),
+                "Write the limit as `LIMIT`".into(),
                 vec![
                     Edit {
                         range: statement.doc(top_at..next),
@@ -1523,7 +1523,7 @@ pub fn top_limit(profile: &Profile, statement: &Stmt<'_>, out: &mut Vec<CodeActi
             // The limit and the spaces before it.
             let before = statement.text[..range.start].trim_end().len();
             out.push(action(
-                "Write the limit as TOP".into(),
+                "Write the limit as `TOP`".into(),
                 vec![
                     Edit {
                         range: statement.doc(insert..insert),
@@ -1569,7 +1569,7 @@ pub fn cast_forms(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
                 );
                 let whole = operand.start..ty.end;
                 out.push(action(
-                    "Write the cast as CAST(...)".into(),
+                    "Write the cast as `CAST(...)`".into(),
                     vec![Edit {
                         range: statement.doc(whole),
                         new_text: text,
@@ -1618,7 +1618,7 @@ pub fn cast_forms(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
                 };
                 let range = model::trimmed(at.item, at.start);
                 out.push(action(
-                    "Write the cast as ::".into(),
+                    "Write the cast as `::`".into(),
                     vec![Edit {
                         range: statement.doc(range),
                         new_text: format!("{operand}::{}", &statement.text[ty.clone()]),

@@ -34,6 +34,7 @@ use crate::lsp::service::{
 };
 use crate::lsp::syntax::parser::{Lexeme, Parser, SyntaxError};
 use crate::lsp::syntax::{Bias, Element, Node, SyntaxKind};
+use crate::lsp::words;
 
 // ---------------------------------------------------------------------------
 // Tables
@@ -1851,7 +1852,7 @@ impl LanguageService for AqlService {
                 let name = token.text.trim_matches(['`', '´']);
                 let node = toolkit::top_node(q.catalog, name)?;
                 let attributes = q.catalog.children(std::slice::from_ref(&node.name), Fetch::Always);
-                toolkit::catalog_card("collection", &node, &attributes, "attributes")
+                toolkit::catalog_card("collection", &node, &attributes, ("attribute", "attributes"))
             }
             FIELD => {
                 // `variable.attribute`, for a FOR variable over a collection.
@@ -1944,7 +1945,7 @@ impl LanguageService for AqlService {
 
     fn diagnostics(&self, q: &Query<'_>) -> Vec<Diagnostic> {
         let mut out = syntax_errors(q);
-        let Some(collections) = q.catalog.cached(&[]).map(NameIndex::of) else {
+        let Some(collections) = q.catalog.complete(&[]).map(NameIndex::of) else {
             return out;
         };
         for statement in &q.analysis.statements {
@@ -1996,17 +1997,17 @@ impl LanguageService for AqlService {
         match token.kind {
             COLLECTION => {
                 let mut candidates: Vec<String> = names.visible_at(at.start).iter().map(|v| v.name.clone()).collect();
-                if let Some(listed) = q.catalog.cached(&[]) {
+                if let Some(listed) = q.catalog.complete(&[]) {
                     candidates.extend(listed.iter().map(|n| n.name.clone()));
                 }
                 let known = candidates.iter().any(|c| *c == *token.text);
                 if !known && let Some(near) = closest(&token.text, candidates.iter().map(String::as_str)) {
-                    out.push(replace(format!("Change to `{near}`"), near.to_string()));
+                    out.push(replace(words::change_to(near), near.to_string()));
                 }
             }
             FUNCTION if find_function(FUNCTIONS, &token.text).is_none() => {
                 if let Some(near) = closest(&token.text, FUNCTIONS.iter().map(|f| f.name)) {
-                    out.push(replace(format!("Change to {near}"), near.to_string()));
+                    out.push(replace(words::change_to(near), near.to_string()));
                 }
             }
             _ => {}

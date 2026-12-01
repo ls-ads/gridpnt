@@ -83,6 +83,11 @@ pub enum Text {
     Container,
     /// A field of what the statement reads.
     Field,
+    /// A field of the collection the object's `from` names, as in
+    /// `$lookup`'s `foreignField`.
+    ForeignField,
+    /// A database of the catalog, as MongoDB's `$db` names one.
+    Database,
     /// A small language of its own inside the string.
     Inner(Inner),
 }
@@ -212,6 +217,8 @@ impl Shape {
             }
             Shape::Text(Text::Container) => "a name from the catalog".into(),
             Shape::Text(Text::Field) => "a field name".into(),
+            Shape::Text(Text::ForeignField) => "a field of the collection `from` names".into(),
+            Shape::Text(Text::Database) => "a database's name".into(),
             Shape::Text(Text::Inner(Inner::Path)) => "an expression such as `\"$field\"`".into(),
             Shape::Text(Text::Inner(Inner::OData)) => "an OData filter".into(),
             Shape::Text(Text::Inner(Inner::MeiliFilter)) => "a filter expression".into(),

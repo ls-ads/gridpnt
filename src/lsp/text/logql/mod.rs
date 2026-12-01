@@ -6,6 +6,8 @@
 //! - `check`: what Loki would refuse in a query that parses.
 //! - `complete`, `format`, `docs`: completion, layout, and the stages,
 //!   line filters and functions.
+//! - `template`: the labels a `line_format` or `label_format` template
+//!   reads.
 //!
 //! A Loki connection's catalog lists its stream labels, under each label
 //! its values (each a stream selector), and under each of those the labels
@@ -17,6 +19,7 @@ pub mod docs;
 mod format;
 pub mod lexer;
 pub mod parser;
+mod template;
 #[cfg(test)]
 mod tests;
 
@@ -30,11 +33,13 @@ use crate::lsp::service::{
     SignatureHelp,
 };
 use crate::lsp::syntax::parser::SyntaxError;
-use crate::lsp::syntax::{At, Bias, Node, SyntaxKind, Token};
+use crate::lsp::syntax::{At, Bias, Element, Node, SyntaxKind, Token};
 use crate::lsp::text::binding::{self, Bindings};
 use crate::lsp::text::docs as shared_docs;
 use crate::lsp::text::header;
-use crate::lsp::text::kinds::{ARGS, CALL, COMMA, DURATION, FIELD, FUNCTION, KEYWORD, OPERATOR, PAREN, VARIABLE};
+use crate::lsp::text::kinds::{
+    ARGS, ASSIGNMENT, CALL, CLAUSE, COMMA, DURATION, FIELD, FUNCTION, KEYWORD, OPERATOR, PAREN, VARIABLE,
+};
 use crate::lsp::text::printer;
 use crate::lsp::text::promql;
 use crate::lsp::text::support::{self, Problem, code};
@@ -65,7 +70,7 @@ pub struct LogQlService;
 
 impl LogQlService {
     fn problems(&self, q: &Query<'_>) -> Vec<Problem> {
-        let labels = support::cached(q.catalog, &[]);
+        let labels = support::complete(q.catalog, &[]);
         let connection = q.context.connection_name().unwrap_or("this connection");
         let mut out = Vec::new();
         for statement in &q.analysis.statements {
@@ -98,8 +103,103 @@ fn spell(name: &str) -> Result<String, String> {
     }
 }
 
+/// The labels of the statement at `at`, in document offsets.
 fn fields_at(q: &Query<'_>, at: usize) -> Option<Bindings> {
-    binding::pipeline_fields_at(q, at, str::to_string)
+    let (statement, _) = support::statement_at(q, at, true)?;
+    Some(fields(&statement.tree, statement.range.start))
+}
+
+/// The labels a statement names and reads, as `binding::pipeline_fields`
+/// reads a pipeline, and the labels its templates read: `{{.code}}` in a
+/// `line_format` or `label_format` is a use of `code` like any other. A
+/// `label_format` template reads the labels as they were before its stage,
+/// so `label_format a="{{.a}}-x"` reads the `a` from before it.
+fn fields(tree: &Node, start: usize) -> Bindings {
+    // Each name, with where it counts in the pipeline's order (a
+    // `label_format` template's before the label its own item sets).
+    struct Name {
+        order: (usize, u8),
+        defines: bool,
+        name: String,
+        range: Range<usize>,
+    }
+    let mut names = Vec::new();
+    for token in tree.tokens(start) {
+        let defines = match token.item.kind {
+            VARIABLE => true,
+            FIELD => false,
+            _ => continue,
+        };
+        names.push(Name {
+            order: (token.start, 1),
+            defines,
+            name: token.item.text.to_string(),
+            range: token.start..token.start + token.item.len(),
+        });
+    }
+    for stage in tree.nodes(start).into_iter().filter(|n| n.item.kind == CLAUSE) {
+        // The stage's own word, after its `|`.
+        let keyword = stage.item.children().iter().find_map(|c| match c {
+            Element::Token(t) if t.kind == KEYWORD => Some(t.text.to_ascii_lowercase()),
+            _ => None,
+        });
+        let Some(keyword) = keyword else {
+            continue;
+        };
+        if keyword != "line_format" && keyword != "label_format" {
+            continue;
+        }
+        for string in stage
+            .item
+            .tokens(stage.start)
+            .into_iter()
+            .filter(|t| t.item.kind == SyntaxKind::STRING)
+        {
+            let read_at = if keyword == "label_format" {
+                // The item, `name="template"`, the string is in.
+                let item = stage
+                    .item
+                    .nodes(stage.start)
+                    .into_iter()
+                    .rfind(|n| n.item.kind == ASSIGNMENT && n.start <= string.start);
+                (item.map_or(string.start, |n| n.start), 0)
+            } else {
+                (string.start, 1)
+            };
+            for (name, range) in template::references(&string.item.text) {
+                names.push(Name {
+                    order: read_at,
+                    defines: false,
+                    name,
+                    range: string.start + range.start..string.start + range.end,
+                });
+            }
+        }
+    }
+    names.sort_by_key(|n| (n.order, n.range.start));
+    let mut out = Bindings::default();
+    let mut latest: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for Name {
+        defines, name, range, ..
+    } in names
+    {
+        let symbol = if defines {
+            let symbol = out.bind(&name, "named by the query");
+            latest.insert(name, symbol);
+            symbol
+        } else {
+            match latest.get(&name) {
+                Some(symbol) => *symbol,
+                None => {
+                    let symbol = out.bind(&name, binding::FROM_DATA);
+                    latest.insert(name, symbol);
+                    symbol
+                }
+            }
+        };
+        out.add(range, symbol, defines);
+    }
+    out
 }
 
 impl LanguageService for LogQlService {
@@ -284,7 +384,7 @@ fn word_at(tree: &Node, at: usize) -> Option<At<'_, Token>> {
 /// or the stage that names a label of the query's own.
 fn label_card(q: &Query<'_>, tree: &Node, start: usize, token: &At<'_, Token>) -> Option<String> {
     let name: &str = &token.item.text;
-    let bindings = binding::pipeline_fields(tree, start, str::to_string);
+    let bindings = fields(tree, start);
     let at = start + token.start;
     let named = bindings.at(at).is_some_and(|o| bindings.defines(o.symbol));
     if named {

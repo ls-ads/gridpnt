@@ -1,7 +1,10 @@
 //! Fixtures for the text languages' tests: a document in a dialect, maybe
 //! with a connection whose catalog is given, and a cursor written `‸`.
 
-use crate::backend::{CatalogNode, NodeKind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::backend::{Backend, CatalogNode, Limits, NodeKind, ResultSet};
 use crate::cache::CatalogCache;
 use crate::lsp::analysis::{self, Analysis};
 use crate::lsp::catalog::{Source, View};
@@ -24,15 +27,33 @@ pub struct Fixture {
 impl Fixture {
     /// `text` as a document in `dialect` with no connection.
     pub fn new(dialect: &str, text: &str) -> Fixture {
-        Fixture::build(dialect, text, None)
+        Fixture::build(dialect, text, None, None)
     }
 
     /// `text` on a connection whose cached catalog holds `listings`.
     pub fn with_catalog(dialect: &str, text: &str, listings: &[Listing<'_>]) -> Fixture {
-        Fixture::build(dialect, text, Some(listings))
+        Fixture::build(dialect, text, Some(listings), None)
     }
 
-    fn build(dialect_id: &str, text: &str, listings: Option<&[Listing<'_>]>) -> Fixture {
+    /// `with_catalog`, on a connection that answers every listing it is
+    /// asked for (with one column) and counts how often it is asked.
+    pub fn asking(dialect: &str, text: &str, listings: &[Listing<'_>]) -> (Fixture, Arc<AtomicUsize>) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let backend = Counting {
+            asked: Arc::clone(&asked),
+        };
+        (
+            Fixture::build(dialect, text, Some(listings), Some(Box::new(backend))),
+            asked,
+        )
+    }
+
+    fn build(
+        dialect_id: &str,
+        text: &str,
+        listings: Option<&[Listing<'_>]>,
+        backend: Option<Box<dyn Backend>>,
+    ) -> Fixture {
         let dialect = dialect::by_name(dialect_id).expect("a dialect");
         let (connection, view) = match listings {
             Some(listings) => {
@@ -50,11 +71,12 @@ impl Fixture {
                         .collect();
                     cache.put(&path, &nodes);
                 }
-                let source = Source::new("test", dialect, cache, None, false);
+                let source = Source::new("test", dialect, cache, backend, false);
                 let info = ConnectionInfo {
                     name: "test".into(),
                     dialect,
                     write: false,
+                    store: None,
                 };
                 (Some(info), source.view())
             }
@@ -94,6 +116,36 @@ impl Fixture {
 
     pub fn text(&self) -> &str {
         &self.document.text
+    }
+}
+
+/// A connection that answers every listing with one column, `id`, and
+/// counts the listings it is asked for.
+struct Counting {
+    asked: Arc<AtomicUsize>,
+}
+
+impl Backend for Counting {
+    fn label(&self) -> String {
+        "test".into()
+    }
+    fn children(&mut self, _: &[String]) -> crate::backend::Result<Vec<CatalogNode>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![CatalogNode {
+            name: "id".into(),
+            kind: NodeKind::Column,
+            detail: "long".into(),
+            has_children: false,
+        }])
+    }
+    fn relation_sql(&self, path: &[String]) -> Option<String> {
+        Some(path.join("."))
+    }
+    fn query(&mut self, _: &str, _: &Limits) -> crate::backend::Result<ResultSet> {
+        Ok(ResultSet::default())
+    }
+    fn canceller(&self) -> crate::backend::Cancel {
+        Box::new(|| {})
     }
 }
 

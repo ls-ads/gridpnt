@@ -493,7 +493,7 @@ fn top_limit_actions(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>
             .map_or(range.end, |skip| range.end + skip);
         let query_end = model::trimmed(query, at).end;
         out.push(action(
-            "Write the limit as LIMIT".into(),
+            "Write the limit as `LIMIT`".into(),
             vec![
                 Edit {
                     range: statement.doc(range.start..end),
@@ -514,7 +514,7 @@ fn top_limit_actions(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>
         let range = model::trimmed(limit, limit_at);
         let start = text[..range.start].trim_end().len();
         out.push(action(
-            "Write the limit as TOP".into(),
+            "Write the limit as `TOP`".into(),
             vec![
                 Edit {
                     range: statement.doc(select_end..select_end),

@@ -58,7 +58,7 @@ pub fn collection(stmt: &Stmt<'_>) -> Option<String> {
 }
 
 /// The databases at the top of MongoDB's catalog.
-fn databases(view: &View, fetch: Fetch) -> Vec<String> {
+pub fn databases(view: &View, fetch: Fetch) -> Vec<String> {
     view.children(&[], fetch)
         .into_iter()
         .filter(|node| node.kind == NodeKind::Schema)
@@ -104,38 +104,49 @@ pub fn fields(view: &View, stmt: &Stmt<'_>, fetch: Fetch) -> Vec<CatalogNode> {
         // etcd's catalog holds keys, whose columns are fixed.
         return Vec::new();
     }
-    let named = collection(stmt);
-    let listed = containers(view, stmt, if named.is_some() { Fetch::Never } else { fetch });
-    let paths: Vec<Vec<String>> = match &named {
-        Some(name) => {
-            let mut found: Vec<Vec<String>> = listed.iter().filter(|n| &n.node.name == name).map(path_of).collect();
-            if found.is_empty() {
-                // Not listed yet: in its only database, or at the top.
-                let mut path = if is_mongo(stmt) {
-                    match mongo_database(stmt).map(|db| vec![db]).or_else(|| {
-                        let all = databases(view, Fetch::Never);
-                        (all.len() == 1).then_some(all)
-                    }) {
-                        Some(parent) => parent,
-                        None => return Vec::new(),
-                    }
-                } else {
-                    Vec::new()
-                };
-                path.push(name.clone());
-                found.push(path);
-            }
-            found.truncate(1);
-            found
+    if let Some(name) = collection(stmt) {
+        return fields_of(view, stmt, &name, fetch);
+    }
+    let listed = containers(view, stmt, fetch);
+    // Not named: the fields of every collection already listed.
+    let paths: Vec<Vec<String>> = listed.iter().map(path_of).collect();
+    columns(view, &paths, fetch)
+}
+
+/// The fields of the collection (or table, index ...) called `name`, as
+/// the catalog holds them: the one the statement's catalog lists, else
+/// the one in its database (`$db`, or the only one), or at the top.
+pub fn fields_of(view: &View, stmt: &Stmt<'_>, name: &str, fetch: Fetch) -> Vec<CatalogNode> {
+    let listed = containers(view, stmt, Fetch::Never);
+    let path = match listed.iter().find(|n| n.node.name == name) {
+        Some(found) => path_of(found),
+        None => {
+            // Not listed yet: in its only database, or at the top.
+            let mut path = if is_mongo(stmt) {
+                match mongo_database(stmt).map(|db| vec![db]).or_else(|| {
+                    let all = databases(view, Fetch::Never);
+                    (all.len() == 1).then_some(all)
+                }) {
+                    Some(parent) => parent,
+                    None => return Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            path.push(name.to_string());
+            path
         }
-        None if listed.len() == 1 => vec![path_of(&listed[0])],
-        // Not named: the fields of every collection already listed.
-        None => listed.iter().map(path_of).collect(),
     };
+    columns(view, &[path], fetch)
+}
+
+/// The columns listed at `paths`, each name once; fetched as `fetch`
+/// allows when there is one path, else from the cache alone.
+fn columns(view: &View, paths: &[Vec<String>], fetch: Fetch) -> Vec<CatalogNode> {
     let one = paths.len() == 1;
     let mut out: Vec<CatalogNode> = Vec::new();
     for path in paths {
-        let nodes = view.children(&path, if one { fetch } else { Fetch::Never });
+        let nodes = view.children(path, if one { fetch } else { Fetch::Never });
         for node in nodes {
             if node.kind == NodeKind::Column && !out.iter().any(|seen| seen.name == node.name) {
                 out.push(node);
@@ -161,19 +172,19 @@ pub fn unknown_container(view: &View, stmt: &Stmt<'_>, name: &str) -> Option<&'s
         // A Realtime Database path is checked by its first key.
         "node" => {
             let first = name.split('/').next().unwrap_or("");
-            let listing = view.cached(&[])?;
+            let listing = view.complete(&[])?;
             return (!first.is_empty() && !listing.iter().any(|n| n.name == first)).then_some("node");
         }
         _ => {}
     }
     if !is_mongo(stmt) {
-        let listing = view.cached(&[])?;
+        let listing = view.complete(&[])?;
         return (!listing.iter().any(|n| n.name == name)).then_some(stmt.language.container);
     }
     let parents: Vec<Vec<String>> = match mongo_database(stmt) {
         Some(database) => vec![vec![database]],
         None => {
-            let all = view.cached(&[])?;
+            let all = view.complete(&[])?;
             all.iter()
                 .filter(|n| n.kind == NodeKind::Schema)
                 .map(|n| vec![n.name.clone()])
@@ -185,7 +196,7 @@ pub fn unknown_container(view: &View, stmt: &Stmt<'_>, name: &str) -> Option<&'s
     }
     let mut every_listing_cached = true;
     for parent in &parents {
-        match view.cached(parent) {
+        match view.complete(parent) {
             Some(listing) if listing.iter().any(|n| n.name == name) => return None,
             Some(_) => {}
             None => every_listing_cached = false,
@@ -220,7 +231,10 @@ pub fn container_card(view: &View, stmt: &Stmt<'_>, name: &str) -> Option<String
             }
         }
         if fields.len() > 40 {
-            card.push_str(&format!("\n*… and {} more fields*", fields.len() - 40));
+            card.push_str(&format!(
+                "\n*… and {}*",
+                crate::lsp::words::count(fields.len() - 40, "more field", "more fields")
+            ));
         }
     }
     Some(card.trim_end().to_string())

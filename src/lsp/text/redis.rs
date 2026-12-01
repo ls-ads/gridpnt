@@ -40,6 +40,7 @@ use crate::lsp::service::{
 };
 use crate::lsp::syntax::parser::{Lexeme, Parser, SyntaxError};
 use crate::lsp::syntax::{Node, SyntaxKind};
+use crate::lsp::words;
 
 // ---------------------------------------------------------------------------
 // The commands gridpnt runs
@@ -1842,7 +1843,7 @@ impl LanguageService for RedisService {
                 out.push(action);
             } else if let Some(near) = closest(&first.value, COMMANDS.iter().map(|c| c.name)) {
                 out.push(CodeAction {
-                    title: format!("Change to {near}"),
+                    title: words::change_to(near),
                     kind: "quickfix",
                     edits: vec![Edit {
                         range: name_range,
@@ -2113,7 +2114,7 @@ fn read_only_alternative(line: &Line<'_>, start: usize) -> Option<CodeAction> {
             .join(" ")
     };
     let rename = |to: &str| CodeAction {
-        title: format!("Use {to}, which only reads"),
+        title: format!("Use {}, which only reads", words::code(to)),
         kind: "quickfix",
         edits: vec![Edit {
             range: name_range.clone(),
@@ -2131,7 +2132,7 @@ fn read_only_alternative(line: &Line<'_>, start: usize) -> Option<CodeAction> {
         "KEYS" => {
             let pattern = line.args.get(1).map_or("*".to_string(), |_| rest(1));
             CodeAction {
-                title: "Browse the keys with SCAN".into(),
+                title: "Browse the keys with `SCAN`".into(),
                 kind: "quickfix",
                 edits: vec![Edit {
                     range: whole,
@@ -2544,12 +2545,12 @@ mod tests {
     fn refused_commands_offer_the_read_that_does_the_same() {
         let f = Fixture::new("redis", "KEYS user:*‸");
         let actions = f.actions();
-        assert_eq!(actions[0].title, "Browse the keys with SCAN");
+        assert_eq!(actions[0].title, "Browse the keys with `SCAN`");
         assert_eq!(f.apply(actions[0].edits.clone()), "SCAN 0 MATCH user:* COUNT 1000");
         let f = Fixture::new("redis", "SORT list DESC‸");
         assert_eq!(f.apply(f.actions()[0].edits.clone()), "SORT_RO list DESC");
         let f = Fixture::new("redis", "HGETAL h‸");
-        assert_eq!(f.actions()[0].title, "Change to HGETALL");
+        assert_eq!(f.actions()[0].title, "Change to `HGETALL`");
     }
 
     #[test]

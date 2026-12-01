@@ -8,7 +8,7 @@
 //! that bring each family's parser fill in quoting, keywords, types and
 //! functions.
 
-use crate::config::{DocumentStore, Kind, PromFlavor, SearchEngine};
+use crate::config::{DocumentStore, Kind, PromFlavor, SearchEngine, VectorEngine};
 use crate::guard::QueryLanguage;
 
 /// Which of the three engines of D-052 reads the dialect.
@@ -258,6 +258,22 @@ pub fn for_connection(kind: &Kind) -> &'static Dialect {
     by_name(id).unwrap_or_else(generic)
 }
 
+/// Which of the databases that share a dialect a connection is, where the
+/// language server answers differently for each: the vector store, whose
+/// `filter` is written in its own words. Zilliz Cloud is Milvus.
+pub fn store_for_connection(kind: &Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Vector(vector) => Some(match vector.engine {
+            VectorEngine::Qdrant => "qdrant",
+            VectorEngine::Weaviate => "weaviate",
+            VectorEngine::Chroma => "chroma",
+            VectorEngine::Milvus | VectorEngine::Zilliz => "milvus",
+            VectorEngine::Pinecone => "pinecone",
+        }),
+        _ => None,
+    }
+}
+
 /// Whether a connection type reads local files, which answer catalog
 /// questions at once (`Backend::cache_name` is `None` for them).
 pub fn is_local(kind: &Kind) -> bool {
@@ -355,6 +371,18 @@ mod tests {
         ] {
             assert_eq!(by_name(id).map(|d| d.engine), Some(Engine::Sql), "{id}");
         }
+    }
+
+    #[test]
+    fn a_vector_connection_says_which_store_it_is() {
+        let kind = |text: &str| {
+            let sections = crate::config::parse_ini(text);
+            crate::config::connections(&sections).unwrap().remove(0).kind
+        };
+        let store = |text: &str| store_for_connection(&kind(text));
+        assert_eq!(store("[q]\ntype = qdrant\nhost = localhost\n"), Some("qdrant"));
+        assert_eq!(store("[z]\ntype = zilliz\nhost = https://z.example\n"), Some("milvus"));
+        assert_eq!(store("[s]\ntype = sqlite\npath = a.db\n"), None);
     }
 
     #[test]

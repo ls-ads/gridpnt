@@ -64,7 +64,8 @@ pub fn headers(statement: &Statement, log_groups: bool, first_only: bool) -> Vec
     out
 }
 
-fn is_range_line(text: &str) -> bool {
+/// Whether `text` (a line, trimmed) is a `# range` line.
+pub fn is_range_line(text: &str) -> bool {
     text.strip_prefix('#')
         .and_then(|rest| rest.split_whitespace().next())
         .is_some_and(|word| word.eq_ignore_ascii_case("range"))

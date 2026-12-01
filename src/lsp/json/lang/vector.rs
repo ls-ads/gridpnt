@@ -1,6 +1,8 @@
 //! gridpnt's vector query, the same for every vector store: the keys its
 //! guard allows. Inside `filter` each store speaks its own language, so
-//! the filter's keys are each store's, documented with the store's name.
+//! the filter's keys are each store's, documented with the store's name,
+//! and completion offers only those of the connection's store
+//! (`filter_takes`).
 
 use super::Language;
 use crate::lsp::json::schema::{Key, Names, Object, Other, Shape, Text, Word};
@@ -328,6 +330,46 @@ const WEAVIATE_OPERATORS: &[Word] = &[
     },
 ];
 
+/// Whether the filter of `store` (`dialect::store_for_connection`) takes
+/// the key `name` of `object`: each store's filter has keys of its own.
+/// Without a store, as in a document with no connection, every store's.
+pub fn filter_takes(store: Option<&str>, object: &Object, name: &str) -> bool {
+    let Some(store) = store else {
+        return true;
+    };
+    if std::ptr::eq(object, &FILTER) {
+        let keys: &[&str] = match store {
+            "qdrant" => &["must", "should", "must_not", "min_should"],
+            "weaviate" => &[
+                "path",
+                "operator",
+                "operands",
+                "valueText",
+                "valueString",
+                "valueInt",
+                "valueNumber",
+                "valueBoolean",
+                "valueDate",
+                "valueTextArray",
+            ],
+            "chroma" | "pinecone" => &["$and", "$or"],
+            // Milvus filters with an expression string.
+            _ => &[],
+        };
+        return keys.contains(&name);
+    }
+    if std::ptr::eq(object, &METADATA_OPERATORS) {
+        return name != "$exists" || store == "pinecone";
+    }
+    true
+}
+
+/// Whether the filter of `store` takes metadata fields as keys, as
+/// Chroma's and Pinecone's do (`filter_takes`).
+pub fn filter_takes_fields(store: Option<&str>, object: &Object) -> bool {
+    !std::ptr::eq(object, &FILTER) || store.is_none_or(|store| matches!(store, "chroma" | "pinecone"))
+}
+
 /// Chroma's and Pinecone's condition on a metadata field.
 static METADATA_CONDITION: Shape = Shape::Either(&METADATA_OPTIONS);
 static METADATA_OPTIONS: [Shape; 2] = [Shape::Object(&METADATA_OPERATORS), Shape::Any];
@@ -390,5 +432,17 @@ mod tests {
     #[test]
     fn the_keys_are_exactly_those_the_guard_allows() {
         assert_eq!(top_keys(LANGUAGE.root), sorted(crate::guard::vector::KEYS));
+    }
+
+    #[test]
+    fn every_filter_key_belongs_to_a_store() {
+        let stores = ["qdrant", "weaviate", "chroma", "pinecone", "milvus"];
+        for key in FILTER.keys {
+            assert!(
+                stores.iter().any(|store| filter_takes(Some(store), &FILTER, key.name)),
+                "{}",
+                key.name
+            );
+        }
     }
 }

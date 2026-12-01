@@ -121,8 +121,9 @@ See [the read-only check](../safety.md#the-read-only-check).
 columns down a pipeline, from the catalog's tables through `extend`,
 `project`, `summarize` and `join`. Completion offers the columns a stage
 has and only the operators gridpnt runs. A table or column the cache
-does not have is marked, and so is an operator written in the wrong
-case, since Kusto's are case-sensitive. See
+does not have is marked, once the cache lists every table it could be,
+and so is an operator written in the wrong case, since Kusto's are
+case-sensitive. See
 [Your editor](../editor.md#kql).
 
 ## Notes

@@ -11,6 +11,7 @@ use crate::backend::{CatalogNode, NodeKind};
 use crate::lsp::catalog::{Fetch, Rank, View};
 use crate::lsp::complete::{MAX_COMPLETIONS, best, kind_label, match_rank, node_kind};
 use crate::lsp::service::{Completion, CompletionKind};
+use crate::lsp::words;
 
 /// How a dialect writes a name in a query: as it is, or quoted its way
 /// (`"sales-2026"`, `` `travel-sample` ``).
@@ -310,7 +311,10 @@ pub fn push_columns<'a>(md: &mut String, columns: impl ExactSizeIterator<Item = 
         }
     }
     if total > MAX_HOVER_COLUMNS {
-        md.push_str(&format!("\n*… and {} more columns*", total - MAX_HOVER_COLUMNS));
+        md.push_str(&format!(
+            "\n*… and {}*",
+            words::count(total - MAX_HOVER_COLUMNS, "more column", "more columns")
+        ));
     }
 }
 

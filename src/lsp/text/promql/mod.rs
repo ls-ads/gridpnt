@@ -77,7 +77,7 @@ impl PromQlService {
     fn problems(&self, q: &Query<'_>) -> Vec<Problem> {
         let mut out = Vec::new();
         let connection = q.context.connection_name().unwrap_or("this connection").to_string();
-        let listing = support::cached(q.catalog, &[]);
+        let listing = support::complete(q.catalog, &[]);
         let metrics = listing.as_deref().map(|nodes| check::metric_names(nodes));
         for statement in &q.analysis.statements {
             if q.cancel.is_cancelled() {
@@ -213,7 +213,7 @@ impl LanguageService for PromQlService {
                 && touches
             {
                 out.push(CodeAction {
-                    title: "Add a range: [5m]".into(),
+                    title: "Add a range: `[5m]`".into(),
                     kind: "quickfix",
                     edits: vec![Edit {
                         range: at..at,

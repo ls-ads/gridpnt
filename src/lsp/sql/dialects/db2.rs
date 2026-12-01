@@ -546,7 +546,7 @@ fn isolation_action(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>)
     }
     let end = model::trimmed(query, at).end;
     out.push(action(
-        "Read without waiting for locks (WITH UR)".into(),
+        "Read without waiting for locks (`WITH UR`)".into(),
         vec![Edit {
             range: statement.doc(end..end),
             new_text: " WITH UR".into(),

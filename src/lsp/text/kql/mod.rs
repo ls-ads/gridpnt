@@ -444,7 +444,7 @@ fn columns_at(q: &Query<'_>, tree: &Node, lets: &Lets, offset: usize) -> Option<
 /// the wrong number of arguments.
 fn problems(q: &Query<'_>) -> Vec<Unknown> {
     let mut out = Vec::new();
-    let has_tables = analysis::has_tables(q.catalog);
+    let every_table = analysis::every_table_listed(q.catalog);
     let connection = q.context.connection_name().unwrap_or("this connection").to_string();
     for statement in &q.analysis.statements {
         if q.cancel.is_cancelled() {
@@ -453,7 +453,20 @@ fn problems(q: &Query<'_>) -> Vec<Unknown> {
         let start = statement.range.start;
         let tree = &statement.tree;
         let lets = analysis::lets(tree);
-        let let_names: Vec<&str> = lets.bindings.symbols.iter().map(|s| s.name.as_str()).collect();
+        let mut let_names: Vec<String> = lets.bindings.symbols.iter().map(|s| s.name.clone()).collect();
+        // `| as Name` names its input, as `let` would: no table.
+        for clause in tree.nodes(0).into_iter().filter(|n| n.item.kind == CLAUSE) {
+            if analysis::operator_word(clause.item) == "as" {
+                let_names.extend(
+                    clause
+                        .item
+                        .tokens(0)
+                        .into_iter()
+                        .filter(|t| t.item.kind == TABLE)
+                        .map(|t| unquote(&t.item.text)),
+                );
+            }
+        }
         for token in tree.tokens(0) {
             let range = start + token.start..start + token.start + token.item.len();
             let text: &str = &token.item.text;
@@ -469,12 +482,13 @@ fn problems(q: &Query<'_>) -> Vec<Unknown> {
                             message: format!("KQL is case-sensitive: write {}", code(&lower)),
                             severity: Severity::Error,
                             suggestion: Some(lower),
+                            code: support::CASE,
                         });
                     }
                 }
-                TABLE if has_tables => {
+                TABLE if every_table => {
                     let name = unquote(text);
-                    if let_names.contains(&name.as_str()) || analysis::table_path(q.catalog, &name).is_some() {
+                    if let_names.contains(&name) || analysis::table_path(q.catalog, &name).is_some() {
                         continue;
                     }
                     let in_union_pattern = support::ancestors_at(tree, token.start).iter().any(|a| {
@@ -493,6 +507,7 @@ fn problems(q: &Query<'_>) -> Vec<Unknown> {
                         ),
                         severity: Severity::Warning,
                         suggestion,
+                        code: support::UNKNOWN_NAME,
                     });
                 }
                 _ => {}
@@ -526,16 +541,12 @@ fn arity(tree: &Node, start: usize) -> Vec<Unknown> {
         let given = support::arguments(args, 0, &args.text()).len();
         let (min, max) = (doc.min_args(), doc.max_args());
         if given < min || max.is_some_and(|max| given > max) {
-            let wanted = match max {
-                Some(max) if max == min => format!("{min}"),
-                Some(max) => format!("{min} to {max}"),
-                None => format!("at least {min}"),
-            };
             out.push(Unknown {
                 range: start + call.start..start + call.start + call.item.len(),
-                message: format!("{} takes {wanted} arguments, not {given}", code(doc.name)),
+                message: support::arity_message(&code(doc.name), min, max, given),
                 severity: Severity::Error,
                 suggestion: None,
+                code: support::ARITY,
             });
         }
     }
@@ -577,7 +588,7 @@ fn unknown_columns(q: &Query<'_>, tree: &Node, lets: &Lets, start: usize) -> Vec
             continue;
         }
         // The columns after each stage, in one pass over the pipeline.
-        let flows = Flow::new(tree, q.catalog, lets).each_stage(pipeline.item, pipeline.start);
+        let flows = Flow::judging(tree, q.catalog, lets).each_stage(pipeline.item, pipeline.start);
         for (index, stage) in stages.iter().enumerate().skip(1) {
             let Element::Node(clause) = stage.element else { continue };
             let word = analysis::operator_word(clause);
@@ -606,6 +617,7 @@ fn unknown_columns(q: &Query<'_>, tree: &Node, lets: &Lets, start: usize) -> Vec
                     message: format!("no column {} here", code(&name)),
                     severity: Severity::Warning,
                     suggestion,
+                    code: support::UNKNOWN_NAME,
                 });
             }
         }

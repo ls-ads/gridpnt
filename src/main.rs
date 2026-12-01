@@ -380,6 +380,8 @@ fn serve_lsp(args: &[String]) -> Result<u8, String> {
             write: connection.write,
             local: lsp_dialect::is_local(&connection.kind),
             cache: None,
+            pinned: !connection.kind.pins().is_empty(),
+            store: lsp_dialect::store_for_connection(&connection.kind),
         })
         .collect();
     // Opens a connection by name, read-only, for the language server's own

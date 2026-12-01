@@ -41,9 +41,11 @@ const fn pipeline() -> Shape {
 
 const DATABASE: Key = op(
     "$db",
-    Shape::Text(Text::Free),
+    Shape::Text(Text::Database),
     "The database to run the command in, instead of the connection's.",
 );
+/// A field of the collection a stage's `from` joins.
+const FOREIGN_FIELD: Shape = Shape::Text(Text::ForeignField);
 const fn collation() -> Key {
     op(
         "collation",
@@ -737,8 +739,12 @@ static GRAPH_LOOKUP: Object = Object {
             expression(),
             "Where to start: an expression such as `\"$reportsTo\"`.",
         ),
-        must("connectFromField", TEXT, "The field of a found document to follow."),
-        must("connectToField", TEXT, "The field it is matched against."),
+        must(
+            "connectFromField",
+            FOREIGN_FIELD,
+            "The field of a found document to follow.",
+        ),
+        must("connectToField", FOREIGN_FIELD, "The field it is matched against."),
         must("as", TEXT, "The new array field for what is found."),
         op("maxDepth", Shape::Integer(0), "How many steps to follow at most."),
         op("depthField", TEXT, "A field to hold each found document's depth."),
@@ -1070,7 +1076,11 @@ static LOOKUP: Object = Object {
     keys: &[
         op("from", COLLECTION, "The collection to join."),
         op("localField", FIELD, "The field of these documents to match."),
-        op("foreignField", TEXT, "The field of the joined documents it must equal."),
+        op(
+            "foreignField",
+            FOREIGN_FIELD,
+            "The field of the joined documents it must equal.",
+        ),
         must("as", TEXT, "The new array field for the joined documents."),
         op(
             "let",

@@ -1839,7 +1839,7 @@ fn limit_actions(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
             .map_or(top_range.end, |skip| top_range.end + skip);
         let order_end = model::trimmed(order, order_at).end;
         out.push(action(
-            "Write the limit as OFFSET ... FETCH".into(),
+            "Write the limit as `OFFSET ... FETCH`".into(),
             vec![
                 crate::lsp::service::Edit {
                     range: statement.doc(top_range.start..end),
@@ -1863,7 +1863,7 @@ fn limit_actions(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
         // The space before `OFFSET` goes with it.
         let start = text[..start].trim_end().len();
         out.push(action(
-            "Write the limit as TOP".into(),
+            "Write the limit as `TOP`".into(),
             vec![
                 crate::lsp::service::Edit {
                     range: statement.doc(select_end..select_end),

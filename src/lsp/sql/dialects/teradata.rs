@@ -790,7 +790,7 @@ fn limit_actions(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
         // Before the `ORDER BY`: where `QUALIFY` goes.
         let at_order = order_range.start;
         out.push(action(
-            "Write the limit as QUALIFY".into(),
+            "Write the limit as `QUALIFY`".into(),
             vec![
                 drop_top.clone(),
                 Edit {
@@ -805,7 +805,10 @@ fn limit_actions(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
             .map(|(o, o_at)| model::trimmed(o, o_at).start)
             .unwrap_or_else(|| model::trimmed(core, core_at).end);
         out.push(action(
-            format!("Take {count} rows at random instead (SAMPLE {count})"),
+            format!(
+                "Take {count} {} at random instead (`SAMPLE {count}`)",
+                if count == "1" { "row" } else { "rows" }
+            ),
             vec![
                 drop_top,
                 Edit {

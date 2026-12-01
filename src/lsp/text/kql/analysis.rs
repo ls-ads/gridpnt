@@ -300,9 +300,14 @@ pub struct Flow<'a> {
     pub view: &'a View,
     lets: HashMap<String, (usize, Range<usize>)>,
     depth: usize,
+    /// For diagnostics: a table's columns come from the cache alone, and
+    /// only when complete (`View::complete`); otherwise they are not known.
+    judging: bool,
 }
 
 impl<'a> Flow<'a> {
+    /// For completion and hover, which may ask the connection for a
+    /// table's columns it has not cached (waiting a bounded time).
     pub fn new(tree: &'a Node, view: &'a View, lets: &Lets) -> Flow<'a> {
         let mut map = HashMap::new();
         for l in &lets.lets {
@@ -315,6 +320,17 @@ impl<'a> Flow<'a> {
             view,
             lets: map,
             depth: 0,
+            judging: false,
+        }
+    }
+
+    /// For diagnostics, which never ask the database: a table whose
+    /// columns are not cached has columns that are not known, and none of
+    /// them is called unknown.
+    pub fn judging(tree: &'a Node, view: &'a View, lets: &Lets) -> Flow<'a> {
+        Flow {
+            judging: true,
+            ..Flow::new(tree, view, lets)
         }
     }
 
@@ -418,7 +434,12 @@ impl<'a> Flow<'a> {
 
     fn table(&self, path: &[String]) -> Columns {
         let parts: Vec<&str> = path.iter().map(String::as_str).collect();
-        let Some(listing) = support::listing(self.view, &parts) else {
+        let listing = if self.judging {
+            self.view.complete(path)
+        } else {
+            support::listing(self.view, &parts)
+        };
+        let Some(listing) = listing else {
             return Columns::unknown();
         };
         let origin = path.last().cloned().unwrap_or_default();
@@ -1034,10 +1055,37 @@ pub fn table_path(view: &View, name: &str) -> Option<(Vec<String>, CatalogNode)>
     Some((path.clone(), node))
 }
 
-/// Whether the catalog cache holds any table or view, so a name it does
-/// not hold can be called unknown.
+/// Whether the catalog cache holds any table or view at all, for
+/// completion to know whether to list the catalog's top first.
 pub fn has_tables(view: &View) -> bool {
     !view.search_relations("", 1).0.is_empty()
+}
+
+/// Whether the catalog cache lists every table a query could name, so a
+/// name it does not hold can be called unknown: the list at the top
+/// (Azure Monitor's tables, or a Kusto cluster's databases) and, for a
+/// cluster, the tables of every database, since which one a connection
+/// queries is not known here. Each listing must be complete
+/// (`View::complete`), and hold some table.
+pub fn every_table_listed(view: &View) -> bool {
+    let Some(top) = view.complete(&[]) else {
+        return false;
+    };
+    let mut tables = top.iter().any(is_relation);
+    for database in top
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Catalog | NodeKind::Schema))
+    {
+        match view.complete(std::slice::from_ref(&database.name)) {
+            Some(listing) => tables |= listing.iter().any(is_relation),
+            None => return false,
+        }
+    }
+    tables
+}
+
+fn is_relation(node: &CatalogNode) -> bool {
+    matches!(node.kind, NodeKind::Table | NodeKind::View)
 }
 
 /// The cached tables and views whose names could be `name` mistyped: those

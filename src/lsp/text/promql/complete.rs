@@ -123,6 +123,12 @@ impl<'a, 'q> Completer<'a, 'q> {
         if kind == FUNCTION && docs::all(true).any(|f| f.aggregation && f.doc.name.eq_ignore_ascii_case(text)) {
             return shared_docs::keywords(&["by", "without"], prefix, WORDS);
         }
+        // Inside `{...}` a matcher is followed by `,` or `}` alone:
+        // MetricsQL's `or` between matchers is refused by the read-only
+        // check, which reads every query as PromQL.
+        if inside(MATCHERS) && ends_value(kind, text) {
+            return Vec::new();
+        }
         if ends_value(kind, text) {
             return self.after_value(&ancestors, anchor);
         }
@@ -157,13 +163,12 @@ impl<'a, 'q> Completer<'a, 'q> {
     }
 
     /// After a value: the operators and modifiers that may follow it.
+    /// MetricsQL's own (`default`, `if`, `ifnot`, `limit`,
+    /// `keep_metric_names`) are left out: the read-only check reads every
+    /// query as PromQL and refuses them.
     fn after_value(&self, ancestors: &[At<'_, Node>], anchor: &At<'_, crate::lsp::syntax::Token>) -> Vec<Completion> {
         let mut words = vec!["and", "or", "unless", "offset"];
-        if self.metricsql {
-            words.extend(["default", "if", "ifnot"]);
-        }
-        // `sum(...)` may take `by` or `without` after its arguments, and a
-        // call MetricsQL's `keep_metric_names`.
+        // `sum(...)` may take `by` or `without` after its arguments.
         let closes_args = anchor.item.kind == R_PAREN && ancestors.first().is_some_and(|a| a.item.kind == ARGS);
         if closes_args {
             let call = ancestors.get(1).map(|a| a.item);
@@ -173,12 +178,6 @@ impl<'a, 'q> Completer<'a, 'q> {
             let grouped = call.is_some_and(|c| c.children().iter().any(|e| e.kind() == GROUPING));
             if aggregation && !grouped {
                 words.extend(["by", "without"]);
-            }
-            if aggregation && self.metricsql {
-                words.push("limit");
-            }
-            if !aggregation && self.metricsql {
-                words.push("keep_metric_names");
             }
         }
         shared_docs::keywords(&words, "", WORDS)

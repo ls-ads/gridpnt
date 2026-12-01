@@ -890,7 +890,7 @@ fn limit_actions(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
             .find(|c: char| !c.is_whitespace())
             .map_or(range.end, |skip| range.end + skip);
         out.push(action(
-            "Write the limit as FETCH FIRST".into(),
+            "Write the limit as `FETCH FIRST`".into(),
             vec![
                 Edit {
                     range: statement.doc(range.start..after),
@@ -926,14 +926,14 @@ fn limit_actions(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
         && child_at(query, at, OFFSET_CLAUSE).is_none()
         && let Some(count) = clause_count(fetch, fetch_at, text)
     {
-        out.extend(as_first(fetch, fetch_at, count, "Write the limit as FIRST"));
+        out.extend(as_first(fetch, fetch_at, count, "Write the limit as `FIRST`"));
     }
     if let Some((rows, rows_at)) = rows
         && let Some(count) = rows_count(rows, rows_at, text)
     {
         let range = model::trimmed(rows, rows_at);
         out.push(action(
-            "Write the limit as FETCH FIRST".into(),
+            "Write the limit as `FETCH FIRST`".into(),
             vec![Edit {
                 range: statement.doc(range),
                 new_text: format!("FETCH FIRST {count} ROWS ONLY"),

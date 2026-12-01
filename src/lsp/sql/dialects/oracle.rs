@@ -1631,7 +1631,7 @@ fn rownum_actions(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
             });
             edits
         };
-        out.push(action("Write the limit with ROWNUM".into(), edits));
+        out.push(action("Write the limit with `ROWNUM`".into(), edits));
         return;
     }
     // `WHERE ROWNUM <= n` (or `< n`), alone or as the last `AND`.
@@ -1644,7 +1644,7 @@ fn rownum_actions(statement: &Stmt<'_>, rel: usize, out: &mut Vec<CodeAction>) {
     };
     let end = model::trimmed(query, at).end;
     out.push(action(
-        "Write the limit as FETCH FIRST".into(),
+        "Write the limit as `FETCH FIRST`".into(),
         vec![
             Edit {
                 range: statement.doc(cut),

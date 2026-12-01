@@ -99,6 +99,7 @@ fn doc(dialect_id: &str, marked: &str, catalog: Option<CatalogCache>) -> Doc {
         name: "test".into(),
         dialect,
         write: false,
+        store: None,
     });
     let context = Context {
         connection,
@@ -363,7 +364,7 @@ fn tsql_writes_a_limit_as_top_or_offset_fetch() {
     let d = doc("tsql", "SELECT TOP 5 * FROM t‸ ORDER BY a", None);
     assert!(!d.action_titles().iter().any(|t| t.starts_with("Limit to")));
     assert_eq!(
-        d.take_action("Write the limit as OFFSET"),
+        d.take_action("Write the limit as `OFFSET"),
         "SELECT * FROM t ORDER BY a OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY"
     );
     let d = doc(
@@ -372,7 +373,7 @@ fn tsql_writes_a_limit_as_top_or_offset_fetch() {
         None,
     );
     assert_eq!(
-        d.take_action("Write the limit as TOP"),
+        d.take_action("Write the limit as `TOP`"),
         "SELECT TOP 5 * FROM t ORDER BY a"
     );
     // Without an ORDER BY there is no OFFSET form to write.
@@ -546,18 +547,18 @@ fn oracle_writes_a_limit_as_fetch_first_or_rownum() {
     );
     let d = doc("oracle", "SELECT * FROM t‸ WHERE a = 1 FETCH FIRST 5 ROWS ONLY", None);
     assert_eq!(
-        d.take_action("Write the limit with ROWNUM"),
+        d.take_action("Write the limit with `ROWNUM`"),
         "SELECT * FROM t WHERE a = 1 AND ROWNUM <= 5"
     );
     // ROWNUM counts before ORDER BY sorts, so an ordered query is wrapped.
     let d = doc("oracle", "SELECT * FROM t‸ ORDER BY a FETCH FIRST 5 ROWS ONLY", None);
     assert_eq!(
-        d.take_action("Write the limit with ROWNUM"),
+        d.take_action("Write the limit with `ROWNUM`"),
         "SELECT * FROM (SELECT * FROM t ORDER BY a) WHERE ROWNUM <= 5"
     );
     let d = doc("oracle", "SELECT * FROM t‸ WHERE ROWNUM <= 5", None);
     assert_eq!(
-        d.take_action("Write the limit as FETCH FIRST"),
+        d.take_action("Write the limit as `FETCH FIRST`"),
         "SELECT * FROM t FETCH FIRST 5 ROWS ONLY"
     );
 }
@@ -629,7 +630,7 @@ fn db2_quotes_names_and_offers_its_own_actions() {
     let d = doc("db2", "SELECT * FROM t‸ WITH UR", None);
     assert!(!d.action_titles().iter().any(|t| t.starts_with("Read without")));
     let d = doc("db2", "SELECT * FROM t‸ FETCH FIRST 5 ROWS ONLY", None);
-    assert_eq!(d.take_action("Write the limit as LIMIT"), "SELECT * FROM t LIMIT 5");
+    assert_eq!(d.take_action("Write the limit as `LIMIT`"), "SELECT * FROM t LIMIT 5");
 }
 
 // ---------------------------------------------------------------------------
@@ -681,9 +682,9 @@ fn hana_quotes_names_and_writes_a_limit_as_top_or_limit() {
     let d = doc("hana", "SELECT * FROM t‸", None);
     assert_eq!(d.take_action("Limit to 100 rows"), "SELECT TOP 100 * FROM t");
     let d = doc("hana", "SELECT TOP 5 * FROM t‸", None);
-    assert_eq!(d.take_action("Write the limit as LIMIT"), "SELECT * FROM t LIMIT 5");
+    assert_eq!(d.take_action("Write the limit as `LIMIT`"), "SELECT * FROM t LIMIT 5");
     let d = doc("hana", "SELECT * FROM t‸ LIMIT 5", None);
-    assert_eq!(d.take_action("Write the limit as TOP"), "SELECT TOP 5 * FROM t");
+    assert_eq!(d.take_action("Write the limit as `TOP`"), "SELECT TOP 5 * FROM t");
 }
 
 // ---------------------------------------------------------------------------
@@ -735,7 +736,7 @@ fn teradata_quotes_names_and_offers_its_own_actions() {
     assert_eq!(d.take_action("Limit to 100 rows"), "SELECT TOP 100 * FROM t");
     let d = doc("teradata", "SELECT TOP 5 * FROM t‸ ORDER BY a", None);
     assert_eq!(
-        d.take_action("Write the limit as QUALIFY"),
+        d.take_action("Write the limit as `QUALIFY`"),
         "SELECT * FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY a) <= 5 ORDER BY a"
     );
     assert_eq!(
@@ -808,14 +809,14 @@ fn firebird_quotes_names_and_writes_a_limit_its_ways() {
     );
     let d = doc("firebird", "SELECT FIRST 5 * FROM t‸", None);
     assert_eq!(
-        d.take_action("Write the limit as FETCH FIRST"),
+        d.take_action("Write the limit as `FETCH FIRST`"),
         "SELECT * FROM t FETCH FIRST 5 ROWS ONLY"
     );
     let d = doc("firebird", "SELECT * FROM t‸ FETCH FIRST 5 ROWS ONLY", None);
-    assert_eq!(d.take_action("Write the limit as FIRST"), "SELECT FIRST 5 * FROM t");
+    assert_eq!(d.take_action("Write the limit as `FIRST`"), "SELECT FIRST 5 * FROM t");
     let d = doc("firebird", "SELECT * FROM t‸ ROWS 5", None);
     assert_eq!(
-        d.take_action("Write the limit as FETCH FIRST"),
+        d.take_action("Write the limit as `FETCH FIRST`"),
         "SELECT * FROM t FETCH FIRST 5 ROWS ONLY"
     );
 }

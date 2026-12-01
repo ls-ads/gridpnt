@@ -11,6 +11,7 @@ use crate::lsp::catalog::{Fetch, View};
 use crate::lsp::features::{self, KindTable, Symbol, SymbolKind};
 use crate::lsp::service::{CodeAction, Diagnostic, Edit, InlayHint, Query, Severity};
 use crate::lsp::syntax::{At, Bias, Element, Node, SyntaxKind, Token};
+use crate::lsp::words;
 
 use super::docs::Doc;
 use super::kinds::{ARGS, CALL, COMMA, FUNCTION, VARIABLE};
@@ -325,8 +326,29 @@ pub fn syntax_diagnostics(q: &Query<'_>) -> Vec<Diagnostic> {
     out
 }
 
-/// A name the catalog or the language does not know, with the closest one
-/// it does, if any is close.
+// What a problem beyond syntax is, as its diagnostic's code says. Every
+// engine uses the same code for the same kind of problem.
+
+/// A name the cached catalog does not have.
+pub const UNKNOWN_NAME: &str = "unknown-name";
+/// A function the language does not have.
+pub const UNKNOWN_FUNCTION: &str = "unknown-function";
+/// A call given too few or too many arguments.
+pub const ARITY: &str = "arity";
+/// A value of the wrong type, such as an instant vector where PromQL wants
+/// a range vector.
+pub const TYPE: &str = "type";
+/// A word in the wrong case, in a language that reads case.
+pub const CASE: &str = "case";
+/// What the database would refuse in a statement that parses.
+pub const REFUSED: &str = "refused";
+/// A parameter that has no value.
+pub const UNSET_PARAMETER: &str = "unset-parameter";
+/// A variable used where none is bound.
+pub const UNBOUND_VARIABLE: &str = "unbound-variable";
+
+/// A problem a language finds beyond syntax, with what would fix it, if
+/// anything does: the closest name the catalog or the language has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unknown {
     pub range: Range<usize>,
@@ -334,19 +356,25 @@ pub struct Unknown {
     pub severity: Severity,
     /// The replacement to offer, written as the language writes it.
     pub suggestion: Option<String>,
+    /// What kind of problem it is: `UNKNOWN_NAME`, `ARITY` and the like.
+    pub code: &'static str,
 }
 
 impl Unknown {
     pub fn diagnostic(&self) -> Diagnostic {
         let mut message = self.message.clone();
-        if let Some(suggestion) = &self.suggestion {
-            message.push_str(&format!("; did you mean `{suggestion}`?"));
+        // A guess at the name meant; a word in the wrong case is told what
+        // to write in the message itself.
+        if let Some(suggestion) = &self.suggestion
+            && self.code != CASE
+        {
+            message.push_str(&format!("; did you mean {}?", code(suggestion)));
         }
         Diagnostic {
             range: self.range.clone(),
             severity: self.severity,
             message,
-            code: Some("unknown-name".into()),
+            code: Some(self.code.into()),
         }
     }
 
@@ -356,7 +384,7 @@ impl Unknown {
         let suggestion = self.suggestion.as_ref()?;
         let touches = self.range.start <= range.end && range.start <= self.range.end;
         touches.then(|| CodeAction {
-            title: format!("Change to `{suggestion}`"),
+            title: words::change_to(suggestion),
             kind: "quickfix",
             edits: vec![Edit {
                 range: self.range.clone(),
@@ -427,6 +455,12 @@ pub fn cached(view: &View, path: &[&str]) -> Option<Arc<Vec<CatalogNode>>> {
     view.cached(&owned(path))
 }
 
+/// The cached listing at `path` when it holds every name there is, for
+/// judging a name unknown (`View::complete`).
+pub fn complete(view: &View, path: &[&str]) -> Option<Arc<Vec<CatalogNode>>> {
+    view.complete(&owned(path))
+}
+
 /// The listing at `path`: cached, or asked of the connection (waiting a
 /// bounded time) when the document's connection can be asked.
 pub fn listing(view: &View, path: &[&str]) -> Option<Arc<Vec<CatalogNode>>> {
@@ -447,12 +481,20 @@ pub fn find_node<'a>(nodes: &'a [CatalogNode], name: &str) -> Option<&'a Catalog
 }
 
 /// `name` as a code span, for messages and cards.
-pub fn code(name: &str) -> String {
-    if name.contains('`') {
-        format!("`` {name} ``")
-    } else {
-        format!("`{name}`")
-    }
+pub use crate::lsp::words::code;
+
+/// What a call given the wrong number of arguments is told, such as "`f`
+/// takes 2 arguments, not 1", where `what` names the function.
+pub fn arity_message(what: &str, min: usize, max: Option<usize>, given: usize) -> String {
+    let arguments = |n: usize| words::count(n, "argument", "arguments");
+    let wanted = match max {
+        Some(0) => "no arguments".to_string(),
+        Some(max) if max == min => arguments(max),
+        Some(max) if min == 0 => format!("at most {}", arguments(max)),
+        Some(max) => format!("{min} to {max} arguments"),
+        None => format!("at least {}", arguments(min)),
+    };
+    format!("{what} takes {wanted}, not {given}")
 }
 
 #[cfg(test)]
@@ -471,6 +513,17 @@ mod tests {
         );
         assert_eq!(closest("Car", known.iter().copied()), None);
         assert_eq!(closest("Person", known.iter().copied()), None);
+    }
+
+    #[test]
+    fn arity_messages_count_in_words() {
+        let m = |min, max, given| arity_message("`f`", min, max, given);
+        assert_eq!(m(1, Some(1), 0), "`f` takes 1 argument, not 0");
+        assert_eq!(m(2, Some(2), 1), "`f` takes 2 arguments, not 1");
+        assert_eq!(m(2, Some(3), 1), "`f` takes 2 to 3 arguments, not 1");
+        assert_eq!(m(0, Some(1), 2), "`f` takes at most 1 argument, not 2");
+        assert_eq!(m(1, None, 0), "`f` takes at least 1 argument, not 0");
+        assert_eq!(m(0, Some(0), 1), "`f` takes no arguments, not 1");
     }
 
     #[test]

@@ -18,13 +18,16 @@
 //!   per engine.
 //! - `catalog`, `functions`: the catalog index and function lists.
 //! - `diagnostics`, `commands`, `sniff`: guard warnings, commands, lenses.
+//! - `words`: wording every language's messages share.
 //!
 //! Threads: the main thread reads messages and applies document changes in
 //! the order they come; requests run on a few worker threads, and their
 //! answers are written in request order; diagnostics are published from a
 //! thread of their own a moment after the last change. No request touches
 //! the network or a database: catalog listings come from an in-memory
-//! index, and anything missing is fetched by the catalog's own thread.
+//! index, and anything missing is fetched by the catalog's own thread,
+//! which completion and hover may wait on for a moment and diagnostics
+//! never do (`catalog::View::complete`).
 //!
 //! This module never imports a concrete database backend. It reads the
 //! catalog cache the TUI keeps, and reaches a database only through a
@@ -57,6 +60,7 @@ pub mod statements;
 pub mod syntax;
 pub mod text;
 pub mod uri;
+pub mod words;
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -101,6 +105,11 @@ pub struct Configured {
     pub local: bool,
     /// Where its catalog cache is kept; `None` for the usual place.
     pub cache: Option<PathBuf>,
+    /// It has `pin`, so its catalog lists only what the pins name.
+    pub pinned: bool,
+    /// Which of the databases that share its dialect it is, where that
+    /// matters (`dialect::store_for_connection`).
+    pub store: Option<&'static str>,
 }
 
 /// The language server for one session.
@@ -154,6 +163,7 @@ impl Catalogs {
                 name: c.name.clone(),
                 dialect: c.dialect,
                 write: c.write,
+                store: c.store,
             })
             .collect()
     }
@@ -176,6 +186,7 @@ impl Catalogs {
                 _ => CatalogCache::default(),
             };
             let source = Source::new(name, configured.dialect, cache, None, configured.local);
+            source.set_pinned(configured.pinned);
             // A local file keeps no cache and opening it costs nothing, so it
             // may open however the document named it; a network connection
             // opens only when chosen by hand (see `gridpnt.useConnection`).
@@ -248,6 +259,7 @@ impl LspServer {
             name: name.to_string(),
             dialect,
             write,
+            store: None,
         };
         let source = Source::new(name, dialect, cache, backend, local);
         Self::build(Some((info, source)))
@@ -273,6 +285,14 @@ impl LspServer {
     /// symbols search and documents may name. `opener` opens one when a
     /// document is set to it with `gridpnt.useConnection`.
     pub fn with_connections(mut self, configured: Vec<Configured>, opener: Option<Opener>) -> Self {
+        // The launch target, when it is one of them, takes its pins and its
+        // store from its section too.
+        if let Some((info, source)) = &mut self.shared.catalogs.launch
+            && let Some(own) = configured.iter().find(|c| c.name == info.name)
+        {
+            info.store = own.store;
+            source.set_pinned(own.pinned);
+        }
         self.shared.catalogs.configured = configured;
         self.shared.catalogs.opener = opener;
         self

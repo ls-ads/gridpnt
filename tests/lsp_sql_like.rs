@@ -303,6 +303,7 @@ fn doc(dialect_id: &str, marked: &str, catalog: Option<CatalogCache>) -> Doc {
         name: "test".into(),
         dialect,
         write: false,
+        store: None,
     });
     let context = Context {
         connection,
@@ -583,7 +584,7 @@ fn dremio_quotes_folders_and_reads_at_a_branch() {
     );
     let d = doc("dremio", "SELECT * FROM t LIMIT 5‸", None);
     assert_eq!(
-        d.take("Write the limit as FETCH"),
+        d.take("Write the limit as `FETCH"),
         "SELECT * FROM t FETCH FIRST 5 ROWS ONLY"
     );
 }
@@ -849,12 +850,12 @@ fn cosmos_limits_with_top_and_expands_star_into_properties() {
     assert!(!d.actions().iter().any(|t| t.starts_with("Quote")));
     let d = doc("cosmos", "SELECT TOP 10 c.id FROM c ORDER BY c._ts‸", None);
     assert_eq!(
-        d.take("Write the limit as OFFSET"),
+        d.take("Write the limit as `OFFSET"),
         "SELECT c.id FROM c ORDER BY c._ts OFFSET 0 LIMIT 10"
     );
     let d = doc("cosmos", "SELECT c.id FROM c ORDER BY c._ts OFFSET 0 LIMIT 10‸", None);
     assert_eq!(
-        d.take("Write the limit as TOP"),
+        d.take("Write the limit as `TOP`"),
         "SELECT TOP 10 c.id FROM c ORDER BY c._ts"
     );
     let d = doc("cosmos", "-- container: shop/orders\nSELECT *‸ FROM c", Some(cosmos()));

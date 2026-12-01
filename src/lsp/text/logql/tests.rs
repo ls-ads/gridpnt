@@ -163,11 +163,11 @@ fn labels_the_query_names_are_followed_and_renamed() {
     let use_at = text.find("code >=").unwrap();
     let def = text.find("code=").unwrap();
     assert_eq!(service.definition(&q, use_at), one(def..def + 4));
-    assert_eq!(service.references(&q, use_at, true).len(), 2);
+    assert_eq!(service.references(&q, use_at, true).len(), 3);
     let edits = service.rename(&q, use_at, "status").unwrap();
     assert_eq!(
         apply(text, &edits),
-        "{app=\"api\"} | json status=\"response.status\" | status >= 500 | line_format \"{{.code}}\""
+        "{app=\"api\"} | json status=\"response.status\" | status >= 500 | line_format \"{{.status}}\""
     );
     assert!(service.rename(&q, use_at, "2xx").is_err());
     // A stream label comes from Loki, not from the query.
@@ -176,6 +176,32 @@ fn labels_the_query_names_are_followed_and_renamed() {
     assert!(service.rename(&q, app, "service").is_err());
     let symbols = service.symbols(&q);
     assert_eq!(symbols[0].children[0].name, "code");
+}
+
+#[test]
+fn templates_name_the_labels_they_read() {
+    // `label_format`'s template reads the labels from before the stage,
+    // so `{{.a}}` there is json's `a`, and the next stage's is the new one.
+    let text = r#"{app="api"} | json a="x" | label_format a="{{.a}}-{{ .a | ToUpper }}" | line_format "{{ if eq .a \"1\" }}one{{ end }} {{.app}}""#;
+    let f = Fixture::new("logql", text);
+    let service = f.service();
+    let q = f.query();
+    let first = text.find("a=\"x\"").unwrap();
+    assert_eq!(service.references(&q, first, true).len(), 3);
+    let edits = service.rename(&q, first, "b").unwrap();
+    assert_eq!(
+        apply(text, &edits),
+        r#"{app="api"} | json b="x" | label_format a="{{.b}}-{{ .b | ToUpper }}" | line_format "{{ if eq .a \"1\" }}one{{ end }} {{.app}}""#
+    );
+    let second = text.find("if eq .a").unwrap() + 7;
+    assert_eq!(
+        service.definition(&q, second),
+        one(text.find("a=\"{{").unwrap()..text.find("a=\"{{").unwrap() + 1)
+    );
+    // A stream label read in a template is Loki's: found, never renamed.
+    let app = text.find(".app").unwrap() + 1;
+    assert_eq!(service.references(&q, app, true).len(), 2);
+    assert!(service.rename(&q, app, "service").is_err());
 }
 
 #[test]
@@ -208,7 +234,7 @@ fn diagnostics_find_what_loki_refuses() {
     let at = text.find("aps=").unwrap();
     let actions = f.service().code_actions(&f.query(), at..at);
     let titles: Vec<&str> = actions.iter().map(|a| a.title.as_str()).collect();
-    assert_eq!(titles, ["Add a range: [5m]", "Change to `app`"]);
+    assert_eq!(titles, ["Add a range: `[5m]`", "Change to `app`"]);
     let fixed = apply(text, &actions[0].edits);
     assert!(fixed.starts_with("rate({aps=\"api\"} [5m])"), "{fixed}");
     // A syntax error is reported once, by the parser.

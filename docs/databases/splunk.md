@@ -155,8 +155,9 @@ See [the read-only check](../safety.md#the-read-only-check).
 `gridpnt lsp` reads SPL with an engine of its own that follows fields
 through the pipeline. Completion offers the commands gridpnt runs,
 indexes after `index=`, source types after `sourcetype=`, and the fields
-there are at the cursor; an index the cache does not have is marked; and
-a field made by `eval`, `rename` or `stats ... as` can be renamed.
+there are at the cursor, and on a `# range` line durations alone; an
+index the cache does not have is marked; and a field made by `eval`,
+`rename` or `stats ... as` can be renamed.
 Formatting puts each command on a line of its own and keeps the spaces
 inside it, one for several, since in SPL a space can change what is
 searched. See [Your editor](../editor.md#spl-and-esql).

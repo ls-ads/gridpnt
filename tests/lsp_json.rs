@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use dir::Dir;
 use gridpnt::backend::{CatalogNode, NodeKind};
 use gridpnt::cache::CatalogCache;
-use gridpnt::lsp::{LspServer, dialect};
+use gridpnt::lsp::{Configured, LspServer, dialect};
 use serde_json::{Value as Json, json};
 use session::{Session, position};
 
@@ -45,6 +45,29 @@ fn server(dir: &Dir, dialect_id: &str, listings: &[Listing<'_>]) -> Session {
     }
     let dialect = dialect::by_name(dialect_id).unwrap();
     let mut s = Session::start(LspServer::launched("shop", dialect, false, None, cache, false));
+    s.initialize(json!({}));
+    s
+}
+
+/// A server launched for a vector store's connection, its `store` as
+/// `connections.ini` gives it.
+fn vector_server(dir: &Dir, store: &'static str) -> Session {
+    let mut cache = CatalogCache::at(dir.0.join(format!("catalog-{store}.json")));
+    cache.put(&[], &[node("docs", NodeKind::Table, "")]);
+    cache.put(&["docs".to_string()], &[node("city", NodeKind::Column, "keyword")]);
+    let dialect = dialect::by_name("vector").unwrap();
+    let configured = Configured {
+        name: "embeddings".into(),
+        dialect,
+        write: false,
+        local: false,
+        cache: None,
+        pinned: false,
+        store: Some(store),
+    };
+    let server =
+        LspServer::launched("embeddings", dialect, false, None, cache, false).with_connections(vec![configured], None);
+    let mut s = Session::start(server);
     s.initialize(json!({}));
     s
 }
@@ -833,7 +856,7 @@ fn code_actions_add_required_keys_quote_keys_and_make_lists() {
     );
     assert!(
         found.contains(&(
-            "Put \"name\" in a list".into(),
+            "Put `\"name\"` in a list".into(),
             "// gridpnt: dialect=mango\n{\"selector\": {}, \"fields\": [\"name\"]}".into()
         )),
         "{found:?}"
@@ -950,5 +973,78 @@ fn completion_never_offers_a_name_the_guard_refuses() {
             );
         }
     }
+    s.finish();
+}
+
+#[test]
+fn a_vector_filter_offers_its_own_stores_keys() {
+    let dir = Dir::new("vector-stores");
+    let filter = r#"{"collection": "docs", "filter": {"‸"}}"#;
+    let mut s = vector_server(&dir, "qdrant");
+    let found = labels(&mut s, filter);
+    has(&found, &["must", "should", "must_not", "min_should"]);
+    lacks(&found, &["path", "operator", "valueText", "$and", "city"]);
+    s.finish();
+    let mut s = vector_server(&dir, "weaviate");
+    let found = labels(&mut s, filter);
+    has(&found, &["path", "operator", "operands", "valueText"]);
+    lacks(&found, &["must", "$and", "city"]);
+    s.finish();
+    let mut s = vector_server(&dir, "chroma");
+    let found = labels(&mut s, filter);
+    has(&found, &["$and", "$or", "city"]);
+    lacks(&found, &["must", "path"]);
+    let found = labels(&mut s, r#"{"filter": {"city": {"‸"}}}"#);
+    has(&found, &["$eq", "$in"]);
+    lacks(&found, &["$exists"]);
+    s.finish();
+    let mut s = vector_server(&dir, "pinecone");
+    let found = labels(&mut s, r#"{"filter": {"city": {"‸"}}}"#);
+    has(&found, &["$eq", "$exists"]);
+    s.finish();
+    // Milvus filters with an expression string: no keys at all.
+    let mut s = vector_server(&dir, "milvus");
+    assert!(labels(&mut s, filter).is_empty());
+    s.finish();
+    // With no connection, every store's keys.
+    let mut s = bare();
+    let found = labels(&mut s, &format!("// gridpnt: dialect=vector\n{filter}"));
+    has(&found, &["must", "path", "$and"]);
+    s.finish();
+}
+
+#[test]
+fn mongodb_names_its_foreign_fields_and_databases_from_the_catalog() {
+    let dir = Dir::new("mql-foreign");
+    let mut listings: Vec<Listing<'_>> = SHOP.to_vec();
+    listings.push((
+        &["shop", "customers"],
+        &[
+            ("_id", NodeKind::Column, "objectId"),
+            ("name", NodeKind::Column, "string"),
+        ],
+    ));
+    listings[0] = (
+        &[],
+        &[("shop", NodeKind::Schema, ""), ("archive", NodeKind::Schema, "")],
+    );
+    let mut s = server(&dir, "mql", &listings);
+    // `foreignField` names a field of the collection `from` joins.
+    let found = labels(
+        &mut s,
+        "db.orders.aggregate([{$lookup: {from: 'customers', localField: 'cust_id', foreignField: '‸', as: 'buyer'}}])",
+    );
+    has(&found, &["_id", "name"]);
+    lacks(&found, &["status", "amount"]);
+    let found = labels(
+        &mut s,
+        r#"{"aggregate": "orders", "$db": "shop", "pipeline": [{"$graphLookup": {"from": "customers", "startWith": "$cust_id", "connectFromField": "‸", "connectToField": "_id", "as": "x"}}]}"#,
+    );
+    has(&found, &["_id", "name"]);
+    // `$db` names a database of the catalog.
+    has(
+        &labels(&mut s, r#"{"find": "orders", "$db": "‸"}"#),
+        &["shop", "archive"],
+    );
     s.finish();
 }

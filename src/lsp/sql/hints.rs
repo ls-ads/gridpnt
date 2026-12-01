@@ -4,7 +4,13 @@
 //! Parameter names show only for calls of two or more arguments, where an
 //! argument is not already written as its parameter's name, and only for
 //! functions whose list names their parameters. A `*` shows its columns
-//! when the cache knows them all; hints never fetch.
+//! when they are all known: from the catalog cache, or on a local file
+//! (SQLite, DuckDB, Access), which answers at once, read from the file
+//! (`Lookup::cached_or_local`). Hints never wait on a network database for
+//! a listing. The function list is the connection's own once it has come
+//! (`Query::functions`): the first request on a connection that can list
+//! its functions asks for them in the background, and on a local file
+//! waits for them.
 
 use std::ops::Range;
 

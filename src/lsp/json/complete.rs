@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use super::catalog::{self, Named};
-use super::lang::{mql, rtdb, solr};
+use super::lang::{mql, rtdb, solr, vector};
 use super::parser::Syntax;
 use super::schema::{Inner, Key, Names, Shape, Text, command_of, is_identifier};
 use super::stmt::{self, Stmt, shape_at};
@@ -61,8 +61,10 @@ pub fn complete(q: &Query<'_>, at: usize) -> Option<Found> {
         out: Vec::new(),
     };
     let mut range = spot.range.clone();
+    // A vector store's filter is the store's own.
+    let store = q.context.connection.as_ref().and_then(|connection| connection.store);
     match spot.place {
-        Place::Key { quoted } => keys(q.catalog, &stmt, &spot, quoted, &mut items),
+        Place::Key { quoted } => keys(q.catalog, &stmt, &spot, quoted, store, &mut items),
         Place::Value { quoted } => {
             if let Some(inner) = values(q.catalog, &stmt, &spot, quoted, rel, &mut items) {
                 range = inner;
@@ -186,8 +188,9 @@ fn push_field(items: &mut Items, node: &CatalogNode, label: String, bias: u8) {
     items.push(&node.name, label, CompletionKind::Field, detail, bias);
 }
 
-/// Keys for the object at the spot, without those it already has.
-fn keys(view: &View, stmt: &Stmt<'_>, spot: &Spot<'_>, quoted: bool, items: &mut Items) {
+/// Keys for the object at the spot, without those it already has, and in
+/// a vector store's filter only those `store` takes.
+fn keys(view: &View, stmt: &Stmt<'_>, spot: &Spot<'_>, quoted: bool, store: Option<&str>, items: &mut Items) {
     let Some(object) = spot.object else { return };
     let members = tree::members(object);
     let writing = |member: &tree::Member<'_>| {
@@ -229,14 +232,14 @@ fn keys(view: &View, stmt: &Stmt<'_>, spot: &Spot<'_>, quoted: bool, items: &mut
             continue;
         }
         for key in object.keys {
-            if !present.iter().any(|name| name == key.name) {
+            if !present.iter().any(|name| name == key.name) && vector::filter_takes(store, object, key.name) {
                 push_key(items, key, quoted, stmt.syntax);
             }
         }
     }
     let takes_fields = objects
         .iter()
-        .any(|o| o.other.is_some_and(|other| other.names == Names::Fields));
+        .any(|o| o.other.is_some_and(|other| other.names == Names::Fields) && vector::filter_takes_fields(store, o));
     if takes_fields {
         for node in catalog::fields(view, stmt, Fetch::Always) {
             if !present.contains(&node.name) {
@@ -291,6 +294,28 @@ fn values(
             Text::Field => {
                 for node in catalog::fields(view, stmt, Fetch::Always) {
                     push_field(items, &node, text_label(&node.name, quoted), 0);
+                }
+            }
+            Text::ForeignField => {
+                // The collection the same object's `from` names.
+                let from = spot
+                    .steps
+                    .last()
+                    .and_then(|step| tree::member_named(step.within, "from"))
+                    .and_then(|member| member.value?.string());
+                for node in from.map_or_else(Vec::new, |from| catalog::fields_of(view, stmt, &from, Fetch::Always)) {
+                    push_field(items, &node, text_label(&node.name, quoted), 0);
+                }
+            }
+            Text::Database => {
+                for name in catalog::databases(view, Fetch::Always) {
+                    items.push(
+                        &name,
+                        text_label(&name, quoted),
+                        CompletionKind::Module,
+                        "database".into(),
+                        0,
+                    );
                 }
             }
             Text::Inner(inner) if quoted => {

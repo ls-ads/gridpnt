@@ -1156,31 +1156,31 @@ pub const KEYWORDS: &[Doc] = &[
         "keep_metric_names",
         &[],
         "",
-        "Keeps the metric name a function would drop (MetricsQL).",
+        "Keeps the metric name a function would drop. MetricsQL only, and gridpnt's read-only check, which reads every query as PromQL, refuses it.",
     ),
     doc(
         "limit",
         &["n"],
         "",
-        "Keeps at most n groups of an aggregation (MetricsQL).",
+        "Keeps at most n groups of an aggregation. MetricsQL only, and gridpnt's read-only check, which reads every query as PromQL, refuses it.",
     ),
     doc(
         "default",
         &[],
         "",
-        "The left side, with gaps filled from the right (MetricsQL).",
+        "The left side, with gaps filled from the right. MetricsQL only, and gridpnt's read-only check, which reads every query as PromQL, refuses it.",
     ),
     doc(
         "if",
         &[],
         "",
-        "The left side where the right side has a value (MetricsQL).",
+        "The left side where the right side has a value. MetricsQL only, and gridpnt's read-only check, which reads every query as PromQL, refuses it.",
     ),
     doc(
         "ifnot",
         &[],
         "",
-        "The left side where the right side has no value (MetricsQL).",
+        "The left side where the right side has no value. MetricsQL only, and gridpnt's read-only check, which reads every query as PromQL, refuses it.",
     ),
 ];
 

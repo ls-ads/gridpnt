@@ -2,7 +2,7 @@
 
 use crate::backend::NodeKind::{Column, Schema, Table, View};
 use crate::lsp::service::Severity;
-use crate::lsp::text::testing::{Fixture, Listing, apply, complete, cursor, one};
+use crate::lsp::text::testing::{Fixture, Listing, apply, complete, cursor, labels, one};
 
 /// A Kusto cluster with the Samples database.
 fn cluster() -> Vec<Listing<'static>> {
@@ -201,13 +201,13 @@ fn diagnostics_find_case_unknown_names_and_arguments() {
         )),
         "{messages:?}"
     );
-    assert!(messages.contains(&(
-        "KQL is case-sensitive: write `where`; did you mean `where`?",
-        Severity::Error
-    )));
+    assert!(
+        messages.contains(&("KQL is case-sensitive: write `where`", Severity::Error)),
+        "{messages:?}"
+    );
     assert!(messages.contains(&("no column `Sate` here; did you mean `State`?", Severity::Warning)));
     assert!(
-        messages.contains(&("`strlen` takes 1 arguments, not 0", Severity::Error)),
+        messages.contains(&("`strlen` takes 1 argument, not 0", Severity::Error)),
         "{messages:?}"
     );
     // Quick fixes for the case and the typos.
@@ -218,6 +218,46 @@ fn diagnostics_find_case_unknown_names_and_arguments() {
     let text = "StormEvents | evaluate bag_unpack(State) | where Anything == 1";
     let f = Fixture::with_catalog("kql", text, &cluster());
     assert!(f.service().diagnostics(&f.query()).is_empty());
+}
+
+#[test]
+fn diagnostics_never_ask_the_database_for_columns() {
+    // The table is cached, its columns are not, and the connection could
+    // list them: diagnostics use the cache alone, and judge no column.
+    let listings: Vec<Listing<'_>> = vec![
+        (&[], &[("Samples", Schema, "")]),
+        (&["Samples"], &[("StormEvents", Table, "")]),
+    ];
+    let (f, asked) = Fixture::asking("kql", "StormEvents | where Nonsense == 1", &listings);
+    let found = f.service().diagnostics(&f.query());
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "{found:?}");
+    assert!(found.is_empty(), "{found:?}");
+    // Completion still asks for them.
+    let (f, asked) = Fixture::asking("kql", "StormEvents | where ", &listings);
+    let found = labels(&f.service().completion(&f.query(), f.text().len()));
+    assert!(found.contains(&"id".to_string()), "{found:?}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_table_is_unknown_only_when_every_database_it_could_be_in_is_listed() {
+    let text = "Missing | take 1";
+    let unknown = |listings: &[Listing<'_>]| {
+        let f = Fixture::with_catalog("kql", text, listings);
+        let found = f.service().diagnostics(&f.query());
+        found.iter().any(|d| d.message.contains("`Missing`"))
+    };
+    // One database, listed: the table is not there.
+    assert!(unknown(&cluster()));
+    // A second database whose tables are not cached could hold it.
+    let mut two = cluster();
+    two[0] = (&[], &[("Samples", Schema, ""), ("Logs", Schema, "")]);
+    assert!(!unknown(&two));
+    // Without the list of databases, no database's tables are all there is.
+    let without_top: Vec<Listing<'_>> = cluster().into_iter().skip(1).collect();
+    assert!(!unknown(&without_top));
+    // Azure Monitor lists its tables at the top.
+    assert!(unknown(&[(&[], &[("AppRequests", Table, "")])]));
 }
 
 #[test]
@@ -239,4 +279,12 @@ fn the_outline_lists_lets() {
         .map(|c| (c.name.as_str(), c.detail.as_str()))
         .collect();
     assert_eq!(children, [("a", "let"), ("f", "function")]);
+}
+
+#[test]
+fn a_name_that_as_gives_is_no_table() {
+    let text = "StormEvents | as Recent | take 1;\nRecent | count";
+    let f = Fixture::with_catalog("kql", text, &cluster());
+    let found = f.service().diagnostics(&f.query());
+    assert!(found.is_empty(), "{found:?}");
 }

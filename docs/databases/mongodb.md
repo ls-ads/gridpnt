@@ -140,7 +140,10 @@ language. Completion offers only what the read-only check accepts: the
 shell reads, modifiers and commands above, each command's options, the
 stages that only read, operators, constructors, `$field` paths from the
 catalog and from fields that earlier stages made, and the `$$` variables
-in scope. Signature help and inlay hints name the parameters of shell
+in scope. `$lookup`'s `foreignField` offers the cached fields of the
+collection its `from` names (and so do `$graphLookup`'s
+`connectFromField` and `connectToField`), and `$db` the databases in the
+catalog. Signature help and inlay hints name the parameters of shell
 methods and constructors, such as `find(filter?, projection?)`.
 
 The names an aggregation makes have definitions, references, highlights

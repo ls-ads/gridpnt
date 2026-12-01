@@ -258,6 +258,75 @@ pub enum Kind {
     Mysql(Mysql),
 }
 
+impl Kind {
+    /// The `pin` setting: the parts of the catalog to list instead of all
+    /// of it. Empty for the types that take no pins.
+    pub fn pins(&self) -> &[String] {
+        match self {
+            Kind::Sqlite { .. }
+            | Kind::DuckDb { .. }
+            | Kind::DuckLake(_)
+            | Kind::Iceberg(_)
+            | Kind::DeltaSharing(_)
+            | Kind::Access { .. } => &[],
+            Kind::Databricks(c) => &c.pins,
+            Kind::Snowflake(c) => &c.pins,
+            Kind::ClickHouse(c) => &c.pins,
+            Kind::BigQuery(c) => &c.pins,
+            Kind::Trino(c) => &c.pins,
+            Kind::Athena(c) => &c.pins,
+            Kind::LibSql(c) => &c.pins,
+            Kind::Redshift(c) => &c.pins,
+            Kind::Oracle(c) => &c.pins,
+            Kind::Db2(c) => &c.pins,
+            Kind::Hana(c) => &c.pins,
+            Kind::Teradata(c) => &c.pins,
+            Kind::Search(c) => &c.pins,
+            Kind::Cassandra(c) => &c.pins,
+            Kind::Neo4j(c) => &c.pins,
+            Kind::Redis(c) => &c.pins,
+            Kind::MongoDb(c) => &c.pins,
+            Kind::DynamoDb(c) => &c.pins,
+            Kind::D1(c) => &c.pins,
+            Kind::Kusto(c) => &c.pins,
+            Kind::AzureMonitor(c) => &c.pins,
+            Kind::Cosmos(c) => &c.pins,
+            Kind::Spanner(c) => &c.pins,
+            Kind::Firestore(c) => &c.pins,
+            Kind::Druid(c) => &c.pins,
+            Kind::Pinot(c) => &c.pins,
+            Kind::Dremio(c) => &c.pins,
+            Kind::Hive(c) => &c.pins,
+            Kind::Prometheus(c) => &c.pins,
+            Kind::Loki(c) => &c.pins,
+            Kind::Solr(c) => &c.pins,
+            Kind::Sparql(c) => &c.pins,
+            Kind::VictoriaLogs(c) => &c.pins,
+            Kind::CloudWatchLogs(c) => &c.pins,
+            Kind::Splunk(c) => &c.pins,
+            Kind::Etcd(c) => &c.pins,
+            Kind::AzureTable(c) => &c.pins,
+            Kind::Tdengine(c) => &c.pins,
+            Kind::Rqlite(c) => &c.pins,
+            Kind::Meilisearch(c) => &c.pins,
+            Kind::Sheets(c) => &c.pins,
+            Kind::ExcelOnline(c) => &c.pins,
+            Kind::Salesforce(c) => &c.pins,
+            Kind::Firebase(c) => &c.pins,
+            Kind::Firebird(c) => &c.pins,
+            Kind::QuestDb(c) => &c.pins,
+            Kind::InfluxDb(c) => &c.pins,
+            Kind::Documents(c) => &c.pins,
+            Kind::Couchbase(c) => &c.pins,
+            Kind::Neptune(c) => &c.pins,
+            Kind::Vector(c) => &c.pins,
+            Kind::Postgres(c) => &c.pins,
+            Kind::Mssql(c) => &c.pins,
+            Kind::Mysql(c) => &c.pins,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SslMode {
     Disable,

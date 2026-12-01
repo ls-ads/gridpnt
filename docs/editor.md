@@ -545,7 +545,9 @@ DuckDB's `FROM`-first queries and `[1, 2]` lists. So a comma just before
   catalog and schema for an unqualified one, or, for a column, the
   columns of every table in scope. The check never asks the database, so
   it starts once that part of the catalog has been read, in the grid or
-  by completion. Never flagged are tables the document creates (with
+  by completion. On a connection with `pin`, which lists only what its
+  pins name, no table is called unknown, though columns still are. Never
+  flagged are tables the document creates (with
   `CREATE TABLE`, `CREATE VIEW` or `SELECT ... INTO`), CTEs, aliases, the
   engine's own columns such as `rowid` and `ctid`, date parts such as
   `year` in `extract(year FROM d)`, lambda parameters, and the engine's
@@ -632,8 +634,15 @@ read-only check enforces.
   read, operators, `$field` paths and `$$variables`, but never `$where`,
   `$out` or `insertOne`. A key comes with its quotes, except in the shell
   form, where a plain name needs none. Inside a vector search's `filter`
-  it offers every vector store's filter keys, each saying which store
-  takes it. Inside a string that holds a language of its own, it follows
+  it offers the filter keys of the connection's store: Qdrant's `must`
+  and its kin, Weaviate's `path`, `operator` and `value...`, or Chroma's
+  and Pinecone's `$and`, `$or` and fields (and none for Milvus, whose
+  filter is a string). A document with no connection is offered every
+  store's, each saying which store takes it. In MongoDB, `foreignField`
+  in `$lookup` (and `connectFromField` and `connectToField` in
+  `$graphLookup`) offers the fields of the collection `from` names, and
+  `$db` the databases in the catalog. Inside a string that holds a
+  language of its own, it follows
   that language: Azure Table's and Meilisearch's filters, Meilisearch's
   `sort`, Solr's query, sort and field lists, and the Realtime Database's
   `orderBy`.
@@ -646,10 +655,11 @@ read-only check enforces.
   errors where they are; the read-only check's reason on the very key,
   value, stage or method it is about; mistakes the schema knows, such as
   an operator the database does not have; problems inside a Meilisearch
-  filter; and collections the cached catalog does not hold. A comment is
-  a syntax error too, since the check refuses it: only the directive line
-  may be one. Until a statement is free of syntax errors, only those
-  show, beside the check's verdict.
+  filter; and collections the cached catalog does not hold, once it lists
+  them all, and never on a connection with `pin`, which lists only what
+  its pins name. A comment is a syntax error too, since the check refuses
+  it: only the directive line may be one. Until a statement is free of
+  syntax errors, only those show, beside the check's verdict.
 - **Formatting** of the document, or of the statements a selection
   touches, which changes only whitespace. An object, list or argument
   list stays on one line when it fits in 80 columns and holds no comment,
@@ -688,8 +698,7 @@ has a shape. What they share:
 
 - **Completion** follows the place in the statement, and offers only
   what the read-only check lets run: the commands, clauses, operators and
-  procedures that read, but for a few words of MetricsQL's (see
-  [PromQL and MetricsQL](#promql-and-metricsql)). Names come from the
+  procedures that read. Names come from the
   connection's catalog, as [below](#the-catalog-and-function-lists), and
   from the names the query makes. In SPL, ES|QL, SPARQL, AQL and
   SurrealQL a function comes with its required parameters as
@@ -703,16 +712,20 @@ has a shape. What they share:
   call or command you are typing, and which one you are on.
 - **Diagnostics**, with the [codes](#diagnostic-codes) below: syntax
   errors (`syntax`) at every place a statement does not parse, in all but
-  A1 ranges, and names the cached catalog does not have
-  (`unknown-name`), as warnings.
+  A1 ranges; names the cached catalog does not have (`unknown-name`), as
+  warnings; and the mistakes each engine knows beyond those, each with a
+  code that says what it is, such as a call with the wrong number of
+  arguments (`arity`). A name is called unknown only against a cached
+  listing that holds every name it could be: never on a connection with
+  `pin`, which lists only what its pins name (a table's columns, which
+  pins never cut, aside). The checks never ask the database.
 - **Code actions**, in all but SPARQL, change a misspelt name to the
   closest one the catalog or the language has.
 - **Formatting** of the document, or of the statements a selection
   touches, changes only the whitespace between words, and in Cypher the
   case of keywords. Comments stay where they were, and formatting twice
-  changes nothing more. Cypher, KQL, PromQL, MetricsQL and the log
-  languages leave a statement with a syntax error as written; SPL, ES|QL,
-  SPARQL, AQL and SurrealQL lay it out all the same.
+  changes nothing more. A statement with a syntax error is left as
+  written, as in every engine.
 - **The outline** lists each statement, with the names it binds or the
   commands it runs where it has them.
 
@@ -741,17 +754,21 @@ lists, `UNION` starts again, and a subquery sees the variables around it.
   clause's keyword.
 - **Signature help** for functions and procedures, and for `all`, `any`,
   `none`, `single` and `reduce`.
-- **Diagnostics**: syntax errors; and with the code `unknown-name`, as
-  warnings, a label or relationship type the cached catalog does not
-  have, a variable used where none is bound (in a statement that parses),
-  and a `$parameter`, which has no value, since gridpnt sends Cypher
-  without parameters; and as an error, a function called with the wrong
-  number of arguments.
+- **Diagnostics**: syntax errors; and as warnings, a label or
+  relationship type the cached catalog does not have (`unknown-name`), a
+  variable used where none is bound, in a statement that parses
+  (`unbound-variable`), and a `$parameter`, which has no value, since
+  gridpnt sends Cypher without parameters (`unset-parameter`); and as an
+  error, a function called with the wrong number of arguments (`arity`).
 - **Definition, references, highlights and rename** for variables.
   Labels, relationship types and property keys belong to the graph, not
   to the query, so they are not renamed. A new name that is not a plain
   word, or is one Cypher reserves, is written in backticks, and one that
-  another variable of the statement has is refused.
+  another variable of the statement has is refused. A column a `YIELD`
+  names keeps the procedure's name for it: renaming `label` in
+  `CALL db.labels() YIELD label RETURN label` to `x` writes
+  `YIELD label AS x RETURN x`, and renaming the alias back to `label`
+  takes the `AS` away.
 - **Formatting** as Neo4j's style guide writes Cypher: one clause a line,
   `YIELD` on its `CALL`'s line, and a subquery's clauses indented two
   spaces inside its braces; keywords in upper case, and `true`, `false`
@@ -787,12 +804,16 @@ columns are only "at least these", and none is called unknown.
   syntax; a function; and a `let` name, with its definition.
 - **Signature help** for functions, and for an operator's syntax, with
   the part you are in.
-- **Diagnostics**: syntax errors; and with the code `unknown-name`, as
-  errors, a word in the wrong case, such as `Where`, since KQL is
-  case-sensitive, and a call with the wrong number of arguments; as
-  warnings, a table or view the cached catalog does not have, once it
-  holds some, and a column a stage does not receive, when every column
-  before it is known.
+- **Diagnostics**: syntax errors; as errors, a word in the wrong case,
+  such as `Where`, since KQL is case-sensitive (`case`), and a call with
+  the wrong number of arguments (`arity`); and as warnings
+  (`unknown-name`), a table or view the cached catalog does not have, and
+  a column a stage does not receive. A table is judged only once the
+  cache lists the tables of every database, since a query reads the
+  connection's own database, which the language server does not know; a
+  name `| as` gives is no table. A column is judged only when the cache
+  holds every column before the stage, and the check never asks the
+  database for them.
 - **Definition, references, highlights and rename** for `let` names and
   the parameters of a `let` function. Tables and columns are not renamed,
   not even a column the query makes with `extend`. A new name that is not
@@ -821,23 +842,26 @@ their types, and each metric's label names.
   since the catalog keeps no values; durations inside `[...]` and after
   `offset`; `start()` and `end()` after `@`; and the operators and
   modifiers that may follow a value. MetricsQL's own functions are
-  offered only in a MetricsQL document, and with them its `default`,
-  `if`, `ifnot`, `limit` and `keep_metric_names`, though the read-only
-  check, which reads every query as PromQL, refuses those five words.
+  offered only in a MetricsQL document. Its `default`, `if`, `ifnot`,
+  `limit` and `keep_metric_names`, and `or` between label matchers, are
+  not offered: the read-only check reads every query as PromQL and
+  refuses them.
 - **Hover** on a metric, with its type and labels; a label; a function or
   aggregation; a duration, such as `5m`; and a keyword.
 - **Signature help** for functions and aggregations.
-- **Diagnostics**: syntax errors; and with the code `unknown-name`, as
-  warnings, a metric, or a label of a metric, that the cached catalog
-  does not have, and as errors, what Prometheus would refuse in a query
-  that parses: an instant vector given to a function that needs a range
-  vector, a range after anything but a series selector (a subquery such
-  as `[30m:1m]` aside), a range vector or a string given to an operator,
-  two scalars compared without `bool`, a range query whose expression is
-  a range vector, an unknown function, and a call with the wrong number
-  of arguments. MetricsQL is lenient about types, so in a MetricsQL
-  document only names and argument counts are checked, and an unknown
-  function is only a warning.
+- **Diagnostics**: syntax errors; as warnings, a metric, or a label of
+  a metric, that the cached catalog does not have (`unknown-name`); and
+  as errors, what Prometheus would refuse in a query that parses: a value
+  of the wrong type (`type`), that is an instant vector given to a
+  function that needs a range vector, a range after anything but a
+  series selector (a subquery such as `[30m:1m]` aside), a range vector
+  or a string given to an operator, two scalars compared without `bool`,
+  or a range query whose expression is a range vector; a function
+  Prometheus does not have (`unknown-function`), such as one of
+  MetricsQL's; and a call with the wrong number of arguments (`arity`).
+  MetricsQL is lenient about types, so in a MetricsQL document only
+  names and argument counts are checked, and an unknown function is only
+  a warning.
 - **No definition, references or rename**: a query names nothing of its
   own.
 - **Formatting** on one line, spaced as Prometheus prints a query:
@@ -883,10 +907,10 @@ header lines are [below](#header-lines).
   found in, or the stage that names one of the query's own.
 - **Signature help** for functions, and for LogsQL's filter calls, such
   as `range(min, max)`.
-- **Diagnostics**: syntax errors; and with the code `unknown-name`, as
-  warnings, a stream label, stream field or log group the cached catalog
-  does not have, and as errors, a call with the wrong number of
-  arguments and what the database would refuse in a query that parses.
+- **Diagnostics**: syntax errors; as warnings, a stream label, stream
+  field or log group the cached catalog does not have (`unknown-name`);
+  and as errors, a call with the wrong number of arguments (`arity`) and
+  what the database would refuse in a query that parses (`refused`).
   Loki refuses a range function with no range or no log query,
   `| unwrap` where the function does not take it or left out where it
   must be, log lines where numbers belong, a range outside a range
@@ -903,7 +927,11 @@ header lines are [below](#header-lines).
   `@message`, is not the query's to change, so it is not renamed. A new
   LogQL label is letters, digits and `_`, not starting with a digit; a
   LogsQL field that needs quotes gets double quotes, and a Logs Insights
-  one backticks. A name inside a `line_format` template is not renamed.
+  one backticks. In LogQL, a label a `line_format` or `label_format`
+  template reads, as `{{.code}}`, is one of its uses too: references and
+  highlights find it, and rename changes it. A `label_format` template
+  reads the labels from before its stage, so in
+  `label_format a="{{.a}}-x"` the `.a` is the `a` an earlier stage gave.
 - **Formatting of LogQL** as Loki's own prettifier lays it out: on one
   line when it fits in 100 characters, otherwise broken open from the
   outside in, with a log query's line filters and stages each on a line
@@ -941,13 +969,16 @@ be one; in the log languages, each line at the top, up to the query.
 - **Diagnostics**: a log group the cached catalog does not have is a
   warning (`unknown-name`), with a quick fix for a misspelling, unless
   the cache holds 10,000 log groups, the most gridpnt lists, when it may
-  just be past the end of the list. In PromQL, a range query whose
-  expression is a range vector, such as `up[5m]`, is an error.
+  just be past the end of the list, or on a connection with `pin`. In
+  PromQL, a range query whose expression is a range vector, such as
+  `up[5m]`, is an error (`type`).
 - **Formatting** keeps the header lines first, as written.
 
-SPL takes `# range` lines too, and its engine reads them as comments. A
-`#` line after them is part of the search, since SPL has no `#`
-comments, and is marked as such (`not-a-comment`, information).
+SPL takes `# range` lines too, without a step, and its engine reads them
+as comments. On such a line, finished or still being typed, completion
+offers durations and nothing else. A `#` line after them is part of the
+search, since SPL has no `#` comments, and is marked as such
+(`not-a-comment`, information).
 
 #### SPL and ES|QL
 
@@ -1054,12 +1085,12 @@ subquery is a scope that sees the scopes around it, and `COLLECT` hides
 the variables before it. A name that is no variable in scope is a
 collection, as AQL reads it.
 
-In SurrealQL, `LET` binds a parameter for the rest of the document, as a
-session keeps it: a `$name` is the last `LET $name` before it.
-SurrealDB's own parameters, such as `$this`, `$parent` and `$auth`, are
-bound by the server. The read-only check refuses `LET`, which changes
-the session, so a parameter a `LET` sets has no value in a query gridpnt
-runs.
+In SurrealQL, `LET` binds a parameter for the rest of its statement: a
+`$name` is the last `LET $name` before it in the same statement. gridpnt
+runs one statement at a time, so a `LET` in another statement sets
+nothing here, and the read-only check refuses `LET` itself, which
+changes the session. SurrealDB's own parameters, such as `$this`,
+`$parent` and `$auth`, are bound by the server.
 
 - **Completion in AQL**: the operations that read, where one may start;
   collections after `FOR ... IN` and `WITH`, with the traversal words
@@ -1070,7 +1101,8 @@ runs.
   `INFO FOR TABLE` and a graph arrow (`->`); the fields of the tables a
   `SELECT` reads, even where its `FROM` comes after the cursor; the
   clauses that may follow; after `$`, the parameters set before the
-  cursor and SurrealDB's own; and a namespace's functions after
+  cursor in its statement and SurrealDB's own; and a namespace's
+  functions after
   `string::` and the like. In both languages, a function comes with its
   required parameters as placeholders.
 - **Hover** on a variable or parameter, with the operation or `LET` that
@@ -1083,10 +1115,12 @@ runs.
   warnings, a collection or table the cached catalog does not have, and
   in AQL a name that is neither a variable in scope nor a collection (a
   view AQL reads with `SEARCH` is never marked, since the catalog does not
-  list views); and in SurrealQL a parameter no `LET` sets before it,
-  which SurrealDB reads as `NONE` (`unset-parameter`, a hint).
+  list views); and in SurrealQL a parameter no `LET` of its statement
+  sets before it, which SurrealDB reads as `NONE` (`unset-parameter`, a
+  hint).
 - **Definition, references, highlights and rename** for AQL's variables
-  and SurrealQL's parameters. Names bound outside the query are not
+  and SurrealQL's parameters, each within its statement. Names bound
+  outside the query are not
   renamed: AQL's `CURRENT`, `NEW` and `OLD`, and SurrealDB's own
   parameters, which no parameter may be renamed to either. A new AQL name
   must be a plain word and no keyword, and a variable written as
@@ -1195,14 +1229,17 @@ can show and filter on:
 | `schema` | Warning | JSON | An operator the database does not have, a value of the wrong kind, a key that does not belong there, or a required key left out |
 | `filter` | Error | Meilisearch | A filter Meilisearch would refuse, though the check lets it through |
 | `catalog` | Warning | JSON | A collection, table, index, database or node the cached catalog does not have; never an etcd key |
-| `unknown-name` | Warning | The text languages | A name the cached catalog does not have, such as a label, table, column, metric, index, log group, class, collection or sheet; in Cypher also a variable used where none is bound, and a `$parameter`; in MetricsQL a function it does not have |
-| `unknown-name` | Error | Cypher, KQL, PromQL and MetricsQL, LogQL, LogsQL, Logs Insights | A call with the wrong number of arguments, and what the database would refuse in a query that parses, such as a value of the wrong type in PromQL or a word in the wrong case in KQL |
-| `arity` | Error | Redis commands | On a line the check refuses, of a command gridpnt runs: an argument the command does not take, one it needs and is not given, or an option without its values |
+| `unknown-name` | Warning | The text languages | A name the cached catalog does not have, such as a label, table, column, metric, index, log group, class, collection or sheet; never on a connection with `pin`, but for a table's columns |
+| `unknown-function` | Error; a warning in MetricsQL | PromQL and MetricsQL | A function the language does not have, such as one of MetricsQL's in a PromQL document |
+| `arity` | Error | Cypher, KQL, PromQL and MetricsQL, LogQL, LogsQL, Logs Insights, Redis commands | A call with the wrong number of arguments; in Redis commands, on a line the check refuses, of a command gridpnt runs, an argument the command does not take, one it needs and is not given, or an option without its values |
+| `type` | Error | PromQL | A value of the wrong type, such as an instant vector given to a function that needs a range vector |
+| `case` | Error | KQL | A word in the wrong case, such as `Where`, since KQL is case-sensitive |
+| `refused` | Error | LogQL, LogsQL, Logs Insights | What the database would refuse in a query that parses, such as `rate` with no range in LogQL |
 | `not-a-comment` | Information | SPL | A `#` line after the header lines, which Splunk searches for rather than skips |
 | `undeclared-prefix` | Warning | SPARQL | A prefixed name whose prefix the query does not declare |
 | `unused-prefix` | Hint | SPARQL | A `PREFIX` the query never uses |
-| `unbound-variable` | Warning | SPARQL | A variable no pattern binds, so it has no value |
-| `unset-parameter` | Hint | SurrealQL | A `$parameter` no `LET` sets before it, which SurrealDB reads as `NONE` |
+| `unbound-variable` | Warning | SPARQL, Cypher | A variable no pattern binds, or in Cypher one used where none is bound, so it has no value |
+| `unset-parameter` | Hint in SurrealQL, warning in Cypher | SurrealQL, Cypher | A `$parameter` with no value: in SurrealQL one no `LET` of its statement sets before it, which SurrealDB reads as `NONE`; in Cypher any, since gridpnt sends Cypher without parameters |
 | `outside-grid` | Warning | A1 ranges | A Google Sheets range that starts below the sheet's last row or right of its last column |
 
 ### Dialects
@@ -1232,7 +1269,7 @@ what Run sends and what each diagnostic is about.
 | Logs Insights | `logs-insights` | | A blank line |
 | SPL | `spl` | `.spl` | A blank line |
 | ES\|QL | `esql` | `.esql` | A blank line |
-| SPARQL | `sparql` | `.rq`, `.sparql` | A blank line outside braces; `PREFIX` and `BASE` lines stay with the query after them |
+| SPARQL | `sparql` | `.rq`, `.sparql` | A blank line outside braces, or inside them before what starts a new query; `PREFIX` and `BASE` lines stay with the query after them |
 | AQL | `aql` | `.aql` | A blank line |
 | SurrealQL | `surrealql` | `.surql`, `.surrealql` | A blank line |
 | Redis commands | `redis` | `.redis` | Each line |
@@ -1240,7 +1277,12 @@ what Run sends and what each diagnostic is about.
 
 In the languages split at blank lines, a comment on lines of its own
 belongs to the statement after it, so a header such as `# range 1h` stays
-with its query.
+with its query. A bracket left open, as while you type one, does not
+join the statements after it into one: in SPARQL a blank line before
+`PREFIX`, `BASE`, `ASK`, `CONSTRUCT`, `DESCRIBE`, or a `SELECT` at the
+start of its line, ends the statement even inside braces, and in MongoDB
+the next statement starts with every bracket closed. The open bracket is
+then a syntax error of its own statement, and the others keep theirs.
 
 ### The catalog and function lists
 
@@ -1254,8 +1296,11 @@ table it has not seen, the language server asks the database in the
 background. A request waits up to three quarters of a second for the
 answer (two seconds for a local file), and a slower answer is there for
 the next one. Warnings about unknown names never ask: they use only what
-is cached. The language server asks only through a connection it may
-open:
+is cached, and only a listing that holds every name there could be. On a
+connection with `pin`, which lists only the parts of the catalog its
+pins name, no name is called unknown, in any language, but for a
+table's columns, which pins never cut. The language server asks only
+through a connection it may open:
 
 - the target it was started with;
 - a SQLite, DuckDB or Access file in `connections.ini`, even one a

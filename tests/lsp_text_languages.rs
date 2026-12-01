@@ -401,7 +401,7 @@ fn sparql_binds_variables_and_prefixes() {
         "textDocument/codeAction",
         json!({ "textDocument": { "uri": other }, "range": { "start": after(text, "a foaf", false), "end": after(text, "a foaf", false) }, "context": { "diagnostics": [] } }),
     );
-    assert_eq!(actions[0]["title"], format!("Declare PREFIX foaf: <{foaf}>"));
+    assert_eq!(actions[0]["title"], format!("Declare `PREFIX foaf: <{foaf}>`"));
     s.finish();
 }
 
@@ -459,6 +459,26 @@ fn surrealql_binds_parameters_across_statements() {
     assert_eq!(definition[0]["range"]["start"], json!({ "line": 0, "character": 4 }));
     let completed = s.result("textDocument/completion", at(uri, text, "WHERE a"));
     assert_eq!(labels(&completed)[0], "age");
+    s.finish();
+}
+
+#[test]
+fn an_opening_brace_typed_mid_document_keeps_its_diagnostics_local() {
+    let mut s = server("sparql", &[]);
+    let uri = "file:///three.rq";
+    let first = "SELECT ?s WHERE { ?s ?p ?o }";
+    let last = "ASK { ?s ?p ?o }";
+    let text = format!("{first}\n\nSELECT ?t WHERE {{ ?t ?p ?o }}\n\n{last}");
+    s.open(uri, "", &text);
+    assert!(s.diagnostics(uri).is_empty());
+    // The middle query loses its closing brace, as while it is typed.
+    let typed = format!("{first}\n\nSELECT ?t WHERE {{\n\n{last}");
+    s.replace(uri, 2, &typed);
+    let found = s.diagnostics(uri);
+    assert!(!found.is_empty());
+    for diagnostic in &found {
+        assert_eq!(diagnostic["range"]["start"]["line"], 2, "{found:?}");
+    }
     s.finish();
 }
 

@@ -198,10 +198,32 @@ impl LanguageService for CypherService {
     }
 
     fn rename(&self, q: &Query<'_>, at: usize, new_name: &str) -> Result<Vec<Edit>, String> {
-        match bindings_at(q, at) {
-            Some(bindings) => bindings.rename(at, new_name, spell),
-            None => Ok(Vec::new()),
+        let Some((statement, _)) = support::statement_at(q, at, false) else {
+            return Ok(Vec::new());
+        };
+        let Some(bindings) = bindings_at(q, at) else {
+            return Ok(Vec::new());
+        };
+        let mut edits = bindings.rename(at, new_name, spell)?;
+        // A column `YIELD` names is the procedure's: it keeps its name and
+        // takes the new one with `AS`.
+        let start = statement.range.start;
+        for item in yield_items(&statement.tree) {
+            let binder = start + item.binder.start..start + item.binder.end;
+            let Some(edit) = edits.iter_mut().find(|e| e.range == binder) else {
+                continue;
+            };
+            match item.column {
+                None => edit.new_text = format!("{} AS {}", &statement.text[item.binder.clone()], edit.new_text),
+                Some(column) if unquote(&statement.text[column.clone()]) == new_name.trim() => {
+                    // Its own name again: the alias goes.
+                    edit.range = start + column.start..binder.end;
+                    edit.new_text = statement.text[column].to_string();
+                }
+                Some(_) => {}
+            }
         }
+        Ok(edits)
     }
 
     fn code_actions(&self, q: &Query<'_>, range: Range<usize>) -> Vec<CodeAction> {
@@ -263,6 +285,45 @@ fn bindings_at(q: &Query<'_>, at: usize) -> Option<Bindings> {
     let mut bindings = scope::analyze(&statement.tree).bindings;
     bindings.shift(statement.range.start);
     Some(bindings)
+}
+
+/// One item of a `YIELD`, in statement offsets: the name it binds, and the
+/// procedure's column it renames, when it has `AS`.
+struct YieldItem {
+    binder: Range<usize>,
+    column: Option<Range<usize>>,
+}
+
+/// The items of every `YIELD` in a statement's tree.
+fn yield_items(tree: &Node) -> Vec<YieldItem> {
+    let mut out = Vec::new();
+    for clause in tree.nodes(0) {
+        if clause.item.kind != crate::lsp::text::kinds::CLAUSE {
+            continue;
+        }
+        // The clause's own first word, written as a token of its own.
+        let first = clause.item.children().iter().find(|c| !c.kind().is_trivia());
+        let starts_yield =
+            matches!(first, Some(Element::Token(t)) if t.kind == KEYWORD && t.text.eq_ignore_ascii_case("YIELD"));
+        if !starts_yield {
+            continue;
+        }
+        for item in clause.item.nodes(clause.start) {
+            if item.item.kind != parser::PROJECTION {
+                continue;
+            }
+            let tokens = item.item.tokens(item.start);
+            let Some(binder) = tokens.iter().find(|t| t.item.kind == VARIABLE) else {
+                continue;
+            };
+            let column = tokens.iter().find(|t| t.item.kind == FIELD);
+            out.push(YieldItem {
+                binder: binder.start..binder.start + binder.item.len(),
+                column: column.map(|t| t.start..t.start + t.item.len()),
+            });
+        }
+    }
+    out
 }
 
 /// A name as Cypher writes it: bare when it can be, else in backticks.
@@ -481,8 +542,8 @@ fn clause_card(tree: &Node, token: &At<'_, Token>) -> Option<String> {
 /// wrong number of arguments, and parameters, which gridpnt never sends.
 fn problems(q: &Query<'_>) -> Vec<Unknown> {
     let mut out = Vec::new();
-    let labels = support::cached(q.catalog, &[LABELS_GROUP]);
-    let types = support::cached(q.catalog, &[TYPES_GROUP]);
+    let labels = support::complete(q.catalog, &[LABELS_GROUP]);
+    let types = support::complete(q.catalog, &[TYPES_GROUP]);
     let connection = q.context.connection_name().unwrap_or("this connection").to_string();
     for statement in &q.analysis.statements {
         if q.cancel.is_cancelled() {
@@ -512,6 +573,7 @@ fn problems(q: &Query<'_>) -> Vec<Unknown> {
                         message: format!("no {what} {} in the catalog cache of `{connection}`", code(&name)),
                         severity: Severity::Warning,
                         suggestion,
+                        code: support::UNKNOWN_NAME,
                     });
                 }
                 PARAMETER => out.push(Unknown {
@@ -522,6 +584,7 @@ fn problems(q: &Query<'_>) -> Vec<Unknown> {
                     ),
                     severity: Severity::Warning,
                     suggestion: None,
+                    code: support::UNSET_PARAMETER,
                 }),
                 _ => {}
             }
@@ -543,17 +606,13 @@ fn problems(q: &Query<'_>) -> Vec<Unknown> {
             let given = if star { 1 } else { count_arguments(args) };
             let (min, max) = (doc.min_args(), doc.max_args());
             if given < min || max.is_some_and(|max| given > max) {
-                let wanted = match max {
-                    Some(max) if max == min => format!("{min}"),
-                    Some(max) => format!("{min} to {max}"),
-                    None => format!("at least {min}"),
-                };
                 let range = start + call.start..start + call.start + call.item.len();
                 out.push(Unknown {
                     range,
-                    message: format!("{} takes {wanted} arguments, not {given}", code(doc.name)),
+                    message: support::arity_message(&code(doc.name), min, max, given),
                     severity: Severity::Error,
                     suggestion: None,
+                    code: support::ARITY,
                 });
             }
         }
@@ -567,6 +626,7 @@ fn problems(q: &Query<'_>) -> Vec<Unknown> {
                     message: format!("{} is not defined here", code(&undefined.name)),
                     severity: Severity::Warning,
                     suggestion,
+                    code: support::UNBOUND_VARIABLE,
                 });
             }
         }

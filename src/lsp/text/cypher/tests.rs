@@ -189,6 +189,50 @@ fn variables_are_defined_referenced_and_renamed() {
 }
 
 #[test]
+fn renaming_a_yielded_column_keeps_the_procedures_name() {
+    let rename = |marked: &str, new_name: &str| {
+        let (text, at) = cursor(marked);
+        let f = Fixture::new("cypher", &text);
+        let edits = f.service().rename(&f.query(), at, new_name).unwrap();
+        apply(&text, &edits)
+    };
+    // The procedure has no `x`: the column keeps its name, given a new one.
+    assert_eq!(
+        rename("CALL db.labels() YIELD label RETURN la‸bel", "x"),
+        "CALL db.labels() YIELD label AS x RETURN x"
+    );
+    assert_eq!(
+        rename("CALL db.labels() YIELD la‸bel RETURN label", "x"),
+        "CALL db.labels() YIELD label AS x RETURN x"
+    );
+    // An alias already written is renamed alone...
+    assert_eq!(
+        rename("CALL db.labels() YIELD label AS l RETURN ‸l", "x"),
+        "CALL db.labels() YIELD label AS x RETURN x"
+    );
+    // ...and goes when the name is the column's own again.
+    assert_eq!(
+        rename("CALL db.labels() YIELD label AS l RETURN ‸l", "label"),
+        "CALL db.labels() YIELD label RETURN label"
+    );
+    assert_eq!(
+        rename(
+            "CALL db.propertyKeys() YIELD propertyKey WHERE prop‸ertyKey <> 'x' RETURN propertyKey",
+            "k"
+        ),
+        "CALL db.propertyKeys() YIELD propertyKey AS k WHERE k <> 'x' RETURN k"
+    );
+    assert_eq!(
+        rename("SHOW DATABASES YIELD name RETURN na‸me", "db"),
+        "SHOW DATABASES YIELD name AS db RETURN db"
+    );
+    assert_eq!(
+        rename("CALL db.labels() YIELD label RETURN la‸bel", "my label"),
+        "CALL db.labels() YIELD label AS `my label` RETURN `my label`"
+    );
+}
+
+#[test]
 fn diagnostics_find_syntax_unknown_names_arguments_and_parameters() {
     let text = "MATCH (p:Persn)-[:KNOWZ]->(m) WHERE p.name = $name RETURN substring(p.name), q\n;\nMATCH (n RETURN n";
     let f = Fixture::with_catalog("cypher", text, &graph());

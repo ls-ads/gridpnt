@@ -772,7 +772,10 @@ fn actions(q: &Query<'_>, range: Range<usize>, out: &mut Vec<CodeAction>) {
     }
     let span = model::trimmed(call.item, call.start);
     out.push(CodeAction {
-        title: format!("Expand `FIELDS({which})` into {} fields", names.len()),
+        title: format!(
+            "Expand `FIELDS({which})` into {}",
+            crate::lsp::words::count(names.len(), "field", "fields")
+        ),
         kind: "refactor.rewrite",
         edits: vec![Edit {
             range: statement.doc(span),

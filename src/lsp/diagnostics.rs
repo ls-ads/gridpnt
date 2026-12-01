@@ -111,6 +111,7 @@ mod tests {
             name: "work".into(),
             dialect: dialect::by_name("postgres").unwrap(),
             write,
+            store: None,
         };
         let context = resolve(&Inputs {
             text,

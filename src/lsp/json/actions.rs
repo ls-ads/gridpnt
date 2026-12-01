@@ -172,7 +172,7 @@ fn wrap(stmt: &Stmt<'_>, value: Value<'_>, out: &mut Vec<CodeAction>) {
     if item.is_some_and(|item| item.allows(kind) || matches!(item, Shape::Text(Text::Inner(_)))) {
         let text = &stmt.text()[span.clone()];
         out.push(CodeAction {
-            title: format!("Put {text} in a list"),
+            title: format!("Put {} in a list", crate::lsp::words::code(text)),
             kind: "quickfix",
             edits: vec![Edit {
                 range: stmt.absolute(span),

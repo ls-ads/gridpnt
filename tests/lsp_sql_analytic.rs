@@ -172,6 +172,7 @@ fn doc(dialect_id: &str, marked: &str, catalog: Option<CatalogCache>) -> Doc {
         name: "test".into(),
         dialect,
         write: false,
+        store: None,
     });
     let context = Context {
         connection,
@@ -425,9 +426,9 @@ fn databricks_code_actions_speak_its_idiom() {
     assert_eq!(d.rename("my alias"), "SELECT `my alias`.id FROM t `my alias`");
     // `::` and CAST, both ways.
     let d = doc("databricks", "SELECT a::‸int FROM t", None);
-    assert_eq!(d.take("Write the cast as CAST"), "SELECT CAST(a AS int) FROM t");
+    assert_eq!(d.take("Write the cast as `CAST"), "SELECT CAST(a AS int) FROM t");
     let d = doc("databricks", "SELECT CA‸ST(a + 1 AS int) FROM t", None);
-    assert_eq!(d.take("Write the cast as ::"), "SELECT (a + 1)::int FROM t");
+    assert_eq!(d.take("Write the cast as `::`"), "SELECT (a + 1)::int FROM t");
 }
 
 #[test]
@@ -535,13 +536,13 @@ fn snowflake_limits_rows_with_limit_and_converts_to_top_and_fetch() {
     let d = doc("snowflake", "SELECT * FROM t‸", None);
     assert_eq!(d.take("Limit to 100 rows"), "SELECT * FROM t LIMIT 100");
     let d = doc("snowflake", "SELECT * FROM t‸ LIMIT 5", None);
-    assert_eq!(d.take("Write the limit as TOP"), "SELECT TOP 5 * FROM t");
+    assert_eq!(d.take("Write the limit as `TOP`"), "SELECT TOP 5 * FROM t");
     assert_eq!(
-        d.take("Write the limit as FETCH"),
+        d.take("Write the limit as `FETCH"),
         "SELECT * FROM t FETCH FIRST 5 ROWS ONLY"
     );
     let d = doc("snowflake", "SELECT TOP 5 *‸ FROM t", None);
-    assert_eq!(d.take("Write the limit as LIMIT"), "SELECT * FROM t LIMIT 5");
+    assert_eq!(d.take("Write the limit as `LIMIT`"), "SELECT * FROM t LIMIT 5");
     assert!(!d.actions().iter().any(|t| t.starts_with("Limit to")));
     assert_eq!(
         doc("snowflake", "SELECT na‸me FROM t", None).take("Quote"),
@@ -710,7 +711,7 @@ fn trino_completes_its_statements_and_unnested_columns() {
 fn trino_converts_between_limit_and_fetch_first() {
     let d = doc("trino", "SELECT * FROM t‸ LIMIT 5", None);
     assert_eq!(
-        d.take("Write the limit as FETCH"),
+        d.take("Write the limit as `FETCH"),
         "SELECT * FROM t FETCH FIRST 5 ROWS ONLY"
     );
     assert!(!d.actions().iter().any(|t| t.contains("TOP")));
@@ -753,12 +754,12 @@ fn redshift_offers_its_system_views_and_reads_its_syntax() {
 #[test]
 fn redshift_writes_limits_as_limit_or_top() {
     let d = doc("redshift", "SELECT * FROM t‸ LIMIT 5", None);
-    assert_eq!(d.take("Write the limit as TOP"), "SELECT TOP 5 * FROM t");
+    assert_eq!(d.take("Write the limit as `TOP`"), "SELECT TOP 5 * FROM t");
     assert!(!d.actions().iter().any(|t| t.contains("FETCH")));
     let d = doc("redshift", "SELECT DISTINCT a‸ FROM t LIMIT 5", None);
-    assert_eq!(d.take("Write the limit as TOP"), "SELECT DISTINCT TOP 5 a FROM t");
+    assert_eq!(d.take("Write the limit as `TOP`"), "SELECT DISTINCT TOP 5 a FROM t");
     let d = doc("redshift", "SELECT a::‸varchar FROM t", None);
-    assert_eq!(d.take("Write the cast as CAST"), "SELECT CAST(a AS varchar) FROM t");
+    assert_eq!(d.take("Write the cast as `CAST"), "SELECT CAST(a AS varchar) FROM t");
 }
 
 // ---------------------------------------------------------------------------
@@ -1245,6 +1246,7 @@ fn a_unity_catalog_function_listed_by_name_is_described_when_first_needed() {
             name: "warehouse".into(),
             dialect,
             write: false,
+            store: None,
         }),
         dialect,
         directive: None,
@@ -1355,6 +1357,7 @@ fn a_stopped_warehouse_is_asked_for_nothing_after_it_refuses_the_first_statement
             name: "stopped".into(),
             dialect,
             write: false,
+            store: None,
         }),
         dialect,
         directive: None,

@@ -123,8 +123,11 @@ See [Safety](../safety.md).
 offers tables, the fields of the tables a `SELECT` reads, and namespaced
 functions such as `string::len`; a table the cache does not have is
 marked; and formatting puts each clause of a `SELECT` on a line of its
-own. `LET` parameters are followed through a document, though the
-read-only check above refuses `LET` itself. See
+own. A `LET` parameter is followed through the rest of its statement,
+though the read-only check above refuses `LET` itself. gridpnt runs one
+statement at a time, so a `LET` in another statement sets nothing: a
+parameter with no `LET` before it in its own statement is marked, since
+SurrealDB reads it as `NONE`. See
 [Your editor](../editor.md#aql-and-surrealql).
 
 ## Notes

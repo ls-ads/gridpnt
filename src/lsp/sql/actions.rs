@@ -22,6 +22,7 @@ use super::service::{Stmt, statement_at};
 use super::syntax::*;
 use crate::lsp::service::{CodeAction, Edit, Query};
 use crate::lsp::syntax::{Bias, Element, Node, SyntaxKind};
+use crate::lsp::words;
 
 /// The rows a query is cut to by "Add a row limit".
 pub const ROW_LIMIT: usize = 100;
@@ -119,7 +120,7 @@ fn expand_star(
                 continue;
             }
             out.push(action(
-                format!("Expand `*` into {} columns", written.len()),
+                format!("Expand `*` into {}", words::count(written.len(), "column", "columns")),
                 vec![Edit {
                     range: statement.doc(output.expr.clone()),
                     new_text: written.join(", "),
@@ -183,7 +184,10 @@ fn qualify(
         }
     }
     if !edits.is_empty() {
-        out.push(action(format!("Qualify {} column names", edits.len()), edits));
+        out.push(action(
+            format!("Qualify {}", words::count(edits.len(), "column name", "column names")),
+            edits,
+        ));
     }
 }
 
@@ -337,14 +341,14 @@ fn convert_limit(profile: &Profile, statement: &Stmt<'_>, rel: usize, out: &mut 
             let count = clause_count(clause, offset, statement.text);
             match (clause.kind, count) {
                 (LIMIT_CLAUSE, Some(count)) => out.push(action(
-                    "Write the limit as FETCH FIRST".into(),
+                    "Write the limit as `FETCH FIRST`".into(),
                     vec![Edit {
                         range: statement.doc(range),
                         new_text: format!("FETCH FIRST {count} ROWS ONLY"),
                     }],
                 )),
                 (FETCH_CLAUSE, Some(count)) => out.push(action(
-                    "Write the limit as LIMIT".into(),
+                    "Write the limit as `LIMIT`".into(),
                     vec![Edit {
                         range: statement.doc(range),
                         new_text: format!("LIMIT {count}"),

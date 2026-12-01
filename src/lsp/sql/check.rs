@@ -5,9 +5,10 @@
 //! what follows it is usually a consequence. A name is reported unknown
 //! only when the cached catalog lists everything it could be (the schema a
 //! qualified table is in, every schema for an unqualified one, a table's
-//! columns), never from a fetch, and never for the engine's own tables or
-//! for tables the document creates. The guard's verdict is the server's to
-//! report, not repeated here.
+//! columns), each listing complete as `View::complete` judges it (so no
+//! table on a connection with `pin`), never from a fetch, and never for
+//! the engine's own tables or for tables the document creates. The guard's
+//! verdict is the server's to report, not repeated here.
 
 use std::cell::OnceCell;
 
@@ -170,7 +171,7 @@ impl Names<'_> {
         match written.split_last() {
             Some((name, container)) if !container.is_empty() => {
                 let container = self.view.canonical(container);
-                let listing = self.view.cached(&container)?;
+                let listing = self.view.complete(&container)?;
                 // The container is listed: it holds no table of that name.
                 if listing.iter().any(|n| n.name.eq_ignore_ascii_case(name)) {
                     return None;
@@ -183,8 +184,9 @@ impl Names<'_> {
         }
     }
 
-    /// Whether every catalog and schema is listed in the cache, so a table
-    /// named without its schema is surely not there when none matches.
+    /// Whether every catalog and schema is listed in the cache, each
+    /// completely (`View::complete`), so a table named without its schema
+    /// is surely not there when none matches.
     fn whole_catalog_cached(&self) -> bool {
         *self.complete.get_or_init(|| {
             let mut pending = vec![Vec::<String>::new()];
@@ -194,7 +196,7 @@ impl Names<'_> {
                 if seen > MAX_CONTAINERS {
                     return false;
                 }
-                let Some(listing) = self.view.cached(&path) else {
+                let Some(listing) = self.view.complete(&path) else {
                     return false;
                 };
                 for node in listing.iter() {

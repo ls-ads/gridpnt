@@ -12,7 +12,7 @@ use crate::backend::CatalogNode;
 use crate::lsp::service::Severity;
 use crate::lsp::syntax::{Element, Node, SyntaxKind};
 use crate::lsp::text::kinds::{ARGS, BINARY, CALL, CLAUSE, FIELD, FUNCTION, KEYWORD, OPERATOR, PAREN};
-use crate::lsp::text::support::{self, Problem, Unknown, code};
+use crate::lsp::text::support::{self, ARITY, Problem, REFUSED, UNKNOWN_NAME, Unknown, code};
 
 use super::docs;
 use super::parser::{LOG, MATCHER, RANGE, SELECTOR};
@@ -41,12 +41,18 @@ pub struct Checker<'a> {
 }
 
 impl Checker<'_> {
-    fn push(&mut self, range: std::ops::Range<usize>, message: String, severity: Severity) -> &mut Problem {
+    /// What Loki would refuse, at `range`.
+    fn push(&mut self, range: std::ops::Range<usize>, message: String) -> &mut Problem {
+        self.push_coded(range, message, REFUSED)
+    }
+
+    fn push_coded(&mut self, range: std::ops::Range<usize>, message: String, code: &'static str) -> &mut Problem {
         self.out.push(Problem::new(Unknown {
             range: self.start + range.start..self.start + range.end,
             message,
-            severity,
+            severity: Severity::Error,
             suggestion: None,
+            code,
         }));
         self.out.last_mut().expect("just pushed")
     }
@@ -118,7 +124,6 @@ impl Checker<'_> {
                         "{} takes a log query and a range, such as {{app=\"api\"}}[5m]",
                         code(function)
                     ),
-                    Severity::Error,
                 );
             }
         }
@@ -127,15 +132,10 @@ impl Checker<'_> {
         let given = support::arguments(args, 0, &args.text()).len();
         let (min, max) = (doc.min_args(), doc.max_args());
         if given < min || max.is_some_and(|max| given > max) {
-            let wanted = match max {
-                Some(max) if max == min => format!("{min}"),
-                Some(max) => format!("{min} to {max}"),
-                None => format!("at least {min}"),
-            };
-            self.push(
+            self.push_coded(
                 args_start..args_start + args.len(),
-                format!("{} takes {wanted} arguments, not {given}", code(&name)),
-                Severity::Error,
+                support::arity_message(&code(&name), min, max, given),
+                ARITY,
             );
         }
     }
@@ -155,9 +155,8 @@ impl Checker<'_> {
                     self.push(
                         start..end,
                         format!("{} needs a range after the log query, such as [5m]", code(function)),
-                        Severity::Error,
                     )
-                    .insert = Some((last, " [5m]".into(), "Add a range: [5m]".into()));
+                    .insert = Some((last, " [5m]".into(), "Add a range: `[5m]`".into()));
                 }
                 if docs::NEED_UNWRAP.contains(&function.as_str()) && !unwrap {
                     self.push(
@@ -166,14 +165,12 @@ impl Checker<'_> {
                             "{} works on numbers: add `| unwrap <label>` before the range to say which",
                             code(function)
                         ),
-                        Severity::Error,
                     );
                 }
                 if docs::REFUSE_UNWRAP.contains(&function.as_str()) && unwrap {
                     self.push(
                         start..end,
                         format!("{} counts log lines and does not take `| unwrap`", code(function)),
-                        Severity::Error,
                     );
                 }
             }
@@ -184,7 +181,6 @@ impl Checker<'_> {
                         "{} works on numbers, not log lines: count them first, as in count_over_time({{...}}[5m])",
                         code(function)
                     ),
-                    Severity::Error,
                 );
             }
             Owner::Operator => {
@@ -192,7 +188,6 @@ impl Checker<'_> {
                     start..end,
                     "an operator works on numbers, not log lines: count them first, as in count_over_time({...}[5m])"
                         .into(),
-                    Severity::Error,
                 );
             }
             Owner::Top => {
@@ -200,14 +195,12 @@ impl Checker<'_> {
                     self.push(
                         range,
                         "a range belongs inside a function such as rate(...) or count_over_time(...)".into(),
-                        Severity::Error,
                     );
                 }
                 if unwrap {
                     self.push(
                         start..end,
                         "`| unwrap` belongs in a metric query, inside a function such as sum_over_time(...)".into(),
-                        Severity::Error,
                     );
                 }
             }
@@ -234,7 +227,6 @@ impl Checker<'_> {
             self.push(
                 start..start + node.len(),
                 "Loki needs at least one matcher that cannot match an empty value, such as app=\"api\"".into(),
-                Severity::Error,
             );
         }
         let Some(labels) = self.labels.clone() else { return };
@@ -253,6 +245,7 @@ impl Checker<'_> {
                 message: format!("no stream label {} in the catalog cache of `{connection}`", code(name)),
                 severity: Severity::Warning,
                 suggestion,
+                code: UNKNOWN_NAME,
             }));
         }
     }

@@ -100,7 +100,7 @@ impl LogsQlService {
     /// and stream fields the catalog cache does not have.
     fn problems(&self, q: &Query<'_>) -> Vec<Problem> {
         let mut out = Vec::new();
-        let streams = support::cached(q.catalog, &[]);
+        let streams = support::complete(q.catalog, &[]);
         let connection = q.context.connection_name().unwrap_or("this connection");
         for statement in &q.analysis.statements {
             if q.cancel.is_cancelled() {
@@ -133,7 +133,7 @@ impl LogsQlService {
                             None
                         };
                         if let Some(message) = message {
-                            out.push(problem(range, message, Severity::Error));
+                            out.push(problem(range, message, support::REFUSED));
                         }
                     }
                     CALL => {
@@ -171,6 +171,7 @@ impl LogsQlService {
                                 ),
                                 severity: Severity::Warning,
                                 suggestion,
+                                code: support::UNKNOWN_NAME,
                             }));
                         }
                     }
@@ -182,12 +183,14 @@ impl LogsQlService {
     }
 }
 
-fn problem(range: Range<usize>, message: String, severity: Severity) -> Problem {
+/// An error that `code` says the kind of.
+fn problem(range: Range<usize>, message: String, code: &'static str) -> Problem {
     Problem::new(Unknown {
         range,
         message,
-        severity,
+        severity: Severity::Error,
         suggestion: None,
+        code,
     })
 }
 
@@ -210,15 +213,10 @@ fn arity(tree: &Node, call: &At<'_, Node>, start: usize) -> Option<Problem> {
     if given >= min && max.is_none_or(|max| given <= max) {
         return None;
     }
-    let wanted = match max {
-        Some(max) if max == min => format!("{min}"),
-        Some(max) => format!("{min} to {max}"),
-        None => format!("at least {min}"),
-    };
     Some(problem(
         call.start..call.start + call.item.len(),
-        format!("{} takes {wanted} arguments, not {given}", code(doc.name)),
-        Severity::Error,
+        support::arity_message(&code(doc.name), min, max, given),
+        support::ARITY,
     ))
 }
 

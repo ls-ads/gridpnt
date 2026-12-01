@@ -467,7 +467,10 @@ fn expand_star(q: &Query<'_>, statement: &Stmt<'_>, rel: usize, out: &mut Vec<Co
                 return;
             }
             out.push(action(
-                format!("Expand `*` into {} properties", written.len()),
+                format!(
+                    "Expand `*` into {}",
+                    crate::lsp::words::count(written.len(), "property", "properties")
+                ),
                 vec![Edit {
                     range: statement.doc(output.expr.clone()),
                     new_text: written.join(", "),
@@ -509,7 +512,7 @@ fn convert_limit(statement: &Stmt<'_>, out: &mut Vec<CodeAction>) {
             let space = after.len() - after.trim_start_matches([' ', '\t']).len();
             let removed = top_range.start..top_range.end + space;
             out.push(action(
-                "Write the limit as OFFSET 0 LIMIT".into(),
+                "Write the limit as `OFFSET 0 LIMIT`".into(),
                 vec![
                     Edit {
                         range: statement.doc(removed),
@@ -540,7 +543,7 @@ fn convert_limit(statement: &Stmt<'_>, out: &mut Vec<CodeAction>) {
             // The space before the first clause goes with them.
             let from = statement.text[..first].trim_end().len();
             out.push(action(
-                "Write the limit as TOP".into(),
+                "Write the limit as `TOP`".into(),
                 vec![
                     Edit {
                         range: statement.doc(after_select..after_select),

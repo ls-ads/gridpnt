@@ -36,6 +36,7 @@ use crate::lsp::service::{
 };
 use crate::lsp::syntax::parser::{Lexeme, Parser, SyntaxError};
 use crate::lsp::syntax::{Bias, Element, Node, SyntaxKind};
+use crate::lsp::words;
 
 // ---------------------------------------------------------------------------
 // Kinds and tables
@@ -1441,27 +1442,32 @@ fn flat_operand(p: &mut Parser<'_>) -> bool {
 // Parameters
 // ---------------------------------------------------------------------------
 
-/// The parameters of a document, bound by each `LET` from there on.
+/// The parameters of a document, bound by each `LET` from there on
+/// within its statement. gridpnt runs one statement at a time (and the
+/// read-only check refuses `LET`), so a `LET` in another statement sets
+/// nothing for this one.
 #[derive(Debug, Default)]
 struct Parameters {
     bindings: Bindings,
-    /// Each LET (or other binding) by binding index: its statement's first
-    /// line.
+    /// Each LET (or other binding) by binding index: its SurrealQL
+    /// statement's first line.
     origins: HashMap<usize, String>,
     /// Parameters used with no binding before them, by name.
     unbound: Vec<(Range<usize>, String)>,
 }
 
-/// The scope a name used before any binding of it gets.
-const UNBOUND: usize = 0;
-
 fn parameters(q: &Query<'_>) -> Parameters {
     let mut out = Parameters::default();
-    // The binding each name has now, by its scope number.
-    let mut current: HashMap<String, usize> = HashMap::new();
-    let mut next = 1;
-    for statement in &q.analysis.statements {
-        // Bindings come into force after the statement that makes them.
+    // Each LET's scope, numbered up from 0.
+    let mut next = 0;
+    for (index, statement) in q.analysis.statements.iter().enumerate() {
+        // The names no LET binds are one scope of the statement's own,
+        // numbered down from the top so that they never meet a LET's.
+        let unbound = usize::MAX - index;
+        // The binding each name has now, by its scope number.
+        let mut current: HashMap<String, usize> = HashMap::new();
+        // Bindings come into force after the SurrealQL statement that
+        // makes them.
         let mut pending: Vec<(String, Range<usize>, String)> = Vec::new();
         walk(
             &statement.tree,
@@ -1473,7 +1479,7 @@ fn parameters(q: &Query<'_>) -> Parameters {
                     match scope {
                         Some(scope) => out.bindings.add(scope, name, range, false),
                         None => {
-                            out.bindings.add(UNBOUND, name, range.clone(), false);
+                            out.bindings.add(unbound, name, range.clone(), false);
                             out.unbound.push((range, name.to_string()));
                         }
                     }
@@ -1621,7 +1627,8 @@ impl LanguageService for SurrealService {
             out.extend(keyword_items(READS, prefix, "statement", 0));
             return completion_list(out);
         };
-        // Parameters: those bound before the cursor, and SurrealDB's own.
+        // Parameters: those bound before the cursor in its statement, and
+        // SurrealDB's own.
         if let Some(typed) = prefix.strip_prefix('$') {
             let parameters = parameters(q);
             let mut seen: Vec<String> = Vec::new();
@@ -1629,7 +1636,7 @@ impl LanguageService for SurrealService {
                 let defined_before = binding
                     .occurrences
                     .iter()
-                    .any(|o| o.definition && o.range.end <= prefix_start);
+                    .any(|o| o.definition && statement.range.start <= o.range.start && o.range.end <= prefix_start);
                 if defined_before
                     && !seen.contains(&binding.name)
                     && toolkit::starts_with_ignore_case(&binding.name, typed)
@@ -1815,7 +1822,9 @@ impl LanguageService for SurrealService {
                             format!("**parameter** `${name}` — `{origin}` (line {line})")
                         }
                         None => {
-                            format!("**parameter** `${name}` — no LET sets it before here; SurrealDB reads it as NONE")
+                            format!(
+                                "**parameter** `${name}` — no LET sets it before here in this statement; SurrealDB reads it as NONE"
+                            )
                         }
                     }
                 }
@@ -1824,7 +1833,7 @@ impl LanguageService for SurrealService {
                 let name = token.text.trim_matches(['`', '⟨', '⟩']);
                 let node = toolkit::top_node(q.catalog, name)?;
                 let fields = q.catalog.children(std::slice::from_ref(&node.name), Fetch::Always);
-                toolkit::catalog_card("table", &node, &fields, "fields")
+                toolkit::catalog_card("table", &node, &fields, ("field", "fields"))
             }
             FIELD => {
                 let stmt = stmt_at(&statement.tree, rel)?;
@@ -1859,7 +1868,11 @@ impl LanguageService for SurrealService {
 
     fn definition(&self, q: &Query<'_>, at: usize) -> Vec<Range<usize>> {
         let parameters = parameters(q);
-        if parameters.bindings.at(at).is_some_and(|(b, _)| b.scope != UNBOUND) {
+        let bound = parameters
+            .bindings
+            .at(at)
+            .is_some_and(|(b, _)| b.occurrences.iter().any(|o| o.definition));
+        if bound {
             parameters.bindings.definition(at)
         } else {
             Vec::new()
@@ -1905,11 +1918,11 @@ impl LanguageService for SurrealService {
             out.push(Diagnostic {
                 range: range.clone(),
                 severity: Severity::Hint,
-                message: format!("no LET sets `${name}` before here; SurrealDB reads it as NONE"),
+                message: format!("no LET sets `${name}` before here in this statement; SurrealDB reads it as NONE"),
                 code: Some("unset-parameter".into()),
             });
         }
-        if let Some(tables) = q.catalog.cached(&[]).map(NameIndex::of) {
+        if let Some(tables) = q.catalog.complete(&[]).map(NameIndex::of) {
             for statement in &q.analysis.statements {
                 for token in toolkit::significant(&statement.tree, statement.range.start) {
                     if token.item.kind != COLLECTION {
@@ -1949,16 +1962,16 @@ impl LanguageService for SurrealService {
         let mut out = Vec::new();
         match token.kind {
             COLLECTION => {
-                if let Some(tables) = q.catalog.cached(&[])
+                if let Some(tables) = q.catalog.complete(&[])
                     && !tables.iter().any(|t| t.name == *token.text)
                     && let Some(near) = closest(&token.text, tables.iter().map(|t| t.name.as_str()))
                 {
-                    out.push(replace(format!("Change to `{near}`"), near.to_string()));
+                    out.push(replace(words::change_to(near), near.to_string()));
                 }
             }
             FUNCTION if find_function(FUNCTIONS, &token.text).is_none() => {
                 if let Some(near) = closest(&token.text, FUNCTIONS.iter().map(|f| f.name)) {
-                    out.push(replace(format!("Change to {near}"), near.to_string()));
+                    out.push(replace(words::change_to(near), near.to_string()));
                 }
             }
             _ => {}
@@ -2200,18 +2213,38 @@ mod tests {
     }
 
     #[test]
-    fn parameters_bind_from_their_let_on() {
+    fn parameters_bind_from_their_let_on_within_their_statement() {
+        // A LET binds what follows it in its own statement...
         let text = "LET $min = 18;\nSELECT * FROM person WHERE age > $min\n\nSELECT * FROM person WHERE age < $min";
         let f = Fixture::new("surrealql", &text.replacen("> $min", "> $m‸in", 1));
         let q = f.query();
         assert_eq!(f.texts(&f.service().definition(&q, f.cursor)), ["$min"]);
-        assert_eq!(f.service().references(&q, f.cursor, true).len(), 3);
+        assert_eq!(f.service().references(&q, f.cursor, true).len(), 2);
         assert_eq!(
             f.renamed("$lowest").unwrap(),
-            "LET $lowest = 18;\nSELECT * FROM person WHERE age > $lowest\n\nSELECT * FROM person WHERE age < $lowest"
+            "LET $lowest = 18;\nSELECT * FROM person WHERE age > $lowest\n\nSELECT * FROM person WHERE age < $min"
+        );
+        // ...and not the next one: gridpnt runs each statement on its own,
+        // so there `$min` has no value.
+        let f = Fixture::new("surrealql", &text.replacen("< $min", "< $m‸in", 1));
+        let q = f.query();
+        assert!(f.service().definition(&q, f.cursor).is_empty());
+        assert_eq!(f.service().highlights(&q, f.cursor).len(), 1);
+        assert_eq!(
+            f.messages(),
+            ["no LET sets `$min` before here in this statement; SurrealDB reads it as NONE"]
         );
         let f = Fixture::new("surrealql", "LET $min = 18;\nSELECT * FROM person WHERE age > $‸");
         assert!(f.offers("$min") && f.offers("$this"));
+        let f = Fixture::new("surrealql", "LET $min = 18\n\nSELECT * FROM person WHERE age > $‸");
+        assert!(!f.offers("$min") && f.offers("$this"));
+        // A parameter no LET sets is one name per statement, not one for
+        // the whole document.
+        let f = Fixture::new(
+            "surrealql",
+            "SELECT * FROM a WHERE x = $‸v\n\nSELECT * FROM b WHERE y = $v",
+        );
+        assert_eq!(f.service().highlights(&f.query(), f.cursor).len(), 1);
         let f = Fixture::new("surrealql", "SELECT * FROM person WHERE id = $th‸is");
         assert!(f.service().prepare_rename(&f.query(), f.cursor).is_none());
         assert!(f.hover().contains("SurrealDB's own"), "{}", f.hover());
@@ -2233,7 +2266,7 @@ mod tests {
         assert_eq!(
             f.messages(),
             [
-                "no LET sets `$min` before here; SurrealDB reads it as NONE",
+                "no LET sets `$min` before here in this statement; SurrealDB reads it as NONE",
                 "no table called `persn` in the cached catalog",
             ]
         );

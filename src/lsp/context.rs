@@ -48,6 +48,10 @@ pub struct ConnectionInfo {
     pub dialect: &'static Dialect,
     /// `write = on` in `connections.ini`: writes are confirmed, not refused.
     pub write: bool,
+    /// Which of the databases that share its dialect it is, where the
+    /// language server answers differently for each: the vector store
+    /// (`dialect::store_for_connection`).
+    pub store: Option<&'static str>,
 }
 
 /// A choice made for one document this session.
@@ -338,6 +342,7 @@ mod tests {
             name: name.into(),
             dialect: dialect::by_name(dialect).unwrap(),
             write: false,
+            store: None,
         }
     }
 

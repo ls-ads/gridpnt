@@ -70,10 +70,7 @@ pub fn rename_pipeline_field(
         return Ok(Vec::new());
     };
     if !bindings.defines(occurrence.symbol) {
-        let name = &bindings.symbols[occurrence.symbol].name;
-        return Err(format!(
-            "`{name}` comes from the data, not from this query, so it cannot be renamed here"
-        ));
+        return Err(super::toolkit::from_the_data(&bindings.symbols[occurrence.symbol].name));
     }
     bindings.rename(at, new_name, spell)
 }

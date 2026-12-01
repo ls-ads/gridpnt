@@ -161,6 +161,14 @@ fn split_semicolons(text: &str, lexemes: &[Located]) -> Vec<Range<usize>> {
 /// Blank-line separated statements. Comments standing alone between blank
 /// lines belong to the statement after them (or, at the end, the one
 /// before), so a header such as `# range 1h` stays with its query.
+///
+/// Where brackets matter (SPARQL's braces, MongoDB's shell commands), a
+/// bracket opened and never closed would join every statement after it
+/// into one while the user types it. So a blank line before what can only
+/// start a new statement ends the statement even inside a bracket, which
+/// is then the statement's syntax error, and the next one starts afresh.
+/// (The guard reads each statement's text, so this changes none of its
+/// own rules.)
 fn split_blank_lines(text: &str, lexemes: &[Located], separator: Separator) -> Vec<Range<usize>> {
     let mut chunks: Vec<&[Located]> = Vec::new();
     let mut start = 0;
@@ -172,7 +180,9 @@ fn split_blank_lines(text: &str, lexemes: &[Located], separator: Separator) -> V
             _ => {}
         }
         let ends_here = match separator {
-            Separator::BlankLineOutsideBraces => depth == 0 && lexeme.is_blank_line(text),
+            Separator::BlankLineOutsideBraces => {
+                lexeme.is_blank_line(text) && (depth == 0 || starts_sparql_query(text, &lexemes[i + 1..]))
+            }
             Separator::BlankLineOrNewCommand => {
                 lexeme.is_blank_line(text)
                     || (depth == 0
@@ -185,6 +195,7 @@ fn split_blank_lines(text: &str, lexemes: &[Located], separator: Separator) -> V
         if ends_here {
             chunks.push(&lexemes[start..i]);
             start = i + 1;
+            depth = 0;
         }
     }
     chunks.push(&lexemes[start..]);
@@ -230,6 +241,23 @@ fn stands_alone(text: &str, chunk: &[Located], separator: Separator) -> bool {
         || chunk
             .iter()
             .any(|l| matches!(word(l).as_str(), "SELECT" | "ASK" | "CONSTRUCT" | "DESCRIBE"))
+}
+
+/// Whether `rest`, after comments, starts a new SPARQL query, which no
+/// brace can hold: a `PREFIX`, `BASE`, `ASK`, `CONSTRUCT` or `DESCRIBE`, or a
+/// `SELECT` at the start of its line (a subquery's is indented, as the
+/// formatter writes it).
+fn starts_sparql_query(text: &str, rest: &[Located]) -> bool {
+    let Some(first) = rest.iter().find(|l| l.is_significant()) else {
+        return false;
+    };
+    let word = text[first.start..first.end].to_ascii_uppercase();
+    let at_line_start = text[..first.start].ends_with('\n');
+    match word.as_str() {
+        "PREFIX" | "BASE" | "ASK" | "CONSTRUCT" | "DESCRIBE" => true,
+        "SELECT" => at_line_start,
+        _ => false,
+    }
 }
 
 /// Whether `rest` starts a new MongoDB shell command: `db.` or `{`.
@@ -372,6 +400,30 @@ mod tests {
                 "PREFIX ex: <http://ex/>\n\nSELECT ?s WHERE {\n\n  ?s ?p ?o\n}",
                 "ASK { ?s ?p ?o }"
             ]
+        );
+    }
+
+    #[test]
+    fn an_unclosed_bracket_ends_at_a_blank_line_before_a_new_statement() {
+        // A `{` typed in one SPARQL query leaves the next ones alone.
+        let doc = "SELECT ?s WHERE {\n\nSELECT ?t WHERE { ?t ?p ?o }\n\nPREFIX ex: <http://ex/>\nASK { ?s ?p ?o }";
+        assert_eq!(
+            texts(doc, QueryLanguage::Sparql),
+            [
+                "SELECT ?s WHERE {",
+                "SELECT ?t WHERE { ?t ?p ?o }",
+                "PREFIX ex: <http://ex/>\nASK { ?s ?p ?o }"
+            ]
+        );
+        // A subquery after a blank line, inside its braces, stays.
+        let doc = "SELECT ?s WHERE {\n\n  { SELECT ?s WHERE { ?s ?p ?o } }\n\n  SELECT ?x WHERE { ?x ?p ?o }\n}";
+        assert_eq!(texts(doc, QueryLanguage::Sparql), [doc]);
+        // In MongoDB's shell form, a statement that never closed its
+        // bracket stops counting at the blank line.
+        let doc = "db.a.find({\n\ndb.b.find({})\ndb.c.find({})";
+        assert_eq!(
+            texts(doc, QueryLanguage::Mql),
+            ["db.a.find({", "db.b.find({})", "db.c.find({})"]
         );
     }
 

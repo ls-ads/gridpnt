@@ -35,6 +35,7 @@ use crate::lsp::service::{
 };
 use crate::lsp::syntax::parser::{Lexeme, Parser, SyntaxError};
 use crate::lsp::syntax::{Element, Node, SyntaxKind};
+use crate::lsp::words;
 
 // ---------------------------------------------------------------------------
 // Kinds and tables
@@ -1651,6 +1652,10 @@ fn glob(pattern: &str, name: &str) -> bool {
 struct Catalog<'v> {
     view: &'v View,
     fetch: Fetch,
+    /// For diagnostics: the list of indexes counts only when it is
+    /// complete (`View::complete`), so no index is called unknown against
+    /// part of one.
+    judging: bool,
     /// The indexes, data streams and aliases: `None` until first wanted,
     /// then `Some(None)` when the catalog has no list of them.
     roots: Option<Option<Arc<NameIndex>>>,
@@ -1663,16 +1668,32 @@ impl<'v> Catalog<'v> {
         Catalog {
             view,
             fetch,
+            judging: false,
             roots: None,
             fields: HashMap::new(),
         }
     }
 
+    /// Read `view`'s cache alone, to judge names by.
+    fn judging(view: &'v View) -> Catalog<'v> {
+        Catalog {
+            judging: true,
+            ..Catalog::new(view, Fetch::Never)
+        }
+    }
+
     /// The indexes, data streams and aliases.
     fn roots(&mut self) -> Option<Arc<NameIndex>> {
-        let (view, fetch) = (self.view, self.fetch);
+        let (view, fetch, judging) = (self.view, self.fetch, self.judging);
         self.roots
-            .get_or_insert_with(|| view.listing(&[], fetch).map(|listing| Arc::new(NameIndex::of(listing))))
+            .get_or_insert_with(|| {
+                let listing = if judging {
+                    view.complete(&[])
+                } else {
+                    view.listing(&[], fetch)
+                };
+                listing.map(|listing| Arc::new(NameIndex::of(listing)))
+            })
             .clone()
     }
 
@@ -2276,7 +2297,7 @@ impl LanguageService for EsqlService {
                 let name = token.text.trim_matches('"');
                 let node = toolkit::top_node(q.catalog, name)?;
                 let fields = q.catalog.children(std::slice::from_ref(&node.name), Fetch::Always);
-                toolkit::catalog_card(&toolkit::node_detail(&node), &node, &fields, "fields")
+                toolkit::catalog_card(&toolkit::node_detail(&node), &node, &fields, ("field", "fields"))
             }
             FIELD => {
                 let name = field_name(&token.text);
@@ -2348,6 +2369,7 @@ impl LanguageService for EsqlService {
         let Some((_, _, walk)) = self.at(q, at, Fetch::Never) else {
             return Ok(Vec::new());
         };
+        toolkit::refuse_data_names(&walk.bindings, at)?;
         let name = new_name.trim();
         if name.is_empty() {
             return Err("a column needs a name".into());
@@ -2372,7 +2394,7 @@ impl LanguageService for EsqlService {
         // With nothing cached, only a query that makes its own rows (ROW,
         // SHOW) knows its columns: the others need no walk.
         let nothing_cached = q.catalog.listings().next().is_none();
-        let mut catalog = Catalog::new(q.catalog, Fetch::Never);
+        let mut catalog = Catalog::judging(q.catalog);
         let roots = catalog.roots();
         for statement in &q.analysis.statements {
             if q.cancel.is_cancelled() {
@@ -2437,37 +2459,35 @@ impl LanguageService for EsqlService {
                     .copied()
                     .filter(|c| !c.contains(' '));
                 if let Some(near) = closest(&token.text, words) {
-                    out.push(replace(format!("Change to {near}"), cased(near, &token.text)));
+                    out.push(replace(words::change_to(near), cased(near, &token.text)));
                 }
             }
             NAME if cover.ancestor(STAGE).is_some() => {
                 // The words of a command gridpnt does not know.
                 let words = SOURCE_COMMANDS.iter().chain(PROCESSING).copied();
                 if let Some(near) = closest(&token.text, words) {
-                    out.push(replace(format!("Change to {near}"), near.to_string()));
+                    out.push(replace(words::change_to(near), near.to_string()));
                 }
             }
             FUNCTION if find_function(FUNCTIONS, &token.text).is_none() => {
                 if let Some(near) = closest(&token.text, FUNCTIONS.iter().map(|f| f.name)) {
-                    out.push(replace(format!("Change to {near}"), near.to_string()));
+                    out.push(replace(words::change_to(near), near.to_string()));
                 }
             }
             FIELD => {
-                let walk = walk(
-                    &statement.tree,
-                    statement.range.start,
-                    &mut Catalog::new(q.catalog, Fetch::Never),
-                );
+                // As diagnostics judge it.
+                let walk = walk(&statement.tree, statement.range.start, &mut Catalog::judging(q.catalog));
                 let columns = walk
                     .stages
                     .iter()
                     .find(|s| s.range.contains(&at.start))
                     .map(|stage| stage.before.list())
                     .unwrap_or_default();
-                if walk.unknown.iter().any(|(r, _)| *r == at)
+                if walk.known
+                    && walk.unknown.iter().any(|(r, _)| *r == at)
                     && let Some(near) = closest(&field_name(&token.text), columns.iter().map(|c| c.name.as_str()))
                 {
-                    out.push(replace(format!("Change to `{near}`"), near.to_string()));
+                    out.push(replace(words::change_to(near), near.to_string()));
                 }
             }
             _ => {}
@@ -2740,6 +2760,10 @@ mod tests {
         // A column from the catalog is not the query's to rename.
         let f = Fixture::with_catalog("esql", "FROM logs | WHERE byt‸es > 1", LOGS);
         assert!(f.service().prepare_rename(&f.query(), f.cursor).is_none());
+        assert_eq!(
+            f.renamed("size").unwrap_err(),
+            "`bytes` comes from the data, not from this query, so it cannot be renamed here"
+        );
         assert_eq!(f.service().highlights(&f.query(), f.cursor).len(), 1);
     }
 
@@ -2783,7 +2807,7 @@ mod tests {
         let f = Fixture::with_catalog("esql", "FROM logs | WHERE stauts‸ > 1", LOGS);
         assert_eq!(f.actions()[0].title, "Change to `status`");
         let f = Fixture::new("esql", "FROM logs | WHER‸ x > 1");
-        assert_eq!(f.actions()[0].title, "Change to WHERE");
+        assert_eq!(f.actions()[0].title, "Change to `WHERE`");
     }
 
     #[test]

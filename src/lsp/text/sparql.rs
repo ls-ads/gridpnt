@@ -38,6 +38,7 @@ use crate::lsp::service::{
 };
 use crate::lsp::syntax::parser::{Lexeme, Parser, SyntaxError};
 use crate::lsp::syntax::{Bias, Element, Node, SyntaxKind};
+use crate::lsp::words;
 
 // ---------------------------------------------------------------------------
 // Kinds and tables
@@ -1976,7 +1977,7 @@ impl LanguageService for SparqlService {
                 }
             }
             // Classes the cached catalog lists in full and does not hold.
-            if let Some(classes) = q.catalog.cached(&[])
+            if let Some(classes) = q.catalog.complete(&[])
                 && classes.len() < 500
             {
                 let tokens = toolkit::significant(&statement.tree, statement.range.start);
@@ -2026,7 +2027,7 @@ impl LanguageService for SparqlService {
             };
             offered.push(prefix.clone());
             out.push(CodeAction {
-                title: format!("Declare PREFIX {prefix} <{namespace}>"),
+                title: format!("Declare {}", words::code(&format!("PREFIX {prefix} <{namespace}>"))),
                 kind: "quickfix",
                 edits: vec![Edit {
                     range: insert_at..insert_at,
@@ -2086,7 +2087,10 @@ impl LanguageService for SparqlService {
                 });
             }
             out.push(CodeAction {
-                title: format!("Write {} IRIs with prefixes", edits.len() - needed.len()),
+                title: match edits.len() - needed.len() {
+                    1 => "Write 1 IRI with a prefix".to_string(),
+                    n => format!("Write {n} IRIs with prefixes"),
+                },
                 kind: "refactor",
                 edits,
                 command: None,
@@ -2100,7 +2104,11 @@ impl LanguageService for SparqlService {
         {
             let at = statement.range.start + cover.token.start;
             out.push(CodeAction {
-                title: format!("Write `{}` as <{iri}>", cover.token.item.text),
+                title: format!(
+                    "Write {} as {}",
+                    words::code(&cover.token.item.text),
+                    words::code(&format!("<{iri}>"))
+                ),
                 kind: "refactor",
                 edits: vec![Edit {
                     range: at..at + cover.token.item.len(),
@@ -2272,7 +2280,12 @@ fn class_of(tokens: &[(SyntaxKind, String)], subject: &str, names: &Names) -> Op
 fn catalog_card(view: &View, iri: &str) -> Option<String> {
     if let Some(class) = toolkit::top_node(view, iri).filter(|n| n.kind == NodeKind::Table) {
         let predicates = view.children(std::slice::from_ref(&class.name), Fetch::Never);
-        return Some(toolkit::catalog_card("class", &class, &predicates, "predicates"));
+        return Some(toolkit::catalog_card(
+            "class",
+            &class,
+            &predicates,
+            ("predicate", "predicates"),
+        ));
     }
     let users: Vec<String> = view
         .listings()
@@ -2673,7 +2686,7 @@ mod tests {
     fn code_actions_declare_prefixes_and_shorten_iris() {
         let f = Fixture::new("sparql", "SELECT * WHERE { ?s a foaf:Per‸son }");
         let actions = f.actions();
-        assert_eq!(actions[0].title, format!("Declare PREFIX foaf: <{FOAF}>"));
+        assert_eq!(actions[0].title, format!("Declare `PREFIX foaf: <{FOAF}>`"));
         assert_eq!(
             f.apply(actions[0].edits.clone()),
             format!("PREFIX foaf: <{FOAF}>\nSELECT * WHERE {{ ?s a foaf:Person }}")
@@ -2681,12 +2694,12 @@ mod tests {
         assert!(
             actions
                 .iter()
-                .any(|a| a.title == format!("Write `foaf:Person` as <{FOAF}Person>"))
+                .any(|a| a.title == format!("Write `foaf:Person` as `<{FOAF}Person>`"))
         );
         let text = format!("SELECT * WHERE {{ ?s <{FOAF}name> ?n ; <http://x/y> ?z }}‸");
         let f = Fixture::new("sparql", &text);
         let shorten = f.actions().into_iter().find(|a| a.kind == "refactor").unwrap();
-        assert_eq!(shorten.title, "Write 1 IRIs with prefixes");
+        assert_eq!(shorten.title, "Write 1 IRI with a prefix");
         assert_eq!(
             f.apply(shorten.edits),
             format!("PREFIX foaf: <{FOAF}>\nSELECT * WHERE {{ ?s foaf:name ?n ; <http://x/y> ?z }}")

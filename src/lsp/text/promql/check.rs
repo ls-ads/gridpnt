@@ -17,7 +17,7 @@ use crate::lsp::syntax::{Element, Node, SyntaxKind};
 use crate::lsp::text::kinds::{
     ARGS, BINARY, CALL, CONSTANT, DURATION, FIELD, FUNCTION, KEYWORD, OPERATOR, PAREN, TABLE, UNARY,
 };
-use crate::lsp::text::support::{self, Unknown, code};
+use crate::lsp::text::support::{self, ARITY, TYPE, UNKNOWN_FUNCTION, UNKNOWN_NAME, Unknown, code};
 
 use super::docs::{self, Type};
 use super::parser::{MATCHER, MODIFIED, RANGE, SELECTOR, TEMPLATE};
@@ -52,13 +52,21 @@ pub fn metric_names(metrics: &[crate::backend::CatalogNode]) -> HashSet<&str> {
 }
 
 impl Checker<'_> {
-    fn push(&mut self, range: Range<usize>, message: String, severity: Severity, suggestion: Option<String>) {
+    fn push(
+        &mut self,
+        range: Range<usize>,
+        message: String,
+        severity: Severity,
+        suggestion: Option<String>,
+        code: &'static str,
+    ) {
         self.out.push(Problem {
             unknown: Unknown {
                 range: self.start + range.start..self.start + range.end,
                 message,
                 severity,
                 suggestion,
+                code,
             },
             add_range_at: None,
         });
@@ -77,6 +85,7 @@ impl Checker<'_> {
                         "a range query (`# range`) needs a scalar or an instant vector, not a range vector".into(),
                         Severity::Error,
                         None,
+                        TYPE,
                     );
                 }
             }
@@ -101,6 +110,7 @@ impl Checker<'_> {
                         ),
                         Severity::Error,
                         None,
+                        TYPE,
                     );
                 }
                 ty
@@ -171,6 +181,7 @@ impl Checker<'_> {
                         format!("a subquery needs an instant vector, not {}", ty.with_article()),
                         Severity::Error,
                         None,
+                        TYPE,
                     );
                 } else if !subquery && !selector {
                     self.push(
@@ -179,6 +190,7 @@ impl Checker<'_> {
                             .into(),
                         Severity::Error,
                         None,
+                        TYPE,
                     );
                 }
                 ty = Type::Range;
@@ -230,6 +242,7 @@ impl Checker<'_> {
                     ),
                     Severity::Error,
                     None,
+                    UNKNOWN_FUNCTION,
                 );
             } else {
                 let severity = if self.metricsql {
@@ -242,6 +255,7 @@ impl Checker<'_> {
                     format!("unknown function {}", code(&function_name)),
                     severity,
                     suggestion,
+                    UNKNOWN_FUNCTION,
                 );
             }
             return Type::Any;
@@ -253,11 +267,6 @@ impl Checker<'_> {
         let (min, max) = (function.doc.min_args(), function.doc.max_args());
         let given = arguments.len();
         if given < min || max.is_some_and(|max| given > max) {
-            let wanted = match max {
-                Some(max) if max == min => format!("{min}"),
-                Some(max) => format!("{min} to {max}"),
-                None => format!("at least {min}"),
-            };
             let what = if function.aggregation {
                 "aggregation"
             } else {
@@ -265,12 +274,10 @@ impl Checker<'_> {
             };
             self.push(
                 start..start + node.len(),
-                format!(
-                    "the {what} {} takes {wanted} arguments, not {given}",
-                    code(&function_name)
-                ),
+                support::arity_message(&format!("the {what} {}", code(&function_name)), min, max, given),
                 Severity::Error,
                 None,
+                ARITY,
             );
         }
         if !self.metricsql {
@@ -301,6 +308,7 @@ impl Checker<'_> {
                         message,
                         severity: Severity::Error,
                         suggestion: None,
+                        code: TYPE,
                     },
                     add_range_at: add_range_at.map(|at| self.start + at),
                 });
@@ -372,6 +380,7 @@ impl Checker<'_> {
                 ),
                 Severity::Error,
                 None,
+                TYPE,
             );
             return Type::Any;
         }
@@ -382,6 +391,7 @@ impl Checker<'_> {
                 format!("{} works on instant vectors only, not scalars", code(op)),
                 Severity::Error,
                 None,
+                TYPE,
             );
         }
         let comparison = matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=");
@@ -391,6 +401,7 @@ impl Checker<'_> {
                 "comparing two scalars needs `bool`, as in `1 > bool 0`".into(),
                 Severity::Error,
                 None,
+                TYPE,
             );
         }
         if left == Type::Instant || right == Type::Instant {
@@ -422,10 +433,11 @@ impl Checker<'_> {
                     format!("no metric {} in the catalog cache of `{connection}`", code(name)),
                     Severity::Warning,
                     suggestion,
+                    UNKNOWN_NAME,
                 );
             }
             let Some((name, _)) = &metric else { continue };
-            let Some(labels) = support::cached(self.view, &[name.as_str()]) else {
+            let Some(labels) = support::complete(self.view, &[name.as_str()]) else {
                 continue;
             };
             let known: Vec<&str> = labels
@@ -457,6 +469,7 @@ impl Checker<'_> {
                     format!("{} has no label {} in the catalog cache", code(name), code(text)),
                     Severity::Warning,
                     suggestion,
+                    UNKNOWN_NAME,
                 );
             }
         }

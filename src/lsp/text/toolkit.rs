@@ -348,8 +348,9 @@ pub fn top_node(view: &View, name: &str) -> Option<CatalogNode> {
         .cloned()
 }
 
-/// A hover card for a catalog object and, below it, what it holds.
-pub fn catalog_card(heading: &str, node: &CatalogNode, children: &[CatalogNode], noun: &str) -> String {
+/// A hover card for a catalog object and, below it, what it holds, which
+/// `nouns` name, one and many.
+pub fn catalog_card(heading: &str, node: &CatalogNode, children: &[CatalogNode], nouns: (&str, &str)) -> String {
     const MAX: usize = 40;
     let mut md = format!("**{heading}** `{}`", node.name);
     if !node.detail.is_empty() && node.detail != heading {
@@ -366,7 +367,11 @@ pub fn catalog_card(heading: &str, node: &CatalogNode, children: &[CatalogNode],
             }
         }
         if shown.len() > MAX {
-            md.push_str(&format!("\n*… and {} more {noun}*", shown.len() - MAX));
+            md.push_str(&format!(
+                "\n*… and {} more {}*",
+                shown.len() - MAX,
+                if shown.len() - MAX == 1 { nouns.0 } else { nouns.1 }
+            ));
         }
     }
     md.trim_end().to_string()
@@ -855,6 +860,24 @@ impl Bindings {
     }
 }
 
+/// Refuse to rename the name at `offset` when it is not the query's own
+/// but the data's (an index's field or column), saying so: for the
+/// languages whose fixed names all come from the data.
+pub fn refuse_data_names(bindings: &Bindings, offset: usize) -> Result<(), String> {
+    match bindings.at(offset) {
+        Some((binding, _)) if !binding.renamable => Err(from_the_data(&binding.name)),
+        _ => Ok(()),
+    }
+}
+
+/// Why a name from the data cannot be renamed, in every language.
+pub fn from_the_data(name: &str) -> String {
+    format!(
+        "{} comes from the data, not from this query, so it cannot be renamed here",
+        crate::lsp::words::code(name)
+    )
+}
+
 /// Whether `name` is a plain identifier: a letter or `_`, then letters,
 /// digits and `_`.
 pub fn is_identifier(name: &str) -> bool {
@@ -871,7 +894,9 @@ pub fn is_identifier(name: &str) -> bool {
 /// when there is no range) with `format` of it, where that changes it.
 /// `format` gives the statement's text without trailing whitespace; the
 /// whitespace a statement ends with (the line break after a trailing line
-/// comment) is kept as it was, so statements stay apart as they were.
+/// comment) is kept as it was, so statements stay apart as they were. A
+/// statement with a syntax error is left as written, as in every engine:
+/// its tree is only the parser's guess.
 pub fn format_statements(
     q: &Query<'_>,
     range: Option<Range<usize>>,
@@ -885,6 +910,9 @@ pub fn format_statements(
         if let Some(range) = &range
             && (statement.range.end < range.start || statement.range.start > range.end)
         {
+            continue;
+        }
+        if !statement.errors.is_empty() {
             continue;
         }
         let Some(mut formatted) = format(statement) else {
@@ -1209,6 +1237,7 @@ pub mod fixture {
                         name: "test".into(),
                         dialect,
                         write: false,
+                        store: None,
                     };
                     (Some(info), source.view())
                 }

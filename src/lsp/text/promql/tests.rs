@@ -88,6 +88,42 @@ fn durations_modifiers_and_operators() {
     assert_eq!(complete_in("# range 6h ‸\nup"), ["step"]);
 }
 
+/// MetricsQL's `default`, `if`, `ifnot`, `limit` and `keep_metric_names`,
+/// and `or` between label matchers: the read-only check reads every query
+/// as PromQL and refuses each.
+const REFUSED_WORDS: &[&str] = &["default", "if", "ifnot", "limit", "keep_metric_names"];
+
+#[test]
+fn metricsql_completion_offers_nothing_the_check_refuses() {
+    for text in [
+        "up default 0",
+        "up if up",
+        "up ifnot up",
+        "sum(up) limit 5",
+        "rate(up[5m]) keep_metric_names",
+        "up{job=\"a\" or job=\"b\"}",
+    ] {
+        let verdict = crate::guard::classify_in(crate::guard::QueryLanguage::PromQl, text);
+        assert!(!verdict.allowed_read_only(), "{text}: {verdict:?}");
+    }
+    for marked in [
+        "up ‸",
+        "up d‸",
+        "up i‸",
+        "sum(up) ‸",
+        "sum(up) by (job) l‸",
+        "rate(up[5m]) ‸",
+        "rate(up[5m]) k‸",
+    ] {
+        let found = complete("metricsql", marked, &metrics());
+        for word in REFUSED_WORDS {
+            assert!(!found.contains(&word.to_string()), "{marked}: {found:?}");
+        }
+    }
+    let found = complete("metricsql", "up{job=\"a\" ‸", &metrics());
+    assert!(!found.contains(&"or".to_string()), "{found:?}");
+}
+
 fn fixture(dialect: &str, marked: &str) -> (Fixture, usize) {
     let (text, at) = cursor(marked);
     (Fixture::with_catalog(dialect, &text, &metrics()), at)
@@ -170,7 +206,7 @@ fn diagnostics_check_types_names_and_metricsql() {
     // A quick fix adds the range.
     let at = text.find("http_requests_total").unwrap();
     let actions = f.service().code_actions(&f.query(), at..at);
-    let range = actions.iter().find(|a| a.title == "Add a range: [5m]").unwrap();
+    let range = actions.iter().find(|a| a.title == "Add a range: `[5m]`").unwrap();
     assert!(apply(text, &range.edits).starts_with("rate(http_requests_total[5m])"));
     // A range query must not return a range vector.
     let f = Fixture::new("promql", "# range 1h\nup[5m]");

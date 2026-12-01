@@ -30,8 +30,10 @@ fn connections_are_read_from_ini_text() {
     assert_eq!(work.profile.as_deref(), Some("DEFAULT"));
     assert_eq!(work.warehouse, "abc123");
     assert_eq!(work.pins, ["main.sales", "main.finance", "analytics"]);
+    assert_eq!(connections[0].kind.pins(), ["main.sales", "main.finance", "analytics"]);
 
     assert_eq!(connections[1].env, None);
+    assert!(connections[1].kind.pins().is_empty());
     assert!(matches!(&connections[1].kind, Kind::Sqlite { path } if path.to_str() == Some("/tmp/scratch.db")));
 }
 
