@@ -922,8 +922,8 @@ fn scan_read(tokens: &[Token]) -> Verdict {
             if advances {
                 return Verdict::new(Kind::Write, "advancing a sequence changes data");
             }
-            if ident == "RDB$SET_CONTEXT" && next_is_paren {
-                return Verdict::new(Kind::Session, "RDB$SET_CONTEXT() changes session state");
+            if matches!(ident.as_str(), "RDB$SET_CONTEXT" | "RDB$RESET_CONTEXT") && next_is_paren {
+                return Verdict::new(Kind::Session, format!("{ident}() changes session state"));
             }
             continue;
         }
@@ -965,10 +965,12 @@ fn scan_read(tokens: &[Token]) -> Verdict {
             return Verdict::new(Kind::Write, "WITH LOCK locks rows by writing to them");
         }
         // Firebird: setting a context variable works inside a read-only
-        // transaction (checked live); the profiler writes its own tables in
-        // a transaction of its own; and an autonomous transaction is PSQL
-        // that commits on its own, never part of a read. (DB-054)
-        let firebird_action = (word == "RDB$SET_CONTEXT" && next_is_paren)
+        // transaction (checked live), and Firebird 5.0.4's RDB$RESET_CONTEXT
+        // clears a whole context namespace the same way; the profiler writes
+        // its own tables in a transaction of its own; and an autonomous
+        // transaction is PSQL that commits on its own, never part of a read.
+        // (DB-054)
+        let firebird_action = (matches!(word.as_str(), "RDB$SET_CONTEXT" | "RDB$RESET_CONTEXT") && next_is_paren)
             || word == "RDB$PROFILER"
             || (word == "AUTONOMOUS" && next_word(1) == "TRANSACTION");
         if firebird_action {

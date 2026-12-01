@@ -175,6 +175,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Firebird:** the read-only check now refuses `RDB$RESET_CONTEXT()`, which
+  Firebird 5.0.4 added and which clears a whole context namespace inside a
+  read-only transaction, just as `RDB$SET_CONTEXT()` sets one.
 - Credential hints name every way each database signs in (OpenSearch API
   keys, CouchDB and Couchbase tokens, the cloud logins for PostgreSQL and
   MySQL), and MySQL's token error names `MYSQL_PWD` rather than `PGPASSWORD`.

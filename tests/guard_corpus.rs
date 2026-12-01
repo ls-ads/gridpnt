@@ -5055,6 +5055,10 @@ fn firebird_escapes_from_a_read_only_transaction_are_refused() {
             "select rdb$set_context('USER_TRANSACTION', 'k', 'v') from rdb$database",
             "SELECT \"RDB$SET_CONTEXT\"('USER_SESSION', 'k', 'v') FROM RDB$DATABASE",
             "SELECT RDB$SET_CONTEXT ('USER_SESSION', 'k', 'v') FROM RDB$DATABASE",
+            // Firebird 5.0.4 clears a whole context namespace the same way.
+            "SELECT RDB$RESET_CONTEXT('USER_SESSION') FROM RDB$DATABASE",
+            "select rdb$reset_context('USER_TRANSACTION') from rdb$database",
+            "SELECT \"RDB$RESET_CONTEXT\"('USER_SESSION') FROM RDB$DATABASE",
             "SELECT RDB$PROFILER.START_SESSION('p') FROM RDB$DATABASE",
             "SELECT rdb$profiler.start_session('p') FROM rdb$database",
             "SELECT 1 FROM RDB$DATABASE WHERE 1 = 1 IN AUTONOMOUS TRANSACTION",
