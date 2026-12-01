@@ -7,6 +7,15 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **A SQL engine for the language server** (M5, wave L2): an error-tolerant
+  parser and semantic model shared by every SQL dialect. Generic SQL and the
+  PostgreSQL, MySQL, SQLite and DuckDB families get clause-aware completion,
+  hover, signature help, syntax errors as you type, warnings for unknown
+  tables and columns when the cached catalog is complete, go-to-definition,
+  references and rename for CTEs and aliases, formatting, code actions
+  (expand `*`, qualify columns, quote names, add a row limit) and inlay hints.
+  Every other SQL dialect already gets most of this through the generic
+  grammar.
 - **A language server for every query language** (M5, first wave): `gridpnt
   lsp` now serves all 27 query languages, with or without a target. Each
   document's connection and dialect come from an editor command, a first-line

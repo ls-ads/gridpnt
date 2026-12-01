@@ -29,6 +29,7 @@ use super::document::Document;
 use super::features::{self, BASIC_KINDS, Fold, KindTable, SemanticToken, Symbol};
 use super::functions::{self, FunctionList};
 use super::syntax::Node;
+use super::syntax::parser::SyntaxError;
 use super::{basic, lexical, names, sql};
 use crate::guard::QueryLanguage;
 
@@ -124,6 +125,9 @@ pub struct Completion {
     pub filter_text: Option<String>,
     /// Lower sorts first: how well the label matched.
     pub rank: u8,
+    /// A snippet to insert instead of the label (`count(${1:expression})`),
+    /// for editors that take snippets; others insert the label.
+    pub snippet: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -216,10 +220,12 @@ pub trait LanguageService: Send + Sync {
         Features::NONE
     }
 
-    /// The tree of one statement, offsets counted from its start. The
-    /// default groups brackets over the shared scanner's tokens.
-    fn parse_statement(&self, text: &str, language: QueryLanguage) -> Arc<Node> {
-        basic::statement_tree(text, &lexical::scan(text, lexical::profile(language)))
+    /// The tree of one statement, offsets counted from its start, and the
+    /// syntax errors found in it. The default groups brackets over the
+    /// shared scanner's tokens and reports nothing.
+    fn parse_statement(&self, text: &str, language: QueryLanguage) -> (Arc<Node>, Vec<SyntaxError>) {
+        let tree = basic::statement_tree(text, &lexical::scan(text, lexical::profile(language)));
+        (tree, Vec::new())
     }
 
     /// What the tree's kinds mean to the generic features.
@@ -309,12 +315,12 @@ pub trait LanguageService: Send + Sync {
 /// L2 to L8 add engines here.
 pub fn for_dialect(dialect: &Dialect) -> &'static dyn LanguageService {
     match (dialect.engine, dialect.language) {
-        (Engine::Sql, QueryLanguage::Sql | QueryLanguage::Cql) => &sql::service::SqlService,
+        (Engine::Sql, QueryLanguage::Sql | QueryLanguage::Cql) => sql::service::for_dialect(dialect),
         _ => &names::NamesService,
     }
 }
 
 /// Every service, so the server can advertise what any of them answers.
 pub fn all() -> [&'static dyn LanguageService; 2] {
-    [&sql::service::SqlService, &names::NamesService]
+    [sql::service::any(), &names::NamesService]
 }

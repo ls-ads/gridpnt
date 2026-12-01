@@ -151,11 +151,12 @@ fn completion_over_100000_tables_and_diagnostics_over_5000_lines() {
     assert!(p95 < Duration::from_secs(10), "completion p95 {p95:?}");
 
     // Diagnostics: 1,000 five-line statements. Each edit turns one into a
-    // DELETE (a warning in read-only mode), or back.
+    // DELETE (a warning in read-only mode), or back. They name the columns
+    // the catalog lists for `t_000042`, so none is reported unknown.
     let mut big = String::new();
     for i in 0..STATEMENTS {
         big.push_str(&format!(
-            "SELECT a,\n       b\nFROM t_{i:06}\nWHERE id = {i}\n  AND x > 0;\n"
+            "SELECT id,\n       amount\nFROM t_{i:06}\nWHERE id = {i}\n  AND amount > 0;\n"
         ));
     }
     assert_eq!(big.lines().count(), STATEMENTS * LINES_PER_STATEMENT);

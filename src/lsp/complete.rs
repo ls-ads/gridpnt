@@ -91,6 +91,7 @@ pub fn candidate(
         detail,
         filter_text,
         rank,
+        snippet: None,
     })
 }
 

@@ -649,6 +649,40 @@ impl View {
         )
     }
 
+    /// The full paths of the cached tables and views called `name`, in any
+    /// case: a lookup in the sorted index, so checking every table a long
+    /// document names stays quick with 100,000 tables cached.
+    pub fn relation_paths(&self, name: &str) -> Vec<Vec<String>> {
+        let lower = name.to_lowercase();
+        let entries = &self.index.relations;
+        let start = entries.partition_point(|e| *e.lower < *lower);
+        let path = |parent: &[String], node: &CatalogNode| {
+            parent.iter().cloned().chain([node.name.clone()]).collect::<Vec<_>>()
+        };
+        let mut out: Vec<Vec<String>> = entries[start..]
+            .iter()
+            .take_while(|e| *e.lower == *lower)
+            .filter(|e| !self.extra.contains_key(&*e.parent))
+            .map(|e| path(&e.parent, e.node()))
+            .collect();
+        // Listings fetched since the index was built are few: scan them.
+        let same = |name: &str| {
+            if name.is_ascii() {
+                name.eq_ignore_ascii_case(&lower)
+            } else {
+                name.to_lowercase() == lower
+            }
+        };
+        for (parent, nodes) in self.extra.iter() {
+            for node in nodes.iter() {
+                if matches!(node.kind, NodeKind::Table | NodeKind::View) && same(&node.name) {
+                    out.push(path(parent, node));
+                }
+            }
+        }
+        out
+    }
+
     /// Tables, views and columns matching `query`, for workspace symbols.
     pub fn search_symbols(&self, query: &str, cap: usize) -> (Vec<Hit>, bool) {
         let (mut hits, mut more) = self.search_relations(query, cap);

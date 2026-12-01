@@ -450,9 +450,18 @@ fn every_document_gets_folding_selection_tokens_and_an_outline() {
         "textDocument/selectionRange",
         json!({ "textDocument": { "uri": uri }, "positions": [after(text, "SELECT i", false)] }),
     );
+    // The name, then the parsed clauses around it (`SELECT id`, the whole
+    // `SELECT`), then the CTE's bracketed query, and on out.
     let first = &selection[0];
     assert_eq!(first["range"]["start"], json!({ "line": 1, "character": 9 }));
-    assert_eq!(first["parent"]["range"]["start"], json!({ "line": 0, "character": 15 }));
+    assert_eq!(first["parent"]["range"]["start"], json!({ "line": 1, "character": 2 }));
+    let mut starts = Vec::new();
+    let mut at = first;
+    while let Some(parent) = at.get("parent") {
+        starts.push(parent["range"]["start"].clone());
+        at = parent;
+    }
+    assert!(starts.contains(&json!({ "line": 0, "character": 15 })), "{starts:?}");
 
     // A language with no engine of its own yet still folds, outlines and
     // colours its comments and strings.

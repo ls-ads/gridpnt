@@ -16,6 +16,7 @@ use super::context::Context;
 use super::lexical;
 use super::service;
 use super::statements;
+use super::syntax::parser::SyntaxError;
 use super::syntax::{Builder, Node, SyntaxKind};
 use crate::guard::{self, QueryLanguage, Verdict};
 
@@ -26,6 +27,9 @@ pub struct Statement {
     /// The guard's verdict on exactly `text`, which is what Run sends.
     pub verdict: Arc<Verdict>,
     pub tree: Arc<Node>,
+    /// The syntax errors the language's parser found, offsets counted from
+    /// the statement's start.
+    pub errors: Arc<[SyntaxError]>,
 }
 
 #[derive(Debug)]
@@ -76,13 +80,18 @@ pub fn analyze(text: &str, context: &Context, previous: Option<&Analysis>) -> An
                     text: Arc::clone(&old.text),
                     verdict: Arc::clone(&old.verdict),
                     tree: Arc::clone(&old.tree),
+                    errors: Arc::clone(&old.errors),
                 },
-                None => Statement {
-                    range,
-                    text: piece.into(),
-                    verdict: Arc::new(guard::classify_in(guard_language, piece)),
-                    tree: service.parse_statement(piece, language),
-                },
+                None => {
+                    let (tree, errors) = service.parse_statement(piece, language);
+                    Statement {
+                        range,
+                        text: piece.into(),
+                        verdict: Arc::new(guard::classify_in(guard_language, piece)),
+                        tree,
+                        errors: errors.into(),
+                    }
+                }
             }
         })
         .collect();

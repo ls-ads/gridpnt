@@ -54,6 +54,7 @@ impl LanguageService for NamesService {
                 detail,
                 filter_text: None,
                 rank,
+                snippet: None,
             });
         }
         let mut list = completion_list(out);

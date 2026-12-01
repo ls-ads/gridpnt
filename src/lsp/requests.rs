@@ -166,6 +166,7 @@ fn answer<W: Write>(
             };
             let list = service.completion(&q, at);
             let uri = snapshot.document.uri.clone();
+            let snippets = super::read(&shared.state).snippets;
             let items: Vec<Json> = list
                 .items
                 .into_iter()
@@ -179,6 +180,10 @@ fn answer<W: Write>(
                     });
                     if let Some(filter) = item.filter_text {
                         json["filterText"] = json!(filter);
+                    }
+                    if let Some(snippet) = item.snippet.filter(|_| snippets) {
+                        json["insertText"] = json!(snippet);
+                        json["insertTextFormat"] = json!(2);
                     }
                     json
                 })

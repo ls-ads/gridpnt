@@ -121,6 +121,8 @@ struct State {
     choices: HashMap<String, Choice>,
     encoding: Encoding,
     initialized: bool,
+    /// Whether the editor takes snippets in completion items.
+    snippets: bool,
 }
 
 /// What the server keeps for one open document besides its text.
@@ -533,10 +535,15 @@ impl<W: Write> Reader<'_, W> {
             .map(|list| list.iter().filter_map(Json::as_str).collect())
             .unwrap_or_default();
         let encoding = Encoding::negotiate(offered.iter().copied());
+        let snippets = params
+            .pointer("/capabilities/textDocument/completion/completionItem/snippetSupport")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
         {
             let mut state = write(&self.shared.state);
             state.encoding = encoding;
             state.initialized = true;
+            state.snippets = snippets;
         }
         let mut capabilities = capabilities();
         if !offered.is_empty() {
