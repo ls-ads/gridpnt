@@ -64,11 +64,11 @@ use gridpnt::privacy::AgentSession;
 use gridpnt::{config_cli, mcp, remote, tui};
 
 const USAGE: &str = "\
-gridpnt — a terminal-native database tool
+gridpnt — one safe, fast door to every database
 
 Usage:
   gridpnt <connection>   open a connection from connections.ini
-  gridpnt <file>         open SQLite, DuckDB, or a CSV, TSV, Parquet, or JSON file
+  gridpnt <file>         open a SQLite, DuckDB or Access database, or a data file
   gridpnt config [...]   add, list, show, edit, remove, or validate connections.ini
   gridpnt mcp <target>   run an MCP server on stdio for a connection or file
   gridpnt lsp <target>   run an LSP server (completion & hover) on stdio
@@ -78,7 +78,7 @@ Usage:
   gridpnt --help         show this help
   gridpnt --version      show the version
 
-Everything is opened read-only.
+Connections open read-only unless their section sets write = on.
 
 Keys:
   j k h l             move                gg G    first / last row

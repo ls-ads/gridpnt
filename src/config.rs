@@ -611,6 +611,56 @@ pub(crate) fn secret_key(key: &str) -> bool {
         .any(|suffix| k.ends_with(suffix))
 }
 
+/// Every name that `type =` accepts. `connection` refuses any other name
+/// before it reads the rest of a section, so a new name works only once it
+/// is listed here, and `tests/docs.rs` checks that each one has a database
+/// page.
+#[rustfmt::skip]
+pub fn type_names() -> &'static [&'static str] {
+    &[
+        // Files, and the lakehouses read through DuckDB.
+        "sqlite", "access", "msaccess", "duckdb", "motherduck", "ducklake", "iceberg", "iceberg-rest",
+        "deltasharing", "delta-sharing",
+        // Warehouses and query engines.
+        "databricks", "snowflake", "clickhouse", "ch", "bigquery", "bq", "trino", "presto", "athena",
+        "redshift", "druid", "pinot", "dremio", "hive", "hiveserver2", "spark", "sparksql",
+        "spark-thrift", "impala",
+        // Relational databases, and the engines that speak their protocols.
+        "postgres", "postgresql", "cockroachdb", "cockroach", "timescaledb", "supabase", "neon",
+        "alloydb", "greenplum", "yugabytedb", "yugabyte", "ysql", "materialize", "risingwave",
+        "cratedb", "crate", "paradedb", "dsql", "aurora-dsql",
+        "mssql", "sqlserver", "azuresql", "fabric", "synapse", "dataverse",
+        "mysql", "mariadb", "tidb", "singlestore", "starrocks", "doris", "planetscale", "dolt",
+        "vitess", "oceanbase",
+        "oracle", "db2", "hana", "saphana", "teradata", "vantage", "firebird", "libsql", "turso",
+        "d1", "cloudflare-d1", "spanner", "rqlite", "tdengine", "taos",
+        // Search engines.
+        "elasticsearch", "elastic", "es", "opensearch", "solr", "meilisearch", "meili",
+        // Key-value stores.
+        "redis", "dragonfly", "dragonflydb", "garnet", "keydb", "kvrocks", "valkey", "etcd",
+        "dynamodb", "azuretable", "azure-table", "azuretables",
+        // Document stores.
+        "mongodb", "ferretdb", "documentdb", "docdb", "cosmos", "cosmosdb", "firestore",
+        "couchbase", "cb", "surrealdb", "surreal", "arangodb", "arango", "couchdb", "couch",
+        "firebase", "rtdb", "firebase-rtdb",
+        // Wide-column stores.
+        "cassandra", "scylla", "scylladb", "ycql",
+        // Graph databases and SPARQL endpoints.
+        "neo4j", "neptune", "sparql", "fuseki", "jena", "graphdb", "stardog", "virtuoso",
+        "allegrograph", "qlever", "oxigraph", "neptune-sparql",
+        // Time series, metrics and logs.
+        "influxdb", "influx", "questdb", "prometheus", "victoriametrics", "victoria-metrics",
+        "kusto", "adx", "eventhouse", "azuremonitor", "azure-monitor", "loganalytics",
+        "log-analytics", "sentinel", "appinsights", "applicationinsights", "loki", "victorialogs",
+        "cloudwatchlogs", "cloudwatch", "logs-insights", "splunk",
+        // Vector databases.
+        "qdrant", "weaviate", "chroma", "chromadb", "milvus", "zilliz", "pinecone",
+        // Spreadsheets and other services.
+        "sheets", "googlesheets", "google-sheets", "gsheets", "excelonline", "excel-online",
+        "salesforce", "sfdc",
+    ]
+}
+
 /// Turn parsed sections into connections.
 pub fn connections(sections: &[Section]) -> Result<Vec<Connection>, String> {
     sections.iter().map(connection).collect()
@@ -626,7 +676,13 @@ fn connection(section: &Section) -> Result<Connection, String> {
     };
     let optional = |key: &str| section.get(key).filter(|v| !v.is_empty()).map(str::to_string);
 
-    let kind = match required("type")? {
+    // Only listed names reach the arms below, so `type_names` is exactly the
+    // set of names accepted, and the docs can be checked against it.
+    let ty = required("type")?;
+    if !type_names().contains(&ty) {
+        return Err(format!("connection [{name}] has unknown type `{ty}`"));
+    }
+    let kind = match ty {
         "sqlite" => Kind::Sqlite {
             path: PathBuf::from(required("path")?),
         },

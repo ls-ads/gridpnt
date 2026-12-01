@@ -1,0 +1,303 @@
+# Connections
+
+A connection is a named section of `connections.ini` that says which
+database to open and how. You open one by its name, from any of gridpnt's
+three ways in:
+
+```sh
+gridpnt work        # the grid
+gridpnt mcp work    # an MCP server for an AI agent
+gridpnt lsp work    # a language server for your editor
+```
+
+A connection's name takes priority over a file with the same name.
+
+This page covers what every connection shares. The settings of each kind
+of database (hosts, ports, sign-in methods and so on) are on its own page,
+listed in the [support grid](databases/README.md).
+
+## connections.ini
+
+| System | File |
+|---|---|
+| Linux, macOS | `$XDG_CONFIG_HOME/gridpnt/connections.ini`, or `~/.config/gridpnt/connections.ini` when `XDG_CONFIG_HOME` is not set |
+| Windows | `%APPDATA%\gridpnt\connections.ini` |
+
+`gridpnt config path` prints where it is on your machine. The file is
+created the first time you add a connection or edit the file with
+`gridpnt config edit`.
+
+```ini
+[work]
+type = databricks
+profile = DEFAULT              ; a profile in ~/.databrickscfg
+warehouse = 1234567890abcdef   ; the SQL warehouse that runs queries
+env = prod                     ; shown in the status line
+pin = main.sales, main.finance ; the only parts of the catalog to list
+
+[scratch]
+type = sqlite
+path = /home/me/scratch.db
+
+[shop]
+type = postgres
+host = db.example.com
+database = shop
+user = reader
+```
+
+The rules:
+
+- `[name]` starts a connection. A name has no spaces, brackets, `#`, `;`
+  or `=`.
+- Each `key = value` line belongs to the connection above it.
+- A line that starts with `#` or `;` is a comment, and so is the end of a
+  line from ` ;` or ` #` (with a space before it).
+- `type` names are lower case, as each database page gives them.
+- `on` and `off` settings also take `true` and `false` or `yes` and `no`.
+  Any other value is an error rather than a guess.
+- Write paths in full: not every setting expands `~`.
+- gridpnt ignores settings it does not know, so check the spelling of
+  anything that seems to have no effect against the database's page.
+- Passwords, tokens and other secrets are refused; see
+  [Credentials](#credentials).
+
+If any connection in the file is wrong, gridpnt stops with the error rather
+than guess, even when you open a file. `gridpnt config check` reports what
+is wrong.
+
+### Settings every connection takes
+
+| Setting | What it does | Default |
+|---|---|---|
+| `type` | Which database this is. Each [database page](databases/README.md) lists the names its type takes. | Required |
+| `env` | A label such as `prod` or `dev`, always shown. See [Environment labels](#environment-labels). | None |
+| `pin` | The only parts of the catalog to list, separated by commas. See [Pins](#pins). | Everything |
+| `write` | `on` lets you run confirmed writes in the grid. See [Write mode](#write-mode). | `off` |
+| `agent_privacy` | Privacy mode for `gridpnt mcp`. See [Privacy mode](#privacy-mode). | `on` |
+| `agent_comments` | Whether agents see catalog comments. | `off` while privacy mode is on, otherwise `on` |
+| `agent_queries` | Whether agents may run queries of their own. | `on` |
+
+### Pins
+
+With `pin`, gridpnt lists only the parts of the catalog you name and never
+crawls the rest. That keeps a large catalog fast, avoids listing what you
+may not read, and applies to agents as well as to you. What a pin names
+depends on the database: a catalog or `catalog.schema` on Databricks, a
+schema or `schema.table` on PostgreSQL, a key pattern such as `user:*` on
+Redis. Each database page says what its pins are.
+
+```ini
+pin = main.sales, main.finance
+```
+
+## The wizard
+
+`gridpnt config add` with no settings runs the wizard. It asks for:
+
+1. a name for the connection;
+2. its type, as a number from the menu or a name such as `postgres`;
+   short names such as `pg`, `bq` and `es` work too;
+3. the settings that type needs, with defaults in brackets. Press `Enter`
+   to leave an optional one out;
+4. an environment label, write mode (only for databases that can write),
+   and privacy mode for agents.
+
+For Databricks and Snowflake it offers the profiles it finds in
+`~/.databrickscfg` and `~/.snowflake/connections.toml` (or `config.toml`).
+`DATABRICKS_CONFIG_FILE` and `SNOWFLAKE_HOME` point it elsewhere.
+
+You can give the settings as flags instead, and skip the questions:
+
+```sh
+gridpnt config add shop --type postgres --host db.example.com --database shop --user reader --env dev
+```
+
+Most settings have a flag of the same name, with hyphens for underscores
+(`--host`, `--database`, `--tls-server-name`). `--host=x` works as well as
+`--host x`, and `--force` replaces a connection that already exists. The
+menu shows each database under its main name, but `--type` takes every
+name the database pages list. [Command line](cli.md#options-for-gridpnt-config-add)
+lists every flag and the databases that read it. A few settings have no
+flag, such as `workspace` for Azure Monitor and `version` for InfluxDB;
+add those with `gridpnt config edit`.
+
+Either way, gridpnt checks the new connection with the same rules it uses
+to open it before it saves anything. It keeps the rest of the file as it
+was, comments included, and replaces the file in one step. Then it prints
+the new section, how to open it, and where its credentials will come from.
+
+### Managing connections
+
+| Command | What it does |
+|---|---|
+| `gridpnt config` | Shows where `connections.ini` and `colors.ini` are, then lists your connections. |
+| `gridpnt config list` | Lists your connections, with their type, where they point and their `env`, `write` and privacy settings. |
+| `gridpnt config show NAME` | Prints one connection's section. |
+| `gridpnt config edit` | Opens a copy of the file in `$VISUAL` or `$EDITOR` and saves it only if it is still valid. |
+| `gridpnt config check` | Checks `connections.ini` and `colors.ini`. |
+| `gridpnt config remove NAME` | Removes a connection. |
+| `gridpnt config path` | Prints where `connections.ini` is. |
+
+## Credentials
+
+gridpnt stores no passwords, tokens or keys, and refuses them in
+`connections.ini`. A setting called `password`, `passwd`, `pwd`, `token`,
+`pat`, `secret`, `passphrase`, `private_key`, `private_key_passphrase`,
+`api_key`, `apikey`, `secret_access_key` or `aws_secret_access_key`, or
+one whose name ends in `_password`, `_token` or `_secret`, stops the file
+from loading. Host URLs may not carry credentials either.
+`gridpnt config add` refuses such flags, and `gridpnt config edit` will not
+save such a file.
+
+Instead, gridpnt borrows credentials from where they already are:
+
+- **Environment variables**, such as `PGPASSWORD`, `MYSQL_PWD`,
+  `MSSQL_PASSWORD`, `SNOWFLAKE_TOKEN` or `DATABRICKS_TOKEN`.
+- **Your database's own client files**, such as `~/.pgpass`, `~/.my.cnf`,
+  `~/.databrickscfg`, `~/.snowflake/connections.toml`, `~/.aws` and SAP
+  HANA's `hdbuserstore`.
+- **A command-line tool you are signed in to**: `az` for Microsoft Entra
+  ID, `aws` for AWS (including SSO), `gcloud` for Google Cloud,
+  `databricks` and the Salesforce `sf` tool. gridpnt asks the tool for a
+  short-lived token when it connects.
+- **Key and certificate files you name**, such as `private_key_file`
+  (Snowflake), `credentials_file` (Google Cloud), or `sslcert` and `sslkey`
+  (client certificates).
+- **Your Windows login**, for SQL Server and PostgreSQL on Windows.
+
+Each database page lists the variables, files and tools it uses, and in
+which order. However gridpnt signs in, give it credentials that can only
+read what you mean to read: a read-only user, role or key is the real
+guarantee, and gridpnt's own checks are a second line.
+[Safety](safety.md) explains why.
+
+## TLS
+
+Unless a database's page says otherwise:
+
+- gridpnt requires TLS for every server that is not on this machine. A
+  server on this machine (`localhost`, `127.0.0.1`, `::1`) may be reached
+  without it.
+- Certificates are checked against your operating system's trust store,
+  so a company's own root certificate works with no setup.
+- `sslmode = require` requires TLS on this machine too.
+- `sslmode = disable` turns TLS off. A remote server without TLS needs this
+  written out, so plain text is always your choice, never a fallback.
+- For a database reached over HTTP, a `host` written as an `https://` or
+  `http://` URL chooses for itself, but plain `http://` to another machine
+  is still refused without `sslmode = disable`.
+- `trust_server_certificate = on` skips the certificate check. Use it only
+  for a test server with a self-signed certificate. It is `off` unless you
+  set it.
+
+`sslmode` also takes `prefer`, and `verify-full` as another name for
+`require`; certificates are checked either way. A few databases differ:
+MySQL uses no TLS over a Unix socket, and Firebird has its own wire
+encryption (`wire_crypt`). Their pages explain.
+
+The PostgreSQL, MySQL, SQL Server, Cassandra, MongoDB and Redis
+connections also take:
+
+| Setting | What it does |
+|---|---|
+| `ssl_ca` | A PEM file of CA certificates to trust instead of the operating system's, such as Amazon RDS's `global-bundle.pem` or a Cloud SQL instance's `server-ca.pem`. `sslrootcert`, PostgreSQL's name for it, works too; set one or the other. |
+| `tls_server_name` | The name the server's certificate must carry, when it is not the host you connect to, such as through a tunnel or by IP address. |
+
+PostgreSQL and MySQL take client certificates as well, in `sslcert` and
+`sslkey`; see their pages.
+
+## Proxies
+
+Connections made over HTTP or HTTPS honour the usual proxy variables. That
+covers most databases: the warehouses, the cloud services, search engines
+and the other HTTP APIs.
+
+| Variable | What it does |
+|---|---|
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` | The proxy, as a URL such as `http://proxy.example.com:3128`. The first of `ALL_PROXY`, `HTTPS_PROXY` and `HTTP_PROXY` that is set is used for every request. Lower-case names work too. |
+| `NO_PROXY` | Hosts to reach directly, separated by commas: a name such as `localhost`, `*.example.com` or `.example.com` for the hosts under a domain, or `*` for all. |
+
+The proxy must be an HTTP proxy; SOCKS proxies are not supported. A proxy
+that inspects TLS works when its root certificate is in your operating
+system's trust store.
+
+Connections over a database's own protocol (PostgreSQL, MySQL, SQL Server,
+Cassandra, MongoDB, Redis, Firebird, and Hive over TCP) go straight to the
+server and ignore these variables. To reach one through a jump host, use an
+SSH tunnel, and set `tls_server_name` to the name on the server's
+certificate. Programs that gridpnt starts, such as DuckDB or a cloud's
+command line, follow their own proxy settings.
+
+## Environment labels
+
+`env` labels a connection, such as `env = prod` or `env = dev`. The label
+is always on screen:
+
+- The status line shows it in capitals, right after `READ-ONLY` or
+  `WRITE-ENABLED`. `prod` and `production` are red; any other label is
+  blue.
+- With write mode on, the `WRITE-ENABLED` badge is red on a `prod` or
+  `production` connection too.
+- The write confirmation shows it next to the connection's name.
+- `gridpnt config list` shows it, and an agent is told it when it connects
+  through `gridpnt mcp`.
+
+## Write mode
+
+Every connection is read-only unless you turn write mode on for it, in its
+section:
+
+```ini
+[shop_dev]
+type = postgres
+host = localhost
+database = shop
+env = dev
+write = on
+```
+
+With `write = on`:
+
+- The status line says `WRITE-ENABLED` instead of `READ-ONLY`.
+- Reads run exactly as before, through the database's read-only path.
+- A single `INSERT`, `UPDATE`, `DELETE`, `MERGE` or DDL statement such as
+  `CREATE` or `DROP` opens a confirmation. It shows the connection, its
+  environment and the statement; type the connection's name and press
+  `Enter` to run it, or press `Esc` to cancel.
+- An `UPDATE` or `DELETE` with no `WHERE` clause warns that it changes
+  every row, and asks you to type the name followed by `ALL ROWS`.
+- Still refused: more than one statement at a time, transaction and
+  session commands such as `BEGIN`, `COMMIT`, `SET` and `USE`,
+  administrative commands, and anything the read-only check does not
+  recognise.
+- SQL sent with `gridpnt run`, and statements from the agent review queue,
+  go through the same confirmation.
+- `gridpnt mcp` and `gridpnt lsp` never write, whatever this setting says.
+
+Write mode is there for many SQL databases, among them SQLite, PostgreSQL,
+MySQL, SQL Server, Oracle, Snowflake, Databricks and BigQuery; the
+[support grid](databases/README.md) marks each one. A database that gridpnt
+only reads refuses `write = on` with an error when the file is loaded.
+
+## Privacy mode
+
+Privacy mode decides what an AI agent connected through `gridpnt mcp` may
+see. It is on unless you turn it off, and only you can change it, here;
+nothing an agent sends can.
+
+```ini
+agent_privacy = on    ; the default
+agent_comments = off  ; the default while privacy mode is on
+agent_queries = on    ; the default
+```
+
+| Setting | `on` | `off` |
+|---|---|---|
+| `agent_privacy` | Agents get the shape of each result (column names and types, row count, whether it was cut short, time taken) and never a cell value or a database's own error message. The default. | Agents get up to 200 rows of each result, each cell cut at 500 characters, and the database's error messages. |
+| `agent_comments` | Agents see catalog comments. The default when privacy mode is off. | Comments are left out. The default while privacy mode is on. |
+| `agent_queries` | Agents may run read-only queries of their own with `run_query`. The default. | `run_query` is gone; agents keep the catalog, profiling and proposal tools. |
+
+Turn privacy mode off only for data you would be happy to paste into the
+agent yourself. [Safety](safety.md#privacy-mode) says what privacy mode
+does and does not stop, and [AI agents](agents.md) describes the tools.

@@ -73,7 +73,7 @@ jobs:
         run: |
           name="gridpnt-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p "dist/${name}"
-          cp "${{ matrix.binary }}" LICENSE README.md "dist/${name}/"
+          cp "${{ matrix.binary }}" LICENSE README.md man/gridpnt.1 "dist/${name}/"
           tar -czf "dist/${name}.tar.gz" -C dist "${name}"
       - name: Package (Windows)
         if: matrix.ext == 'zip'
@@ -81,7 +81,7 @@ jobs:
         run: |
           $name = "gridpnt-$env:GITHUB_REF_NAME-${{ matrix.target }}"
           New-Item -ItemType Directory -Force -Path "dist\$name" | Out-Null
-          Copy-Item "${{ matrix.binary }}", "LICENSE", "README.md" "dist\$name\"
+          Copy-Item "${{ matrix.binary }}", "LICENSE", "README.md", "man\gridpnt.1" "dist\$name\"
           Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
       - name: Upload archive
         uses: actions/upload-artifact@v7

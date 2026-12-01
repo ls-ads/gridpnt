@@ -1,0 +1,196 @@
+# Safety
+
+gridpnt is built to fail closed: when it cannot be sure a query only
+reads, it refuses it. This page explains the layers that keep a connection
+read-only, what write mode and privacy mode change, and what each layer
+cannot stop.
+
+## Three layers
+
+1. **gridpnt's read-only check.** Every query passes it on its way to the
+   database, whether you typed it, sent it from your editor or an agent
+   asked for it. It refuses anything but a single read.
+2. **The server's own refusal.** For many databases the server itself
+   refuses writes on the path gridpnt uses. Either gridpnt turns on the
+   database's read-only mode (it opens SQLite and DuckDB files read-only,
+   runs PostgreSQL and Spanner queries in read-only transactions, and asks
+   Azure Data Explorer to run each request read-only), or it calls only
+   endpoints that cannot write.
+3. **Your credentials.** A user, role or key that can only read is the one
+   guarantee that holds whatever happens above it. Many databases (Redis,
+   MongoDB and Databricks among them) have no read-only session at all, so
+   there such credentials are the only layer beyond gridpnt's check. Each
+   database page says how to make them.
+
+The "Read-only on the server" column of the
+[support grid](databases/README.md) says how far these layers reach for
+each database:
+
+- **Yes**: the server itself refuses writes on the path gridpnt uses.
+  Either gridpnt turns on the database's read-only mode (a read-only
+  transaction, session or file open), or gridpnt only calls endpoints that
+  cannot write.
+- **Read-only role**: safe once you give gridpnt a user, role or key that
+  can only read; gridpnt's own check still applies.
+- **No**: gridpnt's read-only check is the only barrier.
+
+Use every layer you can. The check and the server's read-only mode protect
+you from mistakes; only the credentials protect the data from everything
+else.
+
+## The read-only check
+
+The check reads a query and decides what kind of statement it is: a read,
+a write, a change of structure or permissions, a session or administrative
+command, more than one statement, nothing at all, or something it does not
+recognise. Only a read runs, unless the connection is in
+[write mode](#write-mode). It is not a full parser: it is a small lexer
+that finds the real keywords past comments, strings and quoted names, and
+it follows two rules.
+
+**Fail closed.** Anything the check does not recognise is refused. A wrongly
+refused query is an annoyance; a wrongly allowed one is an incident.
+
+**Refuse what databases read differently.** Databases disagree on how some
+strings and comments end. If two of them could read the same text
+differently, a statement could hide in the difference, so the check refuses
+the text rather than guess. That covers, for example, a backslash before a
+quote, nested block comments, `/*!` comments (which MySQL runs), `#` and
+`//` (comments in some databases, operators in others), dollar-quoted
+strings and Oracle's `q'...'` strings.
+
+For SQL, a read starts with `SELECT`, `WITH`, `VALUES`, `SHOW`, `DESCRIBE`
+or `DESC`, or is an `EXPLAIN` of a read (some databases run the statement
+they explain). Even then it is refused when it contains:
+
+- anything that changes data, such as `SELECT ... INTO`, a common table
+  expression that deletes, or advancing a sequence with `nextval()` or
+  `NEXT VALUE FOR`;
+- a session or administrative command, such as `SET`, `USE`, `PRAGMA`,
+  `ATTACH`, `CALL` or `EXEC`;
+- a function that reads the server's files or reaches another system, such
+  as `pg_read_file()`, `load_extension()`, ClickHouse's `url()` and `s3()`,
+  or Oracle's `UTL_HTTP`;
+- a second statement.
+
+Databases that speak another language (MongoDB, Redis, Cassandra, Neo4j,
+Elasticsearch, Prometheus, Splunk and the others) each have a check of
+their own, built on the same two rules. Each database page says what its
+check lets through.
+
+A refusal names the reason, such as
+`refused (read-only): DELETE changes data`. If a query you need is
+refused, rewrite it as a plain read; if you believe the refusal is wrong,
+please report it (see [Reporting a problem](#reporting-a-problem)).
+
+## Limits
+
+- A result keeps at most 10,000 rows. When there were more, the status line
+  says `TRUNCATED`, so a cut-off result is never mistaken for a whole one.
+- A table preview reads up to 1,000 rows.
+- A query is cancelled after 10 minutes. `Ctrl-c` cancels it sooner, and
+  quitting cancels a read that is still running.
+- A query that would cost money or load the server badly is refused once,
+  with a warning; run it again to go ahead. That happens before a query
+  would start a stopped Databricks or Snowflake warehouse, before a
+  BigQuery query that would scan 1 GiB or more (gridpnt asks BigQuery for a
+  free dry-run estimate first), and for DynamoDB scans, Cassandra's
+  `ALLOW FILTERING` and CloudWatch Logs Insights queries.
+
+## Write mode
+
+Write mode is off for every connection until you add `write = on` to its
+section. Then a single write or change of structure runs only after you
+type the connection's name in a confirmation that shows the statement and
+its environment, and `UPDATE` or `DELETE` without `WHERE` asks for
+`ALL ROWS` as well. Multiple statements, session commands and anything
+unrecognised stay refused. Agents and the language server never write,
+whatever the setting. [Write mode](connections.md#write-mode) has the
+details.
+
+## Privacy mode
+
+Privacy mode governs what an AI agent sees through `gridpnt mcp`. It is on
+unless you turn it off in `connections.ini`, and an agent cannot change it.
+While it is on:
+
+- `run_query` returns the shape of a result (column names and types, the
+  row count, whether it was cut short and how long it took), never a cell
+  value.
+- Database error messages are replaced by fixed ones, both in replies and
+  in the audit log, so an error that quotes a value cannot leak it.
+- Catalog comments are left out, unless `agent_comments = on`.
+- Columns that a database names after stored values, such as a
+  spreadsheet's header row or the keys of a document, are named by
+  position instead (`column_1`, `column_2` and so on), in results and in
+  the catalog alike.
+- `PIVOT`, and Kusto's `pivot` and `bag_unpack`, are refused, since they
+  turn cell values into column names.
+
+Whatever the setting, the profiling tools return counts only: row counts,
+null counts and rates, distinct counts, uniqueness and duplicate groups.
+They never return minimums, maximums, sample rows or the duplicated values.
+
+**What privacy mode does not stop.** It is not differential privacy. While
+an agent may run its own queries, a hostile or prompt-injected agent can
+still learn individual facts slowly, from row counts, errors or timing
+(`WHERE salary > 100000` returns a count, after all). On sensitive
+connections, set `agent_queries = off` to leave only the catalog and
+profiling tools, and rely on read-only credentials, views and column masks
+as the real boundary. [Privacy mode](connections.md#privacy-mode) lists
+the settings, and [AI agents](agents.md) the tools.
+
+## Audit log
+
+gridpnt appends every statement an agent runs, proposes or has refused to a
+local audit log, whatever the privacy setting. That includes the statements
+gridpnt writes for the profiling tools. Queries you run yourself in the
+grid are not logged.
+
+| System | File |
+|---|---|
+| Linux, macOS | `$XDG_STATE_HOME/gridpnt/audit.jsonl`, or `~/.local/state/gridpnt/audit.jsonl` when `XDG_STATE_HOME` is not set |
+| Windows | `%LOCALAPPDATA%\gridpnt\audit.jsonl` |
+
+Each line is one JSON object:
+
+| Field | What it holds |
+|---|---|
+| `time` | When, in UTC, such as `2026-11-28T09:14:03Z` |
+| `connection` | The connection's name |
+| `tool` | The agent's tool: `run_query`, `propose_statement`, `profile_table`, `check_candidate_key` or `check_duplicates` |
+| `statement` | The statement itself |
+| `classification` | What the check made of it: `read`, `write`, `ddl`, `session`, `multiple`, `empty` or `unknown` |
+| `row_count` | Rows returned, when it ran |
+| `truncated` | Whether the result was cut short |
+| `elapsed_ms` | How long it took |
+| `outcome` | `ok`, `error`, `refused` or `proposed` |
+| `error` | Why it failed or was refused, when it did; a fixed message in privacy mode |
+
+On Linux and macOS the file is readable only by you, in a folder only you
+can open. gridpnt never trims or rotates it; delete it when you no longer
+need it. The grid's agent review queue (`a`) reads it to show what agents
+have run on the connection you have open.
+
+## Files gridpnt keeps
+
+Besides your settings, gridpnt writes a few files of its own:
+
+- **The catalog cache**, one file per connection for most databases
+  reached over the network, so the catalog appears at once the next time.
+  It holds names, types and comments, never query results. SQLite, DuckDB
+  and Access files have none.
+- **The audit log** and **agent proposals**, described above and in
+  [AI agents](agents.md). On Linux and macOS only you can read them.
+- **A file for `gridpnt run`** while the grid is open, holding the port it
+  listens on and a random secret. Only you can read it. See
+  [Your editor](editor.md).
+
+[Files](cli.md#files) lists where each one lives. Exports go only where you
+point `:w`.
+
+## Reporting a problem
+
+If you find a way past the read-only check, a leak in privacy mode or a
+problem with how credentials are handled, please report it privately, as
+[SECURITY.md](../SECURITY.md) describes, rather than in a public issue.

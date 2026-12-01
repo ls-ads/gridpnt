@@ -10,6 +10,8 @@ use crate::backend::snowflake::auth as sf_auth;
 use crate::config::{self, Kind, SnowflakeAuth};
 use crate::tui::theme;
 
+/// The start of `gridpnt config --help`, up to `--type`; `config_usage`
+/// adds the type names and the rest of the flags.
 const CONFIG_USAGE: &str = "\
 gridpnt config — manage connections.ini (never stores passwords or tokens)
 
@@ -23,82 +25,168 @@ Usage:
   gridpnt config edit               open connections.ini in $VISUAL / $EDITOR and validate it
   gridpnt config check              validate connections.ini and colors.ini
 
-Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | splunk | solr | iceberg | ducklake | deltasharing | sheets | excelonline | salesforce | firebase | dataverse | access | etcd | azuretable | tdengine | rqlite | meilisearch | sparql | firebird | postgres | mssql | mysql | duckdb | sqlite
-  --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
-  --account ID       Snowflake account (e.g. org-account), or Azure storage account
-  --host HOST        endpoint URL, hostname, or Unix socket path
-  --mode MODE        ords | sqlcl (Oracle), rest | cli (Db2), rest | hdbsql (HANA)
-  --connect TARGET   Oracle service or TNS alias for SQLcl
-  --cli NAME         Db2 command-line client (db2 or clpplus)
-  --db-host HOST     database host reached by the Db2 REST service
-  --db-port PORT     database port reached by the Db2 REST service
-  --userstore-key KEY  hdbuserstore key name for hdbsql
-  --port PORT        TCP port
-  --database NAME    database name
-  --namespace NAME   SurrealDB namespace
-  --collection NAME  vector database or Solr collection for queries that name none
-  --table NAME       Azure table for queries that name none
-  --index NAME       Meilisearch index for searches that name none
-  --level LEVEL      rqlite read consistency: none (default), weak, linearizable or strong
-  --spreadsheet ID   Google Sheets spreadsheet (the id in its URL)
-  --header on|off    first row of a Sheets or Excel range names the columns (default on)
-  --drive ID         OneDrive or SharePoint drive holding an Excel workbook (with --item)
-  --item ID          drive item id of an Excel workbook
-  --site ID          SharePoint site of an Excel workbook (with --path or --item)
+Flags for `gridpnt config add NAME` (`--host=x` works as `--host x`, and `_` as `-`).
+Each database's page says which settings it reads.
+
+Every connection:
+  --env LABEL        environment label shown in the status line (e.g. prod, dev)
+  --pin LIST         the only parts of the catalog to list, comma-separated (most network databases)
+  --write on|off     guarded write mode in the grid (default off; the SQL databases that offer it)
+  --agent-privacy on|off  privacy mode for `gridpnt mcp` (default on)
+  --agent-comments on|off  catalog comments for agents (default on only without privacy mode)
+  --agent-queries on|off  agents' own read-only queries (default on)
+  -f, --force        replace an existing connection without asking
+  --type TYPE        the kind of database, one of:";
+
+/// The rest of the flags of `gridpnt config add`, grouped, with the
+/// databases that read each. It starts with a line break rather than `\`,
+/// which would also swallow the indent of a first flag. tests/docs.rs checks
+/// that the help names every flag in `add_flags`.
+const ADD_FLAGS_USAGE: &str = "
+Where the database is:
+  --host HOST        host name, http(s):// URL or Unix socket path (most network databases)
+  --port PORT        TCP port, when not the usual one (most network databases)
+  --path FILE        SQLite, DuckDB, Access or data file, md: name or remote file URL;
+                     an Excel Online workbook's OneDrive path; a DuckLake catalog
+  --uri URL          Iceberg REST catalog
+  --endpoint URL     SPARQL endpoint, or Delta Sharing server (token in DELTA_SHARING_TOKEN)
+  --account NAME     Snowflake account (e.g. org-account), or Azure Table Storage account
+  --account-id ID    Cloudflare D1: account
+  --database-id ID   Cloudflare D1: database
+  --project ID       Google Cloud project (BigQuery, Spanner, Firestore)
+  --project-id ID    Dremio Cloud project (Dremio Software needs none)
+  --instance NAME    Spanner instance
+  --location NAME    BigQuery location (e.g. US, EU)
+  --region NAME      AWS region (Athena, Redshift, DynamoDB, CloudWatch Logs, Neptune, OpenSearch,
+                     ElastiCache, MemoryDB, Prometheus, Iceberg), or a Firebase database's region
+  --cluster NAME     Redshift provisioned cluster
+  --workgroup NAME   Athena workgroup, or Redshift Serverless workgroup
+  --warehouse NAME   Databricks SQL warehouse id, Snowflake warehouse, or Iceberg catalog warehouse
+  --controller URL   Pinot Controller (lists tables and schemas)
+  --system NAME      Teradata Query Service system name
   --org ALIAS        Salesforce CLI org alias or username
+  --target-org ALIAS same as --org
   --instance-url URL Salesforce instance, for a token in SF_ACCESS_TOKEN
-  --api-version N    Salesforce REST API version (e.g. 62.0)
-  --region NAME      AWS region, or a Firebase Realtime Database's region
-  --tenant NAME      Chroma tenant, the X-Scope-OrgID for a multi-tenant Prometheus or Loki,
-                     or AccountID[:ProjectID] for VictoriaLogs
-  --log-groups LIST  CloudWatch log groups a query reads when it names none (comma-separated)
-  --uri URL          Iceberg REST catalog URL
-  --storage LIST     where Iceberg table files are (s3://, abfss://, https:// or a directory); nothing else is read
-  --endpoint-type T  glue | s3_tables: an Iceberg catalog on AWS (with --region)
+  --spreadsheet ID   Google Sheets spreadsheet (the id in its URL)
+  --drive ID         Excel Online: OneDrive or SharePoint drive holding the workbook (with --item)
+  --item ID          Excel Online: drive item id of the workbook
+  --site ID          Excel Online: SharePoint site of the workbook (with --path or --item)
+  --share NAME       Delta Sharing share (with --profile FILE.share, or --endpoint URL)
+  --storage LIST     Iceberg: where table files are (s3://, abfss://, https:// or a directory);
+                     nothing else is read
+  --data-path PATH   DuckLake: where the data files are, if not beside the catalog
+  --endpoint-type T  Iceberg on AWS: glue | s3_tables (with --region)
+  --replica-set NAME MongoDB, DocumentDB, FerretDB: replica set name
+  --db-host HOST     Db2 REST: database host the service reaches
+  --db-port PORT     Db2 REST: database port the service reaches
+
+What to read:
+  --database NAME    database (most databases)
+  --schema NAME      default schema (Snowflake, Trino), or the ORDS schema (Oracle)
   --catalog NAME     default catalog (Trino, Athena), or a DuckLake's catalog:
                      a .ducklake file, sqlite:<file> or postgres:<connection>
-  --data-path PATH   where a DuckLake's data files are, if not beside its catalog
-  --share NAME       Delta Sharing share (with --profile FILE.share, or --endpoint URL)
-  --ssl-ca FILE      PEM file of CA certificates to trust instead of the OS store
-  --cache-name NAME  ElastiCache or MemoryDB cache whose IAM token to mint
-  --tls-server-name NAME  name the server's certificate must carry, if not the host
+  --keyspace NAME    Cassandra, ScyllaDB, YCQL: keyspace for names without one
+  --namespace NAME   SurrealDB namespace, or Iceberg namespace for names without one
   --bucket NAME      Couchbase bucket (with --bucket-scope: where names in queries resolve)
   --bucket-scope NAME  Couchbase scope in that bucket
-  --auth-level LEVEL  root | namespace | database: where a SurrealDB user is defined
+  --collection NAME  Qdrant, Weaviate, Chroma, Milvus, Zilliz, Pinecone or Solr collection
+                     for queries that name none
   --container NAME   Cosmos DB container for queries with no `-- container:` line
-  --controller URL   Pinot Controller address (lists tables and schemas)
-  --multistage on|off  Pinot multi-stage engine (joins, subqueries)
-  --project-id ID    Dremio Cloud project (Dremio Software needs none)
-  --system NAME      Teradata Query Service system name
-  --transport MODE   binary | http (Hive, Spark, Impala)
-  --http-path PATH   HiveServer2 HTTP path (default cliservice)
-  --sasl on|off      SASL PLAIN login on the binary transport
-  --auth-source NAME  MongoDB authentication database (default admin)
-  --replica-set NAME  MongoDB replica set name
-  --schema NAME      schema name
-  --user USER        database username
-  --warehouse ID     warehouse id (Databricks) or name (Snowflake)
-  --role ROLE        Snowflake or Firebird role
+  --table NAME       Azure Table Storage table for queries that name none
+  --index NAME       Meilisearch index for searches that name none
+  --dataset NAME     SPARQL store's dataset (Jena Fuseki)
+  --repository NAME  SPARQL store's repository (GraphDB, AllegroGraph)
+  --log-groups LIST  CloudWatch Logs Insights: log groups for queries that name none (comma-separated)
+  --tenant NAME      Chroma tenant; X-Scope-OrgID for Prometheus, Mimir or Loki;
+                     AccountID[:ProjectID] for VictoriaLogs
+
+Signing in:
+  --user USER        user name (most databases)
+  --auth MODE        sign-in method where a database has several, e.g. pat, keypair, oauth,
+                     azure, aws, gcloud, windows, ntlm (each database page lists its own)
+  --profile NAME     Databricks profile (~/.databrickscfg), Snowflake connection
+                     (~/.snowflake/connections.toml), AWS profile, or Delta Sharing profile file
+  --role ROLE        Snowflake, Trino or Firebird role
+  --client-id ID     OAuth client id: Databricks service principal, or Iceberg catalog
+  --private-key-file FILE  Snowflake: PKCS#8 PEM private key for key-pair sign-in
+  --private-key-path FILE  same as --private-key-file
+  --oauth-resource URI  Entra ID scope or resource URI: Snowflake (auth = azure),
+                     Azure Data Explorer
+  --scope URI        same as --oauth-resource
+  --credentials-file FILE  Google service account or ADC file (BigQuery, Spanner, Firestore,
+                     Firebase, Sheets, Google Cloud's managed Prometheus)
+  --userstore-key KEY  SAP HANA: hdbuserstore key for hdbsql
+  --db-user USER     Redshift: database user (provisioned clusters)
+  --secret-arn ARN   Redshift: AWS Secrets Manager secret, by its ARN
+  --auth-source NAME  MongoDB, DocumentDB, FerretDB: authentication database (default admin)
+  --auth-level LEVEL  SurrealDB: where the user is defined: root | namespace | database
+  --spn SPN          PostgreSQL, SQL Server: Kerberos / SSPI service principal name
+  --service NAME     OpenSearch with --auth aws: signing service, es | aoss
+  --cache-name NAME  Redis family with ElastiCache or MemoryDB: the cache whose IAM token to mint
+  --log-mech MECH    Teradata logon mechanism: DEFAULT, TD2, LDAP, KRB5 or JWT
+
+TLS:
+  --sslmode MODE     require | prefer | disable (most network databases)
+  --ssl-ca FILE      PEM file of CA certificates to trust instead of the OS store
+                     (PostgreSQL, MySQL, SQL Server, Cassandra, MongoDB, Redis)
+  --sslrootcert FILE same as --ssl-ca (PostgreSQL's name)
+  --tls-server-name NAME  name the server's certificate must carry, if not the host
+                     (PostgreSQL, MySQL, SQL Server, Cassandra, MongoDB, Redis)
+  --sslcert FILE     PostgreSQL, MySQL: client certificate (mTLS)
+  --sslkey FILE      PostgreSQL, MySQL: the client certificate's private key
+  --trust-server-certificate on|off  skip the certificate check, for test servers only
+                     (most network databases; default off)
   --wire-crypt on|off  Firebird wire encryption (default on; off only for a server on this machine)
-  --service NAME     es | aoss: AWS signing service for OpenSearch with --auth aws
-  --auth MODE        backend auth mode (e.g. pat, keypair, oauth, azure, aws, windows, ntlm)
-  --path FILE        file path (SQLite, DuckDB, Parquet, CSV, TSV, JSON)
-  --private-key-file PKCS#8 PEM private key path (Snowflake key-pair JWT)
-  --oauth-resource   Entra ID scope or resource URI (Snowflake auth = azure)
-  --client-id ID     OAuth M2M client_id (Databricks)
-  --sslmode MODE     require | prefer | disable
-  --sslcert FILE     client certificate path (mTLS)
-  --sslkey FILE      client private key path (mTLS)
-  --spn SPN          Kerberos / SSPI service principal name
-  --trust-server-certificate on|off
-  --pin PINS         comma-separated catalog/schema pins or Redis key patterns
-  --env LABEL        environment badge (e.g. prod, dev)
-  --write on|off     opt-in guarded write mode (default off)
-  --agent-privacy on|off
-  --agent-comments on|off
-  --agent-queries on|off
-  --force            overwrite an existing connection without prompting";
+  --is-ssl-connection on|off  Db2 REST: whether the service reaches its database over TLS
+
+Transport and client programs:
+  --mode MODE        ords | sqlcl (Oracle), rest | cli (Db2), rest | hdbsql (SAP HANA), rest (Teradata)
+  --connect TARGET   Oracle SQLcl: service, TNS alias or EZConnect target
+  --sqlcl-path FILE  Oracle SQLcl program (default `sql` on PATH)
+  --cli NAME         Db2 command-line client: db2 or clpplus
+  --cli-path FILE    Db2 command-line program (default `db2` or `clpplus` on PATH)
+  --hdbsql-path FILE  SAP HANA hdbsql program (default `hdbsql` on PATH)
+  --transport MODE   Hive, Spark, Impala: binary | http
+  --http-path PATH   Hive, Spark, Impala: HiveServer2 HTTP path (default cliservice)
+  --sasl on|off      Hive, Spark, Impala: SASL PLAIN login on the binary transport
+  --api-version N    Salesforce REST API version (e.g. 62.0)
+
+Query behaviour:
+  --header on|off    Sheets, Excel Online: the first row names the columns (default on)
+  --level LEVEL      rqlite read consistency: none (default), weak, linearizable or strong
+  --multistage on|off  Pinot multi-stage engine, for joins and subqueries
+  --multi-stage on|off  same as --multistage
+  --max-bytes-billed N  BigQuery: hard cap on the bytes a query may bill
+  --output-location URL  Athena: S3 location for query results
+
+Settings with no flag, for `gridpnt config edit`: workspace, app and timespan (Azure Monitor),
+version and language (InfluxDB), serverless (ElastiCache Serverless), mdbtools (Access),
+name (DuckLake, Iceberg), oauth2_server_uri and oauth2_scope (Iceberg), protocol (Trino).";
+
+/// The text of `gridpnt config --help`. The type names come from the parser
+/// itself, so the list is always complete.
+fn config_usage() -> String {
+    format!("{CONFIG_USAGE}\n{}\n{ADD_FLAGS_USAGE}", type_list())
+}
+
+/// Every name `type =` accepts, wrapped to sit under `--type`.
+fn type_list() -> String {
+    const INDENT: &str = "                     ";
+    const WIDTH: usize = 100;
+    let mut lines = Vec::new();
+    let mut line = String::from(INDENT);
+    for name in config::type_names() {
+        if line.len() > INDENT.len() && line.len() + 1 + name.len() > WIDTH {
+            lines.push(std::mem::replace(&mut line, String::from(INDENT)));
+        }
+        if line.len() > INDENT.len() {
+            line.push(' ');
+        }
+        line.push_str(name);
+    }
+    lines.push(line);
+    lines.join("\n")
+}
 
 const STARTER_INI: &str = "\
 # gridpnt connections — credentials are never stored here.
@@ -278,7 +366,7 @@ pub fn run_with_io(
     let sub = args.first().map(String::as_str);
     match sub {
         None => cmd_overview(&path, out),
-        Some("--help" | "-h" | "help") => writeln!(out, "{CONFIG_USAGE}").map_err(|e| e.to_string()),
+        Some("--help" | "-h" | "help") => writeln!(out, "{}", config_usage()).map_err(|e| e.to_string()),
         Some("path") => writeln!(out, "{}", path.display()).map_err(|e| e.to_string()),
         Some("list" | "ls") => cmd_list(&path, out),
         Some("show") => {
@@ -297,7 +385,8 @@ pub fn run_with_io(
         Some("edit") => cmd_edit(&path, out),
         Some("add" | "new" | "set") => cmd_add(&path, &args[1..], input, out),
         Some(other) => Err(format!(
-            "unknown `gridpnt config` subcommand `{other}`\n\n{CONFIG_USAGE}"
+            "unknown `gridpnt config` subcommand `{other}`\n\n{}",
+            config_usage()
         )),
     }
 }
@@ -539,104 +628,53 @@ fn parse_add_args(args: &[String]) -> Result<AddFlags, String> {
     Ok(AddFlags { name, force, entries })
 }
 
+/// Every flag `gridpnt config add` takes, with the setting it writes. A flag
+/// may also be spelled with `_` for `-` (`--db_host`). The parser reads only
+/// this list, and tests/docs.rs checks the help, the man page and
+/// docs/cli.md against it, so a new flag cannot go undocumented.
+#[rustfmt::skip]
+pub fn add_flags() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("type", "type"), ("profile", "profile"), ("account", "account"), ("host", "host"),
+        ("mode", "mode"), ("connect", "connect"), ("cli", "cli"), ("sqlcl-path", "sqlcl_path"),
+        ("cli-path", "cli_path"), ("hdbsql-path", "hdbsql_path"), ("userstore-key", "userstore_key"),
+        ("db-host", "db_host"), ("db-port", "db_port"), ("is-ssl-connection", "is_ssl_connection"),
+        ("port", "port"), ("database", "database"), ("namespace", "namespace"), ("bucket", "bucket"),
+        ("collection", "collection"), ("table", "table"), ("index", "index"), ("level", "level"),
+        ("spreadsheet", "spreadsheet"), ("header", "header"), ("drive", "drive"), ("item", "item"),
+        ("site", "site"), ("org", "org"), ("target-org", "org"), ("instance-url", "instance_url"),
+        ("api-version", "api_version"), ("tenant", "tenant"), ("log-groups", "log_groups"),
+        ("ssl-ca", "ssl_ca"), ("cache-name", "cache_name"), ("sslrootcert", "sslrootcert"),
+        ("tls-server-name", "tls_server_name"), ("bucket-scope", "scope"), ("auth-level", "auth_level"),
+        ("container", "container"), ("controller", "controller"), ("multistage", "multistage"),
+        ("multi-stage", "multistage"), ("project-id", "project_id"), ("system", "system"),
+        ("transport", "transport"), ("http-path", "http_path"), ("sasl", "sasl"),
+        ("log-mech", "log_mech"), ("schema", "schema"), ("user", "user"), ("warehouse", "warehouse"),
+        ("role", "role"), ("wire-crypt", "wire_crypt"), ("auth-source", "auth_source"),
+        ("replica-set", "replica_set"), ("keyspace", "keyspace"), ("instance", "instance"),
+        ("account-id", "account_id"), ("database-id", "database_id"), ("service", "service"),
+        ("auth", "auth"), ("path", "path"), ("private-key-file", "private_key_file"),
+        ("private-key-path", "private_key_file"), ("oauth-resource", "oauth_resource"),
+        ("scope", "oauth_resource"), ("project", "project"), ("location", "location"),
+        ("credentials-file", "credentials_file"), ("max-bytes-billed", "max_bytes_billed"),
+        ("catalog", "catalog"), ("uri", "uri"), ("storage", "storage"), ("data-path", "data_path"),
+        ("endpoint-type", "endpoint_type"), ("share", "share"), ("endpoint", "endpoint"),
+        ("dataset", "dataset"), ("repository", "repository"), ("region", "region"),
+        ("workgroup", "workgroup"), ("cluster", "cluster"), ("db-user", "db_user"),
+        ("secret-arn", "secret_arn"), ("output-location", "output_location"),
+        ("client-id", "client_id"), ("sslmode", "sslmode"), ("sslcert", "sslcert"),
+        ("sslkey", "sslkey"), ("spn", "spn"), ("trust-server-certificate", "trust_server_certificate"),
+        ("pin", "pin"), ("env", "env"), ("write", "write"), ("agent-privacy", "agent_privacy"),
+        ("agent-comments", "agent_comments"), ("agent-queries", "agent_queries"),
+    ]
+}
+
 fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
-    match flag {
-        "type" => Some("type"),
-        "profile" => Some("profile"),
-        "account" => Some("account"),
-        "host" => Some("host"),
-        "mode" => Some("mode"),
-        "connect" => Some("connect"),
-        "cli" => Some("cli"),
-        "sqlcl-path" | "sqlcl_path" => Some("sqlcl_path"),
-        "cli-path" | "cli_path" => Some("cli_path"),
-        "hdbsql-path" | "hdbsql_path" => Some("hdbsql_path"),
-        "userstore-key" | "userstore_key" => Some("userstore_key"),
-        "db-host" | "db_host" => Some("db_host"),
-        "db-port" | "db_port" => Some("db_port"),
-        "is-ssl-connection" | "is_ssl_connection" => Some("is_ssl_connection"),
-        "port" => Some("port"),
-        "database" => Some("database"),
-        "namespace" => Some("namespace"),
-        "bucket" => Some("bucket"),
-        "collection" => Some("collection"),
-        "table" => Some("table"),
-        "index" => Some("index"),
-        "level" => Some("level"),
-        "spreadsheet" => Some("spreadsheet"),
-        "header" => Some("header"),
-        "drive" => Some("drive"),
-        "item" => Some("item"),
-        "site" => Some("site"),
-        "org" | "target-org" | "target_org" => Some("org"),
-        "instance-url" | "instance_url" => Some("instance_url"),
-        "api-version" | "api_version" => Some("api_version"),
-        "tenant" => Some("tenant"),
-        "log-groups" | "log_groups" => Some("log_groups"),
-        "ssl-ca" | "ssl_ca" => Some("ssl_ca"),
-        "cache-name" | "cache_name" => Some("cache_name"),
-        "sslrootcert" => Some("sslrootcert"),
-        "tls-server-name" | "tls_server_name" => Some("tls_server_name"),
-        "bucket-scope" | "bucket_scope" => Some("scope"),
-        "auth-level" | "auth_level" => Some("auth_level"),
-        "container" => Some("container"),
-        "controller" => Some("controller"),
-        "multistage" | "multi-stage" => Some("multistage"),
-        "project-id" | "project_id" => Some("project_id"),
-        "system" => Some("system"),
-        "transport" => Some("transport"),
-        "http-path" | "http_path" => Some("http_path"),
-        "sasl" => Some("sasl"),
-        "log-mech" | "log_mech" => Some("log_mech"),
-        "schema" => Some("schema"),
-        "user" => Some("user"),
-        "warehouse" => Some("warehouse"),
-        "role" => Some("role"),
-        "wire-crypt" | "wire_crypt" => Some("wire_crypt"),
-        "auth-source" | "auth_source" => Some("auth_source"),
-        "replica-set" | "replica_set" => Some("replica_set"),
-        "keyspace" => Some("keyspace"),
-        "instance" => Some("instance"),
-        "account-id" | "account_id" => Some("account_id"),
-        "database-id" | "database_id" => Some("database_id"),
-        "service" => Some("service"),
-        "auth" => Some("auth"),
-        "path" => Some("path"),
-        "private-key-file" | "private_key_file" | "private-key-path" | "private_key_path" => Some("private_key_file"),
-        "oauth-resource" | "oauth_resource" | "scope" => Some("oauth_resource"),
-        "project" => Some("project"),
-        "location" => Some("location"),
-        "credentials-file" | "credentials_file" => Some("credentials_file"),
-        "max-bytes-billed" | "max_bytes_billed" => Some("max_bytes_billed"),
-        "catalog" => Some("catalog"),
-        "uri" => Some("uri"),
-        "storage" => Some("storage"),
-        "data-path" | "data_path" => Some("data_path"),
-        "endpoint-type" | "endpoint_type" => Some("endpoint_type"),
-        "share" => Some("share"),
-        "endpoint" => Some("endpoint"),
-        "dataset" => Some("dataset"),
-        "repository" => Some("repository"),
-        "region" => Some("region"),
-        "workgroup" => Some("workgroup"),
-        "cluster" => Some("cluster"),
-        "db-user" | "db_user" => Some("db_user"),
-        "secret-arn" | "secret_arn" => Some("secret_arn"),
-        "output-location" | "output_location" => Some("output_location"),
-        "client-id" | "client_id" => Some("client_id"),
-        "sslmode" => Some("sslmode"),
-        "sslcert" => Some("sslcert"),
-        "sslkey" => Some("sslkey"),
-        "spn" => Some("spn"),
-        "trust-server-certificate" | "trust_server_certificate" => Some("trust_server_certificate"),
-        "pin" => Some("pin"),
-        "env" => Some("env"),
-        "write" => Some("write"),
-        "agent-privacy" | "agent_privacy" => Some("agent_privacy"),
-        "agent-comments" | "agent_comments" => Some("agent_comments"),
-        "agent-queries" | "agent_queries" => Some("agent_queries"),
-        _ => None,
-    }
+    let flag = flag.replace('_', "-");
+    add_flags()
+        .iter()
+        .find(|(name, _)| *name == flag)
+        .map(|(_, setting)| *setting)
 }
 
 fn interactive_add(

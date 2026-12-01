@@ -1,4 +1,5 @@
-//! gridpnt: a terminal-native database tool.
+//! gridpnt: one safe, fast door to every database, in the terminal, the editor
+//! and for AI agents.
 //!
 //! Layout, from the database outward:
 //!

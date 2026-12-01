@@ -1,0 +1,362 @@
+# Command line
+
+This page is the manual page, `gridpnt(1)`, in Markdown. Release archives
+include the manual page itself; see [Install](install.md#install-the-man-page).
+
+## Synopsis
+
+```
+gridpnt CONNECTION
+gridpnt FILE
+gridpnt config [COMMAND] [ARGUMENTS]
+gridpnt mcp TARGET
+gridpnt lsp TARGET
+gridpnt run [--to TARGET] [FILE]
+gridpnt --help
+gridpnt --version
+```
+
+## Description
+
+gridpnt is one safe, fast door to every database: in your terminal, in your
+editor, and for your AI agent. It opens a connection in a keyboard-driven
+grid, serves the same connection to an editor as a language server or to
+an AI agent as an MCP server, and accepts SQL sent from an editor.
+
+Every connection is read-only unless its section in `connections.ini` says
+`write = on`, and even then each write waits for you to type the
+connection's name. gridpnt stores no passwords or tokens: it borrows them
+from the environment, your database's own client files and the cloud
+command-line tools you are signed in to.
+
+`TARGET` is a connection's name or a file. A connection's name always comes
+before a file with the same name. Anything that is not one of the commands
+below is taken as a `CONNECTION` or a `FILE`.
+
+## Commands
+
+### `gridpnt CONNECTION`
+
+Opens the connection called `CONNECTION`, a section of `connections.ini`,
+in the grid.
+
+### `gridpnt FILE`
+
+Opens a file, always read-only. `.mdb` and `.accdb` files open as Microsoft
+Access files, through the mdbtools programs. DuckDB databases, Parquet,
+CSV, TSV, JSON, Avro, Excel and geospatial files, Delta Lake and Iceberg
+table folders, `md:` (MotherDuck) and remote `https://` or `s3://` URLs
+open through the DuckDB command-line program. Anything else opens as a
+SQLite database.
+
+### `gridpnt config`
+
+Prints where `connections.ini` and `colors.ini` are, then lists the
+connections. Its commands below never store a password or token.
+
+### `gridpnt config add`
+
+`gridpnt config add [NAME] [OPTIONS]` adds a connection, or replaces one.
+
+Without options, it runs the wizard: it asks for `NAME` (unless given),
+the type, then only what that type needs, an environment label, write mode
+and privacy mode. With options, `NAME` must come first, nothing is asked,
+and an existing connection is replaced only with `--force`.
+
+Either way, it checks the connection with the same rules gridpnt uses to
+open it, saves it without touching the rest of the file, and prints the
+new section, how to open it and where its credentials come from. `new`
+and `set` are other names for `add`.
+
+### `gridpnt config list`
+
+Lists the connections: name, type, where each points, and its `env`,
+`write` and privacy settings. `ls` is another name for it.
+
+### `gridpnt config show`
+
+`gridpnt config show NAME` prints one connection's section.
+
+### `gridpnt config edit`
+
+Opens a private copy of `connections.ini` in `$VISUAL`, or `$EDITOR`, or
+else `vi` (`notepad` on Windows). The file is saved only if what you wrote
+is valid and `connections.ini` did not change while you edited; then it is
+checked as by `gridpnt config check`. A new file starts from a short,
+commented example.
+
+### `gridpnt config check`
+
+Checks `connections.ini`: its syntax (stray lines, broken section headers,
+settings outside a section), then every connection. Checks `colors.ini` as
+well when it exists. `validate` is another name for it.
+
+### `gridpnt config remove`
+
+`gridpnt config remove NAME` removes a connection, keeping the rest of the
+file as it was. `rm` and `delete` are other names for it.
+
+### `gridpnt config path`
+
+Prints the path of `connections.ini`.
+
+### `gridpnt mcp`
+
+`gridpnt mcp TARGET` runs a Model Context Protocol server for one
+connection or file on standard input and output, for an AI agent. It is
+read-only even on a connection in write mode, and privacy mode is on
+unless the connection turns it off. Every statement an agent runs, proposes
+or has refused goes to the audit log. See [AI agents](agents.md).
+
+### `gridpnt lsp`
+
+`gridpnt lsp TARGET` runs a Language Server Protocol server on standard
+input and output, which completes and describes the names in the catalog.
+For a named connection it starts even when the database cannot be reached,
+and answers from the catalog cache. See [Your editor](editor.md).
+
+### `gridpnt run`
+
+`gridpnt run [--to TARGET] [FILE]` sends SQL from `FILE`, or from standard
+input when there is no `FILE` or it is `-`, to a gridpnt running on this
+machine. That gridpnt checks it and runs it as if it had been typed at its
+`:` prompt; the results stay on its screen. See
+[Your editor](editor.md#run-sql-from-your-editor).
+
+## Options
+
+### General
+
+| Option | What it does |
+|---|---|
+| `-h`, `--help` | Show the usage, the main keys and your connections. |
+| `-V`, `--version` | Print `gridpnt` and its version. |
+
+`gridpnt config --help` (or `-h`, or `help`) shows the commands of
+`gridpnt config`, every option of `gridpnt config add`, and every type
+name.
+
+### Options for gridpnt run
+
+| Option | What it does |
+|---|---|
+| `--to TARGET` | Which running gridpnt to send to: a connection's name (or a file's name), `name:NAME` for a name taken as it is, or `pid:NUMBER` for one process. Without it, the only one running, or the only match in your tmux window. |
+
+### Options for gridpnt config add
+
+Each option sets the connection setting of the same name, with hyphens for
+underscores, unless the table says otherwise. All but `--force` take a
+value, as `--host db.example.com` or `--host=db.example.com`. Options with hyphens
+also take underscores, as `--db_host`. Options that would hold a secret,
+such as a password or a token, are refused. The tables say which databases
+read each setting; each database's page in the
+[support grid](databases/README.md) lists all of its own.
+
+**Every connection**
+
+| Option | What it sets |
+|---|---|
+| `--type TYPE` | Which database. Required. Each database page lists its type names, and `gridpnt config --help` lists them all. |
+| `--env LABEL` | The environment label shown in the status line, such as `prod`. |
+| `--pin LIST` | The only parts of the catalog to list, separated by commas. Most network databases. |
+| `--write on\|off` | Write mode in the grid, for the SQL databases that offer it. Off unless set. |
+| `--agent-privacy on\|off` | Privacy mode for `gridpnt mcp`. On unless set. |
+| `--agent-comments on\|off` | Whether agents see catalog comments. Off unless set, but on by default when privacy mode is off. |
+| `--agent-queries on\|off` | Whether agents may run queries of their own. On unless set. |
+| `-f`, `--force` | Replace an existing connection without asking. Takes no value. |
+
+**Where the database is**
+
+| Option | What it sets |
+|---|---|
+| `--host HOST` | A host name, an `https://` URL, or a Unix socket path. Most network databases. |
+| `--port PORT` | The TCP port, when not the database's usual one. Most network databases. |
+| `--path FILE` | A SQLite, DuckDB, Access or data file, a MotherDuck `md:` name, or a remote file's URL; an Excel Online workbook's OneDrive path; a DuckLake's catalog. |
+| `--uri URL` | An Iceberg REST catalog. |
+| `--endpoint URL` | A SPARQL endpoint, or a Delta Sharing server used with a token in `DELTA_SHARING_TOKEN`. |
+| `--account NAME` | A Snowflake account, or an Azure Table Storage account. |
+| `--account-id ID` | Cloudflare D1: the account. |
+| `--database-id ID` | Cloudflare D1: the database. |
+| `--project ID` | A Google Cloud project: BigQuery, Spanner, Firestore. |
+| `--project-id ID` | A Dremio Cloud project. |
+| `--instance NAME` | A Spanner instance. |
+| `--location NAME` | Where BigQuery runs queries, such as `US` or `EU`. |
+| `--region NAME` | An AWS region (Athena, Redshift, DynamoDB, CloudWatch Logs, Neptune, OpenSearch, ElastiCache, MemoryDB, Prometheus, Iceberg on AWS), or a Firebase Realtime Database's region. |
+| `--cluster NAME` | A provisioned Redshift cluster. |
+| `--workgroup NAME` | An Athena workgroup, or a Redshift Serverless workgroup. |
+| `--warehouse NAME` | A Databricks SQL warehouse's id, a Snowflake warehouse, or an Iceberg catalog's warehouse. |
+| `--controller URL` | An Apache Pinot controller, which lists tables and schemas. |
+| `--system NAME` | Teradata: the Query Service's name for the database. |
+| `--org ALIAS` | A Salesforce CLI org alias or user name. |
+| `--target-org ALIAS` | The same as `--org`. |
+| `--instance-url URL` | A Salesforce instance, for a token in `SF_ACCESS_TOKEN`. |
+| `--spreadsheet ID` | A Google Sheets spreadsheet: the id in its URL. |
+| `--drive ID` | Excel Online: the OneDrive or SharePoint drive holding the workbook. |
+| `--item ID` | Excel Online: the workbook's drive item. |
+| `--site ID` | Excel Online: the workbook's SharePoint site. |
+| `--share NAME` | A Delta Sharing share. |
+| `--storage LIST` | Iceberg: where the table files are; nothing else is read. |
+| `--data-path PATH` | DuckLake: where the data files are, when not beside the catalog. |
+| `--endpoint-type TYPE` | Iceberg on AWS: `glue` or `s3_tables`. |
+| `--replica-set NAME` | MongoDB, DocumentDB, FerretDB: the replica set. |
+| `--db-host HOST` | Db2 through its REST service: the database host the service reaches. |
+| `--db-port PORT` | Db2 through its REST service: the database port the service reaches. |
+
+**What to read**
+
+| Option | What it sets |
+|---|---|
+| `--database NAME` | The database. Most databases. |
+| `--schema NAME` | The default schema (Snowflake, Trino), or the ORDS schema (Oracle). |
+| `--catalog NAME` | The default catalog (Trino, Athena), or a DuckLake's catalog: a `.ducklake` file, `sqlite:FILE` or `postgres:CONNECTION`. |
+| `--keyspace NAME` | Cassandra, ScyllaDB, YugabyteDB YCQL: the keyspace that names without one resolve in. |
+| `--namespace NAME` | A SurrealDB namespace, or the Iceberg namespace that names without one resolve in. |
+| `--bucket NAME` | A Couchbase bucket. |
+| `--bucket-scope NAME` | Couchbase: a scope in that bucket. Sets `scope`. |
+| `--collection NAME` | Qdrant, Weaviate, Chroma, Milvus, Zilliz, Pinecone or Solr: the collection for queries that name none. |
+| `--container NAME` | Cosmos DB: the container for queries with no `-- container:` line. |
+| `--table NAME` | Azure Table Storage: the table for queries that name none. |
+| `--index NAME` | Meilisearch: the index for searches that name none. |
+| `--dataset NAME` | A SPARQL store's dataset, such as Jena Fuseki's. |
+| `--repository NAME` | A SPARQL store's repository, such as GraphDB's or AllegroGraph's. |
+| `--log-groups LIST` | CloudWatch Logs Insights: the log groups for queries that name none, separated by commas. |
+| `--tenant NAME` | A Chroma tenant, the `X-Scope-OrgID` for Prometheus, Mimir or Loki, or `AccountID[:ProjectID]` for VictoriaLogs. |
+
+**Signing in**
+
+| Option | What it sets |
+|---|---|
+| `--user USER` | The user name. Most databases. |
+| `--auth MODE` | The sign-in method, where a database has several, such as `pat`, `keypair`, `oauth`, `azure`, `aws`, `gcloud`, `windows` or `ntlm`; each database page lists its own. |
+| `--profile NAME` | A Databricks profile in `~/.databrickscfg`, a Snowflake connection in `~/.snowflake/connections.toml`, an AWS profile, or a Delta Sharing profile file. |
+| `--role ROLE` | A Snowflake, Trino or Firebird role. |
+| `--client-id ID` | An OAuth client: a Databricks service principal, or an Iceberg catalog's client. Its secret comes from the environment. |
+| `--private-key-file FILE` | Snowflake: a PKCS#8 PEM private key for key-pair sign-in. |
+| `--private-key-path FILE` | The same as `--private-key-file`. |
+| `--oauth-resource URI` | The Entra ID scope or resource URI, for Snowflake's `auth = azure` and Azure Data Explorer. |
+| `--scope URI` | The same as `--oauth-resource`. |
+| `--credentials-file FILE` | A Google service account or application default credentials file: BigQuery, Spanner, Firestore, Firebase, Sheets, Google Cloud's managed Prometheus. |
+| `--userstore-key KEY` | SAP HANA through hdbsql: an `hdbuserstore` key. |
+| `--db-user USER` | Redshift: the database user, for a provisioned cluster. |
+| `--secret-arn ARN` | Redshift: an AWS Secrets Manager secret, by its ARN. |
+| `--auth-source NAME` | MongoDB, DocumentDB, FerretDB: the authentication database (`admin` unless set). |
+| `--auth-level LEVEL` | SurrealDB: where the user is defined, `root`, `namespace` or `database`. |
+| `--spn SPN` | PostgreSQL, SQL Server: the Kerberos or SSPI service principal name. |
+| `--service NAME` | OpenSearch with `--auth aws`: the signing service, `es` or `aoss`. |
+| `--cache-name NAME` | The Redis family on ElastiCache or MemoryDB: the cache whose IAM token to make. |
+| `--log-mech MECH` | Teradata: the logon mechanism, `DEFAULT`, `TD2`, `LDAP`, `KRB5` or `JWT`. |
+
+**TLS**
+
+| Option | What it sets |
+|---|---|
+| `--sslmode MODE` | `require`, `prefer` or `disable`. Most network databases. |
+| `--ssl-ca FILE` | A PEM file of CA certificates to trust instead of the operating system's: PostgreSQL, MySQL, SQL Server, Cassandra, MongoDB, Redis. |
+| `--sslrootcert FILE` | The same as `--ssl-ca`, by PostgreSQL's name. |
+| `--tls-server-name NAME` | The name the server's certificate must carry, when it is not the host: PostgreSQL, MySQL, SQL Server, Cassandra, MongoDB, Redis. |
+| `--sslcert FILE` | PostgreSQL, MySQL: a client certificate. |
+| `--sslkey FILE` | PostgreSQL, MySQL: the client certificate's private key. |
+| `--trust-server-certificate on\|off` | Skip the certificate check, for a test server only. Most network databases. Off unless set. |
+| `--wire-crypt on\|off` | Firebird's wire encryption. On unless set; off only for a server on this machine. |
+| `--is-ssl-connection on\|off` | Db2 through its REST service: whether the service reaches its database over TLS. |
+
+**Transport and client programs**
+
+| Option | What it sets |
+|---|---|
+| `--mode MODE` | `ords` or `sqlcl` (Oracle), `rest` or `cli` (Db2), `rest` or `hdbsql` (SAP HANA), `rest` (Teradata). |
+| `--connect TARGET` | Oracle through SQLcl: the service, TNS alias or EZConnect target. |
+| `--sqlcl-path FILE` | Oracle: the SQLcl program, when not `sql` on your `PATH`. |
+| `--cli NAME` | Db2: the command line, `db2` or `clpplus`. |
+| `--cli-path FILE` | Db2: the command-line program, when not on your `PATH`. |
+| `--hdbsql-path FILE` | SAP HANA: the hdbsql program, when not on your `PATH`. |
+| `--transport MODE` | Hive, Spark, Impala: `binary` or `http`. |
+| `--http-path PATH` | Hive, Spark, Impala: the HiveServer2 HTTP path (`cliservice` unless set). |
+| `--sasl on\|off` | Hive, Spark, Impala: SASL PLAIN sign-in on the binary transport. |
+| `--api-version N` | Salesforce: the REST API version, such as `62.0`. |
+
+**Query behaviour**
+
+| Option | What it sets |
+|---|---|
+| `--header on\|off` | Sheets, Excel Online: whether the first row of a range names the columns. On unless set. |
+| `--level LEVEL` | rqlite: the read consistency, `none` (the default), `weak`, `linearizable` or `strong`. |
+| `--multistage on\|off` | Apache Pinot: the multi-stage engine, for joins and subqueries. |
+| `--multi-stage on\|off` | The same as `--multistage`. |
+| `--max-bytes-billed N` | BigQuery: the most bytes a query may bill; a hard cap. |
+| `--output-location URL` | Athena: where query results are written, such as `s3://bucket/prefix/`. |
+
+A few settings have no option: `workspace`, `app` and `timespan` (Azure
+Monitor), `version` and `language` (InfluxDB), `serverless` (ElastiCache
+Serverless), `mdbtools` (Access), `name` (DuckLake, Iceberg),
+`oauth2_server_uri` and `oauth2_scope` (Iceberg), and `protocol` (Trino).
+Add them with `gridpnt config edit`.
+
+## Files
+
+| File | Linux and macOS | Windows |
+|---|---|---|
+| Connections | `$XDG_CONFIG_HOME/gridpnt/connections.ini`, by default `~/.config/gridpnt/connections.ini` | `%APPDATA%\gridpnt\connections.ini` |
+| Colours | `colors.ini` beside `connections.ini` | `%APPDATA%\gridpnt\colors.ini` |
+| Catalog cache | `$XDG_CACHE_HOME/gridpnt/catalog-NAME.json`, by default in `~/.cache/gridpnt` | `%LOCALAPPDATA%\gridpnt\catalog-NAME.json` |
+| Audit log | `$XDG_STATE_HOME/gridpnt/audit.jsonl`, by default in `~/.local/state/gridpnt` | `%LOCALAPPDATA%\gridpnt\audit.jsonl` |
+| Agent proposals | `proposals.jsonl` beside the audit log | `%LOCALAPPDATA%\gridpnt\proposals.jsonl` |
+| Running grids, for `gridpnt run` | `$XDG_RUNTIME_DIR/gridpnt/PID.ini`, or `run/PID.ini` in the cache folder when `XDG_RUNTIME_DIR` is not set | `%LOCALAPPDATA%\gridpnt\run\PID.ini` |
+
+In a cache file's name, `NAME` is the connection's name with every
+character other than a letter, a digit, `-` or `_` replaced by `_`. On
+Linux and macOS, the audit log, proposals and running-grid files are
+readable only by you. [Safety](safety.md#files-gridpnt-keeps) says what
+each one holds.
+
+## Environment
+
+| Variable | What it does |
+|---|---|
+| `XDG_CONFIG_HOME` | The folder for `connections.ini` and `colors.ini` (Linux, macOS). |
+| `XDG_CACHE_HOME` | The folder for the catalog cache (Linux, macOS). |
+| `XDG_STATE_HOME` | The folder for the audit log and proposals (Linux, macOS). |
+| `XDG_RUNTIME_DIR` | The folder for running-grid files (Linux, macOS). |
+| `HOME` | The base of the default folders, and of `~` in settings. |
+| `APPDATA`, `LOCALAPPDATA`, `USERPROFILE` | On Windows: the folder for settings; the folder for the cache, audit log, proposals and running-grid files; and the home folder. |
+| `VISUAL`, `EDITOR` | The editor `gridpnt config edit` opens. |
+| `NO_COLOR`, `TERM`, `COLORTERM`, `WT_SESSION` | How many colours to use; see [Colours](colours.md#fewer-colours). |
+| `TMUX`, `TMUX_PANE` | Let `gridpnt run` prefer the gridpnt in your tmux window. |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | The proxy for connections over HTTP; see [Proxies](connections.md#proxies). |
+| `DATABRICKS_CONFIG_FILE`, `SNOWFLAKE_HOME` | Where Databricks and Snowflake profiles are, for those connections and the wizard. |
+| `PATH` | Where gridpnt finds the programs some connections use, such as `duckdb`, the mdbtools programs, `az`, `aws` and `gcloud`. |
+
+Credentials come from variables of each database's own, such as
+`PGPASSWORD`; each page in the [support grid](databases/README.md) lists
+them.
+
+## Exit status
+
+- **0**: success. For the grid, you quit.
+- **1**: an error: the connection could not be opened, `connections.ini`
+  or `colors.ini` is not valid, `gridpnt run` was refused or found no
+  gridpnt, or the arguments were wrong. `gridpnt` with no arguments prints
+  its usage and exits with 1.
+- `gridpnt lsp` exits with 0 when the editor sends `shutdown` before
+  `exit`, or closes its input, and with 1 when `exit` comes without
+  `shutdown`.
+
+## Examples
+
+```sh
+gridpnt shop.db                    # a SQLite file
+gridpnt sales.parquet              # a data file, through DuckDB
+gridpnt config add                 # the wizard
+gridpnt config add shop --type postgres --host db.example.com --database shop --user reader --env prod
+gridpnt shop                       # open it
+gridpnt run --to shop query.sql    # send a file of SQL to it
+gridpnt mcp shop                   # serve it to an AI agent
+gridpnt lsp shop                   # serve it to an editor
+```
+
+## See also
+
+- The documentation: [Overview](index.md), [Connections](connections.md),
+  [Safety](safety.md) and the [support grid](databases/README.md).
+- The gridpnt website:
+  [datapnt.com/tools/gridpnt](https://datapnt.com/tools/gridpnt)

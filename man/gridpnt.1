@@ -1,0 +1,805 @@
+.\" gridpnt(1), written by hand. docs/cli.md says the same in Markdown, and
+.\" tests/docs.rs checks both against the commands in --help and the flags
+.\" `gridpnt config add` accepts.
+.TH GRIDPNT 1 2026-12-01 gridpnt "User Commands"
+.\" Option names and paths read badly when hyphenated.
+.nh
+.SH NAME
+gridpnt \- one safe, fast door to every database
+.SH SYNOPSIS
+.B gridpnt
+.I connection
+.br
+.B gridpnt
+.I file
+.br
+.B gridpnt config
+.RI [ command ]
+.RI [ arguments ]
+.br
+.B gridpnt mcp
+.I target
+.br
+.B gridpnt lsp
+.I target
+.br
+.B gridpnt run
+.RB [ \-\-to
+.IR target ]
+.RI [ file ]
+.br
+.B gridpnt \-\-help
+.br
+.B gridpnt \-\-version
+.SH DESCRIPTION
+.B gridpnt
+is one safe, fast door to every database: in your terminal, in your
+editor, and for your AI agent.
+It opens a connection in a keyboard-driven grid, serves the same
+connection to an editor as a language server or to an AI agent as an MCP
+server, and accepts SQL sent from an editor.
+.PP
+Every connection is read-only unless its section in
+.I connections.ini
+says
+.BR "write = on" ,
+and even then each write waits for you to type the connection's name.
+.B gridpnt
+stores no passwords or tokens: it borrows them from the environment, your
+database's own client files and the cloud command-line tools you are
+signed in to.
+.PP
+.I target
+is a connection's name or a file.
+A connection's name always comes before a file with the same name.
+Anything that is not one of the commands below is taken as a
+.I connection
+or a
+.IR file .
+.SH COMMANDS
+.TP
+\fBgridpnt\fR \fIconnection\fR
+Open the connection called
+.IR connection ,
+a section of
+.IR connections.ini ,
+in the grid.
+.TP
+\fBgridpnt\fR \fIfile\fR
+Open a file, always read-only.
+\&.mdb and .accdb files open as Microsoft Access files, through the
+mdbtools programs.
+DuckDB databases, Parquet, CSV, TSV, JSON, Avro, Excel and geospatial
+files, Delta Lake and Iceberg table folders,
+.B md:
+(MotherDuck) and remote https:// or s3:// URLs open through the DuckDB
+command-line program.
+Anything else opens as a SQLite database.
+.TP
+\fBgridpnt config\fR
+Print where
+.I connections.ini
+and
+.I colors.ini
+are, then list the connections.
+Its commands below never store a password or token.
+.TP
+\fBgridpnt config add\fR [\fIname\fR] [\fIoptions\fR]
+Add a connection, or replace one.
+Without options, run the wizard: it asks for
+.I name
+(unless given), the type, then only what that type needs, an environment
+label, write mode and privacy mode.
+With options,
+.I name
+must come first, nothing is asked, and an existing connection is replaced
+only with
+.BR \-\-force .
+Either way, the connection is checked with the same rules
+.B gridpnt
+uses to open it and saved without touching the rest of the file; then the
+new section, how to open it and where its credentials come from are
+printed.
+.B new
+and
+.B set
+are other names for
+.BR add .
+.TP
+\fBgridpnt config list\fR
+List the connections: name, type, where each points, and its
+.BR env ,
+.B write
+and privacy settings.
+.B ls
+is another name for it.
+.TP
+\fBgridpnt config show\fR \fIname\fR
+Print one connection's section.
+.TP
+\fBgridpnt config edit\fR
+Open a private copy of
+.I connections.ini
+in
+.BR $VISUAL ,
+or
+.BR $EDITOR ,
+or else
+.B vi
+.RB ( notepad
+on Windows).
+The file is saved only if what you wrote is valid and
+.I connections.ini
+did not change while you edited; then it is checked as by
+.BR "gridpnt config check" .
+A new file starts from a short, commented example.
+.TP
+\fBgridpnt config check\fR
+Check
+.IR connections.ini :
+its syntax (stray lines, broken section headers, settings outside a
+section), then every connection.
+Check
+.I colors.ini
+as well when it exists.
+.B validate
+is another name for it.
+.TP
+\fBgridpnt config remove\fR \fIname\fR
+Remove a connection, keeping the rest of the file as it was.
+.B rm
+and
+.B delete
+are other names for it.
+.TP
+\fBgridpnt config path\fR
+Print the path of
+.IR connections.ini .
+.TP
+\fBgridpnt mcp\fR \fItarget\fR
+Run a Model Context Protocol server for one connection or file on standard
+input and output, for an AI agent.
+It is read-only even on a connection in write mode, and privacy mode is
+on unless the connection turns it off.
+Every statement an agent runs, proposes or has refused goes to the audit
+log.
+.TP
+\fBgridpnt lsp\fR \fItarget\fR
+Run a Language Server Protocol server on standard input and output, which
+completes and describes the names in the catalog.
+For a named connection it starts even when the database cannot be
+reached, and answers from the catalog cache.
+.TP
+\fBgridpnt run\fR [\fB\-\-to\fR \fItarget\fR] [\fIfile\fR]
+Send SQL from
+.IR file ,
+or from standard input when there is no
+.I file
+or it is
+.BR \- ,
+to a
+.B gridpnt
+running on this machine.
+That
+.B gridpnt
+checks it and runs it as if it had been typed at its
+.B :
+prompt; the results stay on its screen.
+.SH OPTIONS
+.SS General
+.TP
+.BR \-h ", " \-\-help
+Show the usage, the main keys and your connections.
+.TP
+.BR \-V ", " \-\-version
+Print
+.B gridpnt
+and its version.
+.PP
+.B gridpnt config \-\-help
+(or
+.BR \-h ,
+or
+.BR help )
+shows the commands of
+.BR "gridpnt config" ,
+every option of
+.BR "gridpnt config add" ,
+and every type name.
+.SS Options for gridpnt run
+.TP
+.BI \-\-to " target"
+Which running
+.B gridpnt
+to send to: a connection's name (or a file's name),
+.BI name: name
+for a name taken as it is, or
+.BI pid: number
+for one process.
+Without it, the only one running, or the only match in your tmux window.
+.SS Options for gridpnt config add
+Each option sets the connection setting of the same name, with hyphens
+for underscores, unless it says otherwise.
+All but
+.B \-\-force
+take a value, as
+.B \-\-host db.example.com
+or
+.BR \-\-host=db.example.com .
+Options with hyphens also take underscores, as
+.BR \-\-db_host .
+Options that would hold a secret, such as a password or a token, are
+refused.
+Each entry says which databases read the setting; each database's page in
+the documentation lists all of its own.
+.PP
+.B Every connection
+.TP
+\fB\-\-type\fR \fItype\fR
+Which database. Required. Each database page lists its type names, and
+\fBgridpnt config \-\-help\fR lists them all.
+.TP
+\fB\-\-env\fR \fIlabel\fR
+The environment label shown in the status line, such as \fBprod\fR.
+.TP
+\fB\-\-pin\fR \fIlist\fR
+The only parts of the catalog to list, separated by commas. Most network
+databases.
+.TP
+\fB\-\-write\fR \fBon\fR|\fBoff\fR
+Write mode in the grid, for the SQL databases that offer it. Off unless
+set.
+.TP
+\fB\-\-agent\-privacy\fR \fBon\fR|\fBoff\fR
+Privacy mode for \fBgridpnt mcp\fR. On unless set.
+.TP
+\fB\-\-agent\-comments\fR \fBon\fR|\fBoff\fR
+Whether agents see catalog comments. Off unless set, but on by default
+when privacy mode is off.
+.TP
+\fB\-\-agent\-queries\fR \fBon\fR|\fBoff\fR
+Whether agents may run queries of their own. On unless set.
+.TP
+\fB\-f\fR, \fB\-\-force\fR
+Replace an existing connection without asking. Takes no value.
+.PP
+.B Where the database is
+.TP
+\fB\-\-host\fR \fIhost\fR
+A host name, an \fBhttps://\fR URL, or a Unix socket path. Most network
+databases.
+.TP
+\fB\-\-port\fR \fIport\fR
+The TCP port, when not the database's usual one. Most network databases.
+.TP
+\fB\-\-path\fR \fIfile\fR
+A SQLite, DuckDB, Access or data file, a MotherDuck \fBmd:\fR name, or a
+remote file's URL; an Excel Online workbook's OneDrive path; a DuckLake's
+catalog.
+.TP
+\fB\-\-uri\fR \fIurl\fR
+An Iceberg REST catalog.
+.TP
+\fB\-\-endpoint\fR \fIurl\fR
+A SPARQL endpoint, or a Delta Sharing server used with a token in
+\fBDELTA_SHARING_TOKEN\fR.
+.TP
+\fB\-\-account\fR \fIname\fR
+A Snowflake account, or an Azure Table Storage account.
+.TP
+\fB\-\-account\-id\fR \fIid\fR
+Cloudflare D1: the account.
+.TP
+\fB\-\-database\-id\fR \fIid\fR
+Cloudflare D1: the database.
+.TP
+\fB\-\-project\fR \fIid\fR
+A Google Cloud project: BigQuery, Spanner, Firestore.
+.TP
+\fB\-\-project\-id\fR \fIid\fR
+A Dremio Cloud project.
+.TP
+\fB\-\-instance\fR \fIname\fR
+A Spanner instance.
+.TP
+\fB\-\-location\fR \fIname\fR
+Where BigQuery runs queries, such as \fBUS\fR or \fBEU\fR.
+.TP
+\fB\-\-region\fR \fIname\fR
+An AWS region (Athena, Redshift, DynamoDB, CloudWatch Logs, Neptune,
+OpenSearch, ElastiCache, MemoryDB, Prometheus, Iceberg on AWS), or a
+Firebase Realtime Database's region.
+.TP
+\fB\-\-cluster\fR \fIname\fR
+A provisioned Redshift cluster.
+.TP
+\fB\-\-workgroup\fR \fIname\fR
+An Athena workgroup, or a Redshift Serverless workgroup.
+.TP
+\fB\-\-warehouse\fR \fIname\fR
+A Databricks SQL warehouse's id, a Snowflake warehouse, or an Iceberg
+catalog's warehouse.
+.TP
+\fB\-\-controller\fR \fIurl\fR
+An Apache Pinot controller, which lists tables and schemas.
+.TP
+\fB\-\-system\fR \fIname\fR
+Teradata: the Query Service's name for the database.
+.TP
+\fB\-\-org\fR \fIalias\fR
+A Salesforce CLI org alias or user name.
+.TP
+\fB\-\-target\-org\fR \fIalias\fR
+The same as \fB\-\-org\fR.
+.TP
+\fB\-\-instance\-url\fR \fIurl\fR
+A Salesforce instance, for a token in \fBSF_ACCESS_TOKEN\fR.
+.TP
+\fB\-\-spreadsheet\fR \fIid\fR
+A Google Sheets spreadsheet: the id in its URL.
+.TP
+\fB\-\-drive\fR \fIid\fR
+Excel Online: the OneDrive or SharePoint drive holding the workbook.
+.TP
+\fB\-\-item\fR \fIid\fR
+Excel Online: the workbook's drive item.
+.TP
+\fB\-\-site\fR \fIid\fR
+Excel Online: the workbook's SharePoint site.
+.TP
+\fB\-\-share\fR \fIname\fR
+A Delta Sharing share.
+.TP
+\fB\-\-storage\fR \fIlist\fR
+Iceberg: where the table files are; nothing else is read.
+.TP
+\fB\-\-data\-path\fR \fIpath\fR
+DuckLake: where the data files are, when not beside the catalog.
+.TP
+\fB\-\-endpoint\-type\fR \fItype\fR
+Iceberg on AWS: \fBglue\fR or \fBs3_tables\fR.
+.TP
+\fB\-\-replica\-set\fR \fIname\fR
+MongoDB, DocumentDB, FerretDB: the replica set.
+.TP
+\fB\-\-db\-host\fR \fIhost\fR
+Db2 through its REST service: the database host the service reaches.
+.TP
+\fB\-\-db\-port\fR \fIport\fR
+Db2 through its REST service: the database port the service reaches.
+.PP
+.B What to read
+.TP
+\fB\-\-database\fR \fIname\fR
+The database. Most databases.
+.TP
+\fB\-\-schema\fR \fIname\fR
+The default schema (Snowflake, Trino), or the ORDS schema (Oracle).
+.TP
+\fB\-\-catalog\fR \fIname\fR
+The default catalog (Trino, Athena), or a DuckLake's catalog: a
+\fB.ducklake\fR file, \fBsqlite:FILE\fR or \fBpostgres:CONNECTION\fR.
+.TP
+\fB\-\-keyspace\fR \fIname\fR
+Cassandra, ScyllaDB, YugabyteDB YCQL: the keyspace that names without one
+resolve in.
+.TP
+\fB\-\-namespace\fR \fIname\fR
+A SurrealDB namespace, or the Iceberg namespace that names without one
+resolve in.
+.TP
+\fB\-\-bucket\fR \fIname\fR
+A Couchbase bucket.
+.TP
+\fB\-\-bucket\-scope\fR \fIname\fR
+Couchbase: a scope in that bucket. Sets \fBscope\fR.
+.TP
+\fB\-\-collection\fR \fIname\fR
+Qdrant, Weaviate, Chroma, Milvus, Zilliz, Pinecone or Solr: the collection
+for queries that name none.
+.TP
+\fB\-\-container\fR \fIname\fR
+Cosmos DB: the container for queries with no \fB\-\- container:\fR line.
+.TP
+\fB\-\-table\fR \fIname\fR
+Azure Table Storage: the table for queries that name none.
+.TP
+\fB\-\-index\fR \fIname\fR
+Meilisearch: the index for searches that name none.
+.TP
+\fB\-\-dataset\fR \fIname\fR
+A SPARQL store's dataset, such as Jena Fuseki's.
+.TP
+\fB\-\-repository\fR \fIname\fR
+A SPARQL store's repository, such as GraphDB's or AllegroGraph's.
+.TP
+\fB\-\-log\-groups\fR \fIlist\fR
+CloudWatch Logs Insights: the log groups for queries that name none,
+separated by commas.
+.TP
+\fB\-\-tenant\fR \fIname\fR
+A Chroma tenant, the \fBX\-Scope\-OrgID\fR for Prometheus, Mimir or Loki,
+or \fBAccountID[:ProjectID]\fR for VictoriaLogs.
+.PP
+.B Signing in
+.TP
+\fB\-\-user\fR \fIuser\fR
+The user name. Most databases.
+.TP
+\fB\-\-auth\fR \fImode\fR
+The sign-in method, where a database has several, such as \fBpat\fR,
+\fBkeypair\fR, \fBoauth\fR, \fBazure\fR, \fBaws\fR, \fBgcloud\fR,
+\fBwindows\fR or \fBntlm\fR; each database page lists its own.
+.TP
+\fB\-\-profile\fR \fIname\fR
+A Databricks profile in \fB\(ti/.databrickscfg\fR, a Snowflake connection
+in \fB\(ti/.snowflake/connections.toml\fR, an AWS profile, or a Delta
+Sharing profile file.
+.TP
+\fB\-\-role\fR \fIrole\fR
+A Snowflake, Trino or Firebird role.
+.TP
+\fB\-\-client\-id\fR \fIid\fR
+An OAuth client: a Databricks service principal, or an Iceberg catalog's
+client. Its secret comes from the environment.
+.TP
+\fB\-\-private\-key\-file\fR \fIfile\fR
+Snowflake: a PKCS#8 PEM private key for key-pair sign-in.
+.TP
+\fB\-\-private\-key\-path\fR \fIfile\fR
+The same as \fB\-\-private\-key\-file\fR.
+.TP
+\fB\-\-oauth\-resource\fR \fIuri\fR
+The Entra ID scope or resource URI, for Snowflake's \fBauth = azure\fR and
+Azure Data Explorer.
+.TP
+\fB\-\-scope\fR \fIuri\fR
+The same as \fB\-\-oauth\-resource\fR.
+.TP
+\fB\-\-credentials\-file\fR \fIfile\fR
+A Google service account or application default credentials file:
+BigQuery, Spanner, Firestore, Firebase, Sheets, Google Cloud's managed
+Prometheus.
+.TP
+\fB\-\-userstore\-key\fR \fIkey\fR
+SAP HANA through hdbsql: an \fBhdbuserstore\fR key.
+.TP
+\fB\-\-db\-user\fR \fIuser\fR
+Redshift: the database user, for a provisioned cluster.
+.TP
+\fB\-\-secret\-arn\fR \fIarn\fR
+Redshift: an AWS Secrets Manager secret, by its ARN.
+.TP
+\fB\-\-auth\-source\fR \fIname\fR
+MongoDB, DocumentDB, FerretDB: the authentication database (\fBadmin\fR
+unless set).
+.TP
+\fB\-\-auth\-level\fR \fIlevel\fR
+SurrealDB: where the user is defined, \fBroot\fR, \fBnamespace\fR or
+\fBdatabase\fR.
+.TP
+\fB\-\-spn\fR \fIspn\fR
+PostgreSQL, SQL Server: the Kerberos or SSPI service principal name.
+.TP
+\fB\-\-service\fR \fIname\fR
+OpenSearch with \fB\-\-auth aws\fR: the signing service, \fBes\fR or
+\fBaoss\fR.
+.TP
+\fB\-\-cache\-name\fR \fIname\fR
+The Redis family on ElastiCache or MemoryDB: the cache whose IAM token to
+make.
+.TP
+\fB\-\-log\-mech\fR \fImech\fR
+Teradata: the logon mechanism, \fBDEFAULT\fR, \fBTD2\fR, \fBLDAP\fR,
+\fBKRB5\fR or \fBJWT\fR.
+.PP
+.B TLS
+.TP
+\fB\-\-sslmode\fR \fImode\fR
+\fBrequire\fR, \fBprefer\fR or \fBdisable\fR. Most network databases.
+.TP
+\fB\-\-ssl\-ca\fR \fIfile\fR
+A PEM file of CA certificates to trust instead of the operating system's:
+PostgreSQL, MySQL, SQL Server, Cassandra, MongoDB, Redis.
+.TP
+\fB\-\-sslrootcert\fR \fIfile\fR
+The same as \fB\-\-ssl\-ca\fR, by PostgreSQL's name.
+.TP
+\fB\-\-tls\-server\-name\fR \fIname\fR
+The name the server's certificate must carry, when it is not the host:
+PostgreSQL, MySQL, SQL Server, Cassandra, MongoDB, Redis.
+.TP
+\fB\-\-sslcert\fR \fIfile\fR
+PostgreSQL, MySQL: a client certificate.
+.TP
+\fB\-\-sslkey\fR \fIfile\fR
+PostgreSQL, MySQL: the client certificate's private key.
+.TP
+\fB\-\-trust\-server\-certificate\fR \fBon\fR|\fBoff\fR
+Skip the certificate check, for a test server only. Most network
+databases. Off unless set.
+.TP
+\fB\-\-wire\-crypt\fR \fBon\fR|\fBoff\fR
+Firebird's wire encryption. On unless set; off only for a server on this
+machine.
+.TP
+\fB\-\-is\-ssl\-connection\fR \fBon\fR|\fBoff\fR
+Db2 through its REST service: whether the service reaches its database
+over TLS.
+.PP
+.B Transport and client programs
+.TP
+\fB\-\-mode\fR \fImode\fR
+\fBords\fR or \fBsqlcl\fR (Oracle), \fBrest\fR or \fBcli\fR (Db2),
+\fBrest\fR or \fBhdbsql\fR (SAP HANA), \fBrest\fR (Teradata).
+.TP
+\fB\-\-connect\fR \fItarget\fR
+Oracle through SQLcl: the service, TNS alias or EZConnect target.
+.TP
+\fB\-\-sqlcl\-path\fR \fIfile\fR
+Oracle: the SQLcl program, when not \fBsql\fR on your \fBPATH\fR.
+.TP
+\fB\-\-cli\fR \fIname\fR
+Db2: the command line, \fBdb2\fR or \fBclpplus\fR.
+.TP
+\fB\-\-cli\-path\fR \fIfile\fR
+Db2: the command-line program, when not on your \fBPATH\fR.
+.TP
+\fB\-\-hdbsql\-path\fR \fIfile\fR
+SAP HANA: the hdbsql program, when not on your \fBPATH\fR.
+.TP
+\fB\-\-transport\fR \fImode\fR
+Hive, Spark, Impala: \fBbinary\fR or \fBhttp\fR.
+.TP
+\fB\-\-http\-path\fR \fIpath\fR
+Hive, Spark, Impala: the HiveServer2 HTTP path (\fBcliservice\fR unless
+set).
+.TP
+\fB\-\-sasl\fR \fBon\fR|\fBoff\fR
+Hive, Spark, Impala: SASL PLAIN sign-in on the binary transport.
+.TP
+\fB\-\-api\-version\fR \fIn\fR
+Salesforce: the REST API version, such as \fB62.0\fR.
+.PP
+.B Query behaviour
+.TP
+\fB\-\-header\fR \fBon\fR|\fBoff\fR
+Sheets, Excel Online: whether the first row of a range names the columns.
+On unless set.
+.TP
+\fB\-\-level\fR \fIlevel\fR
+rqlite: the read consistency, \fBnone\fR (the default), \fBweak\fR,
+\fBlinearizable\fR or \fBstrong\fR.
+.TP
+\fB\-\-multistage\fR \fBon\fR|\fBoff\fR
+Apache Pinot: the multi-stage engine, for joins and subqueries.
+.TP
+\fB\-\-multi\-stage\fR \fBon\fR|\fBoff\fR
+The same as \fB\-\-multistage\fR.
+.TP
+\fB\-\-max\-bytes\-billed\fR \fIn\fR
+BigQuery: the most bytes a query may bill; a hard cap.
+.TP
+\fB\-\-output\-location\fR \fIurl\fR
+Athena: where query results are written, such as
+\fBs3://bucket/prefix/\fR.
+.PP
+A few settings have no option: \fBworkspace\fR, \fBapp\fR and
+\fBtimespan\fR (Azure Monitor), \fBversion\fR and \fBlanguage\fR
+(InfluxDB), \fBserverless\fR (ElastiCache Serverless), \fBmdbtools\fR
+(Access), \fBname\fR (DuckLake, Iceberg), \fBoauth2_server_uri\fR and
+\fBoauth2_scope\fR (Iceberg), and \fBprotocol\fR (Trino). Add them with
+\fBgridpnt config edit\fR.
+.SH FILES
+On Linux and macOS,
+.B gridpnt
+follows the XDG base directories; on Windows it uses the folders named
+by
+.B APPDATA
+and
+.BR LOCALAPPDATA .
+.TP
+.I connections.ini
+The connections:
+.br
+.I $XDG_CONFIG_HOME/gridpnt/connections.ini
+or
+.I \(ti/.config/gridpnt/connections.ini
+.br
+On Windows,
+.I %APPDATA%\(rsgridpnt\(rsconnections.ini
+.TP
+.I colors.ini
+The theme and colours, beside
+.IR connections.ini :
+.br
+On Windows,
+.I %APPDATA%\(rsgridpnt\(rscolors.ini
+.TP
+.I catalog\-NAME.json
+The catalog cache of the connection called
+.IR NAME ,
+with every character other than a letter, a digit,
+.B \-
+or
+.B _
+replaced by
+.BR _ :
+.br
+.I $XDG_CACHE_HOME/gridpnt/
+or
+.I \(ti/.cache/gridpnt/
+.br
+On Windows,
+.I %LOCALAPPDATA%\(rsgridpnt\(rs
+.TP
+.I audit.jsonl
+The audit log of everything agents run, propose or have refused:
+.br
+.I $XDG_STATE_HOME/gridpnt/audit.jsonl
+or
+.I \(ti/.local/state/gridpnt/audit.jsonl
+.br
+On Windows,
+.I %LOCALAPPDATA%\(rsgridpnt\(rsaudit.jsonl
+.TP
+.I proposals.jsonl
+Statements agents have proposed, beside the audit log.
+.TP
+.I PID.ini
+One for each running grid, so that
+.B gridpnt run
+can find it: the port it listens on and a random secret.
+.br
+.I $XDG_RUNTIME_DIR/gridpnt/PID.ini
+or, when
+.B XDG_RUNTIME_DIR
+is not set,
+.I run/PID.ini
+in the cache folder
+.br
+On Windows,
+.I %LOCALAPPDATA%\(rsgridpnt\(rsrun\(rsPID.ini
+.PP
+On Linux and macOS, the audit log, proposals and running-grid files are
+readable only by you.
+.SH ENVIRONMENT
+.TP
+.B XDG_CONFIG_HOME
+The folder for
+.I connections.ini
+and
+.I colors.ini
+(Linux, macOS).
+.TP
+.B XDG_CACHE_HOME
+The folder for the catalog cache (Linux, macOS).
+.TP
+.B XDG_STATE_HOME
+The folder for the audit log and proposals (Linux, macOS).
+.TP
+.B XDG_RUNTIME_DIR
+The folder for running-grid files (Linux, macOS).
+.TP
+.B HOME
+The base of the default folders, and of
+.B \(ti
+in settings.
+.TP
+.BR APPDATA ", " LOCALAPPDATA ", " USERPROFILE
+On Windows: the folder for settings; the folder for the cache, audit log,
+proposals and running-grid files; and the home folder.
+.TP
+.BR VISUAL ", " EDITOR
+The editor
+.B gridpnt config edit
+opens.
+.TP
+.BR NO_COLOR ", " TERM ", " COLORTERM ", " WT_SESSION
+How many colours to use.
+A
+.B NO_COLOR
+that is set and not empty, or
+.BR TERM=dumb ,
+turns colour off.
+.TP
+.BR TMUX ", " TMUX_PANE
+Let
+.B gridpnt run
+prefer the
+.B gridpnt
+in your tmux window.
+.TP
+.BR HTTPS_PROXY ", " HTTP_PROXY ", " ALL_PROXY ", " NO_PROXY
+The proxy for connections over HTTP, and the hosts to reach without it.
+Lower-case names work too.
+Connections over a database's own protocol do not use a proxy.
+.TP
+.BR DATABRICKS_CONFIG_FILE ", " SNOWFLAKE_HOME
+Where Databricks and Snowflake profiles are, for those connections and
+the wizard.
+.TP
+.B PATH
+Where
+.B gridpnt
+finds the programs some connections use, such as
+.BR duckdb ,
+the mdbtools programs,
+.BR az ,
+.B aws
+and
+.BR gcloud .
+.PP
+Credentials come from variables of each database's own, such as
+.BR PGPASSWORD ;
+each database page in the documentation lists them.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+For the grid, you quit.
+.TP
+.B 1
+An error: the connection could not be opened,
+.I connections.ini
+or
+.I colors.ini
+is not valid,
+.B gridpnt run
+was refused or found no
+.BR gridpnt ,
+or the arguments were wrong.
+.B gridpnt
+with no arguments prints its usage and exits with 1.
+.PP
+.B gridpnt lsp
+exits with 0 when the editor sends
+.B shutdown
+before
+.BR exit ,
+or closes its input, and with 1 when
+.B exit
+comes without
+.BR shutdown .
+.SH EXAMPLES
+Open a SQLite file, then a data file through DuckDB:
+.PP
+.RS 4
+.EX
+gridpnt shop.db
+gridpnt sales.parquet
+.EE
+.RE
+.PP
+Add a connection with the wizard, or all at once, then open it:
+.PP
+.RS 4
+.EX
+gridpnt config add
+gridpnt config add shop \-\-type postgres \-\-host db.example.com \(rs
+    \-\-database shop \-\-user reader \-\-env prod
+gridpnt shop
+.EE
+.RE
+.PP
+Send SQL to the running grid from another terminal or an editor:
+.PP
+.RS 4
+.EX
+echo \(aqselect 1\(aq | gridpnt run
+gridpnt run \-\-to shop query.sql
+.EE
+.RE
+.PP
+Serve the connection to an AI agent, or to an editor:
+.PP
+.RS 4
+.EX
+gridpnt mcp shop
+gridpnt lsp shop
+.EE
+.RE
+.SH SEE ALSO
+The documentation, with a page for each database:
+.UR https://datapnt.com/tools/gridpnt
+.UE

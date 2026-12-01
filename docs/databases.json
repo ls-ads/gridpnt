@@ -1,0 +1,2531 @@
+{
+  "databases": [
+    {
+      "id": "alloydb",
+      "name": "AlloyDB",
+      "category": "relational",
+      "types": [
+        "alloydb"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "password",
+        "Google Cloud"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "postgresql"
+      ]
+    },
+    {
+      "id": "aurora-dsql",
+      "name": "Amazon Aurora DSQL",
+      "category": "relational",
+      "types": [
+        "dsql",
+        "aurora-dsql"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "AWS IAM"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "postgresql",
+        "redshift"
+      ]
+    },
+    {
+      "id": "azure-sql",
+      "name": "Azure SQL Database and Managed Instance",
+      "category": "relational",
+      "types": [
+        "azuresql"
+      ],
+      "opened_with": [
+        "mssql",
+        "sqlserver"
+      ],
+      "language": "SQL",
+      "dialect": "T-SQL",
+      "sign_in": [
+        "Entra ID",
+        "password"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "sqlserver",
+        "fabric",
+        "synapse"
+      ]
+    },
+    {
+      "id": "cockroachdb",
+      "name": "CockroachDB",
+      "category": "relational",
+      "types": [
+        "cockroachdb",
+        "cockroach"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "password",
+        "certificate",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "postgresql",
+        "yugabytedb"
+      ]
+    },
+    {
+      "id": "dolt",
+      "name": "Dolt",
+      "category": "relational",
+      "types": [
+        "dolt"
+      ],
+      "language": "SQL",
+      "dialect": "MySQL",
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "mysql"
+      ]
+    },
+    {
+      "id": "firebird",
+      "name": "Firebird",
+      "category": "relational",
+      "types": [
+        "firebird"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false
+    },
+    {
+      "id": "spanner",
+      "name": "Google Cloud Spanner",
+      "category": "relational",
+      "types": [
+        "spanner"
+      ],
+      "language": "SQL",
+      "dialect": "GoogleSQL or PostgreSQL",
+      "sign_in": [
+        "Google Cloud",
+        "service account",
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "bigquery"
+      ]
+    },
+    {
+      "id": "db2",
+      "name": "IBM Db2",
+      "category": "relational",
+      "types": [
+        "db2"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "oracle",
+        "hana"
+      ]
+    },
+    {
+      "id": "mariadb",
+      "name": "MariaDB",
+      "category": "relational",
+      "types": [
+        "mariadb"
+      ],
+      "language": "SQL",
+      "dialect": "MySQL",
+      "sign_in": [
+        "password",
+        "certificate",
+        "AWS IAM",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "mysql"
+      ]
+    },
+    {
+      "id": "sqlserver",
+      "name": "Microsoft SQL Server",
+      "category": "relational",
+      "types": [
+        "mssql",
+        "sqlserver"
+      ],
+      "language": "SQL",
+      "dialect": "T-SQL",
+      "sign_in": [
+        "password",
+        "Windows login",
+        "Kerberos",
+        "Entra ID"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "azure-sql",
+        "fabric",
+        "synapse",
+        "dataverse"
+      ]
+    },
+    {
+      "id": "mysql",
+      "name": "MySQL",
+      "category": "relational",
+      "types": [
+        "mysql"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "certificate",
+        "AWS IAM",
+        "Entra ID",
+        "Google Cloud",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "mariadb",
+        "tidb",
+        "singlestore",
+        "planetscale",
+        "vitess",
+        "dolt",
+        "oceanbase",
+        "starrocks",
+        "doris"
+      ]
+    },
+    {
+      "id": "neon",
+      "name": "Neon",
+      "category": "relational",
+      "types": [
+        "neon"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "password"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "postgresql",
+        "supabase"
+      ]
+    },
+    {
+      "id": "oceanbase",
+      "name": "OceanBase",
+      "category": "relational",
+      "types": [
+        "oceanbase"
+      ],
+      "language": "SQL",
+      "dialect": "MySQL",
+      "sign_in": [
+        "password"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "mysql",
+        "tidb"
+      ]
+    },
+    {
+      "id": "oracle",
+      "name": "Oracle Database",
+      "category": "relational",
+      "types": [
+        "oracle"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "db2",
+        "hana"
+      ]
+    },
+    {
+      "id": "planetscale",
+      "name": "PlanetScale",
+      "category": "relational",
+      "types": [
+        "planetscale"
+      ],
+      "language": "SQL",
+      "dialect": "MySQL",
+      "sign_in": [
+        "password"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "vitess",
+        "mysql"
+      ]
+    },
+    {
+      "id": "postgresql",
+      "name": "PostgreSQL",
+      "category": "relational",
+      "types": [
+        "postgres",
+        "postgresql"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "certificate",
+        "AWS IAM",
+        "Entra ID",
+        "Google Cloud",
+        "Windows login",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "cockroachdb",
+        "yugabytedb",
+        "timescaledb",
+        "supabase",
+        "neon",
+        "alloydb",
+        "aurora-dsql",
+        "redshift"
+      ]
+    },
+    {
+      "id": "hana",
+      "name": "SAP HANA",
+      "category": "relational",
+      "types": [
+        "hana",
+        "saphana"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "oracle",
+        "db2"
+      ]
+    },
+    {
+      "id": "singlestore",
+      "name": "SingleStore",
+      "category": "relational",
+      "types": [
+        "singlestore"
+      ],
+      "language": "SQL",
+      "dialect": "MySQL",
+      "sign_in": [
+        "password"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "mysql",
+        "tidb"
+      ]
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase",
+      "category": "relational",
+      "types": [
+        "supabase"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "password"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "postgresql",
+        "neon"
+      ]
+    },
+    {
+      "id": "tidb",
+      "name": "TiDB",
+      "category": "relational",
+      "types": [
+        "tidb"
+      ],
+      "language": "SQL",
+      "dialect": "MySQL",
+      "sign_in": [
+        "password",
+        "certificate"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "mysql",
+        "singlestore"
+      ]
+    },
+    {
+      "id": "vitess",
+      "name": "Vitess",
+      "category": "relational",
+      "types": [
+        "vitess"
+      ],
+      "language": "SQL",
+      "dialect": "MySQL",
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "planetscale",
+        "mysql"
+      ]
+    },
+    {
+      "id": "yugabytedb",
+      "name": "YugabyteDB",
+      "category": "relational",
+      "types": [
+        "yugabytedb",
+        "yugabyte",
+        "ysql",
+        "ycql"
+      ],
+      "language": "SQL (PostgreSQL), CQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "certificate",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "postgresql",
+        "cassandra",
+        "cockroachdb"
+      ]
+    },
+    {
+      "id": "athena",
+      "name": "Amazon Athena",
+      "category": "warehouse",
+      "types": [
+        "athena"
+      ],
+      "language": "SQL",
+      "dialect": "Trino",
+      "sign_in": [
+        "AWS IAM"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "trino",
+        "iceberg"
+      ]
+    },
+    {
+      "id": "redshift",
+      "name": "Amazon Redshift",
+      "category": "warehouse",
+      "types": [
+        "redshift"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "AWS IAM",
+        "password"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "postgresql",
+        "aurora-dsql",
+        "greenplum"
+      ]
+    },
+    {
+      "id": "doris",
+      "name": "Apache Doris",
+      "category": "warehouse",
+      "types": [
+        "doris"
+      ],
+      "language": "SQL",
+      "dialect": "MySQL",
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "starrocks",
+        "mysql"
+      ]
+    },
+    {
+      "id": "druid",
+      "name": "Apache Druid",
+      "category": "warehouse",
+      "types": [
+        "druid"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "pinot"
+      ]
+    },
+    {
+      "id": "hive",
+      "name": "Apache Hive",
+      "category": "warehouse",
+      "types": [
+        "hive",
+        "hiveserver2"
+      ],
+      "language": "SQL",
+      "dialect": "HiveQL",
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "spark",
+        "impala",
+        "trino"
+      ]
+    },
+    {
+      "id": "impala",
+      "name": "Apache Impala",
+      "category": "warehouse",
+      "types": [
+        "impala"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "hive",
+        "spark"
+      ]
+    },
+    {
+      "id": "pinot",
+      "name": "Apache Pinot",
+      "category": "warehouse",
+      "types": [
+        "pinot"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "druid"
+      ]
+    },
+    {
+      "id": "spark",
+      "name": "Apache Spark Thrift Server",
+      "category": "warehouse",
+      "types": [
+        "spark",
+        "sparksql",
+        "spark-thrift"
+      ],
+      "language": "SQL",
+      "dialect": "Spark SQL",
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "hive",
+        "impala",
+        "databricks"
+      ]
+    },
+    {
+      "id": "kusto",
+      "name": "Azure Data Explorer (Kusto) and Fabric Eventhouse",
+      "category": "warehouse",
+      "types": [
+        "kusto",
+        "adx",
+        "eventhouse"
+      ],
+      "language": "KQL",
+      "dialect": null,
+      "sign_in": [
+        "Entra ID",
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "azure-monitor",
+        "application-insights"
+      ]
+    },
+    {
+      "id": "synapse",
+      "name": "Azure Synapse Analytics",
+      "category": "warehouse",
+      "types": [
+        "synapse"
+      ],
+      "opened_with": [
+        "mssql",
+        "sqlserver"
+      ],
+      "language": "SQL",
+      "dialect": "T-SQL",
+      "sign_in": [
+        "Entra ID",
+        "password"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "sqlserver",
+        "azure-sql",
+        "fabric"
+      ]
+    },
+    {
+      "id": "clickhouse",
+      "name": "ClickHouse",
+      "category": "warehouse",
+      "types": [
+        "clickhouse",
+        "ch"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true
+    },
+    {
+      "id": "databricks",
+      "name": "Databricks",
+      "category": "warehouse",
+      "types": [
+        "databricks"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "token",
+        "CLI login",
+        "OAuth",
+        "Entra ID"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "delta-sharing",
+        "iceberg",
+        "spark"
+      ]
+    },
+    {
+      "id": "bigquery",
+      "name": "Google BigQuery",
+      "category": "warehouse",
+      "types": [
+        "bigquery",
+        "bq"
+      ],
+      "language": "SQL",
+      "dialect": "GoogleSQL",
+      "sign_in": [
+        "Google Cloud",
+        "service account",
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "spanner"
+      ]
+    },
+    {
+      "id": "greenplum",
+      "name": "Greenplum",
+      "category": "warehouse",
+      "types": [
+        "greenplum"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "password",
+        "certificate",
+        "Windows login"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "postgresql",
+        "redshift"
+      ]
+    },
+    {
+      "id": "materialize",
+      "name": "Materialize",
+      "category": "warehouse",
+      "types": [
+        "materialize"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "postgresql",
+        "risingwave"
+      ]
+    },
+    {
+      "id": "fabric",
+      "name": "Microsoft Fabric (SQL endpoints and warehouses)",
+      "category": "warehouse",
+      "types": [
+        "fabric"
+      ],
+      "opened_with": [
+        "mssql",
+        "sqlserver"
+      ],
+      "language": "SQL",
+      "dialect": "T-SQL",
+      "sign_in": [
+        "Entra ID"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "sqlserver",
+        "azure-sql",
+        "synapse",
+        "kusto"
+      ]
+    },
+    {
+      "id": "motherduck",
+      "name": "MotherDuck",
+      "category": "warehouse",
+      "types": [
+        "motherduck"
+      ],
+      "opened_with": [
+        "duckdb"
+      ],
+      "language": "SQL",
+      "dialect": "DuckDB",
+      "sign_in": [
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "duckdb",
+        "files"
+      ]
+    },
+    {
+      "id": "presto",
+      "name": "Presto",
+      "category": "warehouse",
+      "types": [
+        "presto"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "trino",
+        "athena"
+      ]
+    },
+    {
+      "id": "risingwave",
+      "name": "RisingWave",
+      "category": "warehouse",
+      "types": [
+        "risingwave"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "postgresql",
+        "materialize"
+      ]
+    },
+    {
+      "id": "snowflake",
+      "name": "Snowflake",
+      "category": "warehouse",
+      "types": [
+        "snowflake"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "token",
+        "key pair",
+        "OAuth",
+        "Entra ID"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "iceberg",
+        "databricks"
+      ]
+    },
+    {
+      "id": "starrocks",
+      "name": "StarRocks",
+      "category": "warehouse",
+      "types": [
+        "starrocks"
+      ],
+      "language": "SQL",
+      "dialect": "MySQL",
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "doris",
+        "mysql"
+      ]
+    },
+    {
+      "id": "teradata",
+      "name": "Teradata",
+      "category": "warehouse",
+      "types": [
+        "teradata",
+        "vantage"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": true
+    },
+    {
+      "id": "trino",
+      "name": "Trino and Starburst",
+      "category": "warehouse",
+      "types": [
+        "trino"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "presto",
+        "athena"
+      ]
+    },
+    {
+      "id": "iceberg",
+      "name": "Apache Iceberg REST catalogs",
+      "category": "lakehouse",
+      "types": [
+        "iceberg",
+        "iceberg-rest"
+      ],
+      "language": "SQL",
+      "dialect": "DuckDB",
+      "sign_in": [
+        "OAuth",
+        "token",
+        "AWS IAM",
+        "Entra ID",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "ducklake",
+        "delta-sharing",
+        "delta-lake",
+        "athena",
+        "databricks"
+      ]
+    },
+    {
+      "id": "delta-lake",
+      "name": "Delta Lake and Iceberg table directories",
+      "category": "lakehouse",
+      "types": [],
+      "opened_with": [
+        "duckdb"
+      ],
+      "language": "SQL",
+      "dialect": "DuckDB",
+      "sign_in": [
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "files",
+        "duckdb",
+        "iceberg",
+        "delta-sharing"
+      ]
+    },
+    {
+      "id": "delta-sharing",
+      "name": "Delta Sharing",
+      "category": "lakehouse",
+      "types": [
+        "deltasharing",
+        "delta-sharing"
+      ],
+      "language": "SQL",
+      "dialect": "DuckDB",
+      "sign_in": [
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "databricks",
+        "ducklake",
+        "iceberg",
+        "delta-lake"
+      ]
+    },
+    {
+      "id": "dremio",
+      "name": "Dremio",
+      "category": "lakehouse",
+      "types": [
+        "dremio"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "token",
+        "password"
+      ],
+      "server_read_only": "role",
+      "write_mode": false
+    },
+    {
+      "id": "ducklake",
+      "name": "DuckLake",
+      "category": "lakehouse",
+      "types": [
+        "ducklake"
+      ],
+      "language": "SQL",
+      "dialect": "DuckDB",
+      "sign_in": [
+        "none",
+        "password",
+        "AWS IAM",
+        "Entra ID"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "iceberg",
+        "delta-sharing",
+        "duckdb"
+      ]
+    },
+    {
+      "id": "d1",
+      "name": "Cloudflare D1",
+      "category": "embedded",
+      "types": [
+        "d1",
+        "cloudflare-d1"
+      ],
+      "language": "SQL",
+      "dialect": "SQLite",
+      "sign_in": [
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "sqlite",
+        "libsql"
+      ]
+    },
+    {
+      "id": "duckdb",
+      "name": "DuckDB",
+      "category": "embedded",
+      "types": [
+        "duckdb"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "motherduck",
+        "files",
+        "delta-lake"
+      ]
+    },
+    {
+      "id": "files",
+      "name": "Files: Parquet, CSV, TSV, JSON, Avro, Excel and geospatial files",
+      "category": "embedded",
+      "types": [],
+      "opened_with": [
+        "duckdb"
+      ],
+      "language": "SQL",
+      "dialect": "DuckDB",
+      "sign_in": [
+        "none",
+        "Entra ID",
+        "SAS"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "duckdb",
+        "delta-lake",
+        "motherduck"
+      ]
+    },
+    {
+      "id": "libsql",
+      "name": "libSQL and Turso",
+      "category": "embedded",
+      "types": [
+        "libsql",
+        "turso"
+      ],
+      "language": "SQL",
+      "dialect": "SQLite",
+      "sign_in": [
+        "token",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "sqlite",
+        "d1",
+        "rqlite"
+      ]
+    },
+    {
+      "id": "access",
+      "name": "Microsoft Access",
+      "category": "embedded",
+      "types": [
+        "access",
+        "msaccess"
+      ],
+      "language": "SQL",
+      "dialect": "SQLite",
+      "sign_in": [
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "sqlite"
+      ]
+    },
+    {
+      "id": "rqlite",
+      "name": "rqlite",
+      "category": "embedded",
+      "types": [
+        "rqlite"
+      ],
+      "language": "SQL",
+      "dialect": "SQLite",
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "sqlite",
+        "libsql"
+      ]
+    },
+    {
+      "id": "sqlite",
+      "name": "SQLite",
+      "category": "embedded",
+      "types": [
+        "sqlite"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "libsql",
+        "d1",
+        "rqlite",
+        "access"
+      ]
+    },
+    {
+      "id": "documentdb",
+      "name": "Amazon DocumentDB",
+      "category": "document",
+      "types": [
+        "documentdb",
+        "docdb"
+      ],
+      "language": "MQL",
+      "dialect": null,
+      "sign_in": [
+        "password"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "mongodb",
+        "ferretdb"
+      ]
+    },
+    {
+      "id": "couchdb",
+      "name": "Apache CouchDB",
+      "category": "document",
+      "types": [
+        "couchdb",
+        "couch"
+      ],
+      "language": "Mango",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "couchbase",
+        "mongodb"
+      ]
+    },
+    {
+      "id": "cosmosdb",
+      "name": "Azure Cosmos DB",
+      "category": "document",
+      "types": [
+        "cosmos",
+        "cosmosdb"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "API key",
+        "Entra ID"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "azure-table",
+        "mongodb",
+        "couchbase"
+      ]
+    },
+    {
+      "id": "couchbase",
+      "name": "Couchbase",
+      "category": "document",
+      "types": [
+        "couchbase",
+        "cb"
+      ],
+      "language": "SQL++",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "couchdb",
+        "mongodb"
+      ]
+    },
+    {
+      "id": "ferretdb",
+      "name": "FerretDB",
+      "category": "document",
+      "types": [
+        "ferretdb"
+      ],
+      "language": "MQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "mongodb",
+        "documentdb",
+        "postgresql"
+      ]
+    },
+    {
+      "id": "firebase-rtdb",
+      "name": "Firebase Realtime Database",
+      "category": "document",
+      "types": [
+        "firebase",
+        "rtdb",
+        "firebase-rtdb"
+      ],
+      "language": "JSON query",
+      "dialect": null,
+      "sign_in": [
+        "Google Cloud",
+        "service account",
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "firestore"
+      ]
+    },
+    {
+      "id": "firestore",
+      "name": "Google Cloud Firestore",
+      "category": "document",
+      "types": [
+        "firestore"
+      ],
+      "language": "JSON query",
+      "dialect": null,
+      "sign_in": [
+        "Google Cloud",
+        "service account",
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "firebase-rtdb",
+        "spanner"
+      ]
+    },
+    {
+      "id": "mongodb",
+      "name": "MongoDB",
+      "category": "document",
+      "types": [
+        "mongodb"
+      ],
+      "language": "MQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "ferretdb",
+        "documentdb",
+        "cosmosdb",
+        "couchbase",
+        "couchdb"
+      ]
+    },
+    {
+      "id": "surrealdb",
+      "name": "SurrealDB",
+      "category": "document",
+      "types": [
+        "surrealdb",
+        "surreal"
+      ],
+      "language": "SurrealQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "arangodb",
+        "neo4j"
+      ]
+    },
+    {
+      "id": "dynamodb",
+      "name": "Amazon DynamoDB",
+      "category": "key-value",
+      "types": [
+        "dynamodb"
+      ],
+      "language": "PartiQL",
+      "dialect": null,
+      "sign_in": [
+        "AWS IAM"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "cassandra",
+        "azure-table"
+      ]
+    },
+    {
+      "id": "kvrocks",
+      "name": "Apache Kvrocks",
+      "category": "key-value",
+      "types": [
+        "kvrocks"
+      ],
+      "language": "Redis commands",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "no",
+      "write_mode": false,
+      "see_also": [
+        "redis",
+        "valkey"
+      ]
+    },
+    {
+      "id": "azure-table",
+      "name": "Azure Table Storage",
+      "category": "key-value",
+      "types": [
+        "azuretable",
+        "azure-table",
+        "azuretables"
+      ],
+      "language": "JSON query",
+      "dialect": null,
+      "sign_in": [
+        "Entra ID",
+        "SAS",
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "cosmosdb",
+        "dynamodb"
+      ]
+    },
+    {
+      "id": "dragonfly",
+      "name": "Dragonfly",
+      "category": "key-value",
+      "types": [
+        "dragonfly",
+        "dragonflydb"
+      ],
+      "language": "Redis commands",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "redis",
+        "valkey"
+      ]
+    },
+    {
+      "id": "etcd",
+      "name": "etcd",
+      "category": "key-value",
+      "types": [
+        "etcd"
+      ],
+      "language": "JSON query",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "redis"
+      ]
+    },
+    {
+      "id": "keydb",
+      "name": "KeyDB",
+      "category": "key-value",
+      "types": [
+        "keydb"
+      ],
+      "language": "Redis commands",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "redis",
+        "valkey"
+      ]
+    },
+    {
+      "id": "garnet",
+      "name": "Microsoft Garnet",
+      "category": "key-value",
+      "types": [
+        "garnet"
+      ],
+      "language": "Redis commands",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "redis",
+        "valkey"
+      ]
+    },
+    {
+      "id": "redis",
+      "name": "Redis",
+      "category": "key-value",
+      "types": [
+        "redis"
+      ],
+      "language": "Redis commands",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "AWS IAM",
+        "Google Cloud",
+        "Entra ID",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "valkey",
+        "dragonfly",
+        "garnet",
+        "keydb",
+        "kvrocks",
+        "falkordb"
+      ]
+    },
+    {
+      "id": "valkey",
+      "name": "Valkey",
+      "category": "key-value",
+      "types": [
+        "valkey"
+      ],
+      "language": "Redis commands",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "AWS IAM",
+        "Google Cloud",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "redis",
+        "dragonfly",
+        "keydb"
+      ]
+    },
+    {
+      "id": "cassandra",
+      "name": "Apache Cassandra",
+      "category": "wide-column",
+      "types": [
+        "cassandra"
+      ],
+      "language": "CQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "scylladb",
+        "yugabytedb",
+        "dynamodb"
+      ]
+    },
+    {
+      "id": "scylladb",
+      "name": "ScyllaDB",
+      "category": "wide-column",
+      "types": [
+        "scylladb",
+        "scylla"
+      ],
+      "language": "CQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "cassandra",
+        "yugabytedb"
+      ]
+    },
+    {
+      "id": "allegrograph",
+      "name": "AllegroGraph",
+      "category": "graph",
+      "types": [
+        "allegrograph"
+      ],
+      "language": "SPARQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none",
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "sparql"
+      ]
+    },
+    {
+      "id": "neptune",
+      "name": "Amazon Neptune",
+      "category": "graph",
+      "types": [
+        "neptune",
+        "neptune-sparql"
+      ],
+      "language": "openCypher, SPARQL",
+      "dialect": null,
+      "sign_in": [
+        "AWS IAM",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "neo4j",
+        "sparql",
+        "falkordb",
+        "arangodb"
+      ]
+    },
+    {
+      "id": "fuseki",
+      "name": "Apache Jena Fuseki",
+      "category": "graph",
+      "types": [
+        "fuseki",
+        "jena"
+      ],
+      "language": "SPARQL",
+      "dialect": null,
+      "sign_in": [
+        "none",
+        "password",
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "sparql"
+      ]
+    },
+    {
+      "id": "arangodb",
+      "name": "ArangoDB",
+      "category": "graph",
+      "types": [
+        "arangodb",
+        "arango"
+      ],
+      "language": "AQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "surrealdb",
+        "neo4j",
+        "mongodb"
+      ]
+    },
+    {
+      "id": "falkordb",
+      "name": "FalkorDB",
+      "category": "graph",
+      "types": [],
+      "opened_with": [
+        "redis"
+      ],
+      "language": "Cypher",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "redis",
+        "neo4j"
+      ]
+    },
+    {
+      "id": "neo4j",
+      "name": "Neo4j",
+      "category": "graph",
+      "types": [
+        "neo4j"
+      ],
+      "language": "Cypher",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "neptune",
+        "falkordb",
+        "arangodb",
+        "surrealdb"
+      ]
+    },
+    {
+      "id": "graphdb",
+      "name": "Ontotext GraphDB",
+      "category": "graph",
+      "types": [
+        "graphdb"
+      ],
+      "language": "SPARQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "sparql"
+      ]
+    },
+    {
+      "id": "virtuoso",
+      "name": "OpenLink Virtuoso",
+      "category": "graph",
+      "types": [
+        "virtuoso"
+      ],
+      "language": "SPARQL",
+      "dialect": null,
+      "sign_in": [
+        "none",
+        "password",
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "sparql"
+      ]
+    },
+    {
+      "id": "oxigraph",
+      "name": "Oxigraph",
+      "category": "graph",
+      "types": [
+        "oxigraph"
+      ],
+      "language": "SPARQL",
+      "dialect": null,
+      "sign_in": [
+        "none",
+        "password",
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "sparql"
+      ]
+    },
+    {
+      "id": "qlever",
+      "name": "QLever",
+      "category": "graph",
+      "types": [
+        "qlever"
+      ],
+      "language": "SPARQL",
+      "dialect": null,
+      "sign_in": [
+        "none",
+        "password",
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "sparql"
+      ]
+    },
+    {
+      "id": "sparql",
+      "name": "SPARQL 1.1 endpoints",
+      "category": "graph",
+      "types": [
+        "sparql"
+      ],
+      "language": "SPARQL",
+      "dialect": null,
+      "sign_in": [
+        "none",
+        "password",
+        "token",
+        "AWS IAM"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "fuseki",
+        "graphdb",
+        "stardog",
+        "virtuoso",
+        "allegrograph",
+        "qlever",
+        "oxigraph",
+        "neptune"
+      ]
+    },
+    {
+      "id": "stardog",
+      "name": "Stardog",
+      "category": "graph",
+      "types": [
+        "stardog"
+      ],
+      "language": "SPARQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "sparql"
+      ]
+    },
+    {
+      "id": "solr",
+      "name": "Apache Solr",
+      "category": "search",
+      "types": [
+        "solr"
+      ],
+      "language": "JSON query, SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "elasticsearch",
+        "opensearch",
+        "meilisearch"
+      ]
+    },
+    {
+      "id": "elasticsearch",
+      "name": "Elasticsearch",
+      "category": "search",
+      "types": [
+        "elasticsearch",
+        "elastic",
+        "es"
+      ],
+      "language": "ES|QL",
+      "dialect": null,
+      "sign_in": [
+        "API key",
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "opensearch",
+        "solr",
+        "meilisearch"
+      ]
+    },
+    {
+      "id": "meilisearch",
+      "name": "Meilisearch",
+      "category": "search",
+      "types": [
+        "meilisearch",
+        "meili"
+      ],
+      "language": "JSON query",
+      "dialect": null,
+      "sign_in": [
+        "API key",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "elasticsearch",
+        "opensearch",
+        "solr"
+      ]
+    },
+    {
+      "id": "opensearch",
+      "name": "OpenSearch",
+      "category": "search",
+      "types": [
+        "opensearch"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "AWS IAM",
+        "token",
+        "API key",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "elasticsearch",
+        "solr",
+        "meilisearch"
+      ]
+    },
+    {
+      "id": "paradedb",
+      "name": "ParadeDB",
+      "category": "search",
+      "types": [
+        "paradedb"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "password",
+        "certificate",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "postgresql"
+      ]
+    },
+    {
+      "id": "cratedb",
+      "name": "CrateDB",
+      "category": "time-series",
+      "types": [
+        "cratedb",
+        "crate"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "password",
+        "certificate",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": true,
+      "see_also": [
+        "postgresql",
+        "timescaledb"
+      ]
+    },
+    {
+      "id": "influxdb",
+      "name": "InfluxDB",
+      "category": "time-series",
+      "types": [
+        "influxdb",
+        "influx"
+      ],
+      "language": "InfluxQL, SQL",
+      "dialect": null,
+      "sign_in": [
+        "token",
+        "password",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "questdb",
+        "tdengine",
+        "timescaledb",
+        "prometheus",
+        "victoriametrics"
+      ]
+    },
+    {
+      "id": "prometheus",
+      "name": "Prometheus",
+      "category": "time-series",
+      "types": [
+        "prometheus"
+      ],
+      "language": "PromQL",
+      "dialect": null,
+      "sign_in": [
+        "none",
+        "token",
+        "password",
+        "AWS IAM",
+        "Google Cloud",
+        "service account",
+        "Entra ID"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "victoriametrics",
+        "loki",
+        "influxdb"
+      ]
+    },
+    {
+      "id": "questdb",
+      "name": "QuestDB",
+      "category": "time-series",
+      "types": [
+        "questdb"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "token",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "influxdb",
+        "tdengine",
+        "timescaledb",
+        "postgresql"
+      ]
+    },
+    {
+      "id": "tdengine",
+      "name": "TDengine",
+      "category": "time-series",
+      "types": [
+        "tdengine",
+        "taos"
+      ],
+      "language": "SQL",
+      "dialect": null,
+      "sign_in": [
+        "password"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "influxdb",
+        "questdb",
+        "timescaledb"
+      ]
+    },
+    {
+      "id": "timescaledb",
+      "name": "TimescaleDB",
+      "category": "time-series",
+      "types": [
+        "timescaledb"
+      ],
+      "language": "SQL",
+      "dialect": "PostgreSQL",
+      "sign_in": [
+        "password",
+        "certificate",
+        "none"
+      ],
+      "server_read_only": "yes",
+      "write_mode": true,
+      "see_also": [
+        "postgresql",
+        "cratedb",
+        "questdb"
+      ]
+    },
+    {
+      "id": "victoriametrics",
+      "name": "VictoriaMetrics",
+      "category": "time-series",
+      "types": [
+        "victoriametrics",
+        "victoria-metrics"
+      ],
+      "language": "PromQL",
+      "dialect": null,
+      "sign_in": [
+        "none",
+        "token",
+        "password"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "prometheus",
+        "victorialogs"
+      ]
+    },
+    {
+      "id": "cloudwatch-logs",
+      "name": "Amazon CloudWatch Logs Insights",
+      "category": "logs",
+      "types": [
+        "cloudwatchlogs",
+        "cloudwatch",
+        "logs-insights"
+      ],
+      "language": "Logs Insights",
+      "dialect": null,
+      "sign_in": [
+        "AWS IAM"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "loki",
+        "victorialogs",
+        "splunk",
+        "azure-monitor",
+        "athena"
+      ]
+    },
+    {
+      "id": "application-insights",
+      "name": "Azure Application Insights",
+      "category": "logs",
+      "types": [
+        "appinsights",
+        "applicationinsights"
+      ],
+      "language": "KQL",
+      "dialect": null,
+      "sign_in": [
+        "Entra ID",
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "azure-monitor",
+        "kusto"
+      ]
+    },
+    {
+      "id": "azure-monitor",
+      "name": "Azure Monitor Logs (Log Analytics)",
+      "category": "logs",
+      "types": [
+        "azuremonitor",
+        "azure-monitor",
+        "loganalytics",
+        "log-analytics",
+        "sentinel"
+      ],
+      "language": "KQL",
+      "dialect": null,
+      "sign_in": [
+        "Entra ID",
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "application-insights",
+        "kusto"
+      ]
+    },
+    {
+      "id": "loki",
+      "name": "Grafana Loki",
+      "category": "logs",
+      "types": [
+        "loki"
+      ],
+      "language": "LogQL",
+      "dialect": null,
+      "sign_in": [
+        "none",
+        "password",
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "victorialogs",
+        "splunk",
+        "cloudwatch-logs",
+        "prometheus"
+      ]
+    },
+    {
+      "id": "splunk",
+      "name": "Splunk",
+      "category": "logs",
+      "types": [
+        "splunk"
+      ],
+      "language": "SPL",
+      "dialect": null,
+      "sign_in": [
+        "token",
+        "password"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "loki",
+        "victorialogs",
+        "cloudwatch-logs",
+        "azure-monitor"
+      ]
+    },
+    {
+      "id": "victorialogs",
+      "name": "VictoriaLogs",
+      "category": "logs",
+      "types": [
+        "victorialogs"
+      ],
+      "language": "LogsQL",
+      "dialect": null,
+      "sign_in": [
+        "none",
+        "password",
+        "token"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "loki",
+        "splunk",
+        "cloudwatch-logs",
+        "victoriametrics"
+      ]
+    },
+    {
+      "id": "chroma",
+      "name": "Chroma",
+      "category": "vector",
+      "types": [
+        "chroma",
+        "chromadb"
+      ],
+      "language": "JSON query",
+      "dialect": null,
+      "sign_in": [
+        "token",
+        "none"
+      ],
+      "server_read_only": "no",
+      "write_mode": false,
+      "see_also": [
+        "qdrant",
+        "weaviate",
+        "milvus",
+        "zilliz",
+        "pinecone"
+      ]
+    },
+    {
+      "id": "milvus",
+      "name": "Milvus",
+      "category": "vector",
+      "types": [
+        "milvus"
+      ],
+      "language": "JSON query",
+      "dialect": null,
+      "sign_in": [
+        "password",
+        "API key",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "zilliz",
+        "qdrant",
+        "weaviate",
+        "chroma",
+        "pinecone"
+      ]
+    },
+    {
+      "id": "pinecone",
+      "name": "Pinecone",
+      "category": "vector",
+      "types": [
+        "pinecone"
+      ],
+      "language": "JSON query",
+      "dialect": null,
+      "sign_in": [
+        "API key"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "qdrant",
+        "weaviate",
+        "chroma",
+        "milvus",
+        "zilliz"
+      ]
+    },
+    {
+      "id": "qdrant",
+      "name": "Qdrant",
+      "category": "vector",
+      "types": [
+        "qdrant"
+      ],
+      "language": "JSON query",
+      "dialect": null,
+      "sign_in": [
+        "API key",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "weaviate",
+        "chroma",
+        "milvus",
+        "zilliz",
+        "pinecone"
+      ]
+    },
+    {
+      "id": "weaviate",
+      "name": "Weaviate",
+      "category": "vector",
+      "types": [
+        "weaviate"
+      ],
+      "language": "JSON query",
+      "dialect": null,
+      "sign_in": [
+        "API key",
+        "none"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "qdrant",
+        "chroma",
+        "milvus",
+        "zilliz",
+        "pinecone"
+      ]
+    },
+    {
+      "id": "zilliz",
+      "name": "Zilliz Cloud",
+      "category": "vector",
+      "types": [
+        "zilliz"
+      ],
+      "language": "JSON query",
+      "dialect": null,
+      "sign_in": [
+        "API key",
+        "password"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "milvus",
+        "qdrant",
+        "weaviate",
+        "chroma",
+        "pinecone"
+      ]
+    },
+    {
+      "id": "excel-online",
+      "name": "Excel Online",
+      "category": "saas",
+      "types": [
+        "excelonline",
+        "excel-online"
+      ],
+      "language": "A1 ranges",
+      "dialect": null,
+      "sign_in": [
+        "Entra ID",
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "google-sheets",
+        "files"
+      ]
+    },
+    {
+      "id": "google-sheets",
+      "name": "Google Sheets",
+      "category": "saas",
+      "types": [
+        "sheets",
+        "googlesheets",
+        "google-sheets",
+        "gsheets"
+      ],
+      "language": "A1 ranges",
+      "dialect": null,
+      "sign_in": [
+        "service account",
+        "Google Cloud",
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "excel-online"
+      ]
+    },
+    {
+      "id": "dataverse",
+      "name": "Microsoft Dataverse",
+      "category": "saas",
+      "types": [
+        "dataverse"
+      ],
+      "language": "SQL",
+      "dialect": "T-SQL",
+      "sign_in": [
+        "Entra ID"
+      ],
+      "server_read_only": "yes",
+      "write_mode": false,
+      "see_also": [
+        "sqlserver"
+      ]
+    },
+    {
+      "id": "salesforce",
+      "name": "Salesforce",
+      "category": "saas",
+      "types": [
+        "salesforce",
+        "sfdc"
+      ],
+      "language": "SOQL",
+      "dialect": null,
+      "sign_in": [
+        "CLI login",
+        "token"
+      ],
+      "server_read_only": "role",
+      "write_mode": false,
+      "see_also": [
+        "dataverse"
+      ]
+    }
+  ]
+}

@@ -7,6 +7,13 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Documentation for every database** (ENG-010): one page per database in
+  `docs/databases/`, each covering every sign-in method and setting gridpnt
+  supports, and a compact support grid generated from `docs/databases.json`.
+  General pages cover installing, connections, safety, your editor, AI agents,
+  keys, colours and the command line. The same pages are published at
+  https://datapnt.com/tools/gridpnt.
+- **A man page**, `man/gridpnt.1`, in every release archive (ENG-012).
 - **Firebird 3, 4 and 5** (DB-054): its own wire protocol with SRP login and
   wire encryption (ChaCha64, ChaCha, Arc4) written in-house, read-only
   transactions, typed rows including INT128, DECFLOAT and time zones, and a
@@ -109,6 +116,12 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The README is now a short landing page; the per-database settings moved to
+  `docs/`. Tests keep the docs in step with the code: every connection type
+  needs a page and a grid row, every `config add` flag must appear in the
+  help, the man page and `docs/cli.md`, and every link must resolve.
+- `gridpnt config --help` lists every flag and every connection type, from the
+  same tables the parser reads; several working flags were missing from it.
 - The SQL guard refuses `q'...'` and `nq'...'` strings for every database:
   Firebird and Oracle read them as one string that a lone quote does not
   end, while other dialects split them elsewhere, so a read could hide a
