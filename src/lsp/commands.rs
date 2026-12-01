@@ -58,6 +58,17 @@ pub fn lens_title(context: &Context) -> String {
 
 /// Code actions offering the dialect the statement looks written in, when
 /// that is not the document's. Never applied without being chosen.
+/// The first line that picks `dialect`. A connection the current directive
+/// names stays, exactly as written: the action changes the dialect and
+/// nothing else the user chose.
+fn directive_for(text: &str, dialect: &dialect::Dialect) -> String {
+    let connection = super::context::directive(text)
+        .and_then(|found| found.connection)
+        .map(|setting| format!("connection={} ", &text[setting.range]))
+        .unwrap_or_default();
+    format!("{} gridpnt: {connection}dialect={}", comment_for(dialect), dialect.id)
+}
+
 pub fn dialect_actions(uri: &str, text: &str, context: &Context, statement: Option<&Statement>) -> Vec<CodeAction> {
     let sample = statement.map_or(&text[context.body_start.min(text.len())..], |s| &*s.text);
     let Some(guessed) = sniff::guess(sample) else {
@@ -66,7 +77,7 @@ pub fn dialect_actions(uri: &str, text: &str, context: &Context, statement: Opti
     if guessed.id == context.dialect.id {
         return Vec::new();
     }
-    let directive = format!("{} gridpnt: dialect={}", comment_for(guessed), guessed.id);
+    let directive = directive_for(text, guessed);
     let line_edit = match &context.directive {
         Some(line) => Edit {
             range: line.start..line.end - line_break_len(&text[line.clone()]),
@@ -146,6 +157,23 @@ mod tests {
         assert_eq!(actions.len(), 2);
         assert_eq!(actions[0].command.as_ref().unwrap().arguments[1], "cypher");
         assert_eq!(actions[1].edits[0].new_text, "// gridpnt: dialect=cypher\n");
+    }
+
+    #[test]
+    fn rewriting_the_directive_keeps_its_connection() {
+        let text = "-- gridpnt: connection=\"night shift\"\nMATCH (n) RETURN n";
+        let context = resolve(&Inputs {
+            text,
+            uri: "file:///q.sql",
+            language_id: "sql",
+            session: None,
+            launch: None,
+            connections: &[],
+        });
+        let actions = dialect_actions("file:///q.sql", text, &context, None);
+        let edit = &actions[1].edits[0];
+        assert_eq!(edit.new_text, "// gridpnt: connection=\"night shift\" dialect=cypher");
+        assert_eq!(edit.range, 0..text.find('\n').unwrap());
     }
 
     #[test]

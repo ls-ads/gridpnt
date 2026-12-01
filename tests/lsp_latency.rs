@@ -111,18 +111,30 @@ fn completion_over_100000_tables_and_diagnostics_over_5000_lines() {
     eprintln!("first completion, index built meanwhile: {:.2?}", started.elapsed());
 
     let mut times = Vec::new();
+    let mut by_case: Vec<Vec<Duration>> = vec![Vec::new(); cases.len()];
     // Fewer rounds in a debug build, which is many times slower.
     let rounds = if cfg!(debug_assertions) { 5 } else { 20 };
     for _ in 0..rounds {
-        for position in &positions {
+        for (case, position) in positions.iter().enumerate() {
             let started = Instant::now();
             let answer = s.result(
                 "textDocument/completion",
                 json!({ "textDocument": { "uri": uri }, "position": position }),
             );
-            times.push(started.elapsed());
+            let took = started.elapsed();
+            times.push(took);
+            by_case[case].push(took);
             assert!(answer["items"].as_array().unwrap().len() <= 200);
         }
+    }
+    // Which kind of lookup costs what, for whoever tunes the index.
+    for (case, durations) in cases.iter().zip(&mut by_case) {
+        durations.sort();
+        eprintln!(
+            "  {case:<40} p50={:.2?} max={:.2?}",
+            percentile(durations, 50),
+            durations[durations.len() - 1]
+        );
     }
     let answer = s.result(
         "textDocument/completion",

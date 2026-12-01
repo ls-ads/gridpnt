@@ -43,13 +43,14 @@ fn classify(sql: &str) -> Verdict {
 }
 
 /// The language server reads each prefix of `text` into a tree that
-/// prints back to it, within a generous time. A long case (thousands of
-/// nested brackets, a 2 MiB string) is sampled, keeping the bytes read to
-/// some 2 MB, so the corpus stays quick to run.
+/// prints back to it, within a generous time. Every prefix of a case up to
+/// 2 KB is read; a longer case (thousands of nested brackets, a 2 MiB
+/// string) is sampled evenly, keeping the text read to some 2 MB, so the
+/// corpus stays quick to run.
 fn every_prefix_reads(language: QueryLanguage, text: &str) {
     let started = Instant::now();
     let len = text.len() as u64;
-    let step = (len / 256).max(len * len / 4_000_000).max(1) as usize;
+    let step = (len * len / 4_000_000).max(1) as usize;
     let ends = text.char_indices().map(|(at, _)| at).step_by(step).chain([text.len()]);
     for end in ends {
         let prefix = &text[..end];
