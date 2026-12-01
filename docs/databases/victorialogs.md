@@ -118,6 +118,15 @@ results), but the check still makes sure the text reads as LogsQL:
 
 See [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads LogsQL with an engine of its own. Completion offers
+`field:` filters, durations after `_time:`, the stream filters and
+values in the catalog above, and the pipes with what each takes. A pipe
+missing what it needs, such as `limit` with no number, is an error, and
+a field a query names, as with `as`, can be renamed. See
+[Your editor](../editor.md#logql-logsql-and-logs-insights).
+
 ## Notes
 
 - **Limits.** Each query asks for one log past the 10,000-row cap

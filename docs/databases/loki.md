@@ -138,6 +138,17 @@ outside strings, and flags other than `logfmt`'s `--strict` and
 `--keep-empty`. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads LogQL with an engine of its own. Completion offers
+the stream selectors and label values in the catalog above, the stages,
+line filters and durations; a query is checked as Loki checks it, so
+`rate` without a range is an error, with a quick fix that adds `[5m]`;
+and a label a query names, as in `json status="response.status"`, can
+be renamed. On the `# range` line, completion offers durations, and
+`step` for a metric query. See
+[Your editor](../editor.md#logql-logsql-and-logs-insights).
+
 ## Notes
 
 - **Limits.** A log query asks for one line past the 10,000-row cap, but

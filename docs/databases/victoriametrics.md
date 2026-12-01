@@ -109,6 +109,15 @@ every query as PromQL, so MetricsQL additions that do not read as PromQL,
 such as a `keep_metric_names` modifier, are refused. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads a VictoriaMetrics connection's documents as
+MetricsQL: completion and hover know MetricsQL's own functions, such as
+`rollup`, and types are not checked, since MetricsQL is lenient about
+them. Completion also offers MetricsQL's `default`, `if`, `ifnot`,
+`limit` and `keep_metric_names`, which the read-only check refuses, as
+above. See [Your editor](../editor.md#promql-and-metricsql).
+
 ## Notes
 
 - **Limits.** VictoriaMetrics is sent no series `limit`; the table stops at

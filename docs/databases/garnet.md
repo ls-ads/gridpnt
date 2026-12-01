@@ -87,6 +87,14 @@ The commands that run are those listed on the
 writes, scripts, `SELECT`, `INFO`, `KEYS` and administrative commands are
 refused. See [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads each line as one command, as on
+[Redis](redis.md#in-your-editor): completion of the commands gridpnt
+runs and of the cached keys, hover and signature help for each
+command's arguments, and a quick fix that turns a refused `KEYS` into a
+`SCAN`. See [Your editor](../editor.md#redis-commands).
+
 ## Notes
 
 - **Limits, results and cancel** are as on [Redis](redis.md#notes):

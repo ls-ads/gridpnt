@@ -167,6 +167,18 @@ exactly the cells the query names. Previewing a sheet reads it whole, up
 to the preview's 1,000 rows, and `Y` copies `'Sheet'!A1:Z100`. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` completes sheet names, quoted when they need it, and after
+`!` the columns by letter with their headers, or the whole grid, such as
+`A1:Z1000`; hover shows the cells a range covers; and a range that
+starts past the sheet's last row or column is marked. Since the catalog
+is not remembered, the language server has it only while it may open
+the connection: run `gridpnt lsp NAME` with this connection's name, or
+choose the connection with
+[`gridpnt.useConnection`](../editor.md#commands). See
+[Your editor](../editor.md#a1-ranges).
+
 ## Notes
 
 - **Rows.** gridpnt asks only for the header, the row cap (10,000) and one

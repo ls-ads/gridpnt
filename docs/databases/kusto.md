@@ -115,6 +115,16 @@ Every request also asks the server to refuse writes, callouts, external
 data, other clusters and sandboxed code, and to read the text only as KQL.
 See [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads KQL with an engine of its own that follows the
+columns down a pipeline, from the catalog's tables through `extend`,
+`project`, `summarize` and `join`. Completion offers the columns a stage
+has and only the operators gridpnt runs. A table or column the cache
+does not have is marked, and so is an operator written in the wrong
+case, since Kusto's are case-sensitive. See
+[Your editor](../editor.md#kql).
+
 ## Notes
 
 - **Limits.** The server is asked for one row past the 10,000-row cap, and

@@ -133,6 +133,16 @@ groups or tables, as are `;`, `{`, `}`, `:`, text that is not plain ASCII
 outside quotes, and a backslash before a closing quote. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads Logs Insights with an engine of its own: completion
+of the commands gridpnt runs, the fields the catalog found in each log
+group, functions and aggregations. On the `-- log groups:` line it
+completes the cached log groups, shows each one's size and fields on
+hover, and marks a name the cache does not have, with a quick fix for a
+misspelling. See
+[Your editor](../editor.md#logql-logsql-and-logs-insights).
+
 ## Notes
 
 - **Cost.** Every query is warned about first and runs when sent again

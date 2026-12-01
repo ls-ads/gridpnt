@@ -116,6 +116,16 @@ only these procedures: `db.labels`, `db.relationshipTypes`,
 `dbms.components`. Plugins such as APOC and GDS are refused, since they
 can write or reach the network. See [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads Cypher with an engine of its own. Completion offers
+the labels, relationship types and properties in the catalog above, the
+variables in scope, and only the clauses and procedures gridpnt runs. A
+label or relationship type the cached catalog does not have is marked,
+with a quick fix for a misspelling; variables can be renamed; and
+formatting puts each clause on a line of its own. See
+[Your editor](../editor.md#cypher).
+
 ## Notes
 
 - **Limits.** Reading stops one row past the row cap (10,000 rows, a

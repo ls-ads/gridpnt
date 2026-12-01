@@ -106,6 +106,14 @@ refuses SPARQL Update, `SERVICE` and more than one operation;
 [SPARQL 1.1 endpoints](sparql.md#what-you-can-query) has the full list, and
 [the read-only check](../safety.md#the-read-only-check) the reasons.
 
+## In your editor
+
+`gridpnt lsp` reads queries with its SPARQL engine, as for every
+[SPARQL endpoint](sparql.md#in-your-editor): completion of the classes
+and predicates above, written with the query's prefixes, rename of
+variables and prefixes, and a warning for a prefix the query uses
+without declaring. See [Your editor](../editor.md#sparql).
+
 ## Notes
 
 - A query with no `LIMIT` gets one past the row cap, and reading stops

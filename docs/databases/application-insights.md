@@ -101,6 +101,14 @@ operators, no `set` statements, no plugins that run code or call other
 services, no `externaldata`, `external_table` or `cluster()`, and no control
 commands. See [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads KQL here as for
+[Azure Data Explorer](kusto.md#in-your-editor): completion of the
+app's tables and of the columns each stage of a query has, and only of
+the operators gridpnt runs, with warnings for a table or column the
+cache does not have. See [Your editor](../editor.md#kql).
+
 ## Notes
 
 - **Limits.** gridpnt appends `| take` with one row past the 10,000-row cap,

@@ -95,6 +95,15 @@ the word is an attribute after `.`), user-defined functions
 (`group::name`), `CALL` and `APPLY`, `;`, comments and unquoted non-ASCII
 text. AQL's own functions cannot change data. See [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads AQL with an engine of its own. Completion offers
+collections, the variables in scope and, after `doc.`, the attributes
+sampled from the collection a `FOR` iterates; variables can be renamed;
+a collection the cache does not have is marked; and formatting puts each
+operation on a line of its own, indented under its `FOR`. See
+[Your editor](../editor.md#aql-and-surrealql).
+
 ## Notes
 
 - **Limits.** Results come in batches of up to 1,000, and gridpnt stops

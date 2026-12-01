@@ -95,6 +95,17 @@ commands are refused. The Redis commands listed on the
 [Redis page](redis.md#what-you-can-query) run too. See
 [Safety](../safety.md).
 
+## In your editor
+
+A FalkorDB connection is a Redis one, so `gridpnt lsp` reads its
+documents as [Redis commands](../editor.md#redis-commands). Inside the
+query string of `GRAPH.RO_QUERY`, the [Cypher](../editor.md#cypher)
+engine answers: completion, hover, signature help, the definitions and
+references of variables, and its checks, such as a variable used where
+none is bound. It has no catalog there, since a Redis catalog lists
+keys, so labels complete from the query itself and are never marked
+unknown.
+
 ## Notes
 
 - **Limits.** A result keeps up to 10,000 rows and 16 MiB; a reply cut off

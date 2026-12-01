@@ -179,6 +179,15 @@ that do not balance, a string or IRI never closed, a line break inside a
 one-line string, control characters, and a `FROM` not followed by an IRI.
 See [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads SPARQL with an engine of its own, for this type and
+every preset. It completes the classes and predicates above, written
+with a prefix the query declares, or a well-known one it offers to
+declare; it renames variables and prefixes; and it warns of a prefix
+the query uses without declaring, which an endpoint that does not
+predefine it refuses. See [Your editor](../editor.md#sparql).
+
 ## Notes
 
 - **Rows.** A `SELECT`, `CONSTRUCT` or `DESCRIBE` with no `LIMIT` of its

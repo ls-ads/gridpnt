@@ -182,6 +182,15 @@ words (`INSERT`, `DELETE`, `LOAD`, `CLEAR`, `CREATE`, `DROP` and the
 like), `SERVICE` (which would make Neptune query another host) and a
 second operation after `;`.
 
+## In your editor
+
+`gridpnt lsp` reads a `neptune` connection's openCypher with its
+[Cypher](../editor.md#cypher) engine, which completes and checks the
+labels, relationship types and properties of the catalog above. It
+reads a `neptune-sparql` connection's queries with its
+[SPARQL](../editor.md#sparql) engine, which offers the classes and
+predicates above, written with the query's prefixes.
+
 ## Notes
 
 - **Timeout.** Each openCypher query starts with Neptune's

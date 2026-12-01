@@ -219,6 +219,16 @@ exposes the server's configuration) and `KEYS` (use `SCAN`).
 `FT.AGGREGATE ... WITHCURSOR` is refused, since its cursor stays on the
 server. See [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads each line as one command. Completion offers only the
+commands in the table above, their options, and the cached keys, those
+of the type the command reads first; hover and signature help explain
+each argument. A command gridpnt runs, given arguments it does not take,
+is marked where they go wrong, and a refused `KEYS` or `SORT` gets a
+quick fix to `SCAN` or `SORT_RO`. See
+[Your editor](../editor.md#redis-commands).
+
 ## Notes
 
 - **Limits.** A result keeps up to 10,000 rows (a preview 1,000) and

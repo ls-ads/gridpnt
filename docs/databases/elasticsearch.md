@@ -152,6 +152,16 @@ money, and `FORK` (a `|` inside brackets). It refuses a `;`, nested
 `\t`, `\n`, `\r`, `\"` and `\\`, and spaces ES|QL does not accept. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads ES|QL with an engine of its own that follows columns
+through the pipeline, from the fields of the indexes `FROM` names
+through `EVAL`, `STATS`, `RENAME`, `KEEP` and the rest. Completion
+offers the columns at the cursor and only the commands gridpnt runs; a
+column no index or command has is marked, once the indexes' fields are
+cached; and a column the query makes can be renamed. See
+[Your editor](../editor.md#spl-and-esql).
+
 ## Notes
 
 - **Limits.** gridpnt adds `| LIMIT` with one row past the 10,000-row cap,

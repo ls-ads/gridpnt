@@ -5,7 +5,8 @@ sends SQL from the editor to a running gridpnt. `gridpnt lsp` is a
 language server for every query language gridpnt connects to: it marks
 the statements gridpnt would refuse, completes names from your catalog,
 and sends the statement you choose to the gridpnt beside your editor. For
-SQL and the JSON query languages, such as MongoDB's, it does more: see
+every language but PartiQL, InfluxQL and SOQL it does more, from SQL and
+MongoDB's queries to Cypher, KQL and Redis commands: see
 [What each language gets](#what-each-language-gets).
 
 ## Run SQL from your editor
@@ -441,10 +442,10 @@ gridpnt connects to 27 query languages. Every one of them gets:
   and columns in the cached catalogs of every connection, up to 200 at a
   time.
 
-SQL and the JSON languages also have an engine of their own, which reads
-each statement as you type, even half written, and knows what may come
-next and what each name refers to. What a language gets on top of the
-list above depends on its group:
+All but three of them also have an engine of their own, which reads each
+statement as you type, even half written, and knows what may come next
+and what each name refers to. What a language gets on top of the list
+above depends on its group:
 
 - **SQL with its own grammar**: the `generic`, `postgres`, `mysql`,
   `sqlite` and `duckdb` dialects, and `access`, whose queries run in
@@ -456,9 +457,12 @@ list above depends on its group:
 - **JSON**: MongoDB's query language, CouchDB Mango, Firestore queries,
   vector search, Solr's JSON requests, etcd, Azure Table, Meilisearch and
   the Firebase Realtime Database.
-- **Other languages**: PartiQL, InfluxQL, SOQL, Cypher, KQL, PromQL and
-  MetricsQL, LogQL, LogsQL, Logs Insights, SPL, ES|QL, SPARQL, AQL,
-  SurrealQL, Redis commands and A1 ranges.
+- **Text languages**: Cypher, KQL, PromQL and MetricsQL, LogQL, LogsQL,
+  Logs Insights, SPL, ES|QL, SPARQL, AQL, SurrealQL, Redis commands and
+  A1 ranges, each read by an engine of its own; see
+  [The text languages](#the-text-languages).
+- **Other languages**: PartiQL, InfluxQL and SOQL, which get only the
+  list above.
 
 | Feature | SQL with its own grammar | Other SQL | JSON | Other languages |
 |---|---|---|---|---|
@@ -474,9 +478,29 @@ list above depends on its group:
 | Outline | Statements, CTEs, created tables | Statements, CTEs, created tables | Statements, keys, pipeline stages | Statements |
 | Semantic highlighting | Names by what they name | Names by what they name | Keys, operators, filters | Comments, strings, numbers |
 
-Engines for more languages, and grammars for more SQL dialects, are being
-added. A Solr document can hold both SQL and JSON requests; each statement
-is read by the engine it is written for.
+The text languages' engines differ from one another, so each has a row
+of its own. Each of them also highlights names by what they name, such
+as labels, tables, fields, variables and functions.
+
+| Language | Completion | Hover | Signature help | Diagnostics of its own | Definition, references, rename | Formatting | Code actions | Inlay hints |
+|---|---|---|---|---|---|---|---|---|
+| Cypher | Clauses, labels, relationship types, properties, variables, functions, procedures | Functions, procedures, labels, properties, variables, clauses | Functions, procedures | Syntax, unknown labels and types, unbound variables, parameters, argument counts | Variables | One clause a line | Fix a misspelt name | Parameter names |
+| KQL | Tables, `let` names, operators, columns by stage, functions, plugins | Tables, columns, operators, functions, `let` names | Functions, operators | Syntax, keyword case, unknown tables and columns, argument counts | `let` names | One stage a line | Fix case or a misspelt name | Names of unnamed aggregates |
+| PromQL and MetricsQL | Metrics, labels, label values, functions, durations | Metrics, labels, functions, durations | Functions | Syntax, types, unknown functions, metrics and labels, argument counts | No | One line, broken past 100 characters | Fix a misspelt name, add a range | Parameter names |
+| LogQL | Selectors, labels, values, stages, line filters, functions, durations | Stages, filters, functions, labels, durations | Functions | Syntax, what Loki refuses, unknown stream labels, argument counts | Labels the query names | One line, broken past 100 characters | Fix a misspelt label, add a range | Parameter names |
+| LogsQL | Fields, stream filters, values, pipes, functions, durations | Pipes, filters, functions, fields, durations | Functions | Syntax, incomplete pipes, unknown stream fields, argument counts | Fields the query names | One pipe a line past 100 characters | Fix a misspelt field | Parameter names |
+| Logs Insights | Commands, fields, functions, log groups, durations | Commands, functions, fields, log groups | Functions | Syntax, misplaced aggregations, unknown log groups, argument counts | Fields the query names | One command a line | Fix a misspelt log group | Parameter names |
+| SPL | Commands, indexes, source types, fields, options, functions | Commands, functions, indexes, source types, fields | Functions | Syntax, unknown indexes, `#` lines | Fields the query makes | One command a line | Fix a command or function | Parameter names before literals |
+| ES\|QL | Commands, indexes, columns by stage, functions, types | Commands, functions, indexes, columns | Functions | Syntax, unknown indexes and columns | Columns the query makes | One command a line | Fix a command, function or column | Parameter names before literals |
+| SPARQL | Keywords, variables, prefixes, classes, predicates, functions | Variables, IRIs, prefixes, functions, keywords | Functions | Syntax, undeclared and unused prefixes, unbound variables, unknown classes | Variables and prefixes | One triple a line | Declare a prefix, write IRIs short or in full | Parameter names before literals |
+| AQL | Operations, collections, variables, attributes, functions | Variables, collections, attributes, functions | Functions | Syntax, unknown collections | Variables | One operation a line | Fix a collection, variable or function | Parameter names before literals |
+| SurrealQL | Statements, tables, fields, parameters, functions | Parameters, tables, fields, functions | Functions | Syntax, unset parameters, unknown tables | Parameters | One clause a line | Fix a table or function | Parameter names before literals |
+| Redis commands | Read commands, options, keys | Commands, options, keys | Commands | Syntax, wrong arguments | No | One space between arguments | Use a command that reads, fix a name | Parameter names before numbers |
+| A1 ranges | Sheets, columns | Sheets, ranges | No | Unknown sheets, ranges past the grid | No | No | Quote, fix or reorder | No |
+
+Engines for the other languages, and grammars for more SQL dialects, are
+being added. A Solr document can hold both SQL and JSON requests; each
+statement is read by the engine it is written for.
 
 #### SQL
 
@@ -656,6 +680,505 @@ The pages for [MongoDB](databases/mongodb.md#in-your-editor),
 [Solr](databases/solr.md#in-your-editor) say what else their languages
 get.
 
+#### The text languages
+
+Each text language has an engine of its own, with a parser for its
+grammar that carries on past mistakes, so the query you are typing still
+has a shape. What they share:
+
+- **Completion** follows the place in the statement, and offers only
+  what the read-only check lets run: the commands, clauses, operators and
+  procedures that read, but for a few words of MetricsQL's (see
+  [PromQL and MetricsQL](#promql-and-metricsql)). Names come from the
+  connection's catalog, as [below](#the-catalog-and-function-lists), and
+  from the names the query makes. In SPL, ES|QL, SPARQL, AQL and
+  SurrealQL a function comes with its required parameters as
+  placeholders, in editors that take snippets. In those five, Redis
+  commands and A1 ranges, a completion replaces the whole name typed,
+  `$`, `:` and quotes included, where an editor's idea of a word would
+  stop short.
+- **Hover** shows a function's signature and what it does, a command's
+  or clause's syntax, and what the cached catalog holds of a name.
+- **Signature help**, in all but A1 ranges, shows the parameters of the
+  call or command you are typing, and which one you are on.
+- **Diagnostics**, with the [codes](#diagnostic-codes) below: syntax
+  errors (`syntax`) at every place a statement does not parse, in all but
+  A1 ranges, and names the cached catalog does not have
+  (`unknown-name`), as warnings.
+- **Code actions**, in all but SPARQL, change a misspelt name to the
+  closest one the catalog or the language has.
+- **Formatting** of the document, or of the statements a selection
+  touches, changes only the whitespace between words, and in Cypher the
+  case of keywords. Comments stay where they were, and formatting twice
+  changes nothing more. Cypher, KQL, PromQL, MetricsQL and the log
+  languages leave a statement with a syntax error as written; SPL, ES|QL,
+  SPARQL, AQL and SurrealQL lay it out all the same.
+- **The outline** lists each statement, with the names it binds or the
+  commands it runs where it has them.
+
+#### Cypher
+
+The Cypher engine serves Neo4j, Amazon Neptune's openCypher, and the
+queries inside FalkorDB's `GRAPH.RO_QUERY` (see
+[Redis commands](#redis-commands)). It follows Cypher's scoping: a
+pattern binds the variables it introduces, `WITH` keeps only what it
+lists, `UNION` starts again, and a subquery sees the variables around it.
+
+- **Completion**: the clauses that may come next, only those that read;
+  labels after `:` in a node, and relationship types after `:` in a
+  relationship; a variable's properties after `p.`, by the labels it was
+  matched with, and the keys of a pattern's `{...}`; the variables in
+  scope, functions and the words that start a value, with namespaced
+  functions a part at a time (`date.` offers `truncate`); after `CALL`,
+  the procedures gridpnt runs, and after `YIELD`, the columns the
+  procedure returns. Labels, types and properties come from the catalog
+  and from the patterns the document writes, so a document with no
+  connection still completes the names it uses.
+- **Hover** on a function or procedure, with the columns a procedure
+  yields; a label or relationship type, with the properties seen in a
+  sample; a property, with its types under the variable's labels; a
+  variable, with what it is bound to, such as `node (:Person)`; and a
+  clause's keyword.
+- **Signature help** for functions and procedures, and for `all`, `any`,
+  `none`, `single` and `reduce`.
+- **Diagnostics**: syntax errors; and with the code `unknown-name`, as
+  warnings, a label or relationship type the cached catalog does not
+  have, a variable used where none is bound (in a statement that parses),
+  and a `$parameter`, which has no value, since gridpnt sends Cypher
+  without parameters; and as an error, a function called with the wrong
+  number of arguments.
+- **Definition, references, highlights and rename** for variables.
+  Labels, relationship types and property keys belong to the graph, not
+  to the query, so they are not renamed. A new name that is not a plain
+  word, or is one Cypher reserves, is written in backticks, and one that
+  another variable of the statement has is refused.
+- **Formatting** as Neo4j's style guide writes Cypher: one clause a line,
+  `YIELD` on its `CALL`'s line, and a subquery's clauses indented two
+  spaces inside its braces; keywords in upper case, and `true`, `false`
+  and `null` in lower case; patterns tight, as
+  `(a:Person)-[:KNOWS]->(b)`, and maps as `{name: 'x'}`. An empty line
+  between clauses is kept.
+- **Code actions** change a misspelt label, relationship type or variable
+  to the closest one.
+- **Inlay hints** name the parameter before each argument of a call that
+  takes two or more, as in `substring(original: 'abc', start: 1)`.
+- **The outline** lists each statement with the variables it binds.
+
+#### KQL
+
+The KQL engine serves Azure Data Explorer, Fabric Eventhouse, Azure
+Monitor Logs and Application Insights. It follows the columns down a
+pipeline as Kusto does: a table's come from the catalog and a `let`
+name's from its value; `extend` adds, `project` keeps what it lists,
+`summarize` leaves its groups and aggregates (with Kusto's names for
+unnamed ones, such as `count_`), and `join` and `lookup` add the other
+side's. After an operator it does not follow, such as a plugin, the
+columns are only "at least these", and none is called unknown.
+
+- **Completion**: tables, `let` names and source commands such as `print`
+  where a query starts; after `|`, the operators gridpnt runs; where a
+  value goes, the columns at that stage (aggregations first in
+  `summarize`), functions and `let` names; plugins after `evaluate`,
+  chart types after `render`, join kinds after `kind=`, a database's
+  tables after `database('...').`, and the words that may follow a value,
+  such as `by`, `asc`, `has` and `and`.
+- **Hover** on a table, with its database, description and columns; a
+  column, with its type and where it comes from; an operator, with its
+  syntax; a function; and a `let` name, with its definition.
+- **Signature help** for functions, and for an operator's syntax, with
+  the part you are in.
+- **Diagnostics**: syntax errors; and with the code `unknown-name`, as
+  errors, a word in the wrong case, such as `Where`, since KQL is
+  case-sensitive, and a call with the wrong number of arguments; as
+  warnings, a table or view the cached catalog does not have, once it
+  holds some, and a column a stage does not receive, when every column
+  before it is known.
+- **Definition, references, highlights and rename** for `let` names and
+  the parameters of a `let` function. Tables and columns are not renamed,
+  not even a column the query makes with `extend`. A new name that is not
+  a plain word is written as `['my name']`.
+- **Formatting** as Kusto's own editors write KQL: each `let` statement
+  and the query on lines of their own, and each `|` stage on a line of
+  its own; a pipeline inside brackets stays on its line, and a function's
+  body is indented four spaces. Nothing changes case.
+- **Code actions** write a word in the right case, and change a misspelt
+  table or column to the closest one.
+- **Inlay hints** show the name Kusto gives each unnamed aggregate of
+  `summarize`, as in `count_ = count()`.
+- **The outline** lists each statement with its `let` names and
+  functions.
+
+#### PromQL and MetricsQL
+
+One engine reads PromQL, for Prometheus and the services that speak it,
+and MetricsQL, for VictoriaMetrics. The catalog gives metric names with
+their types, and each metric's label names.
+
+- **Completion**: metric names, functions and aggregations where a value
+  goes; a metric's label names inside its `{...}` and in a label list
+  such as `by (...)`; a label's values after a matcher's operator and
+  inside its quotes, from the document's other matchers for that label,
+  since the catalog keeps no values; durations inside `[...]` and after
+  `offset`; `start()` and `end()` after `@`; and the operators and
+  modifiers that may follow a value. MetricsQL's own functions are
+  offered only in a MetricsQL document, and with them its `default`,
+  `if`, `ifnot`, `limit` and `keep_metric_names`, though the read-only
+  check, which reads every query as PromQL, refuses those five words.
+- **Hover** on a metric, with its type and labels; a label; a function or
+  aggregation; a duration, such as `5m`; and a keyword.
+- **Signature help** for functions and aggregations.
+- **Diagnostics**: syntax errors; and with the code `unknown-name`, as
+  warnings, a metric, or a label of a metric, that the cached catalog
+  does not have, and as errors, what Prometheus would refuse in a query
+  that parses: an instant vector given to a function that needs a range
+  vector, a range after anything but a series selector (a subquery such
+  as `[30m:1m]` aside), a range vector or a string given to an operator,
+  two scalars compared without `bool`, a range query whose expression is
+  a range vector, an unknown function, and a call with the wrong number
+  of arguments. MetricsQL is lenient about types, so in a MetricsQL
+  document only names and argument counts are checked, and an unknown
+  function is only a warning.
+- **No definition, references or rename**: a query names nothing of its
+  own.
+- **Formatting** on one line, spaced as Prometheus prints a query:
+  `sum by (job) (rate(http_requests_total{job="api"}[5m]))`. A query
+  longer than 100 characters is broken at its outermost level: an
+  operator goes on a line of its own between its operands, or each
+  argument of a call on a line of its own, indented two spaces.
+- **Code actions** change a misspelt metric, label or function to the
+  closest one, and add `[5m]` where a function needs a range vector and
+  is given a series selector.
+- **Inlay hints** name the parameter before each argument of a call that
+  takes two or more, as in `topk(k: 5, v: up)`.
+- **Header lines**: see [below](#header-lines).
+
+#### LogQL, LogsQL and Logs Insights
+
+The three log languages, for Grafana Loki, VictoriaLogs and CloudWatch
+Logs Insights, read a query as a pipeline: a stream selector or filters,
+then stages, pipes or commands after `|`. The catalog gives Loki's stream
+labels and their values, VictoriaLogs' stream fields and their values,
+and the log groups of Logs Insights with the fields found in each. Their
+header lines are [below](#header-lines).
+
+- **Completion in LogQL**: where a query starts, the stream selectors the
+  catalog knows, such as `{app="api"}`, and the range functions and
+  aggregations; in a selector, label names, then a label's values; after
+  a selector or a stage, the line filters and stages (`|= "…"`,
+  `| json` ...), and inside a range function, a range such as `[5m]`;
+  `logfmt`'s flags; and labels after `unwrap`, `drop` and `keep`, and in
+  `by (...)`.
+- **Completion in LogsQL**: `field:` for each field the catalog and the
+  query know; durations after `_time:`; the cached stream filters after
+  `_stream:`; the filter calls, and a stream field's values, after
+  another `field:`; and after `|`, the pipes, then what each takes.
+- **Completion in Logs Insights**: the commands gridpnt runs, then what
+  each takes: fields (the built-in `@` ones, the log groups' and those
+  the query names) and functions, with aggregations first in `stats`;
+  and after a value, the words that may follow it, such as `as`, `by` and
+  `like`.
+- **Hover** on a stage, pipe or command, with its syntax; a line filter
+  or a LogQL flag; a function; a duration; and a label or field: a stream
+  label's values, a built-in field's meaning, the log groups a field was
+  found in, or the stage that names one of the query's own.
+- **Signature help** for functions, and for LogsQL's filter calls, such
+  as `range(min, max)`.
+- **Diagnostics**: syntax errors; and with the code `unknown-name`, as
+  warnings, a stream label, stream field or log group the cached catalog
+  does not have, and as errors, a call with the wrong number of
+  arguments and what the database would refuse in a query that parses.
+  Loki refuses a range function with no range or no log query,
+  `| unwrap` where the function does not take it or left out where it
+  must be, log lines where numbers belong, a range outside a range
+  function, and a selector whose every matcher also matches an empty
+  value; VictoriaLogs, a pipe missing what it needs, such as `limit` with
+  no number or `stats` with no function; Logs Insights, an aggregation
+  outside `stats`.
+- **Definition, references, highlights and rename** for the names a
+  query gives: in LogQL, a label `json` or `logfmt` extracts as
+  `name="path"`, or `label_format` makes; in LogsQL, a name after `as`, a
+  `stats` result named without `as`, and the new name in `copy` or
+  `rename`; in Logs Insights, a name after `as` or `into`, and the names
+  `parse` gives. A name from the logs, such as a stream label or
+  `@message`, is not the query's to change, so it is not renamed. A new
+  LogQL label is letters, digits and `_`, not starting with a digit; a
+  LogsQL field that needs quotes gets double quotes, and a Logs Insights
+  one backticks. A name inside a `line_format` template is not renamed.
+- **Formatting of LogQL** as Loki's own prettifier lays it out: on one
+  line when it fits in 100 characters, otherwise broken open from the
+  outside in, with a log query's line filters and stages each on a line
+  under its selector, and a call's arguments each on a line of its own.
+- **Formatting of LogsQL** never joins words you kept apart, nor parts
+  words you wrote together, since `err*` and `err *` are not the same
+  filter. It takes the spaces from inside brackets and before a comma,
+  puts one after a comma and around `|`, and makes any run of spaces
+  one; a query longer than 100 characters puts each pipe on a line of
+  its own.
+- **Formatting of Logs Insights** puts each command on a line of its own,
+  from the second on starting with `| `, and keeps the case you wrote.
+- **Code actions** change a misspelt stream label, stream field or log
+  group to the closest one, and in LogQL add `[5m]` after a range
+  function's log query.
+- **Inlay hints** name the parameter before each argument of a call that
+  takes two or more, as in `quantile_over_time(phi: 0.99, ...)`.
+- **The outline** lists each query with the names it gives.
+
+#### Header lines
+
+PromQL, MetricsQL and the log languages take lines that gridpnt reads
+before the query, and removes before sending it: `# range <duration>`,
+with `step <duration>` in PromQL, MetricsQL and a LogQL metric query, and
+in Logs Insights `-- log groups: <name>, ...`. The database pages say
+what each asks for. In PromQL and MetricsQL only a query's first line can
+be one; in the log languages, each line at the top, up to the query.
+
+- **Completion** on a `# range` line offers durations, then `step` and
+  durations again where a step is allowed; on a `-- log groups:` line,
+  the cached log groups the line does not name yet.
+- **Hover** says what the line asks for, such as "a range query over the
+  last 6 hours, a point every 5 minutes", and on a log group's name, its
+  class, stored size and the fields found in it.
+- **Diagnostics**: a log group the cached catalog does not have is a
+  warning (`unknown-name`), with a quick fix for a misspelling, unless
+  the cache holds 10,000 log groups, the most gridpnt lists, when it may
+  just be past the end of the list. In PromQL, a range query whose
+  expression is a range vector, such as `up[5m]`, is an error.
+- **Formatting** keeps the header lines first, as written.
+
+SPL takes `# range` lines too, and its engine reads them as comments. A
+`#` line after them is part of the search, since SPL has no `#`
+comments, and is marked as such (`not-a-comment`, information).
+
+#### SPL and ES|QL
+
+SPL, for Splunk, and ES|QL, for Elasticsearch, are pipelines of commands
+joined by `|`, and their engines follow the fields, or columns, along the
+pipeline: those of the indexes the query reads, as the catalog has them,
+then what each command makes, replaces or drops. In SPL, `eval`,
+`rename`, `stats ... as`, `rex` groups, `spath` and `lookup` make
+fields; in ES|QL, `ROW`, `EVAL`, `STATS`, `RENAME`, `DISSECT`, `GROK`,
+`ENRICH`, `LOOKUP JOIN` and `CHANGE_POINT` make columns, and `KEEP` and
+`DROP` narrow them.
+
+- **Completion**: after `|`, the commands gridpnt runs. In SPL, indexes
+  after `index=` and their source types after `sourcetype=`, search terms
+  such as `earliest=`, a command's options, such as `span=`, and the
+  statistics functions in `stats`, `chart`, `timechart` and the like. In
+  ES|QL, the source commands where a query starts, indexes after `FROM`,
+  metadata fields after `METADATA`, and types after `::`. In both, the
+  fields or columns there are at the cursor, and functions where a value
+  goes, in ES|QL aggregations only in `STATS`, and first there.
+- **Hover** on a command, with its syntax; a function; an index, with its
+  fields, or in SPL its source types; an SPL source type or option; and a
+  field or column, with its type and where it comes from, or the command
+  that made it and on which line.
+- **Signature help** for functions.
+- **Diagnostics**: syntax errors; and with the code `unknown-name`, as
+  warnings, an index the cached catalog does not have (in ES|QL, also a
+  data stream or alias), and in ES|QL a column that no index or earlier
+  command has, once every index the query reads has its fields cached.
+  In SPL, a `#` line after the [header lines](#header-lines) is marked as
+  search text.
+- **Definition, references, highlights and rename** for the fields and
+  columns a query makes. References and highlights also find the uses of
+  one an index has, but that one is the data's, so it is not renamed. A
+  new SPL name may hold no quotes, `|`, brackets, backslashes or
+  backticks, and goes in single quotes where it needs them; a new ES|QL
+  name that is not a plain word goes in backticks.
+- **Formatting**: one command a line, each after the first starting with
+  `| `. SPL keeps the spaces inside a command, one for several, and adds
+  none between words written together, since in SPL a space can change
+  what is searched; ES|QL puts one space between words and around
+  operators, and none inside brackets.
+- **Code actions** change a misspelt command or function, and in ES|QL a
+  column no command has, to the closest one.
+- **Inlay hints** name the parameter before a literal argument, as in
+  `round(bytes, digits: 2)`.
+- **The outline** lists each query with its commands.
+
+#### SPARQL
+
+The SPARQL engine reads SPARQL 1.1 queries, for every SPARQL endpoint,
+Neptune's included. It binds two kinds of names: variables (`?x` and `$x`
+are one), each subquery being a scope of its own but for what it
+projects, and prefixes, declared by `PREFIX` and used by every prefixed
+name. The catalog gives classes, by their IRIs, and the predicates their
+instances use.
+
+- **Completion**: `PREFIX`, `BASE` and the query forms where a query
+  starts; after `PREFIX`, well-known prefixes with their namespaces, such
+  as `foaf:`, `schema:` and `wdt:`; the query's variables; inside a
+  pattern, the pattern keywords (`OPTIONAL`, `FILTER` ...), classes after
+  `a` or `rdf:type`, and predicates after a subject, those of the
+  subject's class first; functions in expressions; and solution modifiers
+  after the pattern. A class or predicate is written with a prefix the
+  query declares, else with a well-known prefix, which a code action then
+  declares, else as a full IRI.
+- **Hover** on a variable, with where it is bound and used; a prefixed
+  name or IRI, with what it stands for and, from the catalog, a class's
+  predicates or the classes whose instances use a predicate; a prefix
+  declaration; a function; and a keyword.
+- **Signature help** for functions, such as
+  `REGEX(text, pattern, [flags])`.
+- **Diagnostics**: syntax errors; a prefix the query does not declare
+  (`undeclared-prefix`, a warning: an endpoint that does not predefine it
+  refuses the query); a prefix declared and never used (`unused-prefix`,
+  a hint); a variable no pattern binds, so that it has no value
+  (`unbound-variable`, a warning); and a class after `a` that the cached
+  catalog does not have (`unknown-name`, a warning), checked only while
+  the catalog holds fewer than 500 classes, since it lists no more.
+- **Definition, references, highlights and rename** for variables and
+  prefixes, which the query binds itself, so any of them can be renamed.
+  A prefix's rename changes its `PREFIX` and every name written with it;
+  a variable keeps the `?` or `$` each use was written with.
+- **Formatting**: each `PREFIX` and `BASE` on a line of its own, then the
+  query form; `{` ends its line and `}` stands on its own; one triple a
+  line, with a `;` continuation indented; each pattern keyword and
+  solution modifier starts a line. A small group, of one triple and no
+  comment, stays on its line: `OPTIONAL { ?s ex:p ?o }`.
+- **Code actions** declare a well-known prefix a name uses; write the
+  query's full IRIs with prefixes, declaring the well-known ones they
+  need; and write the prefixed name at the cursor as a full IRI.
+- **Inlay hints** name the parameter before a literal argument.
+- **The outline** lists each query with its prefixes and the variables it
+  selects.
+
+#### AQL and SurrealQL
+
+AQL, for ArangoDB, and SurrealQL, for SurrealDB, read documents from
+collections or tables, whose attributes or fields the catalog samples.
+
+In AQL, `FOR`, `LET`, `COLLECT` (its groups, aggregates, `INTO` and
+`WITH COUNT INTO`), `WINDOW` and `PRUNE` bind variables. Each query and
+subquery is a scope that sees the scopes around it, and `COLLECT` hides
+the variables before it. A name that is no variable in scope is a
+collection, as AQL reads it.
+
+In SurrealQL, `LET` binds a parameter for the rest of the document, as a
+session keeps it: a `$name` is the last `LET $name` before it.
+SurrealDB's own parameters, such as `$this`, `$parent` and `$auth`, are
+bound by the server. The read-only check refuses `LET`, which changes
+the session, so a parameter a `LET` sets has no value in a query gridpnt
+runs.
+
+- **Completion in AQL**: the operations that read, where one may start;
+  collections after `FOR ... IN` and `WITH`, with the traversal words
+  (`OUTBOUND` ...) after `IN`; the variables in scope; and after `doc.`,
+  the attributes of the collection a `FOR` variable iterates.
+- **Completion in SurrealQL**: the statements that read (`SELECT`,
+  `INFO FOR` and `SHOW CHANGES FOR TABLE`); tables after `FROM`,
+  `INFO FOR TABLE` and a graph arrow (`->`); the fields of the tables a
+  `SELECT` reads, even where its `FROM` comes after the cursor; the
+  clauses that may follow; after `$`, the parameters set before the
+  cursor and SurrealDB's own; and a namespace's functions after
+  `string::` and the like. In both languages, a function comes with its
+  required parameters as placeholders.
+- **Hover** on a variable or parameter, with the operation or `LET` that
+  binds it and, for an AQL `FOR` variable, its collection; a collection
+  or table, with its attributes or fields; an attribute or field, with
+  its type; a function; and a keyword.
+- **Signature help** for functions, such as SurrealQL's
+  `string::slice(string, start, [length])`.
+- **Diagnostics**: syntax errors; with the code `unknown-name`, as
+  warnings, a collection or table the cached catalog does not have, and
+  in AQL a name that is neither a variable in scope nor a collection (a
+  view AQL reads with `SEARCH` is never marked, since the catalog does not
+  list views); and in SurrealQL a parameter no `LET` sets before it,
+  which SurrealDB reads as `NONE` (`unset-parameter`, a hint).
+- **Definition, references, highlights and rename** for AQL's variables
+  and SurrealQL's parameters. Names bound outside the query are not
+  renamed: AQL's `CURRENT`, `NEW` and `OLD`, and SurrealDB's own
+  parameters, which no parameter may be renamed to either. A new AQL name
+  must be a plain word and no keyword, and a variable written as
+  `{ name }` in an object becomes `{ name: new }`, so the attribute keeps
+  its name.
+- **Formatting**: AQL puts one operation a line, the operations after a
+  `FOR` indented under it, and a subquery of several operations on lines
+  of its own between its brackets. SurrealQL puts each clause of a
+  `SELECT` (`FROM`, `WHERE`, `ORDER BY` ...) on a line of its own, and
+  each statement after a `;` on a new line.
+- **Code actions** change a misspelt collection, table, AQL variable or
+  function to the closest one.
+- **Inlay hints** name the parameter before a literal argument, as in
+  `SUBSTRING(name, offset: 1, length: 2)`.
+- **The outline** lists each AQL query with its variables, and each
+  SurrealQL block of several statements with its statements.
+
+#### Redis commands
+
+Each line is one command, read as the read-only check reads it: words
+separated by spaces, a quoted part belonging to its word. The engine
+knows the commands gridpnt runs on Redis, Valkey and the compatible
+stores argument by argument, as the check allows them, so each argument
+has a role: a key, another parameter, an option word or an option's
+value.
+
+- **Completion**: at the start of a line, the read commands gridpnt
+  runs, and nothing that writes; then the option words that may stand
+  next, and a parameter's choices, such as `OBJECT`'s subcommands; for a
+  key, the keys of every cached database, those of the type the command
+  reads first, quoted when they hold spaces; and after `MATCH`, patterns
+  made from the cached keys, such as `user:*`.
+- **Hover** on a command, with its syntax, what it does and the kind of
+  value it reads; an option; a key, with its type and database, as the
+  catalog has them; and a parameter. On a command gridpnt does not run,
+  it says so.
+- **Signature help** shows the command's syntax and the argument you are
+  on: a parameter, or an option and its values.
+- **Diagnostics**: on a line the check accepts, a quote never closed or a
+  quoted argument with no space after it (`syntax`); on a line it
+  refuses, of a command gridpnt runs, where the arguments go wrong, such
+  as one the command does not take or one left out (`arity`, an error),
+  beside the check's own reason.
+- **No definition, references or rename** outside `GRAPH.RO_QUERY`'s
+  query (below): a command names nothing of its own.
+- **Formatting** leaves one space between arguments; a line with a quote
+  never closed is left as written.
+- **Code actions** on a refused command offer a read that does the same:
+  `SCAN 0 MATCH pattern COUNT 1000` for `KEYS pattern`, and `SORT_RO`,
+  `GEORADIUS_RO`, `GEORADIUSBYMEMBER_RO`, `BITFIELD_RO` and
+  `GRAPH.RO_QUERY` for the commands they read for, unless the line asks
+  one to write, as with `STORE`. Otherwise they change a misspelt
+  command to the closest one gridpnt runs.
+- **Inlay hints** name the parameter before a number, as in
+  `LRANGE list start: 0 stop: 9`.
+
+FalkorDB's `GRAPH.RO_QUERY` takes a Cypher query in a string. Inside it,
+the [Cypher](#cypher) engine answers, at the string's place in the line:
+completion, hover, signature help, definition, references and
+highlights, its diagnostics and its highlighting. It reads the query
+without a catalog, since a Redis connection's catalog lists keys, not a
+graph's labels, so labels complete from the query alone and are never
+marked unknown. Rename, formatting, code actions and inlay hints stop at
+the string.
+
+#### A1 ranges
+
+Each line is one range of Google Sheets or Excel Online: a sheet and,
+after `!`, at most one rectangle of cells. The read-only check says what
+is wrong with a range it refuses; the engine adds what only the catalog
+knows. Neither catalog is remembered between runs, since header cells
+are data, so the language server has one only while it may open the
+connection: the target `gridpnt lsp` was started with, or one you chose
+with `gridpnt.useConnection`.
+
+- **Completion**: sheet names, quoted when they need it, as
+  `'My Sheet'`; after `!` or `:`, the columns by letter, each with its
+  header's name, and in Google Sheets the whole grid, such as
+  `A1:D1000`.
+- **Hover** on the sheet, with what the catalog says of it and its
+  columns, and on the cells, with the rectangle they cover, such as
+  "columns B to C, rows 2 to 5: 2 × 4 cells", and those columns' names.
+- **Diagnostics**: a sheet the cached catalog does not have, in any case
+  of its name (`unknown-name`, a warning), and in Google Sheets a range
+  that starts below the sheet's last row or right of its last column,
+  where there are no cells (`outside-grid`, a warning).
+- **Code actions** quote a sheet name that needs quotes, change a
+  misspelt sheet name to the closest one, and write a range given
+  bottom-right first, such as `D50:A1`, top-left first.
+- **No signature help, rename, formatting or inlay hints**: a range has
+  nothing for them to do.
+
 #### Diagnostic codes
 
 Every diagnostic has the source `gridpnt` and a code, which your editor
@@ -666,12 +1189,21 @@ can show and filter on:
 | `write`, `ddl` | Warning; information on a connection with `write = on` | All | A statement that changes data or structure, on its first line |
 | `session`, `multiple`, `unknown` | Warning | All | A session command, more than one statement, or a statement the check does not recognise, on its first line |
 | `context` | Warning, or information | All | A mistake in the directive, or a dialect in another language than the connection's |
-| `syntax` | Error | SQL with its own grammar, JSON | Where a statement does not parse: the first place in a SQL statement, every place in a JSON one |
+| `syntax` | Error | SQL with its own grammar, JSON, the text languages but A1 ranges | Where a statement does not parse: the first place in a SQL statement, every place in the others; in Redis commands, only on a line the check accepts |
 | `unknown-table`, `unknown-column` | Warning | SQL with its own grammar | A table, view or column the cached catalog does not have |
 | `guard` | Warning | JSON | The read-only check's reason, on the part of the statement it is about |
 | `schema` | Warning | JSON | An operator the database does not have, a value of the wrong kind, a key that does not belong there, or a required key left out |
 | `filter` | Error | Meilisearch | A filter Meilisearch would refuse, though the check lets it through |
 | `catalog` | Warning | JSON | A collection, table, index, database or node the cached catalog does not have; never an etcd key |
+| `unknown-name` | Warning | The text languages | A name the cached catalog does not have, such as a label, table, column, metric, index, log group, class, collection or sheet; in Cypher also a variable used where none is bound, and a `$parameter`; in MetricsQL a function it does not have |
+| `unknown-name` | Error | Cypher, KQL, PromQL and MetricsQL, LogQL, LogsQL, Logs Insights | A call with the wrong number of arguments, and what the database would refuse in a query that parses, such as a value of the wrong type in PromQL or a word in the wrong case in KQL |
+| `arity` | Error | Redis commands | On a line the check refuses, of a command gridpnt runs: an argument the command does not take, one it needs and is not given, or an option without its values |
+| `not-a-comment` | Information | SPL | A `#` line after the header lines, which Splunk searches for rather than skips |
+| `undeclared-prefix` | Warning | SPARQL | A prefixed name whose prefix the query does not declare |
+| `unused-prefix` | Hint | SPARQL | A `PREFIX` the query never uses |
+| `unbound-variable` | Warning | SPARQL | A variable no pattern binds, so it has no value |
+| `unset-parameter` | Hint | SurrealQL | A `$parameter` no `LET` sets before it, which SurrealDB reads as `NONE` |
+| `outside-grid` | Warning | A1 ranges | A Google Sheets range that starts below the sheet's last row or right of its last column |
 
 ### Dialects
 
@@ -744,7 +1276,9 @@ It keeps the list beside the connection's catalog cache, as
 `functions-NAME.json`; in later sessions it asks only for the server's
 version, and reads the list again when that has changed. Until a list
 arrives, and in every other SQL dialect, a built-in list answers:
-standard SQL functions, and some of those six engines' own.
+standard SQL functions, and some of those six engines' own. The text
+languages' lists of functions, commands and operators are built into
+gridpnt.
 
 Apart from those catalog and function reads, the language server never
 sends anything to a database.

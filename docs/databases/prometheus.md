@@ -216,6 +216,16 @@ may not stand side by side, and the text may not end on an operator. Other
 `#` lines are comments. See
 [the read-only check](../safety.md#the-read-only-check).
 
+## In your editor
+
+`gridpnt lsp` reads PromQL with an engine of its own. Completion offers
+metric names, their labels and durations; hover shows a metric's type
+and labels; and a query is checked as Prometheus checks it, so `rate`
+given no range is an error, with a quick fix that adds `[5m]`. On the
+`# range` line, completion offers durations and `step`, and hover says
+what the line asks for. See
+[Your editor](../editor.md#promql-and-metricsql).
+
 ## Notes
 
 - **Limits.** Each query asks for at most one series past the 10,000-row

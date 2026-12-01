@@ -117,6 +117,16 @@ text. A regex literal (`/^A/`) may not hold quotes, `;`, `#` or line
 breaks, since SurrealDB could then read the text around it differently.
 See [Safety](../safety.md).
 
+## In your editor
+
+`gridpnt lsp` reads SurrealQL with an engine of its own. Completion
+offers tables, the fields of the tables a `SELECT` reads, and namespaced
+functions such as `string::len`; a table the cache does not have is
+marked; and formatting puts each clause of a `SELECT` on a line of its
+own. `LET` parameters are followed through a document, though the
+read-only check above refuses `LET` itself. See
+[Your editor](../editor.md#aql-and-surrealql).
+
 ## Notes
 
 - **Timeout.** gridpnt adds a `TIMEOUT` clause for its own time limit to
