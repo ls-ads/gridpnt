@@ -28,6 +28,8 @@ mod couchdb_mock;
 mod cql_mock;
 #[path = "common/d1_mock.rs"]
 mod d1_mock;
+#[path = "common/deltasharing_mock.rs"]
+mod deltasharing_mock;
 #[path = "common/dremio_mock.rs"]
 mod dremio_mock;
 #[path = "common/druid_mock.rs"]
@@ -3136,4 +3138,102 @@ fn solr_passes_conformance() {
     };
     let solr = Solr::new("solr-test".into(), creds, Some("people".into()), &[]);
     run_conformance(&mut SolrFixture { _server: server, solr });
+}
+
+// ---------------------------------------------------------------------------
+// Lakehouse sources through DuckDB (DB-048): a DuckLake behaves as a DuckDB
+// database; a Delta Sharing share reads its tables' files through DuckDB.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ducklake_passes_conformance() {
+    let Some(dir) = duckdb::workspace("conformance-ducklake") else {
+        return;
+    };
+    if !duckdb::extension("ducklake") {
+        return;
+    }
+    let catalog = dir.0.join("lake.ducklake");
+    let files = format!("{}{}", dir.0.join("lake_files").display(), std::path::MAIN_SEPARATOR);
+    duckdb::setup(
+        &dir.0.join("scratch.duckdb"),
+        &format!(
+            "LOAD ducklake; ATTACH '{}' AS l (DATA_PATH '{}'); \
+             CREATE TABLE l.people AS SELECT 1 AS id, 'Ada' AS name, 9.5::DOUBLE AS score, from_hex('dead') AS photo",
+            format!("ducklake:{}", catalog.display()).replace('\'', "''"),
+            files.replace('\'', "''")
+        ),
+    );
+    let cfg = gridpnt::config::DuckLake {
+        catalog: catalog.to_str().unwrap().into(),
+        data_path: None,
+        name: None,
+    };
+    run_conformance(&mut DuckDbFixture(DuckDb::open_ducklake(&cfg).unwrap()));
+}
+
+struct DeltaSharingFixture {
+    _server: deltasharing_mock::FakeSharing,
+    share: gridpnt::backend::deltasharing::DeltaSharing,
+}
+
+impl ConformanceFixture for DeltaSharingFixture {
+    fn backend(&mut self) -> &mut dyn Backend {
+        &mut self.share
+    }
+    fn relation_parent(&self) -> Vec<String> {
+        vec!["default".into()]
+    }
+    fn people_path(&self) -> Vec<String> {
+        vec!["default".into(), "people".into()]
+    }
+    fn awkward_path(&self) -> Vec<String> {
+        vec!["default".into(), "we\"ird".into()]
+    }
+    fn typed_query(&self) -> &'static str {
+        // `people` is in two schemas of the share, so its view carries the schema.
+        "SELECT id, name, score, photo, NULL FROM default_people"
+    }
+    fn many_rows_query(&self) -> &'static str {
+        "SELECT * FROM range(20)"
+    }
+    fn exact_five_query(&self) -> &'static str {
+        "SELECT * FROM range(5)"
+    }
+    fn slow_query(&self) -> &'static str {
+        duckdb::SLOW
+    }
+    fn enforces_engine_readonly(&self) -> bool {
+        // The protocol cannot write, and DuckDB reads in safe mode.
+        true
+    }
+}
+
+#[test]
+fn delta_sharing_passes_conformance() {
+    use gridpnt::backend::deltasharing::{Credentials, DeltaSharing};
+
+    let Some(dir) = duckdb::workspace("conformance-sharing") else {
+        return;
+    };
+    if !duckdb::extension("httpfs") {
+        return;
+    }
+    let file = dir.0.join("people.parquet");
+    duckdb::setup(
+        &dir.0.join("scratch.duckdb"),
+        &format!(
+            "COPY (SELECT 1 AS id, 'Ada' AS name, 9.5::DOUBLE AS score, from_hex('dead') AS photo) TO '{}' (FORMAT parquet)",
+            file.display().to_string().replace('\'', "''")
+        ),
+    );
+    let files = std::collections::HashMap::from([("people".to_string(), std::fs::read(&file).unwrap())]);
+    let server = deltasharing_mock::FakeSharing::start(files);
+    let creds = Credentials {
+        endpoint: server.endpoint(),
+        authorization: format!("Bearer {}", deltasharing_mock::TOKEN),
+        share: "sales".into(),
+    };
+    let share = DeltaSharing::new("shared".into(), creds);
+    run_conformance(&mut DeltaSharingFixture { _server: server, share });
 }

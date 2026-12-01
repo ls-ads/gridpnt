@@ -4007,3 +4007,51 @@ fn solr_refuses_text_that_is_not_one_request() {
         assert!(!verdict.allowed_read_only(), "{text:?}: {verdict:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Lakehouse sources through DuckDB (DB-048): the DuckLake, Iceberg and Delta
+// functions that rewrite, expire, delete or register files are refused
+// wherever they are called; the ones that only describe a table are reads.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lakehouse_maintenance_functions_are_refused() {
+    check_refused(&[
+        "SELECT * FROM ducklake_expire_snapshots('lake', older_than => now())",
+        "CALL ducklake_cleanup_old_files('lake', cleanup_all => true)",
+        "SELECT * FROM ducklake_delete_orphaned_files('lake')",
+        "FROM ducklake_merge_adjacent_files('lake')",
+        "SELECT * FROM ducklake_rewrite_data_files('lake')",
+        "SELECT * FROM ducklake_flush_inlined_data('lake')",
+        "SELECT * FROM ducklake_add_data_files('lake', 'people', '/tmp/x.parquet')",
+        "SELECT * FROM ducklake_set_option('lake', 'parquet_compression', 'zstd')",
+        "SELECT * FROM ducklake_set_commit_message('lake', 'me', 'note')",
+        "SELECT * FROM ducklake_commit('lake')",
+        "SELECT * FROM iceberg_expire_snapshots('ice.app.people')",
+        "SELECT * FROM iceberg_rewrite_data_files('ice.app.people')",
+        "SELECT * FROM iceberg_rollback_to_snapshot('ice.app.people', 1)",
+        "SELECT * FROM iceberg_to_ducklake('ice', 'lake')",
+        "SELECT * FROM delta_set_transaction_version('t', 1)",
+        "SELECT 1 FROM people WHERE id IN (SELECT 1 FROM ducklake_expire_snapshots('lake'))",
+        "WITH x AS (SELECT * FROM DuckLake_Cleanup_Old_Files('lake')) SELECT * FROM x",
+        "SELECT * FROM \"ducklake_expire_snapshots\"('lake')",
+    ]);
+}
+
+#[test]
+fn lakehouse_inspection_functions_are_reads() {
+    check(
+        &[
+            "SELECT * FROM ducklake_snapshots('lake')",
+            "SELECT * FROM ducklake_table_info('lake')",
+            "SELECT * FROM ducklake_table_changes('lake', 'main', 'people', 1, 2)",
+            "SELECT * FROM iceberg_snapshots('ice.app.people')",
+            "SELECT * FROM iceberg_metadata('ice.app.people')",
+            "SELECT * FROM read_avro('people.avro')",
+            "SELECT * FROM ST_Read('cities.gpkg', layer = 'cities')",
+            // Columns that happen to share a name are only names.
+            "SELECT ducklake_expire_snapshots, iceberg_to_ducklake FROM people",
+        ],
+        Kind::Read,
+    );
+}

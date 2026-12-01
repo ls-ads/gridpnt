@@ -3,8 +3,10 @@
 A terminal-native database tool. Keyboard only. One binary.
 
 Early development. Today it opens **SQLite** and **DuckDB / MotherDuck**
-databases (plus local or remote `https://`/`s3://` Parquet, CSV, TSV, and JSON
-files), **Databricks**, **Snowflake**, **ClickHouse**, **Google BigQuery**,
+databases (plus local or remote `https://`/`s3://`/`az://` Parquet, CSV, TSV,
+JSON and Avro files, and geospatial files), the lakehouse catalogs **DuckLake**,
+**Apache Iceberg REST** (Polaris, Lakekeeper, Unity Catalog, AWS Glue, S3
+Tables and others) and **Delta Sharing** shares, **Databricks**, **Snowflake**, **ClickHouse**, **Google BigQuery**,
 **Trino / Presto**, **Amazon Athena**, **Amazon Redshift** (Data API & wire),
 **libSQL / Turso**, **Oracle Database**, **IBM Db2**, **SAP HANA**, **PostgreSQL** (including CockroachDB, TimescaleDB,
 Supabase, Neon, AlloyDB, Greenplum, Materialize, RisingWave, CrateDB, Amazon
@@ -59,8 +61,9 @@ cargo build --release --locked
 Install the DuckDB command-line program **1.2.0 or newer** (older releases do
 not allow disabling file read/write functions) and put `duckdb` on your `PATH`.
 You can open a DuckDB database directly, regardless of its filename, or query a
-single Parquet, CSV, TSV, JSON, JSONL, or NDJSON file, an Excel workbook
-(`.xlsx`), or a Delta Lake or Apache Iceberg table directory. Extensions are
+single Parquet, CSV, TSV, JSON, JSONL, NDJSON or Avro file, a geospatial file
+(GeoJSON, FlatGeobuf, GeoPackage or a shapefile), an Excel workbook (`.xlsx`),
+or a Delta Lake or Apache Iceberg table directory. Extensions are
 case-insensitive.
 
 ```sh
@@ -70,6 +73,9 @@ gridpnt md:sample_data                     # MotherDuck (uses MOTHERDUCK_TOKEN)
 gridpnt s3://bucket/path/sales.parquet     # remote file (requires pre-installed httpfs)
 gridpnt budget.xlsx                        # one view per sheet (requires pre-installed excel)
 gridpnt lake/orders                        # a Delta Lake or Iceberg table (delta / iceberg)
+gridpnt events.avro                        # an Avro file (requires pre-installed avro)
+gridpnt cities.gpkg                        # one view per layer (requires pre-installed spatial)
+gridpnt az://data/people.parquet           # Azure storage (requires pre-installed azure)
 gridpnt mcp events.jsonl
 gridpnt lsp orders.csv
 ```
@@ -80,7 +86,14 @@ workbook is a view named after the sheet (`SELECT * FROM "Q1 budget"`), and
 a Delta Lake or Iceberg table is a view named after its directory; these need
 the official `excel`, `delta` or `iceberg` extension installed first (Iceberg
 also needs `avro`, which it uses to read its manifests), and DuckDB may then
-read only that workbook or table directory. Use a literal
+read only that workbook or table directory. Avro files need `avro`. Geospatial
+files need `spatial` and read through `ST_Read`, geometries shown as WKT text:
+a GeoPackage's layers are views of their own, and a shapefile is read with its
+sidecar files (`.shx`, `.dbf`, `.prj`, `.cpg`), which are allowed one by one,
+never their whole directory. Azure storage (`az://`, `abfss://`) needs `azure`
+and signs in with `AZURE_STORAGE_CONNECTION_STRING`, or else Azure's own
+credential chain (environment, managed identity, `az login`) for the account
+in the URL or in `AZURE_STORAGE_ACCOUNT`. Use a literal
 path without DuckDB glob characters (`*`, `?`, `[`). For remote URLs
 (`https://`, `s3://`, `gs://`, `r2://`, `hf://`) and MotherDuck (`md:` /
 `motherduck:`), install the official `httpfs` or `motherduck` DuckDB extension
@@ -280,6 +293,24 @@ type = kusto                   ; or adx / eventhouse; KQL over HTTPS
 host = https://mycluster.westeurope.kusto.windows.net
 database = Telemetry           ; queries run here
 ; token from `az login`, or KUSTO_TOKEN; http://localhost:8080 for the emulator
+
+[lake]
+type = ducklake                ; read through DuckDB (pre-installed ducklake)
+catalog = /data/lake/shop.ducklake   ; or sqlite:<file>, or postgres:<connection>
+; data_path = s3://bucket/lake/      ; where the files are, if not beside the catalog
+
+[ice]
+type = iceberg                 ; an Iceberg REST catalog, read through DuckDB
+uri = https://catalog.example.com/api/catalog
+warehouse = analytics
+client_id = reader             ; OAuth2; the secret from ICEBERG_CLIENT_SECRET
+storage = s3://bucket/warehouse/     ; where table files are; nothing else is read
+namespace = sales              ; optional: for table names without one
+
+[shared]
+type = deltasharing            ; a Delta Sharing share, its files read through DuckDB
+profile = ~/.delta-sharing/sales.share   ; the provider's profile file
+share = sales
 
 [siem]
 type = splunk                  ; SPL search jobs over the REST API (port 8089, HTTPS)
@@ -692,6 +723,33 @@ socket or loopback.
   The log groups come from a first line `-- log groups: a, b` or the
   `log_groups` setting, and `# range 6h` sets the time range (one hour by
   default). The catalog lists log groups and their discovered fields.
+- **Lakehouse catalogs** are read through the DuckDB command-line program
+  with its official extensions installed beforehand (`ducklake`, `iceberg`
+  and `avro`, `httpfs`, and `aws` or `azure` for cloud storage). A
+  **DuckLake** or an **Iceberg REST catalog** is attached read-only, so
+  DuckDB itself refuses every write and maintenance call, and DuckDB may
+  reach only the catalog's own directory or URL and the storage named in
+  `data_path` or `storage` (nothing else, not even another host). Schemas,
+  tables and columns appear in the catalog; names without a catalog resolve
+  in a DuckLake, and in an Iceberg catalog's `namespace` when one is set.
+  An Iceberg catalog signs in with OAuth2 client credentials
+  (`client_id` with `ICEBERG_CLIENT_SECRET`), a token (`auth = token`,
+  `ICEBERG_TOKEN`), or, for AWS Glue and S3 Tables (`endpoint_type = glue`
+  or `s3_tables`, with `region`), the AWS credential chain. A DuckLake keeps
+  its metadata in a DuckDB or SQLite file, or in PostgreSQL
+  (`postgres:dbname=lake host=...`, password from `PGPASSWORD` or
+  `~/.pgpass`). Secrets reach DuckDB only on its standard input, never on
+  its command line, and are cut out of any error. Functions that expire,
+  rewrite, clean up or register files (`ducklake_expire_snapshots`,
+  `iceberg_rewrite_data_files` and the like) are refused by the guard as
+  well.
+- **Delta Sharing**: gridpnt lists the share's schemas and tables over the
+  protocol with the profile file's token (or `endpoint` with
+  `DELTA_SHARING_TOKEN`), and asks for a table's files only when a query
+  names it (`SELECT * FROM orders`, or `schema_table` when two schemas
+  share a table name). DuckDB then reads those files, allowed exactly
+  those presigned URLs, which travel only on DuckDB's standard input and
+  never show in an error; partition values become columns. Needs `httpfs`.
 - **Splunk** (Enterprise and Cloud) runs SPL as search jobs through the
   REST API on the management port: gridpnt starts a job, waits for it and
   reads its results, and cancel or timeout cancels the job on the server.

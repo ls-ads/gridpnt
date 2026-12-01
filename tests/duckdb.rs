@@ -776,3 +776,150 @@ fn iceberg_tables_are_read_with_the_iceberg_extension() {
     let rs = exec::run_within(&mut backend, &format!("SELECT * FROM \"{name}\""), &limits).unwrap();
     assert_eq!((rs.rows.len(), rs.truncated), (10, true));
 }
+
+// ---------------------------------------------------------------------------
+// Lakehouse sources (DB-048): Avro and geospatial files, and a DuckLake
+// attached read-only. Each needs its extension installed beforehand.
+// ---------------------------------------------------------------------------
+
+fn names(nodes: &[gridpnt::backend::CatalogNode]) -> Vec<&str> {
+    nodes.iter().map(|n| n.name.as_str()).collect()
+}
+
+#[test]
+fn avro_files_are_read_with_the_avro_extension() {
+    let Some(dir) = cli::workspace("avro") else { return };
+    if !cli::extension("avro") {
+        return;
+    }
+    let file = dir.0.join("people.avro");
+    cli::setup(
+        &dir.0.join("scratch.duckdb"),
+        &format!(
+            "LOAD avro; COPY (SELECT * FROM (VALUES (1, 'Ada', 9.5::DOUBLE), (2, 'Lin', 7.25::DOUBLE)) t(id, name, score)) TO {} (FORMAT avro)",
+            literal(&file)
+        ),
+    );
+    assert!(recognizes(&file));
+    let mut backend = DuckDb::open(&file).unwrap();
+    assert_eq!(names(&backend.children(&[]).unwrap()), ["people"]);
+    let rs = exec::run(&mut backend, "SELECT name, score FROM people ORDER BY id").unwrap();
+    assert_eq!(rs.rows[0], [Value::Text("Ada".into()), Value::Real(9.5)]);
+    // Only the file itself may be read.
+    let other = dir.0.join("scratch.duckdb");
+    assert!(exec::run(&mut backend, &format!("SELECT * FROM read_text({})", literal(&other))).is_err());
+}
+
+#[test]
+fn geospatial_files_are_read_with_the_spatial_extension() {
+    let Some(dir) = cli::workspace("spatial") else { return };
+    if !cli::extension("spatial") {
+        return;
+    }
+    let package = dir.0.join("cities.gpkg");
+    let shapes = dir.0.join("towns.shp");
+    cli::setup(
+        &dir.0.join("scratch.duckdb"),
+        &format!(
+            "LOAD spatial; \
+             COPY (SELECT * FROM (VALUES (1, 'Oslo', ST_Point(10.75, 59.91)), (2, 'Lima', ST_Point(-77.04, -12.05))) t(id, name, geom)) \
+             TO {} WITH (FORMAT GDAL, DRIVER 'GPKG', LAYER_NAME 'cities'); \
+             COPY (SELECT * FROM (VALUES (1, 'Bergen', ST_Point(5.32, 60.39))) t(id, name, geom)) \
+             TO {} WITH (FORMAT GDAL, DRIVER 'ESRI Shapefile')",
+            literal(&package),
+            literal(&shapes)
+        ),
+    );
+    let rivers = dir.0.join("rivers.geojson");
+    fs::write(
+        &rivers,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Akerselva"},"geometry":{"type":"Point","coordinates":[10.76,59.92]}}]}"#,
+    )
+    .unwrap();
+    for file in [&package, &shapes, &rivers] {
+        assert!(recognizes(file), "{}", file.display());
+    }
+    // A GeoPackage's layers, listed from the package itself, are views.
+    let mut backend = DuckDb::open(&package).unwrap();
+    assert_eq!(names(&backend.children(&[]).unwrap()), ["cities"]);
+    let rs = exec::run(&mut backend, "SELECT name, geom FROM cities ORDER BY id").unwrap();
+    assert_eq!(
+        rs.rows[0],
+        [Value::Text("Oslo".into()), Value::Text("POINT (10.75 59.91)".into())]
+    );
+    // A shapefile is read with its sidecars.
+    let mut backend = DuckDb::open(&shapes).unwrap();
+    let rs = exec::run(&mut backend, "SELECT name FROM towns").unwrap();
+    assert_eq!(rs.rows, [[Value::Text("Bergen".into())]]);
+    let mut backend = DuckDb::open(&rivers).unwrap();
+    let rs = exec::run(&mut backend, "SELECT name FROM rivers").unwrap();
+    assert_eq!(rs.rows, [[Value::Text("Akerselva".into())]]);
+    // Writing through GDAL is refused.
+    let error = exec::run(
+        &mut backend,
+        &format!(
+            "COPY (SELECT 1 AS x) TO {} WITH (FORMAT GDAL, DRIVER 'GeoJSON')",
+            literal(&rivers)
+        ),
+    )
+    .unwrap_err();
+    assert!(error.starts_with("refused"), "{error}");
+}
+
+#[test]
+fn a_ducklake_is_attached_read_only() {
+    let Some(dir) = cli::workspace("ducklake") else { return };
+    if !cli::extension("ducklake") {
+        return;
+    }
+    let catalog = dir.0.join("shop.ducklake");
+    let files = format!("{}{}", dir.0.join("shop_files").display(), std::path::MAIN_SEPARATOR);
+    cli::setup(
+        &dir.0.join("scratch.duckdb"),
+        &format!(
+            "LOAD ducklake; ATTACH {} AS lake (DATA_PATH {}); \
+             CREATE TABLE lake.people AS SELECT * FROM (VALUES (1, 'Ada', 9.5), (2, 'Lin', 7.25)) t(id, name, score); \
+             CREATE SCHEMA lake.sales; CREATE TABLE lake.sales.orders AS SELECT range AS n FROM range(12)",
+            literal(Path::new(&format!("ducklake:{}", catalog.display()))),
+            literal(Path::new(&files))
+        ),
+    );
+    let cfg = gridpnt::config::DuckLake {
+        catalog: catalog.to_str().unwrap().into(),
+        data_path: None,
+        name: None,
+    };
+    let mut backend = DuckDb::open_ducklake(&cfg).unwrap();
+    assert_eq!(backend.label(), "shop");
+    assert_eq!(names(&backend.children(&[]).unwrap()), ["main", "sales"]);
+    assert_eq!(names(&backend.children(&["main".into()]).unwrap()), ["people"]);
+    let columns = backend.children(&["main".into(), "people".into()]).unwrap();
+    assert_eq!(names(&columns), ["id", "name", "score"]);
+    // Names resolve in the lake, with or without its name.
+    let rs = exec::run(&mut backend, "SELECT name FROM people ORDER BY id").unwrap();
+    assert_eq!(rs.rows[0], [Value::Text("Ada".into())]);
+    let rs = exec::run(&mut backend, "SELECT count(*) FROM shop.sales.orders").unwrap();
+    assert_eq!(rs.rows, [[Value::Integer(12)]]);
+    assert_eq!(
+        backend.relation_sql(&["sales".into(), "orders".into()]).unwrap(),
+        "\"shop\".\"sales\".\"orders\""
+    );
+    let preview = backend.preview_sql(&["sales".into(), "orders".into()]).unwrap();
+    let limits = Limits {
+        row_cap: 5,
+        timeout: Duration::from_secs(30),
+    };
+    let capped = exec::run_within(&mut backend, &preview, &limits).unwrap();
+    assert_eq!((capped.rows.len(), capped.truncated), (5, true));
+    // Writes and maintenance are refused by the guard and, past it, by DuckDB.
+    for sql in [
+        "INSERT INTO people VALUES (3, 'x', 1.0)",
+        "SELECT * FROM ducklake_expire_snapshots('shop', older_than => now())",
+    ] {
+        let error = exec::run(&mut backend, sql).unwrap_err();
+        assert!(error.starts_with("refused"), "{sql}: {error}");
+        assert!(backend.query(sql, &limits).is_err(), "{sql}");
+    }
+    let rs = exec::run(&mut backend, "SELECT count(*) FROM people").unwrap();
+    assert_eq!(rs.rows, [[Value::Integer(2)]]);
+}

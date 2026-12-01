@@ -992,7 +992,7 @@ fn log_store_choices_ask_for_their_settings_and_never_offer_writes() {
     )
     .unwrap();
     assert!(out.contains("68) loki") && out.contains("70) cloudwatchlogs"), "{out}");
-    assert!(out.contains("Type (1-72 or name)"), "{out}");
+    assert!(out.contains("Type (1-75 or name)"), "{out}");
     assert!(
         out.contains("type = loki") && out.contains("tenant = team-a") && out.contains("pin = service_name"),
         "{out}"
@@ -1133,6 +1133,78 @@ fn solr_choice_asks_for_a_url_and_a_collection_and_never_offers_writes() {
     .unwrap();
     assert!(
         flags.contains("type = solr") && flags.contains("collection = reviews"),
+        "{flags}"
+    );
+}
+
+#[test]
+fn lakehouse_choices_ask_for_their_catalogs_and_never_offer_writes() {
+    let dir = Dir::new("lakehouse-cli");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    // Iceberg REST: URL, warehouse, client ID, storage, namespace, then env and privacy.
+    let out = call(
+        cfg.clone(),
+        &["add", "ice"],
+        "73\nhttps://catalog.example.com/api/catalog\nanalytics\nreader\ns3://bucket/wh/\nsales\n\n\n",
+    )
+    .unwrap();
+    assert!(out.contains("73) iceberg") && out.contains("75) deltasharing"), "{out}");
+    for line in [
+        "type = iceberg",
+        "uri = https://catalog.example.com/api/catalog",
+        "warehouse = analytics",
+        "client_id = reader",
+        "storage = s3://bucket/wh/",
+        "namespace = sales",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert!(
+        !out.contains("Guarded write mode") && out.contains("ICEBERG_CLIENT_SECRET"),
+        "{out}"
+    );
+    // AWS Glue: no URL, then the service and region.
+    let out = call(
+        cfg.clone(),
+        &["add", "glue"],
+        "73\n\nglue\nus-east-1\n123456789012\n\n\n\n\n\n",
+    )
+    .unwrap();
+    assert!(
+        out.contains("endpoint_type = glue") && out.contains("region = us-east-1"),
+        "{out}"
+    );
+    let out = call(cfg.clone(), &["add", "lake"], "74\n/data/lake/meta.ducklake\n\n\n\n").unwrap();
+    assert!(
+        out.contains("type = ducklake") && out.contains("catalog = /data/lake/meta.ducklake"),
+        "{out}"
+    );
+    assert!(!out.contains("Guarded write mode"), "{out}");
+    let out = call(cfg.clone(), &["add", "share"], "75\n/home/x/sales.share\nsales\n\n\n").unwrap();
+    assert!(
+        out.contains("type = deltasharing")
+            && out.contains("profile = /home/x/sales.share")
+            && out.contains("share = sales"),
+        "{out}"
+    );
+    let flags = call(
+        cfg,
+        &[
+            "add",
+            "s2",
+            "--type",
+            "deltasharing",
+            "--endpoint",
+            "https://sharing.example.com/delta-sharing",
+            "--share",
+            "sales",
+        ],
+        "",
+    )
+    .unwrap();
+    assert!(
+        flags.contains("endpoint = https://sharing.example.com/delta-sharing"),
         "{flags}"
     );
 }

@@ -12,6 +12,7 @@ use gridpnt::backend::cosmos::Cosmos;
 use gridpnt::backend::couchbase::Couchbase;
 use gridpnt::backend::d1::D1;
 use gridpnt::backend::databricks::{Databricks, auth};
+use gridpnt::backend::deltasharing::DeltaSharing;
 use gridpnt::backend::docstore::DocStore;
 use gridpnt::backend::dremio::Dremio;
 use gridpnt::backend::druid::Druid;
@@ -202,6 +203,9 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
             Box::new(sqlite.with_label(name.clone()))
         }
         Kind::DuckDb { path } => Box::new(DuckDb::open(&path)?.with_label(name.clone())),
+        Kind::DuckLake(settings) => Box::new(DuckDb::open_ducklake(&settings)?.with_label(name.clone())),
+        Kind::Iceberg(settings) => Box::new(DuckDb::open_iceberg(&settings)?.with_label(name.clone())),
+        Kind::DeltaSharing(settings) => Box::new(DeltaSharing::from_config(name.clone(), &settings)?),
         Kind::Databricks(settings) => {
             let credentials = auth::from_system(&settings)?;
             Box::new(

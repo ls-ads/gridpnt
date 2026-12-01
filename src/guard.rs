@@ -589,6 +589,23 @@ const DANGEROUS_FUNCTIONS: &[&str] = &[
     "DELTALAKES3",
     "HUDI",
     "INPUT",
+    // DuckDB's lakehouse extensions: functions that commit, expire, rewrite,
+    // delete or register files, or copy one lake into another. (DB-048)
+    "DUCKLAKE_ADD_DATA_FILES",
+    "DUCKLAKE_CLEANUP_OLD_FILES",
+    "DUCKLAKE_COMMIT",
+    "DUCKLAKE_DELETE_ORPHANED_FILES",
+    "DUCKLAKE_EXPIRE_SNAPSHOTS",
+    "DUCKLAKE_FLUSH_INLINED_DATA",
+    "DUCKLAKE_MERGE_ADJACENT_FILES",
+    "DUCKLAKE_REWRITE_DATA_FILES",
+    "DUCKLAKE_SET_COMMIT_MESSAGE",
+    "DUCKLAKE_SET_OPTION",
+    "ICEBERG_EXPIRE_SNAPSHOTS",
+    "ICEBERG_REWRITE_DATA_FILES",
+    "ICEBERG_ROLLBACK_TO_SNAPSHOT",
+    "ICEBERG_TO_DUCKLAKE",
+    "DELTA_SET_TRANSACTION_VERSION",
 ];
 
 // Oracle package members may be invoked without parentheses.

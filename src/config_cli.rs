@@ -24,7 +24,7 @@ Usage:
   gridpnt config check              validate connections.ini and colors.ini
 
 Common flags for `gridpnt config add NAME`:
-  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | splunk | solr | postgres | mssql | mysql | duckdb | sqlite
+  --type TYPE        databricks | snowflake | clickhouse | bigquery | trino | presto | athena | libsql | turso | redshift | oracle | db2 | hana | elasticsearch | opensearch | cassandra | scylladb | neo4j | redis | valkey | mongodb | dynamodb | cosmos | kusto | spanner | firestore | d1 | druid | pinot | dremio | hive | spark | impala | teradata | influxdb | questdb | prometheus | victoriametrics | surrealdb | arangodb | couchdb | couchbase | neptune | yugabytedb | ycql | documentdb | qdrant | weaviate | chroma | milvus | zilliz | pinecone | materialize | risingwave | cratedb | dsql | dolt | oceanbase | vitess | ferretdb | dragonfly | garnet | kvrocks | azuremonitor | loki | victorialogs | cloudwatchlogs | splunk | solr | iceberg | ducklake | deltasharing | postgres | mssql | mysql | duckdb | sqlite
   --profile NAME     profile in ~/.databrickscfg or ~/.snowflake/connections.toml
   --account ID       Snowflake account (e.g. org-account)
   --host HOST        endpoint URL, hostname, or Unix socket path
@@ -41,6 +41,13 @@ Common flags for `gridpnt config add NAME`:
   --tenant NAME      Chroma tenant, the X-Scope-OrgID for a multi-tenant Prometheus or Loki,
                      or AccountID[:ProjectID] for VictoriaLogs
   --log-groups LIST  CloudWatch log groups a query reads when it names none (comma-separated)
+  --uri URL          Iceberg REST catalog URL
+  --storage LIST     where Iceberg table files are (s3://, abfss://, https:// or a directory); nothing else is read
+  --endpoint-type T  glue | s3_tables: an Iceberg catalog on AWS (with --region)
+  --catalog NAME     default catalog (Trino, Athena), or a DuckLake's catalog:
+                     a .ducklake file, sqlite:<file> or postgres:<connection>
+  --data-path PATH   where a DuckLake's data files are, if not beside its catalog
+  --share NAME       Delta Sharing share (with --profile FILE.share, or --endpoint URL)
   --ssl-ca FILE      PEM file of CA certificates to trust instead of the OS store
   --cache-name NAME  ElastiCache or MemoryDB cache whose IAM token to mint
   --tls-server-name NAME  name the server's certificate must carry, if not the host
@@ -193,6 +200,17 @@ const BACKEND_CHOICES: &[(u8, &str, &str)] = &[
         "Splunk Enterprise or Splunk Cloud (SPL search jobs over the REST API)",
     ),
     (72, "solr", "Apache Solr (JSON queries; SQL on SolrCloud)"),
+    (
+        73,
+        "iceberg",
+        "Apache Iceberg REST catalog, AWS Glue or S3 Tables (read through DuckDB)",
+    ),
+    (74, "ducklake", "DuckLake (read through DuckDB)"),
+    (
+        75,
+        "deltasharing",
+        "Delta Sharing share (its files read through DuckDB)",
+    ),
 ];
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -537,6 +555,12 @@ fn flag_to_ini_key(flag: &str) -> Option<&'static str> {
         "credentials-file" | "credentials_file" => Some("credentials_file"),
         "max-bytes-billed" | "max_bytes_billed" => Some("max_bytes_billed"),
         "catalog" => Some("catalog"),
+        "uri" => Some("uri"),
+        "storage" => Some("storage"),
+        "data-path" | "data_path" => Some("data_path"),
+        "endpoint-type" | "endpoint_type" => Some("endpoint_type"),
+        "share" => Some("share"),
+        "endpoint" => Some("endpoint"),
         "region" => Some("region"),
         "workgroup" => Some("workgroup"),
         "cluster" => Some("cluster"),
@@ -1374,6 +1398,79 @@ fn interactive_add(
                 push_opt(&mut entries, key, prompt_optional(input, out, question)?);
             }
         }
+        "iceberg" => {
+            match prompt_optional(
+                input,
+                out,
+                "Iceberg REST catalog URL (e.g. https://catalog.example.com/api/catalog) [empty for AWS Glue or S3 Tables]",
+            )? {
+                Some(uri) => entries.push(("uri".into(), uri)),
+                None => {
+                    entries.push((
+                        "endpoint_type".into(),
+                        prompt_required(input, out, "AWS service (glue or s3_tables)")?,
+                    ));
+                    entries.push((
+                        "region".into(),
+                        prompt_required(input, out, "AWS region (e.g. us-east-1)")?,
+                    ));
+                }
+            }
+            entries.push((
+                "warehouse".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "Warehouse (its name, an AWS account ID, or a table bucket ARN)",
+                )?,
+            ));
+            for (key, question) in [
+                (
+                    "client_id",
+                    "OAuth2 client ID [optional; secret from ICEBERG_CLIENT_SECRET]",
+                ),
+                (
+                    "storage",
+                    "Where table files are, e.g. s3://bucket/warehouse/ [optional; nothing else is read]",
+                ),
+                ("namespace", "Namespace for table names without one [optional]"),
+            ] {
+                push_opt(&mut entries, key, prompt_optional(input, out, question)?);
+            }
+        }
+        "deltasharing" => {
+            match prompt_optional(
+                input,
+                out,
+                "Profile file from the provider (e.g. ~/.delta-sharing/sales.share) [empty to give an endpoint]",
+            )? {
+                Some(profile) => entries.push(("profile".into(), profile)),
+                None => entries.push((
+                    "endpoint".into(),
+                    prompt_required(input, out, "Sharing server URL [token from DELTA_SHARING_TOKEN]")?,
+                )),
+            }
+            entries.push(("share".into(), prompt_required(input, out, "Share name")?));
+        }
+        "ducklake" => {
+            entries.push((
+                "catalog".into(),
+                prompt_required(
+                    input,
+                    out,
+                    "DuckLake catalog (a .ducklake file, sqlite:<file> or postgres:<connection>)",
+                )?,
+            ));
+            push_opt(
+                &mut entries,
+                "data_path",
+                prompt_optional(
+                    input,
+                    out,
+                    "Where its data files are, if not beside the catalog [optional]",
+                )?,
+            );
+        }
         "solr" => {
             entries.push((
                 "host".into(),
@@ -1817,6 +1914,9 @@ fn interactive_add(
             | "cloudwatchlogs"
             | "splunk"
             | "solr"
+            | "iceberg"
+            | "ducklake"
+            | "deltasharing"
             | "surrealdb"
             | "arangodb"
             | "couchdb"
@@ -2154,6 +2254,9 @@ fn kind_name(kind: &Kind) -> &'static str {
     match kind {
         Kind::Sqlite { .. } => "sqlite",
         Kind::DuckDb { .. } => "duckdb",
+        Kind::DuckLake(_) => "ducklake",
+        Kind::Iceberg(_) => "iceberg",
+        Kind::DeltaSharing(_) => "deltasharing",
         Kind::Databricks(_) => "databricks",
         Kind::Snowflake(_) => "snowflake",
         Kind::ClickHouse(_) => "clickhouse",
@@ -2237,6 +2340,16 @@ fn kind_name(kind: &Kind) -> &'static str {
 fn summary(kind: &Kind) -> String {
     match kind {
         Kind::Sqlite { path } | Kind::DuckDb { path } => path.display().to_string(),
+        Kind::DuckLake(lake) => lake.catalog.clone(),
+        Kind::DeltaSharing(share) => match (&share.profile, &share.endpoint) {
+            (Some(profile), _) => format!("{} ({})", profile.display(), share.share),
+            (None, Some(endpoint)) => format!("{} ({})", endpoint.trim_end_matches('/'), share.share),
+            (None, None) => share.share.clone(),
+        },
+        Kind::Iceberg(ice) => match &ice.uri {
+            Some(uri) => format!("{} ({})", uri.trim_end_matches('/'), ice.warehouse),
+            None => ice.warehouse.clone(),
+        },
         Kind::Databricks(d) => {
             let target = d.host.as_deref().or(d.profile.as_deref()).unwrap_or("env");
             format!("{target} (warehouse {})", d.warehouse)
@@ -2497,6 +2610,18 @@ fn summary(kind: &Kind) -> String {
 fn credential_hint(kind: &Kind) -> Option<&'static str> {
     match kind {
         Kind::Sqlite { .. } | Kind::DuckDb { .. } => None,
+        Kind::DeltaSharing(_) => Some("the profile file holds the token; without one, export DELTA_SHARING_TOKEN"),
+        Kind::DuckLake(_) => Some(
+            "a PostgreSQL catalog takes PGPASSWORD or ~/.pgpass; S3 and Azure files use their own credential chains",
+        ),
+        Kind::Iceberg(ice) => Some(match ice.auth {
+            crate::config::IcebergAuth::OAuth2 { .. } => "export ICEBERG_CLIENT_SECRET for the OAuth2 client",
+            crate::config::IcebergAuth::Token => "export ICEBERG_TOKEN",
+            crate::config::IcebergAuth::Aws { .. } => {
+                "AWS credentials come from the environment, ~/.aws or the AWS CLI"
+            }
+            crate::config::IcebergAuth::None => "none needed for a catalog without authentication",
+        }),
         Kind::Databricks(_) => Some(
             "set token in ~/.databrickscfg, DATABRICKS_TOKEN, DATABRICKS_CLIENT_SECRET, or run `databricks auth login`",
         ),

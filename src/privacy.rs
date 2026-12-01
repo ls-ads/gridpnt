@@ -568,6 +568,24 @@ fn scrub_backend_error(raw: &str) -> &'static str {
             _ => "database error (details withheld in privacy mode)",
         };
     }
+    // Delta Sharing errors carry `[DeltaSharing <errorCode>]` or
+    // `http_<status>`. (DB-048)
+    if let Some(rest) = raw.strip_prefix("[DeltaSharing ")
+        && let Some((code, _)) = rest.split_once(']')
+    {
+        return match code {
+            "RESOURCE_DOES_NOT_EXIST" | "http_404" => {
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)"
+            }
+            "INVALID_PARAMETER_VALUE" | "http_400" => {
+                "database error: INVALID_QUERY (details withheld in privacy mode)"
+            }
+            "UNAUTHENTICATED" | "http_401" => "authentication failed (details withheld in privacy mode)",
+            "PERMISSION_DENIED" | "http_403" => "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "http_429" | "http_503" => "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            _ => "database error (details withheld in privacy mode)",
+        };
+    }
     // gridpnt's own Solr messages hold no database text.
     for own in [crate::backend::solr::NEEDS_COLLECTION, crate::backend::solr::NO_SQL] {
         if raw == own {

@@ -15,6 +15,7 @@ mod csv;
 pub mod d1;
 pub mod databricks;
 pub mod db2;
+pub mod deltasharing;
 pub mod docstore;
 pub mod documents;
 pub mod dremio;

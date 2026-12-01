@@ -1,9 +1,18 @@
 use std::time::Duration;
 
 use super::{DuckDb, Source, literal, process::Operation};
-use crate::backend::{CatalogNode, NodeKind, Result};
+use crate::backend::{Backend, CatalogNode, NodeKind, Result};
 
 impl DuckDb {
+    /// Which database the catalog lists: the open one, or an attached lake
+    /// by name (an Iceberg catalog cannot be the current database).
+    fn database_filter(&self) -> String {
+        match &self.source {
+            Source::Catalog(lake) => format!("database_name = {}", literal(&lake.name)),
+            _ => "database_name = current_database()".into(),
+        }
+    }
+
     pub(super) fn catalog(&self, path: &[String]) -> Result<Vec<CatalogNode>> {
         let sql = match (&self.source, path) {
             (Source::DataFile { views, .. }, []) => {
@@ -18,19 +27,22 @@ impl DuckDb {
                     .collect());
             }
             (Source::DataFile { views, .. }, [name]) if views.iter().any(|(view, _)| view == name) => {
-                columns("main", name)
+                columns("database_name = current_database()", "main", name)
             }
             // DuckDB marks its default schema internal, even in a user database
             // where main is the home of ordinary tables and views. Qualify all
             // system table functions with `system.main.` so user macros cannot
             // shadow catalog browsing.
-            (Source::Database { .. } | Source::MotherDuck { .. }, []) => "SELECT schema_name, 'schema', comment
-                FROM system.main.duckdb_schemas() WHERE database_name = current_database()
-                AND (NOT internal OR schema_name = 'main') ORDER BY schema_name"
-                .into(),
-            (Source::Database { .. } | Source::MotherDuck { .. }, [schema]) => {
+            (Source::Database { .. } | Source::MotherDuck { .. } | Source::Catalog(_), []) => format!(
+                "SELECT schema_name, 'schema', comment
+                FROM system.main.duckdb_schemas() WHERE {}
+                AND (NOT internal OR schema_name = 'main') ORDER BY schema_name",
+                self.database_filter()
+            ),
+            (Source::Database { .. } | Source::MotherDuck { .. } | Source::Catalog(_), [schema]) => {
                 let filter = format!(
-                    "database_name = current_database() AND NOT internal AND schema_name = {}",
+                    "{} AND NOT internal AND schema_name = {}",
+                    self.database_filter(),
                     literal(schema)
                 );
                 format!(
@@ -39,10 +51,21 @@ impl DuckDb {
                          ORDER BY name"
                 )
             }
-            (Source::Database { .. } | Source::MotherDuck { .. }, [schema, table]) => columns(schema, table),
+            // An Iceberg table's columns are known only once it is loaded
+            // (`duckdb_columns()` shows a placeholder until then), so an
+            // attached lake's columns come from DESCRIBE.
+            (Source::Catalog(lake), [schema, table]) => format!(
+                "SELECT column_name, 'column', lower(column_type) FROM (DESCRIBE {}.{}.{})",
+                self.quote_ident(&lake.name),
+                self.quote_ident(schema),
+                self.quote_ident(table)
+            ),
+            (Source::Database { .. } | Source::MotherDuck { .. }, [schema, table]) => {
+                columns(&self.database_filter(), schema, table)
+            }
             _ => return Ok(Vec::new()),
         };
-        let operation = Operation::start(&self.cancelled, Duration::from_secs(30));
+        let operation = Operation::start(&self.cancelled, Duration::from_secs(30)).watching(self.outer.as_ref());
         let output = self.raw_csv(&sql, 50_000, &operation)?;
         if output.truncated {
             return Err("DuckDB catalog listing exceeds 50,000 entries".into());
@@ -70,9 +93,10 @@ fn node(row: Vec<Option<String>>) -> Result<CatalogNode> {
     })
 }
 
-fn columns(schema: &str, table: &str) -> String {
+/// The listing of a table's columns; `database` picks the database.
+fn columns(database: &str, schema: &str, table: &str) -> String {
     let filter = format!(
-        "database_name = current_database() AND schema_name = {} AND table_name = {}",
+        "{database} AND schema_name = {} AND table_name = {}",
         literal(schema),
         literal(table)
     );

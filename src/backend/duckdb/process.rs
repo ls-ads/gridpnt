@@ -5,6 +5,7 @@
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -60,6 +61,10 @@ fn create_private_dir(path: &Path) -> Result<()> {
 /// DESCRIBE and the query share one deadline and one cancellation request.
 pub(super) struct Operation<'a> {
     cancelled: &'a AtomicBool,
+    /// The cancel counter of the backend that runs this DuckDB on its own
+    /// behalf (Delta Sharing), and its value when that backend's query
+    /// began: a cancel that came before DuckDB started still counts.
+    outer: Option<(&'a AtomicU64, u64)>,
     start: Instant,
     timeout: Duration,
 }
@@ -69,13 +74,23 @@ impl<'a> Operation<'a> {
         cancelled.store(false, Ordering::SeqCst);
         Self {
             cancelled,
+            outer: None,
             start: Instant::now(),
             timeout,
         }
     }
 
+    /// Also stop when `outer`'s counter has moved past its value.
+    pub fn watching(mut self, outer: Option<&'a (Arc<AtomicU64>, u64)>) -> Self {
+        self.outer = outer.map(|(counter, since)| (counter.as_ref(), *since));
+        self
+    }
+
     pub fn remaining(&self) -> Result<Duration> {
-        if self.cancelled.load(Ordering::SeqCst) {
+        let outer_cancelled = self
+            .outer
+            .is_some_and(|(counter, since)| counter.load(Ordering::SeqCst) != since);
+        if self.cancelled.load(Ordering::SeqCst) || outer_cancelled {
             return Err("cancelled".into());
         }
         self.timeout
@@ -83,12 +98,15 @@ impl<'a> Operation<'a> {
             .ok_or_else(|| format!("timed out after {} s", self.timeout.as_secs()))
     }
 
+    /// Run `command`, writing `input` (setup that carries secrets) to its
+    /// standard input when there is any.
     pub fn run(
         &self,
         command: Command,
+        input: Option<&[u8]>,
         read: impl FnOnce(BufReader<&mut ChildStdout>) -> Result<csv::Output>,
     ) -> Result<csv::Output> {
-        super::super::process::run(command, None, || self.remaining(), spawn_error, "DuckDB", read)
+        super::super::process::run(command, input, || self.remaining(), spawn_error, "DuckDB", read)
     }
 }
 

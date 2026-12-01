@@ -2882,3 +2882,31 @@ fn solr_agent_sessions_are_shape_only() {
     let queries = [r#"{"query": "*:*"}"#, "SELECT * FROM nope", "DELETE FROM people"];
     assert_shape_only_queries(Box::new(solr), &["vault"], queries, solr_mock::SERVER_SECRET, "solr");
 }
+
+#[test]
+fn delta_sharing_errors_depend_only_on_the_code() {
+    for (raw, expected) in [
+        (
+            format!("[DeltaSharing RESOURCE_DOES_NOT_EXIST] share {CANARY_ERR} not found"),
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+        ),
+        (
+            format!("[DeltaSharing UNAUTHENTICATED] token for {CANARY_ERR}"),
+            "authentication failed (details withheld in privacy mode)",
+        ),
+        (
+            format!("[DeltaSharing PERMISSION_DENIED] {CANARY_ERR}"),
+            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+        ),
+        (
+            format!("[DeltaSharing INVALID_PARAMETER_VALUE] {CANARY_ERR}"),
+            "database error: INVALID_QUERY (details withheld in privacy mode)",
+        ),
+        (
+            format!("[DeltaSharing INTERNAL_ERROR] {CANARY_ERR} [Hive 42S02]"),
+            "database error (details withheld in privacy mode)",
+        ),
+    ] {
+        assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
+    }
+}

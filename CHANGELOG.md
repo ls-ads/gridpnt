@@ -7,6 +7,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Lakehouse sources through DuckDB** (DB-048): DuckLake (DuckDB, SQLite or
+  PostgreSQL metadata) and Iceberg REST catalogs (OAuth2, token, AWS Glue and
+  S3 Tables) attached read-only, with DuckDB allowed only the catalog's own
+  directory or URL and the named storage; Delta Sharing shares, whose
+  presigned files DuckDB reads with partition values as columns; Avro and
+  geospatial files (GeoJSON, FlatGeobuf, GeoPackage layers, shapefiles with
+  their sidecars); `az://` and `abfss://` files. Secrets and presigned URLs
+  reach DuckDB only on its standard input and are cut out of errors; the
+  guard refuses the lakehouse extensions' maintenance functions. Checked live
+  against an Iceberg REST catalog, a PostgreSQL-backed DuckLake and Azurite.
 - **Splunk** (DB-046): SPL as search jobs over the REST API (start, poll,
   read, cancel), with an allowlist guard written corpus-first that checks
   every command and subsearch and refuses writing and acting commands,

@@ -366,7 +366,7 @@ fn readable(error: rusqlite::Error) -> String {
 /// `-shm` file. If opening fails for that reason and no uncheckpointed `-wal`
 /// file sits beside the database, retry with `immutable=1`, which lets clean
 /// WAL files open from read-only directories and mounts.
-fn open_read_only(path: &Path) -> Result<Connection> {
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
 

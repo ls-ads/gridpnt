@@ -9,6 +9,8 @@
 //! name and never installs anything.
 
 mod catalog;
+mod lake;
+mod spatial;
 use super::csv;
 mod plan;
 mod process;
@@ -22,7 +24,7 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::{Backend, Cancel, CatalogNode, Limits, Result, ResultSet};
@@ -52,18 +54,54 @@ enum Source {
         views: Vec<(String, String)>,
         /// What DuckDB may read once the views exist.
         access: Access,
-        /// A pre-installed extension to load first.
-        extension: Option<&'static str>,
+        /// Pre-installed extensions to load first.
+        extensions: Vec<&'static str>,
+        /// Credentials for remote files (Azure's credential chain).
+        secrets: Secrets,
     },
+    /// A lakehouse catalog attached read-only: DuckLake or an Iceberg REST
+    /// catalog. (DB-048)
+    Catalog(lake::Lake),
 }
 
 /// What a data file's DuckDB may read in safe mode.
 enum Access {
-    /// `allowed_paths`: exactly this file or URL (an SQL literal).
-    File(String),
-    /// `allowed_directories`: everything under this directory (an SQL
-    /// literal ending in a separator).
-    Directory(String),
+    /// `allowed_paths`: exactly these files or URLs (SQL literals), such as
+    /// a shapefile and its sidecar files.
+    Files(Vec<String>),
+    /// `allowed_directories`: everything under these directories or URL
+    /// prefixes (SQL literals ending in a separator).
+    Directories(Vec<String>),
+}
+
+impl Access {
+    fn setting(&self) -> String {
+        match self {
+            Access::Files(literals) => format!("SET allowed_paths = [{}]", literals.join(", ")),
+            Access::Directories(literals) => format!("SET allowed_directories = [{}]", literals.join(", ")),
+        }
+    }
+}
+
+/// Credentials DuckDB needs, created before safe mode. The statements reach
+/// DuckDB on standard input, never as arguments, and the values they carry
+/// are cut out of any error before it is shown. (SAFE-009)
+#[derive(Default)]
+struct Secrets {
+    /// `CREATE SECRET ...` statements.
+    statements: Vec<String>,
+    /// The secret values inside them.
+    values: Vec<String>,
+}
+
+impl Secrets {
+    /// `error` with every secret value replaced.
+    fn redact(&self, error: String) -> String {
+        self.values
+            .iter()
+            .filter(|value| !value.is_empty())
+            .fold(error, |error, value| error.replace(value.as_str(), "[secret]"))
+    }
 }
 
 /// A table directory DuckDB reads with an extension.
@@ -78,6 +116,9 @@ pub struct DuckDb {
     version: Version,
     label: String,
     cancelled: Arc<AtomicBool>,
+    /// Another backend's cancel counter and its value when that backend's
+    /// query began (see `process::Operation::watching`).
+    outer: Option<(Arc<AtomicU64>, u64)>,
 }
 
 /// SQLite remains the fallback for files without a recognised extension or header.
@@ -87,7 +128,11 @@ pub fn recognizes(path: &Path) -> bool {
     {
         return true;
     }
-    reader_for(path).is_some() || is_workbook(path) || table_format(path).is_some() || has_magic(path)
+    reader_for(path).is_some()
+        || is_workbook(path)
+        || spatial::is_spatial(path)
+        || table_format(path).is_some()
+        || has_magic(path)
 }
 
 fn is_workbook(path: &Path) -> bool {
@@ -135,7 +180,7 @@ fn latest_iceberg_version(dir: &Path) -> Option<String> {
 }
 
 /// Whether `sql` names `view`: bare, double-quoted, or in a string literal.
-fn mentions(sql: &str, view: &str) -> bool {
+pub(crate) fn mentions(sql: &str, view: &str) -> bool {
     let sql = sql.to_lowercase();
     let view = view.to_lowercase();
     sql.contains(&view) || sql.contains(&view.replace('"', "\"\"")) || sql.contains(&view.replace('\'', "''"))
@@ -154,6 +199,51 @@ pub fn is_remote_url(raw: &str) -> bool {
         || trimmed.starts_with("gs://")
         || trimmed.starts_with("r2://")
         || trimmed.starts_with("hf://")
+        || azure_location(trimmed).is_some()
+}
+
+/// An Azure storage URL (`az://`, `azure://`, `abfss://`), as its scheme
+/// and the rest. (DB-048)
+fn azure_location(raw: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = raw.split_once("://")?;
+    matches!(scheme.to_ascii_lowercase().as_str(), "az" | "azure" | "abfss").then_some((scheme, rest))
+}
+
+/// Azure storage credentials: a connection string from
+/// `AZURE_STORAGE_CONNECTION_STRING` (Azurite's, say), else Azure's own
+/// credential chain (environment, managed identity, `az login`) for the
+/// account the URL or `AZURE_STORAGE_ACCOUNT` names. (SAFE-009)
+fn azure_secret(scheme: &str, rest: &str) -> Result<Secrets> {
+    if let Ok(connection) = std::env::var("AZURE_STORAGE_CONNECTION_STRING")
+        && !connection.trim().is_empty()
+    {
+        let connection = connection.trim().to_string();
+        let mut values = vec![connection.clone()];
+        values.extend(
+            connection
+                .split(';')
+                .filter_map(|part| part.split_once('='))
+                .filter(|(key, _)| {
+                    key.eq_ignore_ascii_case("AccountKey") || key.eq_ignore_ascii_case("SharedAccessSignature")
+                })
+                .map(|(_, value)| value.to_string()),
+        );
+        return Ok(Secrets {
+            statements: vec![format!(
+                "CREATE SECRET gridpnt_azure (TYPE azure, CONNECTION_STRING {})",
+                literal(&connection)
+            )],
+            values,
+        });
+    }
+    let account = lake::azure_account(scheme, rest)?;
+    Ok(Secrets {
+        statements: vec![format!(
+            "CREATE SECRET gridpnt_azure (TYPE azure, PROVIDER credential_chain, ACCOUNT_NAME {})",
+            literal(&account)
+        )],
+        values: Vec::new(),
+    })
 }
 
 pub fn validate_motherduck_uri(raw: &str) -> Result<(String, Option<String>)> {
@@ -181,10 +271,22 @@ pub fn parse_remote_data_url(raw: &str) -> Result<(&'static str, bool, String)> 
         return Err("remote DuckDB URL contains invalid control characters".into());
     }
     let Some((scheme, after_scheme)) = trimmed.split_once("://") else {
-        return Err("remote DuckDB URL must include a scheme (`https://`, `s3://`, `gs://`, `r2://`, `hf://`)".into());
+        return Err(
+            "remote DuckDB URL must include a scheme (`https://`, `s3://`, `gs://`, `r2://`, `hf://`, `az://`, `abfss://`)".into(),
+        );
     };
     let authority = after_scheme.split('/').next().unwrap_or("");
-    if authority.contains('@') {
+    // `abfss://container@account.dfs.core.windows.net/` names a container,
+    // not a user, before its `@`.
+    let container_at = scheme.eq_ignore_ascii_case("abfss")
+        && authority.split_once('@').is_some_and(|(container, host)| {
+            !container.is_empty()
+                && container
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && !host.contains('@')
+        });
+    if authority.contains('@') && !container_at {
         return Err("remote DuckDB URL must not embed credentials (`user:pass@host`)".into());
     }
     if scheme.eq_ignore_ascii_case("http") {
@@ -203,10 +305,12 @@ pub fn parse_remote_data_url(raw: &str) -> Result<(&'static str, bool, String)> 
         .rsplit('/')
         .next()
         .filter(|s| !s.is_empty())
-        .ok_or("remote DuckDB URL must point to a .parquet, .csv, .tsv, or .json file")?;
+        .ok_or("remote DuckDB URL must point to a .parquet, .csv, .tsv, .json or .avro file")?;
     let file_path = Path::new(file_name);
     let (reader, is_tsv) = reader_for(file_path).ok_or_else(|| {
-        format!("unsupported remote file `{file_name}` (expected .parquet, .csv, .tsv, .json, .jsonl, or .ndjson)")
+        format!(
+            "unsupported remote file `{file_name}` (expected .parquet, .csv, .tsv, .json, .jsonl, .ndjson or .avro)"
+        )
     })?;
     let stem = file_path
         .file_stem()
@@ -227,16 +331,25 @@ fn reader_for(path: &Path) -> Option<(&'static str, bool)> {
         "csv" => Some(("read_csv", false)),
         "tsv" => Some(("read_csv", true)),
         "json" | "jsonl" | "ndjson" => Some(("read_json", false)),
+        "avro" => Some(("read_avro", false)),
         _ => None,
     }
 }
 
-fn literal(text: &str) -> String {
+/// The extension a reader comes from, when it is not built in.
+fn reader_extension(reader: &str) -> Option<&'static str> {
+    (reader == "read_avro").then_some("avro")
+}
+
+pub(crate) fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
 /// The table function call that reads a data file.
 fn file_reader(reader: &str, path_literal: &str, is_tsv: bool) -> String {
+    if reader == "read_avro" {
+        return format!("read_avro({path_literal})");
+    }
     let options = if is_tsv {
         "hive_partitioning = false, delim = '\\t'"
     } else {
@@ -275,8 +388,9 @@ fn workbook_source(path: &Path) -> Result<Source> {
     };
     Ok(Source::DataFile {
         views,
-        access: Access::File(path_literal),
-        extension: Some("excel"),
+        access: Access::Files(vec![path_literal]),
+        extensions: vec!["excel"],
+        secrets: Secrets::default(),
     })
 }
 
@@ -312,8 +426,9 @@ fn table_source(path: &Path) -> Result<(Source, String)> {
     };
     let source = Source::DataFile {
         views: vec![(name.clone(), call)],
-        access: Access::Directory(literal(&format!("{text}{}", std::path::MAIN_SEPARATOR))),
-        extension: Some(extension),
+        access: Access::Directories(vec![literal(&format!("{text}{}", std::path::MAIN_SEPARATOR))]),
+        extensions: vec![extension],
+        secrets: Secrets::default(),
     };
     Ok((source, name))
 }
@@ -352,9 +467,11 @@ impl DuckDb {
                     version,
                     label,
                     cancelled: Arc::default(),
+                    outer: None,
                 };
                 if requested_db.is_none() {
-                    let operation = Operation::start(&db.cancelled, Duration::from_secs(30));
+                    let operation =
+                        Operation::start(&db.cancelled, Duration::from_secs(30)).watching(db.outer.as_ref());
                     let out = db.raw_csv("SELECT current_database()", 1, &operation)?;
                     let discovered = out
                         .rows
@@ -374,16 +491,29 @@ impl DuckDb {
             if is_remote_url(raw) {
                 let (reader, is_tsv, view) = parse_remote_data_url(raw)?;
                 let path_literal = literal(raw.trim());
+                // Remote files need the pre-installed `httpfs`, or `azure`
+                // for Azure storage, which signs in through its credentials.
+                let (store, secrets) = match azure_location(raw.trim()) {
+                    Some((scheme, rest)) => ("azure", azure_secret(scheme, rest)?),
+                    None => ("httpfs", Secrets::default()),
+                };
+                let mut extensions = vec![store];
+                extensions.extend(reader_extension(reader));
+                let source = Source::DataFile {
+                    views: vec![(view.clone(), file_reader(reader, &path_literal, is_tsv))],
+                    access: Access::Files(vec![path_literal]),
+                    extensions,
+                    secrets,
+                };
+                if store == "azure" || reader == "read_avro" {
+                    return Self::checked(source, version, view);
+                }
                 return Ok(Self {
-                    source: Source::DataFile {
-                        views: vec![(view.clone(), file_reader(reader, &path_literal, is_tsv))],
-                        access: Access::File(path_literal),
-                        // Remote files need the pre-installed `httpfs`.
-                        extension: Some("httpfs"),
-                    },
+                    source,
                     version,
                     label: view,
                     cancelled: Arc::default(),
+                    outer: None,
                 });
             }
         }
@@ -408,11 +538,12 @@ impl DuckDb {
                 version,
                 label,
                 cancelled: Arc::default(),
+                outer: None,
             };
             // Discover the exact catalog name DuckDB assigns (which differs from
             // the filename stem for dotted or reserved names like `temp.duckdb`)
             // and fail early on corrupt or incompatible-version files.
-            let operation = Operation::start(&db.cancelled, Duration::from_secs(30));
+            let operation = Operation::start(&db.cancelled, Duration::from_secs(30)).watching(db.outer.as_ref());
             let out = db.raw_csv("SELECT current_database()", 1, &operation)?;
             let db_name = out
                 .rows
@@ -429,6 +560,8 @@ impl DuckDb {
             Ok(db)
         } else if is_workbook(&path) {
             Self::open_workbook(path, version, label)
+        } else if spatial::is_spatial(&path) {
+            Self::checked(spatial::source(&path)?, version, label)
         } else if let Some((reader, is_tsv)) = reader_for(&path) {
             let text = path.to_str().ok_or("DuckDB needs a UTF-8 data file path")?;
             refuse_globs(text)?;
@@ -437,15 +570,21 @@ impl DuckDb {
                 .and_then(|s| s.to_str())
                 .ok_or("missing DuckDB view name")?;
             let path_literal = literal(text);
+            let source = Source::DataFile {
+                views: vec![(view.into(), file_reader(reader, &path_literal, is_tsv))],
+                access: Access::Files(vec![path_literal]),
+                extensions: reader_extension(reader).into_iter().collect(),
+                secrets: Secrets::default(),
+            };
+            if reader == "read_avro" {
+                return Self::checked(source, version, label);
+            }
             Ok(Self {
-                source: Source::DataFile {
-                    views: vec![(view.into(), file_reader(reader, &path_literal, is_tsv))],
-                    access: Access::File(path_literal),
-                    extension: None,
-                },
+                source,
                 version,
                 label,
                 cancelled: Arc::default(),
+                outer: None,
             })
         } else {
             Err(format!(
@@ -466,26 +605,89 @@ impl DuckDb {
         Self::checked(source, version, name)
     }
 
+    /// Views over remote files whose URLs are credentials in themselves
+    /// (presigned URLs from Delta Sharing): each URL is allowed exactly,
+    /// travels only on standard input, and is cut out of errors. `views`
+    /// pairs a view's name with the query behind it. (DB-048, SAFE-009)
+    pub(crate) fn over_presigned_files(
+        label: String,
+        views: Vec<(String, String)>,
+        urls: Vec<String>,
+        outer: (Arc<AtomicU64>, u64),
+    ) -> Result<Self> {
+        Ok(Self {
+            source: Source::DataFile {
+                views,
+                access: Access::Files(urls.iter().map(|url| literal(url)).collect()),
+                extensions: vec!["httpfs"],
+                secrets: Secrets {
+                    statements: Vec::new(),
+                    values: urls,
+                },
+            },
+            version: version::check()?,
+            label,
+            cancelled: Arc::default(),
+            outer: Some(outer),
+        })
+    }
+
+    /// A DuckLake, attached read-only. (DB-048)
+    pub fn open_ducklake(cfg: &crate::config::DuckLake) -> Result<Self> {
+        let lake = lake::ducklake(cfg)?;
+        let label = lake.name.clone();
+        Self::checked(Source::Catalog(lake), version::check()?, label)
+    }
+
+    /// An Iceberg REST catalog (or AWS Glue or S3 Tables), attached
+    /// read-only. (DB-048)
+    pub fn open_iceberg(cfg: &crate::config::Iceberg) -> Result<Self> {
+        let lake = lake::iceberg(cfg)?;
+        let label = lake.name.clone();
+        Self::checked(Source::Catalog(lake), version::check()?, label)
+    }
+
     /// A source that needs an extension, checked once on opening so a
-    /// missing extension, or a table it cannot read, says so at once.
+    /// missing extension, a catalog it cannot reach, or a table it cannot
+    /// read says so at once.
     fn checked(source: Source, version: Version, label: String) -> Result<Self> {
-        let extension = match &source {
-            Source::DataFile {
-                extension: Some(extension),
-                ..
-            } => *extension,
-            _ => "",
+        let extensions: Vec<&'static str> = match &source {
+            Source::DataFile { extensions, .. } => extensions.clone(),
+            Source::Catalog(lake) => lake.extensions.clone(),
+            _ => Vec::new(),
         };
         let db = Self {
             source,
             version,
             label,
             cancelled: Arc::default(),
+            outer: None,
         };
-        let operation = Operation::start(&db.cancelled, Duration::from_secs(30));
-        db.raw_csv("SELECT 1", 1, &operation)
-            .map_err(|e| extension_hint(extension, e))?;
+        let operation = Operation::start(&db.cancelled, Duration::from_secs(30)).watching(db.outer.as_ref());
+        db.raw_csv("SELECT 1", 1, &operation).map_err(|e| {
+            // The extension the error names, else the first one needed.
+            let missing = extensions
+                .iter()
+                .find(|name| e.contains(&format!("{name}.duckdb_extension")))
+                .or(extensions.first())
+                .copied()
+                .unwrap_or("");
+            extension_hint(missing, e)
+        })?;
         Ok(db)
+    }
+
+    /// The credentials this source gives DuckDB, if any.
+    fn secrets(&self) -> &Secrets {
+        static NONE: Secrets = Secrets {
+            statements: Vec::new(),
+            values: Vec::new(),
+        };
+        match &self.source {
+            Source::DataFile { secrets, .. } => secrets,
+            Source::Catalog(lake) => &lake.secrets,
+            Source::Database { .. } | Source::MotherDuck { .. } => &NONE,
+        }
     }
 
     pub fn with_label(mut self, label: String) -> Self {
@@ -493,11 +695,24 @@ impl DuckDb {
         self
     }
 
-    fn command(&self, sql: &str, null: &str, time_limit: Duration, temp_dir: &Path) -> Result<Command> {
+    /// The DuckDB command for `sql`, and what to write to its standard input.
+    ///
+    /// Settings and extension loads are arguments. The rest runs in order:
+    /// credentials, the attach, the allowlist, safe mode, the views, then
+    /// `sql`. Without credentials these are `-cmd` arguments and `-c`; with
+    /// them, all of it goes on standard input instead, so no secret is ever
+    /// an argument, with the credentials' own output discarded. (SAFE-009)
+    fn command(
+        &self,
+        sql: &str,
+        null: &str,
+        time_limit: Duration,
+        temp_dir: &Path,
+    ) -> Result<(Command, Option<Vec<u8>>)> {
         let mut cmd = Command::new("duckdb");
         match &self.source {
             Source::Database { path, .. } => cmd.arg(path).arg("-readonly"),
-            Source::MotherDuck { .. } | Source::DataFile { .. } => cmd.arg(":memory:"),
+            Source::MotherDuck { .. } | Source::DataFile { .. } | Source::Catalog(_) => cmd.arg(":memory:"),
         };
         if self.version >= (1, 5, 1) {
             cmd.arg("-no-init");
@@ -530,6 +745,9 @@ impl DuckDb {
         cmd.arg("-cmd")
             .arg(format!("SET temp_directory = {}", literal(temp_str)));
 
+        let no_secrets = Secrets::default();
+        let mut secrets = &no_secrets;
+        let mut steps: Vec<String> = Vec::new();
         // Views are made after safe mode, so even what binding one reads (a
         // table's metadata, a workbook's sheet) stays within the allowed path.
         let mut views_to_make = Vec::new();
@@ -537,12 +755,14 @@ impl DuckDb {
             Source::DataFile {
                 views,
                 access,
-                extension,
+                extensions,
+                secrets: own,
             } => {
-                if let Some(extension) = extension {
+                for extension in extensions {
                     // Loaded by name from those already installed; never installed here.
                     cmd.arg("-cmd").arg(format!("LOAD {extension}"));
                 }
+                secrets = own;
                 for (view, call) in views {
                     // Making a view reads its source, so a workbook's many
                     // sheets become views only when this SQL names them.
@@ -551,33 +771,63 @@ impl DuckDb {
                         views_to_make.push(format!("CREATE VIEW {name} AS SELECT * FROM {call}"));
                     }
                 }
-                let allowed = match access {
-                    Access::File(literal) => format!("SET allowed_paths = [{literal}]"),
-                    Access::Directory(literal) => format!("SET allowed_directories = [{literal}]"),
-                };
-                cmd.arg("-cmd").arg(allowed);
+                steps.push(access.setting());
             }
             Source::MotherDuck { uri, db_name } => {
                 // Explicit pre-installed `motherduck` extension load + read-only ATTACH.
                 cmd.arg("-cmd").arg("LOAD motherduck");
-                cmd.arg("-cmd").arg(format!("ATTACH {} (READ_ONLY)", literal(uri)));
+                steps.push(format!("ATTACH {} (READ_ONLY)", literal(uri)));
                 if !db_name.is_empty() {
-                    cmd.arg("-cmd").arg(format!("USE {}", self.quote_ident(db_name)));
+                    steps.push(format!("USE {}", self.quote_ident(db_name)));
                 }
+            }
+            Source::Catalog(lake) => {
+                for extension in &lake.extensions {
+                    cmd.arg("-cmd").arg(format!("LOAD {extension}"));
+                }
+                secrets = &lake.secrets;
+                steps.push(lake.attach.clone());
+                if let Some(target) = &lake.use_target {
+                    steps.push(format!("USE {target}"));
+                }
+                steps.push(lake.access.setting());
             }
             Source::Database { .. } => {}
         }
-        // The CLI applies these options from left to right. Safe mode locks the
-        // configuration on 1.5+; older releases need an explicit lock too.
-        cmd.arg("-cmd").arg(".safe_mode");
+        // Safe mode locks the configuration on 1.5+; older releases need an
+        // explicit lock too.
+        steps.push(".safe_mode".into());
         if self.version < (1, 5, 0) {
-            cmd.arg("-cmd").arg("SET lock_configuration = true");
+            steps.push("SET lock_configuration = true".into());
         }
-        for view in views_to_make {
-            cmd.arg("-cmd").arg(view);
+        steps.extend(views_to_make);
+        // Hidden values (presigned URLs in views, say) also keep the whole
+        // setup off the command line.
+        if secrets.statements.is_empty() && secrets.values.is_empty() {
+            for step in steps {
+                cmd.arg("-cmd").arg(step);
+            }
+            cmd.arg("-c").arg(sql);
+            return Ok((cmd, None));
         }
-        cmd.arg("-c").arg(sql);
-        Ok(cmd)
+        let mut script = String::new();
+        if !secrets.statements.is_empty() {
+            script.push_str(&format!(".output {}\n", version::NULL_DEVICE));
+            for statement in &secrets.statements {
+                script.push_str(statement);
+                script.push_str(";\n");
+            }
+            script.push_str(".output\n");
+        }
+        for step in steps {
+            script.push_str(&step);
+            script.push_str(if step.starts_with('.') { "\n" } else { ";\n" });
+        }
+        // `sql` is one statement; its text sits inside a string literal
+        // (see `statement`), so no line of it can start a dot command.
+        script.push_str(sql);
+        script.push_str("\n;\n");
+        Ok((cmd, Some(script.into_bytes())))
     }
 
     fn raw_csv(&self, sql: &str, cap: usize, operation: &Operation) -> Result<csv::Output> {
@@ -594,11 +844,11 @@ impl DuckDb {
     ) -> Result<csv::Output> {
         let time_limit = operation.remaining()? + ENGINE_TIMEOUT_GRACE;
         let temp = TempDir::create()?;
-        let cmd = self.command(sql, null, time_limit, temp.path())?;
+        let (cmd, input) = self.command(sql, null, time_limit, temp.path())?;
         // Keep `temp` alive until `operation.run` has reaped the child process.
-        let outcome = operation.run(cmd, read);
+        let outcome = operation.run(cmd, input.as_deref(), read);
         drop(temp);
-        outcome
+        outcome.map_err(|error| self.secrets().redact(error))
     }
 }
 
@@ -638,6 +888,12 @@ impl Backend for DuckDb {
             (Source::DataFile { views, .. }, [name]) if views.iter().any(|(view, _)| view == name) => {
                 Some(self.quote_ident(name))
             }
+            (Source::Catalog(lake), [schema, name]) => Some(format!(
+                "{}.{}.{}",
+                self.quote_ident(&lake.name),
+                self.quote_ident(schema),
+                self.quote_ident(name)
+            )),
             _ => None,
         }
     }
@@ -646,7 +902,7 @@ impl Backend for DuckDb {
         if sql.trim_start().starts_with('.') {
             return Err("refused: DuckDB shell commands cannot be run as SQL".into());
         }
-        let operation = Operation::start(&self.cancelled, limits.timeout);
+        let operation = Operation::start(&self.cancelled, limits.timeout).watching(self.outer.as_ref());
         match statement::prepare(sql, limits.row_cap) {
             Plan::Explain { wrapped, original } => {
                 let null = random_null_marker()?;
@@ -744,15 +1000,16 @@ mod tests {
         let Source::DataFile {
             views,
             access,
-            extension,
+            extensions,
+            ..
         } = source
         else {
             panic!("not a data source")
         };
         assert_eq!(views[0].1, format!("delta_scan({})", literal(delta.to_str().unwrap())));
-        assert_eq!(extension, Some("delta"));
+        assert_eq!(extensions, ["delta"]);
         let within = format!("{}{}", delta.to_str().unwrap(), std::path::MAIN_SEPARATOR);
-        assert!(matches!(access, Access::Directory(ref d) if *d == literal(&within)));
+        assert!(matches!(access, Access::Directories(ref d) if *d == [literal(&within)]));
 
         // Without a version hint, the newest metadata file by number.
         let iceberg = root.join("lineitem");
@@ -802,17 +1059,20 @@ mod tests {
         let db = DuckDb {
             source: Source::DataFile {
                 views: vec![sheet("People"), sheet("Odd sheet's name"), sheet("Numbers")],
-                access: Access::File("'b.xlsx'".into()),
-                extension: Some("excel"),
+                access: Access::Files(vec!["'b.xlsx'".into()]),
+                extensions: vec!["excel"],
+                secrets: Secrets::default(),
             },
             version: (2, 0, 1),
             label: "b.xlsx".into(),
             cancelled: Arc::default(),
+            outer: None,
         };
         let args = |sql: &str| -> Vec<String> {
-            let cmd = db
+            let (cmd, input) = db
                 .command(sql, "NULL", Duration::from_secs(5), Path::new("tmp"))
                 .unwrap();
+            assert!(input.is_none(), "no secrets, so nothing on standard input");
             cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
         };
         let views = |sql: &str| args(sql).into_iter().filter(|a| a.starts_with("CREATE VIEW")).count();
@@ -827,6 +1087,54 @@ mod tests {
         assert_eq!(views("SELECT 1 WHERE table_name = 'Odd sheet''s name'"), 1);
         assert_eq!(views("select * from people join numbers using (id)"), 2);
         assert_eq!(views("SELECT 1"), 0);
+    }
+
+    #[test]
+    fn secrets_go_on_standard_input_never_as_arguments_and_never_into_errors() {
+        let secret = "s3cret-'value";
+        let lake = lake::Lake {
+            extensions: vec!["iceberg"],
+            secrets: Secrets {
+                statements: vec![format!("CREATE SECRET s (TYPE iceberg, TOKEN {})", literal(secret))],
+                values: vec![secret.into(), secret.replace('\'', "''")],
+            },
+            attach: "ATTACH 'w' AS \"ice\" (TYPE iceberg, URI 'https://c.example.com', SECRET s, READ_ONLY)".into(),
+            name: "ice".into(),
+            use_target: None,
+            access: Access::Directories(vec!["'https://c.example.com/'".into()]),
+        };
+        let db = DuckDb {
+            source: Source::Catalog(lake),
+            version: (2, 0, 1),
+            label: "ice".into(),
+            cancelled: Arc::default(),
+            outer: None,
+        };
+        let (cmd, input) = db
+            .command("SELECT 1", "NULL", Duration::from_secs(5), Path::new("tmp"))
+            .unwrap();
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.iter().all(|a| !a.contains("s3cret")), "{args:?}");
+        assert!(!args.iter().any(|a| a == "-c"), "the query goes on standard input too");
+        assert!(args.iter().any(|a| a == "LOAD iceberg"));
+        let script = String::from_utf8(input.expect("a script on standard input")).unwrap();
+        let at = |part: &str| {
+            script
+                .find(part)
+                .unwrap_or_else(|| panic!("{part} missing from {script}"))
+        };
+        // Credentials first, their output discarded, then the attach, the
+        // allowlist, safe mode and the query.
+        assert!(script.starts_with(&format!(".output {}\n", version::NULL_DEVICE)));
+        assert!(at("CREATE SECRET") < at(".output\n") && at(".output\n") < at("ATTACH"));
+        assert!(at("ATTACH") < at("SET allowed_directories") && at("SET allowed_directories") < at(".safe_mode"));
+        assert!(at(".safe_mode") < at("SELECT 1"));
+        assert!(script.ends_with("SELECT 1\n;\n"));
+        let error = db.secrets().redact(format!(
+            "Parser Error near '{}' and {secret}",
+            secret.replace('\'', "''")
+        ));
+        assert!(!error.contains("s3cret"), "{error}");
     }
 
     #[test]

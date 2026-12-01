@@ -24,6 +24,7 @@ mod cloudwatchlogs;
 mod cosmos;
 mod couchbase;
 mod d1;
+mod deltasharing;
 mod documents;
 mod dremio;
 mod druid;
@@ -33,6 +34,7 @@ mod firestore;
 mod hive;
 mod influxdb;
 mod kusto;
+mod lakehouse;
 mod loki;
 mod mongodb;
 mod neo4j;
@@ -53,6 +55,7 @@ pub use cloudwatchlogs::CloudWatchLogs;
 pub use cosmos::{Cosmos, check_name as check_cosmos_name};
 pub use couchbase::Couchbase;
 pub use d1::D1;
+pub use deltasharing::DeltaSharing;
 pub use documents::{DocumentStore, Documents, SurrealAuthLevel};
 pub use dremio::Dremio;
 pub use druid::Druid;
@@ -62,6 +65,7 @@ pub use firestore::Firestore;
 pub use hive::{Hive, HiveFlavor, HiveTransport};
 pub use influxdb::{InfluxDb, InfluxVersion};
 pub use kusto::Kusto;
+pub use lakehouse::{DuckLake, Iceberg, IcebergAuth};
 pub use loki::Loki;
 pub use mongodb::MongoDb;
 pub use neo4j::Neo4j;
@@ -153,8 +157,18 @@ pub struct Connection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
-    Sqlite { path: PathBuf },
-    DuckDb { path: PathBuf },
+    Sqlite {
+        path: PathBuf,
+    },
+    DuckDb {
+        path: PathBuf,
+    },
+    /// A DuckLake, read through DuckDB. (DB-048)
+    DuckLake(DuckLake),
+    /// An Iceberg REST catalog (or Glue or S3 Tables), read through DuckDB. (DB-048)
+    Iceberg(Iceberg),
+    /// A Delta Sharing share, its files read through DuckDB. (DB-048)
+    DeltaSharing(DeltaSharing),
     Databricks(Databricks),
     Snowflake(Snowflake),
     ClickHouse(ClickHouse),
@@ -254,7 +268,7 @@ pub(crate) fn tls_trust(section: &Section) -> Result<TlsTrust, String> {
 }
 
 /// A path with a leading `~/` taken from the home directory.
-fn expand_home(path: &str) -> PathBuf {
+pub(crate) fn expand_home(path: &str) -> PathBuf {
     match path.strip_prefix("~/") {
         Some(rest) => std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
@@ -803,6 +817,10 @@ fn connection(section: &Section) -> Result<Connection, String> {
         "splunk" => splunk::connection(section)?,
         // Search engines read through their own query APIs. (DB-047)
         "solr" => solr::connection(section)?,
+        // Lakehouse catalogs attached read-only in DuckDB. (DB-048)
+        "ducklake" => lakehouse::ducklake(section)?,
+        "iceberg" | "iceberg-rest" => lakehouse::iceberg(section)?,
+        "deltasharing" | "delta-sharing" => deltasharing::connection(section)?,
         "questdb" => questdb::connection(section)?,
         "influxdb" | "influx" => influxdb::connection(section)?,
         "surrealdb" | "surreal" => documents::connection(section, DocumentStore::SurrealDb)?,
@@ -1027,6 +1045,11 @@ fn connection(section: &Section) -> Result<Connection, String> {
     let write = optional_bool(section, "write")?.unwrap_or(false);
     if write && matches!(kind, Kind::DuckDb { .. }) {
         return Err(format!("connection [{name}]: writes are not supported for DuckDB yet"));
+    }
+    if write && matches!(kind, Kind::DuckLake(_) | Kind::Iceberg(_) | Kind::DeltaSharing(_)) {
+        return Err(format!(
+            "connection [{name}]: gridpnt only reads lakehouse catalogs, which DuckDB attaches read-only"
+        ));
     }
     if write && let Kind::Search(search) = &kind {
         return Err(format!(
