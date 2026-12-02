@@ -7,6 +7,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `gridpnt config add --dialect` for Spanner (`postgresql` or `googlesql`),
+  which tells the language server which SQL a Spanner database speaks.
 - **Every SQL dialect in the language server** (M5, waves L3, L4 and L5): each
   SQL dialect now has its own grammar, so syntax errors,
   formatting, quoting, case folding and row-limit actions follow that
@@ -215,6 +217,20 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Stopped warehouses stay stopped:** `gridpnt lsp` never starts a stopped
+  Databricks warehouse or resumes a suspended Snowflake one, even when it
+  stops partway through a session; once any function read fails, nothing
+  more is sent for functions on that connection.
+- **Names follow each database's case folding:** "Quote" and catalog
+  completion write the name the database will read (PostgreSQL names with
+  capitals complete in quotes; Snowflake quotes in upper case).
+- Signature help highlights the right parameter in every language.
+- Impala function lists include the current database's functions and the
+  built-in aggregate and analytic ones; BigQuery user functions come from
+  the connection's `location`, or from both US and EU when none is set.
+- The SQL engine reads DuckDB `#1`, MySQL `JOIN (t2, t3)`,
+  `xmlelement(name x)`, psql `:'var'` and `:"var"`, psycopg `%s` and
+  `%(name)s`, and `a=?` without a space.
 - **Language server polish:** on a connection with `pin`, no table, label,
   index, collection, log group or sheet outside the pins is called unknown
   (columns are still checked), in every language. KQL warnings never query
