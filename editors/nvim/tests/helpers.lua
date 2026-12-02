@@ -23,16 +23,45 @@ vim.o.fileformats = "unix"
 -- Problems noticed inside callbacks, where an error would not stop the case.
 local problems = {}
 
+-- Windows starts programs more slowly, and a terminal window's output
+-- reaches Neovim there through one more program (ConPTY's), so waits last
+-- twice as long. A longer wait only delays a failure; it never hides one.
+local PATIENCE = vim.fn.has("win32") == 1 and 2 or 1
+
+-- What a case asked to have described when a wait times out.
+local describers = {}
+
+--- When a wait times out, first write the lines `describe()` answers to
+--- standard error, which tests/nvim_plugin.rs shows with the failure.
+function H.on_timeout(describe)
+  table.insert(describers, describe)
+end
+
+--- Say on standard error what timed out, and what the case can see.
+local function report_timeout(what)
+  local lines = { "timed out waiting for " .. what .. "; what the case sees:" }
+  for _, describe in ipairs(describers) do
+    local described, more = pcall(describe)
+    if described then
+      vim.list_extend(lines, more)
+    else
+      table.insert(lines, "(could not describe it: " .. tostring(more) .. ")")
+    end
+  end
+  io.stderr:write(table.concat(lines, "\n"), "\n")
+end
+
 --- Wait until `condition()` holds; fail, naming `what`, if it does not
 --- within `ms` milliseconds.
 function H.wait(what, condition, ms)
-  local held = vim.wait(ms or 10000, function()
+  local held = vim.wait((ms or 10000) * PATIENCE, function()
     return #problems > 0 or condition()
   end, 20)
   if #problems > 0 then
     error(table.concat(problems, "\n"), 2)
   end
   if not held then
+    report_timeout(what)
     error("timed out waiting for " .. what, 2)
   end
 end
@@ -40,9 +69,10 @@ end
 --- The same for a `check` that itself waits on the server, such as one
 --- that sends a request: it is tried again between waits, not inside one.
 function H.eventually(what, check, ms)
-  local deadline = vim.uv.now() + (ms or 10000)
+  local deadline = vim.uv.now() + (ms or 10000) * PATIENCE
   while not check() do
     if vim.uv.now() > deadline then
+      report_timeout(what)
       error("timed out waiting for " .. what, 2)
     end
     vim.wait(50)
@@ -149,12 +179,15 @@ end
 
 --- Ask `bufnr`'s server and wait for its answer.
 function H.request(bufnr, method, params)
-  local replies = vim.lsp.buf_request_sync(bufnr, method, params, 10000) or {}
-  for _, reply in pairs(replies) do
+  local replies, failure = vim.lsp.buf_request_sync(bufnr, method, params, 10000 * PATIENCE)
+  for _, reply in pairs(replies or {}) do
     if reply.err then
       error(method .. ": " .. reply.err.message, 2)
     end
     return reply.result
+  end
+  if failure == "timeout" then
+    report_timeout("an answer to " .. method)
   end
   error(method .. ": no answer", 2)
 end

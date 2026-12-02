@@ -9,7 +9,9 @@ local config = require("gridpnt.config")
 
 local M = {}
 
--- The panes opened here, by connection name: { buf, job, connection, exited }.
+-- The panes opened here, by connection name: { buf, job, connection, cmd,
+-- cwd, exited, code }. cmd and cwd say how gridpnt was started and code how
+-- it ended, for working out why a pane shows nothing.
 local panes = {}
 
 --- Start `cmd` as a terminal in the current buffer. Neovim 0.11 replaced
@@ -94,10 +96,13 @@ function M.open(connection)
   local cmd = vim.list_extend(vim.deepcopy(config.options.cmd), { target_for(connection) })
   local buf = vim.api.nvim_create_buf(false, true)
   show(buf, "gridpnt " .. connection)
-  local pane = { buf = buf, connection = connection, exited = false }
+  -- The terminal starts in Neovim's working directory, as it is now that
+  -- the new window is the current one.
+  local pane = { buf = buf, connection = connection, cmd = cmd, cwd = vim.uv.cwd(), exited = false }
   local started, job = pcall(start_terminal, cmd, {
     on_exit = function(_, code)
       pane.exited = true
+      pane.code = code
       if panes[connection] == pane then
         panes[connection] = nil
       end

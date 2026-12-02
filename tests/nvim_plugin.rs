@@ -70,11 +70,15 @@ struct Sandbox {
 impl Sandbox {
     fn new(case: &str) -> Sandbox {
         // Neovim puts a socket in XDG_RUNTIME_DIR, and a socket's path must
-        // stay short, which macOS's temporary folder is not.
+        // stay short, which macOS's temporary folder is not. Windows' may be
+        // spelled with 8.3 short names (C:\Users\RUNNER~1\...), and where
+        // Neovim expands a path, as :helptags does, it reads that `~` as a
+        // wildcard and finds nothing; cargo's folder for test files has no
+        // short names.
         let base = if cfg!(unix) {
             PathBuf::from("/tmp")
         } else {
-            std::env::temp_dir()
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         };
         let root = base.join(format!("gridpnt-nvim-{case}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);

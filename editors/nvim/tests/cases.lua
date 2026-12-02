@@ -42,6 +42,9 @@ function cases.help()
   vim.fn.mkdir(doc, "p")
   local source = vim.api.nvim_get_runtime_file("doc/gridpnt.txt", false)[1]
   vim.fn.writefile(vim.fn.readfile(source), doc .. "/gridpnt.txt")
+  -- :helptags lists the folder by expanding `doc/**`, which on Windows
+  -- reads a `~` anywhere in the path as a wildcard; tests/nvim_plugin.rs
+  -- keeps the sandbox where there is none.
   vim.cmd.helptags(vim.fn.fnameescape(doc))
   vim.opt.runtimepath:prepend(H.dir .. "/help")
   for _, tag in ipairs({
@@ -100,10 +103,80 @@ function cases.run()
   H.message("refused (read-only)")
 end
 
+--- What a pane the plugin opened shows, and how its gridpnt stands, as
+--- lines for the report of a wait that timed out.
+local function describe(pane)
+  local lines = { "pane for " .. pane.connection .. ":" }
+  local function add(text)
+    table.insert(lines, "  " .. text)
+  end
+  if not pane.job then
+    add("gridpnt did not start")
+    return lines
+  end
+  local waited = vim.fn.jobwait({ pane.job }, 0)[1]
+  local state
+  if pane.exited then
+    state = "exited with status " .. tostring(pane.code)
+  elseif waited == -1 then
+    state = "running"
+  elseif waited >= 0 then
+    state = "exited with status " .. waited .. ", which the plugin has not heard yet"
+  else
+    state = "unknown to Neovim (jobwait answers " .. waited .. ")"
+  end
+  add(("job %d, %s"):format(pane.job, state))
+  add("command: " .. vim.inspect(pane.cmd))
+  -- Neovim forgets a job's arguments once its buffer is gone.
+  local argv = vim.api.nvim_get_chan_info(pane.job).argv
+  if argv then
+    add("as Neovim ran it: " .. vim.inspect(argv))
+  end
+  add("in: " .. tostring(pane.cwd))
+  if not vim.api.nvim_buf_is_valid(pane.buf) then
+    add("its buffer is gone")
+    return lines
+  end
+  -- A terminal's buffer ends in blank lines below what has been drawn.
+  local shown = H.lines(pane.buf)
+  while #shown > 0 and vim.trim(shown[#shown]) == "" do
+    table.remove(shown)
+  end
+  add(("its buffer (%d lines, then only blank ones):"):format(#shown))
+  for _, line in ipairs(shown) do
+    add("| " .. line)
+  end
+  return lines
+end
+
+--- Keep every pane the plugin opens, and describe them all when a wait
+--- times out.
+local function describe_panes_on_timeout()
+  local pane = require("gridpnt.pane")
+  local opened = {}
+  local open = pane.open
+  pane.open = function(connection)
+    local started = open(connection)
+    table.insert(opened, started or { connection = connection })
+    return started
+  end
+  H.on_timeout(function()
+    if #opened == 0 then
+      return { "no pane opened yet" }
+    end
+    local lines = {}
+    for _, each in ipairs(opened) do
+      vim.list_extend(lines, describe(each))
+    end
+    return lines
+  end)
+end
+
 -- With no gridpnt running, :GridpntRun offers to open one in a terminal
 -- window and sends the statement there once it listens. This is the real
 -- gridpnt, on the sandbox's SQLite connection `shop`.
 function cases.pane()
+  describe_panes_on_timeout()
   require("gridpnt").setup({ cmd = { H.bin } })
   local code = H.edit("pane.sql", { "-- gridpnt: connection=shop", "SELECT name FROM people WHERE id = 1" })
   H.served(code)
