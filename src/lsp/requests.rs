@@ -247,12 +247,13 @@ fn answer<W: Write>(
         }
         "textDocument/signatureHelp" => {
             let Some(at) = at() else { return Ok(Json::Null) };
+            let offsets = super::read(&shared.state).label_offsets.then_some(snapshot.encoding);
             match service.signature_help(&q, at) {
                 Some(help) => json!({
                     "signatures": help.signatures.iter().map(|s| json!({
                         "label": s.label,
                         "documentation": s.documentation,
-                        "parameters": s.parameters.iter().map(|p| json!({ "label": p })).collect::<Vec<_>>(),
+                        "parameters": parameter_labels(&s.label, &s.parameters, offsets),
                     })).collect::<Vec<_>>(),
                     "activeSignature": help.active_signature,
                     "activeParameter": help.active_parameter,
@@ -340,6 +341,52 @@ fn answer<W: Write>(
         _ => empty_result(method),
     };
     Ok(result)
+}
+
+/// A signature's parameters as LSP's `ParameterInformation`. Where the
+/// editor takes them (`encoding` is the session's units then), each label
+/// is sent as where the parameter stands in the signature's label, start
+/// and end, rather than as its text, which the editor would look for
+/// itself and could find inside another parameter: `date` in
+/// `DATEADD(datepart, number, date)`. Each is looked for after the one
+/// before, a whole word where it can be; one not found is sent as text.
+fn parameter_labels(label: &str, parameters: &[String], encoding: Option<Encoding>) -> Vec<Json> {
+    let Some(encoding) = encoding else {
+        return parameters.iter().map(|p| json!({ "label": p })).collect();
+    };
+    let mut from = label.find('(').map_or(0, |open| open + 1);
+    parameters
+        .iter()
+        .map(|parameter| match find_parameter(label, parameter, from) {
+            Some(start) => {
+                let end = start + parameter.len();
+                from = end;
+                let units = |at: usize| encoding.units(&label[..at]);
+                json!({ "label": [units(start), units(end)] })
+            }
+            None => json!({ "label": parameter }),
+        })
+        .collect()
+}
+
+/// Where `parameter` first stands in `label` at or after `from`: as a whole
+/// word when it stands so anywhere, otherwise wherever it does.
+fn find_parameter(label: &str, parameter: &str, from: usize) -> Option<usize> {
+    if parameter.is_empty() {
+        return None;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let starts: Vec<usize> = label
+        .get(from..)?
+        .match_indices(parameter)
+        .map(|(at, _)| from + at)
+        .collect();
+    let whole = starts.iter().copied().find(|&start| {
+        let before = label[..start].chars().next_back();
+        let after = label[start + parameter.len()..].chars().next();
+        !before.is_some_and(is_word) && !after.is_some_and(is_word)
+    });
+    whole.or_else(|| starts.first().copied())
 }
 
 /// What the directive line comes to, shown when it is hovered, so the
@@ -732,4 +779,59 @@ fn choose<W: Write>(shared: &Shared, outbox: &Outbox<W>, uri: &str, update: impl
     drop(state);
     publish(shared, uri, outbox);
     directive
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offsets(label: &str, parameters: &[&str], encoding: Encoding) -> Vec<Json> {
+        let parameters: Vec<String> = parameters.iter().map(|p| p.to_string()).collect();
+        parameter_labels(label, &parameters, Some(encoding))
+            .into_iter()
+            .map(|p| p["label"].clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_parameter_is_where_it_stands_not_where_its_text_first_appears() {
+        // `date` also stands inside `datepart`, and in the function's name.
+        let label = "DATEADD(datepart, number, date) → datetime";
+        assert_eq!(
+            offsets(label, &["datepart", "number", "date"], Encoding::Utf16),
+            [json!([8, 16]), json!([18, 24]), json!([26, 30])]
+        );
+        // Without brackets (a command), and in brackets of its own.
+        assert_eq!(offsets("HGETALL key", &["key"], Encoding::Utf8), [json!([8, 11])]);
+        assert_eq!(
+            offsets(
+                "substring(original, start, [length])",
+                &["original", "start", "length"],
+                Encoding::Utf8
+            ),
+            [json!([10, 18]), json!([20, 25]), json!([28, 34])]
+        );
+        // One that is not in the label goes as its text, as all do to an
+        // editor that takes no offsets.
+        assert_eq!(
+            offsets("f(a)", &["a", "b"], Encoding::Utf8),
+            [json!([2, 3]), json!("b")]
+        );
+        let parameters = ["a".to_string()];
+        assert_eq!(parameter_labels("f(a)", &parameters, None), [json!({ "label": "a" })]);
+    }
+
+    #[test]
+    fn offsets_count_in_the_sessions_units() {
+        // `é` is one UTF-16 unit and two UTF-8 bytes; `𝕏` two and four.
+        let label = "f(é, 𝕏, x)";
+        assert_eq!(
+            offsets(label, &["é", "𝕏", "x"], Encoding::Utf16),
+            [json!([2, 3]), json!([5, 7]), json!([9, 10])]
+        );
+        assert_eq!(
+            offsets(label, &["é", "𝕏", "x"], Encoding::Utf8),
+            [json!([2, 4]), json!([6, 10]), json!([12, 13])]
+        );
+    }
 }

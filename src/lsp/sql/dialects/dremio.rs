@@ -18,7 +18,8 @@ use crate::lsp::syntax::parser::CompletedMarker;
 
 pub static DREMIO: Profile = Profile {
     id: "dremio",
-    checked: true,
+    // Dremio matches a name in any case, quoted or not.
+    unquoted_case: Case::Preserve,
     lexing: CALCITE_LEXING,
     syntax: CALCITE_SYNTAX,
     reserved: calcite::RESERVED,

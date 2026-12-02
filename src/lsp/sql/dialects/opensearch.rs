@@ -18,7 +18,9 @@ use crate::lsp::syntax::parser::CompletedMarker;
 
 pub static OPENSEARCH: Profile = Profile {
     id: "opensearch",
-    checked: true,
+    // OpenSearch never folds an index's or a field's name; backticks only
+    // let it hold other characters.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -34,6 +36,8 @@ pub static OPENSEARCH: Profile = Profile {
             question: false,
             colon_name: false,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["<=", ">=", "<>", "!=", "||"],
         free_operators: false,

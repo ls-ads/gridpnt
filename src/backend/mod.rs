@@ -255,6 +255,21 @@ pub trait Backend: Send {
         Err("refused (read-only): writes are not enabled on this connection".into())
     }
 
+    /// Whether this connection has warned that a statement would start
+    /// something that costs money, such as a stopped warehouse. The warning
+    /// refuses one statement, and whatever is sent next runs and starts it
+    /// (SAFE-008, D-017). The language server's own reads send nothing more
+    /// once this is true.
+    fn start_announced(&self) -> bool {
+        false
+    }
+
+    /// Where this connection's queries run, when its engine keeps things
+    /// per region and the connection names one (BigQuery's `location`).
+    fn location(&self) -> Option<String> {
+        None
+    }
+
     /// Query language spoken by this backend (defaults to SQL).
     fn query_language(&self) -> QueryLanguage {
         QueryLanguage::Sql

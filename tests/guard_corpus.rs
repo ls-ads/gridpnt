@@ -9,9 +9,11 @@
 //! every prefix of the case, as an editor shows it being typed, without a
 //! panic. So `classify` and `classify_in` below check all three.
 
-use std::time::{Duration, Instant};
+#[path = "common/timing.rs"]
+mod timing;
 
 use gridpnt::guard::{self, Kind, QueryLanguage, Verdict};
+use gridpnt::lsp::analysis::analyze_as;
 
 /// The guard's verdict on `text`, after checking that the language
 /// server's diagnostics agree with it and that it reads every prefix.
@@ -43,25 +45,41 @@ fn classify(sql: &str) -> Verdict {
 }
 
 /// The language server reads each prefix of `text` into a tree that
-/// prints back to it, within a generous time. Every prefix of a case up to
-/// 2 KB is read; a longer case (thousands of nested brackets, a 2 MiB
-/// string) is sampled evenly, keeping the text read to some 2 MB, so the
-/// corpus stays quick to run.
+/// prints back to it. Every prefix of a case up to 2 KB is read; a longer
+/// case (thousands of nested brackets, a 2 MiB string) is sampled evenly,
+/// keeping the text read to some 2 MB, so the corpus stays quick to run.
+///
+/// Reading such a long case must also grow linearly with its length: the
+/// whole takes about as long as its first sixteenth read sixteen times
+/// (`timing::assert_linear`), rather than the 16 times as long a reader
+/// quadratic in nesting or in the length of a string would take.
 fn every_prefix_reads(language: QueryLanguage, text: &str) {
-    let started = Instant::now();
     let len = text.len() as u64;
     let step = (len * len / 4_000_000).max(1) as usize;
     let ends = text.char_indices().map(|(at, _)| at).step_by(step).chain([text.len()]);
     for end in ends {
         let prefix = &text[..end];
-        let read = gridpnt::lsp::analysis::analyze_as(language, prefix);
+        let read = analyze_as(language, prefix);
         assert_eq!(read.tree.text(), prefix, "\n  the tree lost text of: {prefix:?}");
     }
-    assert!(
-        started.elapsed() < Duration::from_secs(30),
-        "\n  reading the prefixes of {text:?} took {:?}",
-        started.elapsed()
-    );
+    if step > 1 {
+        let mut sixteenth = text.len() / 16;
+        while !text.is_char_boundary(sixteenth) {
+            sixteenth -= 1;
+        }
+        let shown: String = text.chars().take(40).collect();
+        let what = format!("{shown:?}…, {} bytes", text.len());
+        timing::assert_linear(
+            &what,
+            16,
+            || {
+                analyze_as(language, &text[..sixteenth]);
+            },
+            || {
+                analyze_as(language, text);
+            },
+        );
+    }
 }
 
 fn check(cases: &[&str], expected: Kind) {

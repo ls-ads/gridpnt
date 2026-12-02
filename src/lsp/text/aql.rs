@@ -2404,9 +2404,13 @@ mod tests {
 
     #[test]
     fn deep_nesting_and_two_mebibytes_are_read() {
-        let depth = super::super::toolkit::fixture::DEPTH;
-        let deep = format!("RETURN {}1{}", "(".repeat(depth), ")".repeat(depth));
-        let big = format!("FOR u IN users FILTER {}true RETURN u", "u.a == 1 AND ".repeat(170_000));
-        super::super::toolkit::fixture::robustness("aql", &deep, &big);
+        let deep = |depth: usize| format!("RETURN {}1{}", "(".repeat(depth), ")".repeat(depth));
+        let big = |size: usize| {
+            format!(
+                "FOR u IN users FILTER {}true RETURN u",
+                "u.a == 1 AND ".repeat(size / 13)
+            )
+        };
+        super::super::toolkit::fixture::robustness("aql", deep, big);
     }
 }

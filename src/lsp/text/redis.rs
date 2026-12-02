@@ -2685,9 +2685,8 @@ mod tests {
 
     #[test]
     fn deep_nesting_and_two_mebibytes_are_read() {
-        let depth = super::super::toolkit::fixture::DEPTH;
-        let deep = format!("ECHO {}x{}", "(".repeat(depth), ")".repeat(depth));
-        let big = format!("MGET{}", " key".repeat(600_000));
-        super::super::toolkit::fixture::robustness("redis", &deep, &big);
+        let deep = |depth: usize| format!("ECHO {}x{}", "(".repeat(depth), ")".repeat(depth));
+        let big = |size: usize| format!("MGET{}", " key".repeat(size / 4));
+        super::super::toolkit::fixture::robustness("redis", deep, big);
     }
 }

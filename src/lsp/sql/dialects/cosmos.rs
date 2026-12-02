@@ -34,7 +34,9 @@ use crate::lsp::syntax::{Element, Node, SyntaxKind};
 
 pub static COSMOS: Profile = Profile {
     id: "cosmos",
-    checked: true,
+    // Cosmos DB matches property names case for case and never folds them;
+    // it has no quoted names.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -50,6 +52,8 @@ pub static COSMOS: Profile = Profile {
             question: false,
             colon_name: false,
             at_name: true,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &[">>>", "??", "||", "!=", "<>", "<=", ">=", "<<", ">>"],
         free_operators: false,

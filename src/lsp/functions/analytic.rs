@@ -4,63 +4,113 @@
 //! - Snowflake's `SHOW FUNCTIONS` lists built-ins and user functions with
 //!   their argument types and descriptions; `IN ACCOUNT` reaches every
 //!   database's, and `SHOW USER FUNCTIONS` is the last resort.
-//! - Databricks, Spark and Hive answer `SHOW FUNCTIONS` with names alone;
-//!   Impala lists its built-ins with signatures in `_impala_builtins`.
-//!   Names the built-in list knows take its signatures and descriptions.
+//! - Databricks, Spark and Hive answer `SHOW FUNCTIONS` with names alone.
+//!   Impala lists its built-ins with signatures in `_impala_builtins`, and
+//!   its users' functions in the current database. Names the built-in
+//!   list knows take its signatures and descriptions.
 //! - Trino's `SHOW FUNCTIONS` gives argument types, kinds and
 //!   descriptions.
 //! - BigQuery's built-ins cannot be listed, so its user functions are read
-//!   from `INFORMATION_SCHEMA.ROUTINES` and added to the built-in list. It
-//!   has no version to ask for: the date stands in, so user functions are
-//!   read again at most once a day.
+//!   from `INFORMATION_SCHEMA.ROUTINES`, per region, and added to the
+//!   built-in list. It has no version to ask for: the date stands in, so
+//!   user functions are read again at most once a day.
 //! - Redshift's user functions come from `svv_redshift_functions`, or
 //!   from `pg_proc` as PostgreSQL's do, with the functions Redshift 8's
 //!   catalog has; its built-ins stay the built-in list's, as `pg_proc`
 //!   also holds PostgreSQL functions Redshift cannot run.
 
-use super::{Function, FunctionKind, Reader, Signature, builtin, cell, from_entries, group, split_list};
+use super::{Function, FunctionKind, Reader, Reads, Server, Signature, builtin, cell, from_entries, group, split_list};
 use crate::backend::ResultSet;
 
 pub(super) const SNOWFLAKE_READER: Reader = Reader {
     version: "SELECT CURRENT_VERSION()",
-    functions: &["SHOW FUNCTIONS IN ACCOUNT", "SHOW FUNCTIONS", "SHOW USER FUNCTIONS"],
+    functions: Reads::FirstOf(&["SHOW FUNCTIONS IN ACCOUNT", "SHOW FUNCTIONS", "SHOW USER FUNCTIONS"]),
     parse: parse_snowflake,
     complete: true,
 };
 
 pub(super) const SPARK_READER: Reader = Reader {
     version: "SELECT version()",
-    // Impala's built-ins, with their signatures, live in a database of
-    // their own; elsewhere that statement fails and `SHOW FUNCTIONS` runs.
-    functions: &["SHOW FUNCTIONS IN _impala_builtins", "SHOW FUNCTIONS"],
+    functions: Reads::Each(spark_reads),
     parse: parse_spark,
     complete: true,
 };
 
+/// Databricks, Spark and Hive name every function in `SHOW FUNCTIONS`.
+/// Impala keeps its built-ins, with their signatures, in a database of
+/// their own, and its users' functions in the current database, with
+/// aggregate and analytic functions listed apart: each is read. Impala
+/// says what it is in its version (`impalad version 4.4.1-RELEASE ...`), so
+/// no other engine is sent a statement that would only fail there.
+fn spark_reads(server: &Server<'_>) -> Vec<String> {
+    let impala = server
+        .version
+        .is_some_and(|version| version.to_ascii_lowercase().contains("impalad"));
+    let statements: &[&str] = if impala {
+        &[
+            "SHOW FUNCTIONS IN _impala_builtins",
+            "SHOW AGGREGATE FUNCTIONS IN _impala_builtins",
+            "SHOW ANALYTIC FUNCTIONS IN _impala_builtins",
+            "SHOW FUNCTIONS",
+            "SHOW AGGREGATE FUNCTIONS",
+        ]
+    } else {
+        &["SHOW FUNCTIONS"]
+    };
+    statements.iter().map(|statement| statement.to_string()).collect()
+}
+
 pub(super) const TRINO_READER: Reader = Reader {
     version: "SELECT version()",
-    functions: &["SHOW FUNCTIONS"],
+    functions: Reads::FirstOf(&["SHOW FUNCTIONS"]),
     parse: parse_trino,
     complete: true,
 };
 
 pub(super) const GOOGLESQL_READER: Reader = Reader {
     version: "SELECT CAST(CURRENT_DATE() AS STRING)",
-    // The information schema of a project's routines is per region; the
-    // two multi-regions hold most datasets.
-    functions: &[
-        "SELECT routine_schema, routine_name, routine_type, data_type, ddl \
-         FROM `region-us`.INFORMATION_SCHEMA.ROUTINES WHERE routine_type != 'PROCEDURE' ORDER BY routine_name",
-        "SELECT routine_schema, routine_name, routine_type, data_type, ddl \
-         FROM `region-eu`.INFORMATION_SCHEMA.ROUTINES WHERE routine_type != 'PROCEDURE' ORDER BY routine_name",
-    ],
+    functions: Reads::Each(googlesql_reads),
     parse: parse_googlesql,
     complete: false,
 };
 
+/// A project's routines are listed per region, and one query reads one
+/// region's: the connection's own `location` when it names one (a query
+/// there cannot read another region), otherwise both multi-regions, which
+/// hold most datasets.
+fn googlesql_reads(server: &Server<'_>) -> Vec<String> {
+    let regions = match server.location.and_then(region_name) {
+        Some(region) => vec![region],
+        None => vec!["us".to_string(), "eu".to_string()],
+    };
+    regions
+        .iter()
+        .map(|region| {
+            format!(
+                "SELECT routine_schema, routine_name, routine_type, data_type, ddl \
+                 FROM `region-{region}`.INFORMATION_SCHEMA.ROUTINES WHERE routine_type != 'PROCEDURE' \
+                 ORDER BY routine_name"
+            )
+        })
+        .collect()
+}
+
+/// A BigQuery location as a region qualifier writes it (`EU` as `eu`,
+/// `us-central1` as it is), or `None` when it is not a plain location
+/// name: nothing but letters, digits and hyphens reaches a statement.
+fn region_name(location: &str) -> Option<String> {
+    let region = location.trim().to_ascii_lowercase();
+    let plain = region.starts_with(|c: char| c.is_ascii_lowercase())
+        && region.len() <= 40
+        && region
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    plain.then_some(region)
+}
+
 pub(super) const REDSHIFT_READER: Reader = Reader {
     version: "SELECT version()",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT schema_name, function_name, argument_type, result_type, function_type, '' \
          FROM svv_redshift_functions WHERE database_name = current_database() \
          AND schema_name NOT IN ('pg_catalog', 'information_schema') ORDER BY function_name",
@@ -70,7 +120,7 @@ pub(super) const REDSHIFT_READER: Reader = Reader {
          CASE WHEN p.proisagg THEN 'a' ELSE 'f' END, '' \
          FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
          WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') ORDER BY 2, 1",
-    ],
+    ]),
     parse: parse_redshift,
     complete: false,
 };
@@ -309,8 +359,7 @@ fn parse_snowflake(result: &ResultSet) -> Vec<Function> {
 }
 
 fn parse_spark(result: &ResultSet) -> Vec<Function> {
-    // Impala's `SHOW FUNCTIONS IN _impala_builtins`: return type and
-    // signature (`abs(BIGINT)`).
+    // Impala's `SHOW FUNCTIONS`: return type and signature (`abs(BIGINT)`).
     if column(result, "signature").is_some() {
         return parse_impala(result);
     }
@@ -338,9 +387,10 @@ fn parse_spark(result: &ResultSet) -> Vec<Function> {
     out
 }
 
+/// Impala's built-ins, and its users' functions, whose binary type says
+/// how they were written (`NATIVE`, `JAVA`, `IR`) rather than `BUILTIN`.
 fn parse_impala(result: &ResultSet) -> Vec<Function> {
     let built_in = from_entries(builtin::extras("spark"));
-    let mut taken: Vec<String> = Vec::new();
     let rows = result.rows.iter().filter_map(|row| {
         let signature = named(result, row, "signature");
         let (name, parameters) = match signature.split_once('(') {
@@ -350,12 +400,17 @@ fn parse_impala(result: &ResultSet) -> Vec<Function> {
         if !is_function_name(&name) {
             return None;
         }
-        let found = known(&built_in, &name);
+        let binary = named(result, row, "binary type");
+        let user_defined = !binary.is_empty() && !binary.eq_ignore_ascii_case("BUILTIN");
+        // A built-in takes the kind and description the built-in list
+        // gives a function of its name.
+        let found = if user_defined {
+            Vec::new()
+        } else {
+            known(&built_in, &name)
+        };
         let description = found.first().map(|f| f.description.clone()).unwrap_or_default();
         let kind = found.first().map_or(FunctionKind::Scalar, |f| f.kind);
-        if !taken.contains(&name) {
-            taken.push(name.clone());
-        }
         Some((
             Function {
                 name,
@@ -363,7 +418,7 @@ fn parse_impala(result: &ResultSet) -> Vec<Function> {
                 kind,
                 signatures: Vec::new(),
                 description,
-                user_defined: false,
+                user_defined,
             },
             Signature {
                 parameters,
@@ -684,6 +739,60 @@ mod tests {
         assert_eq!(abs.signatures.len(), 2);
         assert_eq!(abs.signatures[0].parameters, ["BIGINT"]);
         assert_eq!(abs.signatures[0].returns, "BIGINT");
+        assert!(!abs.user_defined);
+        // Recorded from `SHOW FUNCTIONS` in a database with a function a
+        // user wrote in C++.
+        let listed = result(
+            &["return type", "signature", "binary type", "is persistent"],
+            &[&["DOUBLE", "add_tax(DOUBLE, DOUBLE)", "NATIVE", "true"]],
+        );
+        let functions = parse_spark(&listed);
+        assert_eq!(functions[0].name, "add_tax");
+        assert!(functions[0].user_defined);
+        assert_eq!(functions[0].signatures[0].parameters, ["DOUBLE", "DOUBLE"]);
+    }
+
+    #[test]
+    fn impala_reads_its_built_ins_and_its_users_functions_and_the_others_names_alone() {
+        let impala = spark_reads(&Server {
+            version: Some("impalad version 4.4.1-RELEASE RELEASE (build 0a1b2c3)"),
+            location: None,
+        });
+        assert!(
+            impala.contains(&"SHOW FUNCTIONS IN _impala_builtins".to_string()),
+            "{impala:?}"
+        );
+        assert!(impala.contains(&"SHOW FUNCTIONS".to_string()), "{impala:?}");
+        assert!(impala.contains(&"SHOW AGGREGATE FUNCTIONS".to_string()), "{impala:?}");
+        // Databricks, Spark and Hive are never sent what only Impala knows.
+        for version in [Some("3.5.0 0a1b2c3"), Some("3.1.3 r4df4d75b"), None] {
+            let other = spark_reads(&Server {
+                version,
+                location: None,
+            });
+            assert_eq!(other, ["SHOW FUNCTIONS"], "{version:?}");
+        }
+    }
+
+    #[test]
+    fn bigquery_reads_the_connections_own_region_or_both_multi_regions() {
+        let regions = |location: Option<&str>| -> Vec<String> {
+            googlesql_reads(&Server {
+                version: Some("2026-12-01"),
+                location,
+            })
+            .iter()
+            .map(|statement| statement.split('`').nth(1).unwrap_or_default().to_string())
+            .collect()
+        };
+        assert_eq!(regions(None), ["region-us", "region-eu"]);
+        assert_eq!(regions(Some("EU")), ["region-eu"]);
+        assert_eq!(regions(Some("US")), ["region-us"]);
+        assert_eq!(regions(Some("europe-west2")), ["region-europe-west2"]);
+        // A location that is not a plain name never reaches a statement.
+        for odd in ["eu`.x; DROP TABLE t; --", "eu' OR '1'='1", "", "1eu", "eu west"] {
+            assert_eq!(regions(Some(odd)), ["region-us", "region-eu"], "{odd:?}");
+        }
     }
 
     #[test]

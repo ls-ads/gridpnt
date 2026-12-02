@@ -445,6 +445,10 @@ impl Backend for Databricks {
         }
     }
 
+    fn start_announced(&self) -> bool {
+        self.start_announced
+    }
+
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
         self.check_warehouse()?;
 

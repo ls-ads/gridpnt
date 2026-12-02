@@ -53,9 +53,7 @@ use super::profile::Profile;
 use crate::lsp::dialect::Dialect;
 use crate::lsp::service::LanguageService;
 
-/// The profile that reads documents in `dialect`. A SQL dialect without a
-/// profile of its own yet is read with the generic grammar, unchecked
-/// (see `Profile::checked`).
+/// The profile that reads documents in `dialect`.
 pub fn for_dialect(dialect: &Dialect) -> &'static Profile {
     profile(dialect.id)
 }
@@ -110,7 +108,9 @@ pub fn profile(id: &str) -> &'static Profile {
         "influxql" => &influxql::INFLUXQL,
         // Salesforce.
         "soql" => &soql::SOQL,
-        _ => &generic::UNCHECKED,
+        // Every SQL dialect has its own profile above (a test checks), so
+        // only a language the SQL service never reads lands here.
+        _ => &generic::GENERIC,
     }
 }
 
@@ -138,10 +138,9 @@ pub fn service(id: &str) -> Option<&'static dyn LanguageService> {
 }
 
 /// Every profile, for tests and for checking their word lists.
-pub fn all() -> [&'static Profile; 32] {
+pub fn all() -> [&'static Profile; 31] {
     [
         &generic::GENERIC,
-        &generic::UNCHECKED,
         &postgres::POSTGRES,
         &mysql::MYSQL,
         &sqlite::SQLITE,
@@ -200,21 +199,18 @@ mod tests {
     }
 
     #[test]
-    fn every_sql_dialect_has_a_profile_and_only_those_with_their_own_are_checked() {
+    fn every_sql_dialect_has_a_profile_of_its_own() {
         for dialect in crate::lsp::dialect::DIALECTS {
-            let profile = for_dialect(dialect);
-            let own = matches!(
-                dialect.id,
-                "generic" | "postgres" | "mysql" | "sqlite" | "access" | "duckdb"
-                // and wave L3's
-                | "tsql" | "oracle" | "db2" | "hana" | "teradata" | "firebird"
-                // and wave L5's
-                | "druid" | "pinot" | "dremio" | "solr" | "opensearch" | "datafusion" | "questdb"
-                | "tdengine" | "sqlpp" | "cosmos" | "cql" | "partiql" | "influxql" | "soql"
-                // and wave L4's
-                | "snowflake" | "googlesql" | "spark" | "trino" | "redshift" | "clickhouse"
-            );
-            assert_eq!(profile.checked, own, "{}", dialect.id);
+            if dialect.engine != crate::lsp::dialect::Engine::Sql {
+                continue;
+            }
+            // Access's queries run in SQLite's SQL.
+            let own = if dialect.id == "access" { "sqlite" } else { dialect.id };
+            assert_eq!(for_dialect(dialect).id, own);
         }
+        let mut ids: Vec<&str> = all().iter().map(|profile| profile.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), all().len(), "every profile is listed once");
     }
 }

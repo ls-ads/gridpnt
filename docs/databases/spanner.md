@@ -10,7 +10,7 @@ Databases in both the GoogleSQL and the PostgreSQL dialect work.
 | Query language | SQL (GoogleSQL or PostgreSQL dialect) |
 | Read-only on the server | Yes: every statement runs in a read-only transaction |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `spanner`; or `gridpnt config add NAME --type spanner --instance INSTANCE --database DATABASE` |
+| Wizard | `gridpnt config add`, then choose `spanner`; or `gridpnt config add NAME --type spanner --instance INSTANCE --database DATABASE`, with `--dialect postgresql` for a PostgreSQL-dialect database |
 
 ## Quick start
 
@@ -105,7 +105,7 @@ else `GCLOUD_PROJECT`.
 | `sslmode` | `require` (also `verify-full`), `prefer` or `disable` for `host` | HTTPS, or plain HTTP for this machine |
 | `trust_server_certificate` | `on` skips certificate checks for `host`, never for Google's token endpoint | `off` |
 | `pin` | Comma-separated table names, as the catalog shows them: the only ones gridpnt lists | every table |
-| `dialect` | The dialect `gridpnt lsp` reads the connection's documents in: `googlesql` (also `google_standard_sql`), or `postgresql` (also `postgres` or `pg`) for a database in Spanner's PostgreSQL dialect ([In your editor](#in-your-editor)). Anything else is refused. gridpnt itself finds a database's dialect when it connects | `googlesql` |
+| `dialect` | The dialect `gridpnt lsp` reads the connection's documents in: `googlesql` (also `google_standard_sql`), or `postgresql` (also `postgres` or `pg`) for a database in Spanner's PostgreSQL dialect ([In your editor](#in-your-editor)). Anything else is refused. gridpnt itself finds a database's dialect when it connects. `gridpnt config add` sets it with `--dialect` | `googlesql` |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from Spanner | `off` |
 | `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
@@ -144,9 +144,9 @@ transaction anyway, and DDL cannot be sent through this API at all. See
 Spanner's hints (`@{FORCE_INDEX=...}`), `THEN RETURN` and
 `INSERT OR UPDATE`. It reads documents before it opens any connection, so
 it cannot ask a database which dialect it speaks: set
-`dialect = postgresql` on a connection to a PostgreSQL-dialect database,
-and its documents are read as PostgreSQL. See
-[Your editor](../editor.md#sql).
+`dialect = postgresql` (`--dialect postgresql` with `gridpnt config add`)
+on a connection to a PostgreSQL-dialect database, and its documents are
+read as PostgreSQL. See [Your editor](../editor.md#sql).
 
 ## Notes
 

@@ -80,7 +80,7 @@ pub fn completion(profile: &'static Profile, q: &Query<'_>, at: usize) -> Comple
     // Inside a name begun with the dialect's quote (`"my c`), the name so
     // far is what to match, and what is wanted is what was before the
     // quote; only names are offered there.
-    let opened = range(profile, q, at)
+    let opened = range(q, at)
         .and_then(|quoted| quoted.start.checked_sub(start))
         .filter(|&open| open < before.len());
     let (prefix, word_start) = match opened {
@@ -163,13 +163,11 @@ impl Cx<'_> {
                     self.functions(next_is_paren);
                 }
                 // The variables procedural code declared before the cursor.
-                if self.profile.checked {
-                    for variable in super::variables::in_scope(self.q, self.at) {
-                        if let Some(rank) = match_rank(&variable.label, self.prefix)
-                            .or_else(|| match_rank(variable.label.trim_start_matches('@'), self.prefix))
-                        {
-                            self.out.push(Completion { rank, ..variable });
-                        }
+                for variable in super::variables::in_scope(self.q, self.at) {
+                    if let Some(rank) = match_rank(&variable.label, self.prefix)
+                        .or_else(|| match_rank(variable.label.trim_start_matches('@'), self.prefix))
+                    {
+                        self.out.push(Completion { rank, ..variable });
                     }
                 }
             }
@@ -449,41 +447,23 @@ impl Cx<'_> {
 }
 
 /// How the catalog's names are written in completions: the dialect's way
-/// for a dialect with a profile of its own (`"sales-2026"`, `` `travel-
-/// sample` ``; quoted for their case where the dialect folds bare names,
-/// as Oracle's `"archive"`), as they are for one read with the generic
-/// grammar, whose quotes are not known.
+/// (`"sales-2026"`, `` `travel-sample` ``; quoted for their case where the
+/// dialect folds bare names to the other case, as Oracle's `"archive"` or
+/// PostgreSQL's `"Archive"`).
 pub fn writer(profile: &'static Profile) -> impl Fn(&str) -> String {
-    move |name: &str| {
-        if profile.checked {
-            catalog_name(profile, name)
-        } else {
-            name.to_string()
-        }
-    }
+    move |name: &str| catalog_name(profile, name)
 }
 
-/// A name the statement gives, as it writes it, for a dialect whose quotes
-/// are known; as it is otherwise.
+/// A name the statement gives, as it writes it.
 fn written(profile: &'static Profile, name: &model::Name) -> String {
-    if profile.checked {
-        as_written(profile, name)
-    } else {
-        name.text.clone()
-    }
+    as_written(profile, name)
 }
 
 /// How a name the statement itself gives (a CTE, an alias, a window, a
 /// column it names) is written in completions: as the statement writes
 /// it (`quote_local`), where a catalog name may need quotes for its case.
 pub fn local_writer(profile: &'static Profile) -> impl Fn(&str) -> String {
-    move |name: &str| {
-        if profile.checked {
-            quote_local(profile, name)
-        } else {
-            name.to_string()
-        }
-    }
+    move |name: &str| quote_local(profile, name)
 }
 
 fn detail(column: &model::Column, tag: &str) -> String {
@@ -632,10 +612,7 @@ fn scope_for(model: &Model, before: &str, word_start: usize) -> Option<usize> {
 /// with the dialect's quote: from the quote (to the closing one, if it is
 /// there), so a name written quoted or bare replaces it whole. `None`
 /// elsewhere: the editor's own word is right.
-pub fn range(profile: &'static Profile, q: &Query<'_>, at: usize) -> Option<Range<usize>> {
-    if !profile.checked {
-        return None;
-    }
+pub fn range(q: &Query<'_>, at: usize) -> Option<Range<usize>> {
     let statement = statement_before(q, at)?;
     let rel = at.checked_sub(statement.start)?;
     let cover = statement.tree.covering(rel, Bias::Left)?;
@@ -664,10 +641,7 @@ pub fn range(profile: &'static Profile, q: &Query<'_>, at: usize) -> Option<Rang
 /// `$` or `#` (`RDB$RELATIONS`, `V$SESSION`, T-SQL's `#orders`): the whole
 /// name, which is more than the word an editor sees. `None` for any other
 /// word.
-pub fn name_range(profile: &'static Profile, q: &Query<'_>, at: usize) -> Option<Range<usize>> {
-    if !profile.checked {
-        return None;
-    }
+pub fn name_range(q: &Query<'_>, at: usize) -> Option<Range<usize>> {
     let before = q.text().get(..at)?;
     let start = before
         .char_indices()

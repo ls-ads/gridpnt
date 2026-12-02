@@ -543,6 +543,95 @@ fn every_document_gets_folding_selection_tokens_and_an_outline() {
     s.finish();
 }
 
+/// The text of a signature's parameter, from the offsets sent for it in
+/// UTF-16 units, the session's default.
+fn parameter_text(signature: &Json, parameter: &Json) -> Option<String> {
+    let label: Vec<u16> = signature["label"].as_str()?.encode_utf16().collect();
+    let span = parameter["label"].as_array()?;
+    let (start, end) = (span.first()?.as_u64()? as usize, span.get(1)?.as_u64()? as usize);
+    (start < end && end <= label.len()).then(|| String::from_utf16_lossy(&label[start..end]))
+}
+
+#[test]
+fn signature_parameters_are_sent_as_where_they_stand_in_the_label() {
+    let mut s = Session::start(LspServer::without_target());
+    s.initialize(json!({ "textDocument": { "signatureHelp": { "signatureInformation": {
+        "parameterInformation": { "labelOffsetSupport": true }
+    } } } }));
+    // T-SQL's DATEADD: its third parameter, `date`, is also the start of
+    // the first, `datepart`.
+    let uri = "file:///dates.sql";
+    let text = "-- gridpnt: dialect=tsql\nSELECT DATEADD(day, 1, ";
+    s.open(uri, "", text);
+    let help = s.result("textDocument/signatureHelp", at(uri, after(text, "1, ", false)));
+    assert_eq!(help["activeParameter"], 2, "{help}");
+    let signature = &help["signatures"][0];
+    let named: Vec<Option<String>> = signature["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| parameter_text(signature, p))
+        .collect();
+    assert_eq!(
+        named,
+        [Some("datepart".into()), Some("number".into()), Some("date".into())],
+        "{help}"
+    );
+    // Every engine that answers signature help sends its parameters so, in
+    // the order they stand.
+    for (uri, text, cursor) in [
+        ("file:///a.sql", "SELECT replace(name, 'a', ", "'a', "),
+        (
+            "file:///b.kql",
+            "StormEvents | extend d = datetime_diff('day', StartTime, ",
+            "StartTime, ",
+        ),
+        ("file:///c.promql", "histogram_quantile(0.9, ", "0.9, "),
+        ("file:///d.cypher", "RETURN substring('abc', 1", "'abc', "),
+        ("file:///e.spl", "index=web | stats avg(kb) by host", "avg("),
+        ("file:///f.redis", "HGETALL user:1", "HGETALL "),
+        ("file:///g.esql", "FROM logs | EVAL x = ROUND(bytes, ", "bytes, "),
+        ("file:///h.aql", "RETURN SUBSTRING('abc', 1, ", "1, "),
+        ("file:///i.surql", "SELECT string::slice(name, 1, ", "1, "),
+        (
+            "file:///j.rq",
+            "SELECT * WHERE { ?s ?p ?o FILTER(REGEX(?o, \"a\", ",
+            "\"a\", ",
+        ),
+        ("file:///k.logql", "quantile_over_time(0.99, ", "0.99, "),
+        ("file:///l.logsql", "error | stats quantile(0.9, ", "0.9, "),
+        ("file:///m.mql", "db.orders.find({a: 1}, )", "{a: 1}, "),
+    ] {
+        s.open(uri, "", text);
+        let help = s.result("textDocument/signatureHelp", at(uri, after(text, cursor, false)));
+        let active = help["activeSignature"].as_u64().unwrap_or(0) as usize;
+        let signature = &help["signatures"][active];
+        let parameters = signature["parameters"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{uri}: {help}"));
+        assert!(!parameters.is_empty(), "{uri}: {help}");
+        let mut end = 0;
+        for parameter in parameters {
+            let text = parameter_text(signature, parameter).unwrap_or_else(|| panic!("{uri}: {parameter}"));
+            assert!(!text.trim().is_empty(), "{uri}: {help}");
+            let span = parameter["label"].as_array().unwrap();
+            let start = span[0].as_u64().unwrap() as usize;
+            assert!(start >= end, "{uri}: parameters out of order in {help}");
+            end = span[1].as_u64().unwrap() as usize;
+        }
+    }
+    s.finish();
+    // An editor that takes no offsets is sent each parameter's text.
+    let mut s = Session::start(LspServer::without_target());
+    s.initialize(json!({}));
+    let uri = "file:///dates.sql";
+    let text = "-- gridpnt: dialect=tsql\nSELECT DATEADD(day, 1, ";
+    s.open(uri, "", text);
+    let help = s.result("textDocument/signatureHelp", at(uri, after(text, "1, ", false)));
+    assert_eq!(help["signatures"][0]["parameters"][2]["label"], "date", "{help}");
+    s.finish();
+}
+
 #[test]
 fn methods_with_nothing_to_answer_return_empty_results() {
     let mut s = Session::start(LspServer::without_target());

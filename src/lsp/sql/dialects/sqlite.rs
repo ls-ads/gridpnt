@@ -13,7 +13,8 @@ use crate::lsp::sql::syntax::*;
 
 pub static SQLITE: Profile = Profile {
     id: "sqlite",
-    checked: true,
+    // SQLite (and Access) match a name in any ASCII case, quoted or not.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -29,6 +30,8 @@ pub static SQLITE: Profile = Profile {
             question: true,
             colon_name: true,
             at_name: true,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["->>", "->", "||", "<=", ">=", "<>", "!=", "==", "<<", ">>"],
         free_operators: false,

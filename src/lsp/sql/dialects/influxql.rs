@@ -34,7 +34,9 @@ use crate::lsp::syntax::{Element, Node, SyntaxKind};
 
 pub static INFLUXQL: Profile = Profile {
     id: "influxql",
-    checked: true,
+    // InfluxQL never folds a name and matches it case for case; quotes only
+    // let it hold other characters.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -50,6 +52,8 @@ pub static INFLUXQL: Profile = Profile {
             question: false,
             colon_name: false,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["=~", "!~", "::", "<>", "!=", "<=", ">="],
         free_operators: false,

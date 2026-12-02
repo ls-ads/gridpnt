@@ -116,8 +116,11 @@ fn async_polling_gzip_partitions_caps_and_suspended_warehouse_warning() {
     let mut sf = Snowflake::new("sf-cost".into(), creds(&server.url), &[]);
 
     // First query on a suspended warehouse warns once (SAFE-008).
+    assert!(!sf.start_announced());
     let err = exec::run(&mut sf, "SELECT async_multi_partition").unwrap_err();
     assert!(err.contains("is suspended. Running a query will start it"), "{err}");
+    // The language server reads this and sends nothing more.
+    assert!(sf.start_announced());
 
     // Second attempt runs, polls 202 -> 200, and decodes gzip partition 1!
     let rs = exec::run(&mut sf, "SELECT async_multi_partition").unwrap();

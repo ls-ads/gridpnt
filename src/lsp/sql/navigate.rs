@@ -474,13 +474,13 @@ pub fn as_written(profile: &Profile, name: &Name) -> String {
 
 /// A name the catalog stores, as the dialect must write it to name it:
 /// quoted where `quote_if_needed` quotes it, and in a dialect that folds
-/// unquoted names to one case (`Grammar::unquoted_case`), also where it
+/// unquoted names to one case (`Profile::unquoted_case`), also where it
 /// has letters of the other.
 pub fn catalog_name(profile: &Profile, name: &str) -> String {
-    let other_case = match profile.grammar.unquoted_case() {
-        Some(Case::Upper) => name.chars().any(char::is_lowercase),
-        Some(Case::Lower) => name.chars().any(char::is_uppercase),
-        _ => false,
+    let other_case = match profile.unquoted_case {
+        Case::Upper => name.chars().any(char::is_lowercase),
+        Case::Lower => name.chars().any(char::is_uppercase),
+        Case::Preserve => false,
     };
     if other_case {
         quote(profile, name)
@@ -490,12 +490,12 @@ pub fn catalog_name(profile: &Profile, name: &str) -> String {
 }
 
 /// `name`, written without quotes, in the dialect's quotes so that it
-/// still names the same thing: in the case the dialect folds it to.
+/// still names the same thing: in the letters the database reads it in.
 pub fn quote_as_read(profile: &Profile, name: &str) -> String {
-    match profile.grammar.unquoted_case() {
-        Some(Case::Upper) => quote(profile, &name.to_uppercase()),
-        Some(Case::Lower) => quote(profile, &name.to_lowercase()),
-        _ => quote(profile, name),
+    match profile.unquoted_case {
+        Case::Upper => quote(profile, &name.to_uppercase()),
+        Case::Lower => quote(profile, &name.to_lowercase()),
+        Case::Preserve => quote(profile, name),
     }
 }
 

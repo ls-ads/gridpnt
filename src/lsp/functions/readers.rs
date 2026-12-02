@@ -8,7 +8,7 @@
 //! built-in list only fills in what theirs leaves out (descriptions, the
 //! window functions that are syntax rather than routines).
 
-use super::{Function, FunctionKind, Reader, Signature, builtin, cell, from_entries, group, split_list};
+use super::{Function, FunctionKind, Reader, Reads, Signature, builtin, cell, from_entries, group, split_list};
 use crate::backend::{ResultSet, Value};
 
 /// Oracle: the functions in `ALL_PROCEDURES` (standalone and in packages)
@@ -16,7 +16,7 @@ use crate::backend::{ResultSet, Value};
 /// with the arguments of `ALL_ARGUMENTS`.
 pub(super) const ORACLE_READER: Reader = Reader {
     version: "SELECT version FROM product_component_version WHERE product LIKE 'Oracle%' AND ROWNUM = 1",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT p.owner, p.object_name, p.procedure_name, p.aggregate, p.pipelined, a.overload, \
          MAX(CASE WHEN a.position = 0 THEN a.data_type END), \
          LISTAGG(CASE WHEN a.position > 0 THEN a.argument_name || ' ' || a.data_type END, ', ') \
@@ -36,7 +36,7 @@ pub(super) const ORACLE_READER: Reader = Reader {
          'OLAPSYS', 'WMSYS', 'EXFSYS', 'DBSNMP', 'OUTLN', 'LBACSYS', 'DVSYS', 'APPQOSSYS', 'ORACLE_OCM', \
          'SI_INFORMTN_SCHEMA', 'MDDATA', 'FLOWS_FILES', 'OWBSYS', 'OWBSYS_AUDIT', 'APEX_030200', 'APEX_040200') \
          ORDER BY 3, 2, 1",
-    ],
+    ]),
     parse: parse_oracle,
     complete: false,
 };
@@ -45,7 +45,7 @@ pub(super) const ORACLE_READER: Reader = Reader {
 /// with its parameters from `SYSCAT.ROUTINEPARMS`.
 pub(super) const DB2_READER: Reader = Reader {
     version: "SELECT service_level FROM TABLE(sysproc.env_get_inst_info()) AS t",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT r.routineschema, r.routinename, r.functiontype, r.origin, \
          COALESCE(r.return_typename, ''), COALESCE(r.remarks, ''), \
          (SELECT LISTAGG(COALESCE(p.parmname, '') || ' ' || p.typename, ', ') WITHIN GROUP (ORDER BY p.ordinal) \
@@ -54,7 +54,7 @@ pub(super) const DB2_READER: Reader = Reader {
          FROM syscat.routines r WHERE r.routinetype = 'F' ORDER BY r.routinename, r.routineschema",
         "SELECT r.routineschema, r.routinename, r.functiontype, r.origin, '', COALESCE(r.remarks, ''), '' \
          FROM syscat.routines r WHERE r.routinetype = 'F' ORDER BY r.routinename, r.routineschema",
-    ],
+    ]),
     parse: parse_db2,
     complete: true,
 };
@@ -63,7 +63,7 @@ pub(super) const DB2_READER: Reader = Reader {
 /// one row a parameter from `SYS.FUNCTION_PARAMETERS`.
 pub(super) const HANA_READER: Reader = Reader {
     version: "SELECT version FROM sys.m_database",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT f.schema_name, f.function_name, f.function_usage_type, p.position, p.parameter_name, \
          p.data_type_name, p.parameter_type \
          FROM sys.functions f LEFT JOIN sys.function_parameters p ON p.function_oid = f.function_oid \
@@ -73,7 +73,7 @@ pub(super) const HANA_READER: Reader = Reader {
          p.parameter_type \
          FROM sys.functions f LEFT JOIN sys.function_parameters p ON p.function_oid = f.function_oid \
          WHERE f.schema_name <> 'SYS' ORDER BY f.schema_name, f.function_name, p.position",
-    ],
+    ]),
     parse: parse_hana,
     complete: false,
 };
@@ -82,10 +82,10 @@ pub(super) const HANA_READER: Reader = Reader {
 /// (`TD_SYSFNLIB`) and the users'.
 pub(super) const TERADATA_READER: Reader = Reader {
     version: "SELECT InfoData FROM DBC.DBCInfoV WHERE InfoKey = 'VERSION'",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT DatabaseName, FunctionName, FunctionType, NumParameters, ParameterDataTypes \
          FROM DBC.FunctionsV ORDER BY FunctionName, DatabaseName",
-    ],
+    ]),
     parse: parse_teradata,
     complete: true,
 };
@@ -94,7 +94,7 @@ pub(super) const TERADATA_READER: Reader = Reader {
 /// packages too) and the old external ones, with their arguments.
 pub(super) const FIREBIRD_READER: Reader = Reader {
     version: "SELECT RDB$GET_CONTEXT('SYSTEM', 'ENGINE_VERSION') FROM RDB$DATABASE",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT TRIM(f.RDB$PACKAGE_NAME), TRIM(f.RDB$FUNCTION_NAME), f.RDB$RETURN_ARGUMENT, \
          a.RDB$ARGUMENT_POSITION, TRIM(a.RDB$ARGUMENT_NAME), \
          COALESCE(s.RDB$FIELD_TYPE, a.RDB$FIELD_TYPE), COALESCE(s.RDB$FIELD_SUB_TYPE, a.RDB$FIELD_SUB_TYPE), \
@@ -112,7 +112,7 @@ pub(super) const FIREBIRD_READER: Reader = Reader {
          a.RDB$CHARACTER_LENGTH, '' \
          FROM RDB$FUNCTIONS f LEFT JOIN RDB$FUNCTION_ARGUMENTS a ON a.RDB$FUNCTION_NAME = f.RDB$FUNCTION_NAME \
          WHERE COALESCE(f.RDB$SYSTEM_FLAG, 0) = 0 ORDER BY 2, 4",
-    ],
+    ]),
     parse: parse_firebird,
     complete: false,
 };

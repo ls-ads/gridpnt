@@ -108,7 +108,8 @@ and the like, and a second statement. See
 such as `10m` and `NOW - 1h` read cleanly; and pseudo-columns such as
 `tbname`, `_wstart` and `_wend` are never flagged unknown. A name that
 needs quotes, such as a column called `match`, completes in backticks, and
-the outline lists a super table's columns and tags. The functions users
+so does one with capitals, as TDengine reads a bare name in lower case.
+The outline lists a super table's columns and tags. The functions users
 created are read from `information_schema.ins_functions` and added to the
 built-in list. See [Your editor](../editor.md#sql).
 

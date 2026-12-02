@@ -22,7 +22,9 @@ use crate::lsp::syntax::parser::CompletedMarker;
 
 pub static SQLPP: Profile = Profile {
     id: "sqlpp",
-    checked: true,
+    // SQL++ names are JSON field names, matched case for case, in backticks
+    // or not.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -38,6 +40,8 @@ pub static SQLPP: Profile = Profile {
             question: true,
             colon_name: false,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["||", "==", "!=", "<>", "<=", ">="],
         free_operators: false,

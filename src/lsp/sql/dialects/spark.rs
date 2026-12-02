@@ -27,7 +27,9 @@ use crate::lsp::syntax::parser::{CompletedMarker, Lexeme};
 
 pub static SPARK: Profile = Profile {
     id: "spark",
-    checked: true,
+    // Spark SQL, Databricks, Hive and Impala match a name in any case, in
+    // backticks or not.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: true,
@@ -44,6 +46,8 @@ pub static SPARK: Profile = Profile {
             colon_name: true,
             // Delta's `t@v12` and `t@20240101000000000`.
             at_name: true,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &[
             ">>>", "|>", "<=>", "->", "=>", "::", "||", "<=", ">=", "<>", "!=", "==", "<<", ">>",

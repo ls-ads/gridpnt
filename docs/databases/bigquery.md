@@ -145,10 +145,11 @@ limit is added as the step `|> LIMIT 100`. A name that needs quotes goes
 in backticks, and the `INFORMATION_SCHEMA` views are offered with what
 each holds.
 
-The functions users wrote are read from `INFORMATION_SCHEMA.ROUTINES` of
-the `region-us` multi-region, or of `region-eu` when that fails, at most
-once a day, and added to the built-in list. See
-[Your editor](../editor.md#sql).
+The functions users wrote are read from `INFORMATION_SCHEMA.ROUTINES`, at
+most once a day, and added to the built-in list. A project keeps them per
+region, so they are read from the region of the connection's `location`,
+or, when it names none, from both multi-regions, `region-us` and
+`region-eu`. See [Your editor](../editor.md#sql).
 
 ## Notes
 

@@ -26,7 +26,11 @@ use crate::lsp::syntax::parser::{CompletedMarker, Lexeme};
 
 pub static GOOGLESQL: Profile = Profile {
     id: "googlesql",
-    checked: true,
+    // GoogleSQL never folds a name, and backticks only let a name hold
+    // other characters: BigQuery matches table names case for case and
+    // column names in any case, Spanner every name in any case, quoted or
+    // not.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: true,
         nested_comments: false,
@@ -42,6 +46,8 @@ pub static GOOGLESQL: Profile = Profile {
             question: true,
             colon_name: false,
             at_name: true,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["|>", "<<", ">>", "<=", ">=", "<>", "!=", "||", "=>"],
         free_operators: false,

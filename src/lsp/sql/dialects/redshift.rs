@@ -20,7 +20,10 @@ use crate::lsp::syntax::parser::CompletedMarker;
 
 pub static REDSHIFT: Profile = Profile {
     id: "redshift",
-    checked: true,
+    // Redshift folds a bare name to lower case. A quoted one is folded too
+    // unless `enable_case_sensitive_identifier` is on, so a name quoted in
+    // lower case names the same thing either way.
+    unquoted_case: Case::Lower,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -36,6 +39,8 @@ pub static REDSHIFT: Profile = Profile {
             question: false,
             colon_name: true,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["::", ":="],
         free_operators: true,

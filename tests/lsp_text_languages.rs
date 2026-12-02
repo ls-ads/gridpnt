@@ -12,11 +12,14 @@
 
 #[path = "common/lsp_session.rs"]
 mod session;
+#[path = "common/timing.rs"]
+mod timing;
 
 use std::time::{Duration, Instant};
 
 use gridpnt::backend::{CatalogNode, NodeKind};
 use gridpnt::cache::CatalogCache;
+use gridpnt::lsp::analysis::analyze_as;
 use gridpnt::lsp::{LspServer, dialect};
 use serde_json::{Value as Json, json};
 use session::{Session, after, position};
@@ -799,6 +802,28 @@ fn spread(times: &mut [Duration]) -> (Duration, Duration) {
     (times[times.len() / 2], p95)
 }
 
+/// `statements` statements of `large`, each with `{i}` replaced by its
+/// number and a blank line after it.
+fn large_text(large: &Large, statements: usize) -> String {
+    (0..statements)
+        .map(|i| large.statement.replace("{i}", &(i + 1).to_string()) + "\n\n")
+        .collect()
+}
+
+/// How many times longer than reading the document directly a median
+/// answer through the server may take. Through the server an answer also
+/// checks names against the catalog, waits for messages to pass between
+/// threads and, for diagnostics, the 20 ms the server lets an editor's
+/// changes settle; up to a few times the direct read is usual.
+const THROUGH_THE_SERVER: u32 = 10;
+
+/// A large document in each language, through the server as an editor
+/// drives it: diagnostics after edits, and completion in the middle.
+/// EDIT-009's budget is for a release build on a quiet machine, so here
+/// each is bounded by how long reading the same document directly takes,
+/// timed beside it, which a busy machine slows alike; and reading grows
+/// linearly with the document: a tenth of it, ten times over, takes about
+/// as long (`timing::assert_linear`).
 #[test]
 fn large_documents_in_every_text_language_answer_within_budget() {
     const EDITS: usize = 10;
@@ -807,9 +832,15 @@ fn large_documents_in_every_text_language_answer_within_budget() {
         let lines = large.statement.lines().count();
         // About 5,000 lines of statements, a blank line after each.
         let statements = 5_000 / lines;
-        let text: String = (0..statements)
-            .map(|i| large.statement.replace("{i}", &(i + 1).to_string()) + "\n\n")
-            .collect();
+        let text = large_text(large, statements);
+        let language = dialect::by_name(dialect_id).expect("a dialect").language;
+        let read = |text: &str| {
+            analyze_as(language, text);
+        };
+        let small = large_text(large, statements / 10);
+        let what = format!("{dialect_id}: reading {statements} statements");
+        timing::assert_linear(&what, 10, || read(&small), || read(&text));
+        let before = timing::time(|| read(&text));
         let mut s = padded_server(dialect_id, large.catalog, CATALOG_PAD);
         let uri = large.uri;
         s.open(uri, "", &text);
@@ -847,9 +878,8 @@ fn large_documents_in_every_text_language_answer_within_budget() {
             let count = published["params"]["diagnostics"].as_array().unwrap().len();
             assert_eq!(count > 0, edit % 2 == 0, "{dialect_id}: edit {edit}: {published}");
         }
-        let (p50, p95) = spread(&mut times);
-        eprintln!("{dialect_id}: diagnostics after an edit in 5,000+ lines: p50={p50:.2?} p95={p95:.2?}");
-        assert!(p95 < Duration::from_secs(15), "{dialect_id}: diagnostics p95 {p95:?}");
+        let (diagnostics, p95) = spread(&mut times);
+        eprintln!("{dialect_id}: diagnostics after an edit in 5,000+ lines: p50={diagnostics:.2?} p95={p95:.2?}");
         // Completion in the middle of the document, two characters into
         // a statement's second line (its only line, for one-line ones).
         let middle = statements / 2 * (lines + 1) + usize::from(lines > 1);
@@ -862,9 +892,23 @@ fn large_documents_in_every_text_language_answer_within_budget() {
             );
             times.push(started.elapsed());
         }
-        let (p50, p95) = spread(&mut times);
-        eprintln!("{dialect_id}: completion in 5,000+ lines: p50={p50:.2?} p95={p95:.2?}");
-        assert!(p95 < Duration::from_secs(10), "{dialect_id}: completion p95 {p95:?}");
+        let (completion, p95) = spread(&mut times);
+        eprintln!("{dialect_id}: completion in 5,000+ lines: p50={completion:.2?} p95={p95:.2?}");
         s.finish();
+        // The slower of a direct read before and after, so that a quiet
+        // moment for one of them does not make the bound tighter than it
+        // should be; and the medians, so that a single answer a burst of
+        // load held up does not decide.
+        let direct = before.max(timing::time(|| read(&text)));
+        let bound = direct * THROUGH_THE_SERVER;
+        eprintln!("{dialect_id}: read directly in {direct:.2?}");
+        assert!(
+            diagnostics < bound,
+            "{dialect_id}: diagnostics p50 {diagnostics:?}, bound {bound:?}"
+        );
+        assert!(
+            completion < bound,
+            "{dialect_id}: completion p50 {completion:?}, bound {bound:?}"
+        );
     }
 }

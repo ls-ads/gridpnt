@@ -6,8 +6,10 @@
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/timing.rs"]
+mod timing;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dir::Dir;
 
@@ -544,9 +546,11 @@ fn snowflake_limits_rows_with_limit_and_converts_to_top_and_fetch() {
     let d = doc("snowflake", "SELECT TOP 5 *‸ FROM t", None);
     assert_eq!(d.take("Write the limit as `LIMIT`"), "SELECT * FROM t LIMIT 5");
     assert!(!d.actions().iter().any(|t| t.starts_with("Limit to")));
+    // Quoted in the letters Snowflake reads the bare name in, so it still
+    // names the same column.
     assert_eq!(
         doc("snowflake", "SELECT na‸me FROM t", None).take("Quote"),
-        "SELECT \"name\" FROM t"
+        "SELECT \"NAME\" FROM t"
     );
 }
 
@@ -1048,6 +1052,17 @@ fn every_dialect_writes_a_name_bare_only_where_it_reads_it_so() {
                 ("my col", "\"my col\""),
             ],
         ),
+        // Trino reads every name in lower case, in quotes or not: a name
+        // in other letters is written in quotes, as it is in the other
+        // dialects that fold bare names to lower case.
+        (
+            "trino",
+            &[
+                ("order_total", "order_total"),
+                ("Total", "\"Total\""),
+                ("my col", "\"my col\""),
+            ],
+        ),
         // The others keep a bare name's case or match it in any case.
         (
             "bigquery",
@@ -1067,14 +1082,6 @@ fn every_dialect_writes_a_name_bare_only_where_it_reads_it_so() {
                 ("OrderTotal", "OrderTotal"),
                 ("2024_sales", "2024_sales"),
                 ("123", "`123`"),
-            ],
-        ),
-        (
-            "trino",
-            &[
-                ("order_total", "order_total"),
-                ("Total", "Total"),
-                ("my col", "\"my col\""),
             ],
         ),
         ("clickhouse", &[("OrderTotal", "OrderTotal"), ("my-col", "`my-col`")]),
@@ -1123,22 +1130,11 @@ fn every_dialect_has_an_outline_folding_and_selection() {
 // A large Databricks document (EDIT-009)
 // ---------------------------------------------------------------------------
 
-fn timed<T>(what: &str, work: impl FnOnce() -> T) -> (T, Duration) {
-    let started = Instant::now();
-    let answer = work();
-    let took = started.elapsed();
-    eprintln!("  {what:<40} {took:.2?}");
-    (answer, took)
-}
-
-/// Every feature over 1,000 five-line Databricks statements with a Unity
-/// Catalog, as a long notebook export would be. The bounds are loose, for
-/// a debug build on a slow machine; the times are printed.
-#[test]
-fn every_feature_answers_quickly_in_a_five_thousand_line_databricks_document() {
-    const STATEMENTS: usize = 1_000;
+/// Every feature over `statements` five-line Databricks statements with a
+/// Unity Catalog, each answer checked; how long each took.
+fn every_feature(statements: usize) -> timing::Steps {
     let mut text = String::new();
-    for i in 0..STATEMENTS {
+    for i in 0..statements {
         text.push_str(&format!(
             "WITH r{i} AS (SELECT id, total, tags FROM main.sales.orders WHERE total > {i})\n\
              SELECT r{i}.id, c.name, round(r{i}.total, 2) AS amount, tag\n\
@@ -1147,52 +1143,89 @@ fn every_feature_answers_quickly_in_a_five_thousand_line_databricks_document() {
              QUALIFY row_number() OVER (PARTITION BY c.id ORDER BY r{i}.total) = 1;\n"
         ));
     }
-    assert_eq!(text.lines().count(), STATEMENTS * 5);
-    let middle = text.find("SELECT r500.id").unwrap() + "SELECT r500.".len();
+    assert_eq!(text.lines().count(), statements * 5);
+    let half = statements / 2;
+    let middle = text.find(&format!("SELECT r{half}.id")).unwrap() + format!("SELECT r{half}.").len();
     let marked = format!("{}‸{}", &text[..middle], &text[middle..]);
-    let mut slowest = Duration::ZERO;
-    eprintln!("{} lines of Databricks SQL:", STATEMENTS * 5);
-    let (d, took) = timed("open (parse every statement)", || {
+    let mut steps = timing::Steps::default();
+    let d = steps.time("open (parse every statement)", || {
         doc("databricks", &marked, Some(unity()))
     });
-    slowest = slowest.max(took);
     let s = d.service();
     let q = d.q();
-    let (diagnostics, took) = timed("diagnostics, names checked", || s.diagnostics(&q));
+    let diagnostics = steps.time("diagnostics, names checked", || s.diagnostics(&q));
     assert!(diagnostics.is_empty(), "{:?}", messages(&diagnostics));
-    slowest = slowest.max(took);
-    let (completion, took) = timed("completion of a CTE's columns", || s.completion(&q, d.at));
+    let completion = steps.time("completion of a CTE's columns", || s.completion(&q, d.at));
     let labels: Vec<&str> = completion.items.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels, ["id", "tags", "total"]);
-    slowest = slowest.max(took);
-    let (hover, took) = timed("hover over a column", || s.hover(&q, d.at + 1));
+    let hover = steps.time("hover over a column", || s.hover(&q, d.at + 1));
     assert!(hover.is_some());
-    slowest = slowest.max(took);
-    let (formatted, took) = timed("formatting the whole document", || s.format(&q, None));
+    let formatted = steps.time("formatting the whole document", || s.format(&q, None));
     assert!(!formatted.is_empty());
-    slowest = slowest.max(took);
-    let (tokens, took) = timed("semantic tokens", || s.semantic_tokens(&q, None));
-    assert!(tokens.len() > STATEMENTS * 20);
-    slowest = slowest.max(took);
-    let (symbols, took) = timed("symbols", || s.symbols(&q));
-    assert_eq!(symbols.len(), STATEMENTS);
-    slowest = slowest.max(took);
-    let (_, took) = timed("inlay hints", || s.inlay_hints(&q, 0..d.text().len()));
-    slowest = slowest.max(took);
-    let (actions, took) = timed("code actions", || s.code_actions(&q, d.at..d.at));
+    let tokens = steps.time("semantic tokens", || s.semantic_tokens(&q, None));
+    assert!(tokens.len() > statements * 20);
+    let symbols = steps.time("symbols", || s.symbols(&q));
+    assert_eq!(symbols.len(), statements);
+    steps.time("inlay hints", || s.inlay_hints(&q, 0..d.text().len()));
+    let actions = steps.time("code actions", || s.code_actions(&q, d.at..d.at));
     assert!(!actions.is_empty());
-    slowest = slowest.max(took);
-    assert!(slowest < Duration::from_secs(15), "slowest {slowest:?}");
+    steps
+}
+
+/// Every feature over 1,000 five-line Databricks statements with a Unity
+/// Catalog, as a long notebook export would be, and the work growing
+/// linearly with the document: a tenth of it, read ten times, takes about
+/// as long (`timing::assert_linear`). The times are printed.
+#[test]
+fn every_feature_answers_quickly_in_a_five_thousand_line_databricks_document() {
+    const STATEMENTS: usize = 1_000;
+    let mut steps = timing::Steps::default();
+    timing::assert_linear(
+        "every feature",
+        10,
+        || {
+            every_feature(STATEMENTS / 10);
+        },
+        || steps = every_feature(STATEMENTS),
+    );
+    eprintln!("{} lines of Databricks SQL:\n{steps}", STATEMENTS * 5);
 }
 
 // ---------------------------------------------------------------------------
-// Databricks functions known by name alone
+// Databricks functions known by name alone, and a warehouse that stops
 // ---------------------------------------------------------------------------
 
-/// A Databricks stand-in: `SHOW FUNCTIONS` names a Unity Catalog function,
-/// and `DESCRIBE FUNCTION` describes it, as recorded from a warehouse.
+/// What a stand-in warehouse was sent and what it did, shared with the
+/// test.
+#[derive(Default)]
+struct Log {
+    asked: Vec<String>,
+    /// Whether the warehouse is running.
+    running: bool,
+    /// Whether the connection has warned that the next statement starts
+    /// the stopped warehouse.
+    announced: bool,
+    /// How many statements started the warehouse.
+    started: usize,
+}
+
+type SharedLog = std::sync::Arc<std::sync::Mutex<Log>>;
+
+fn log(running: bool) -> SharedLog {
+    std::sync::Arc::new(std::sync::Mutex::new(Log {
+        running,
+        ..Log::default()
+    }))
+}
+
+/// A Databricks warehouse behind gridpnt's connection to it. While it
+/// runs, statements are answered as recorded from one: `SHOW FUNCTIONS`
+/// names two Unity Catalog functions and `DESCRIBE FUNCTION` describes
+/// them. Once it has stopped, the connection does what the real one does
+/// (D-017, SAFE-008): it refuses the first statement with its warning, and
+/// runs the next one, which starts the warehouse.
 struct Warehouse {
-    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    log: SharedLog,
 }
 
 impl gridpnt::backend::Backend for Warehouse {
@@ -1211,10 +1244,22 @@ impl gridpnt::backend::Backend for Warehouse {
         _: &gridpnt::backend::Limits,
     ) -> gridpnt::backend::Result<gridpnt::backend::ResultSet> {
         use gridpnt::backend::{ResultSet, Value};
-        self.asked.lock().unwrap().push(sql.to_string());
+        let mut log = self.log.lock().unwrap();
+        log.asked.push(sql.to_string());
+        if !log.running {
+            if !log.announced {
+                log.announced = true;
+                return Err(
+                    "warehouse \"w\" is stopped. Running a query will start it, which costs money. Run again to go ahead."
+                        .into(),
+                );
+            }
+            log.started += 1;
+            log.running = true;
+        }
         let lines: &[&str] = match sql {
             "SELECT version()" => &["3.5.0 0a1b2c3"],
-            "SHOW FUNCTIONS" => &["abs", "main.default.tax"],
+            "SHOW FUNCTIONS" => &["abs", "main.default.tax", "main.default.vat"],
             "DESCRIBE FUNCTION `main`.`default`.`tax`" => &[
                 "Function:    main.default.tax",
                 "Type:        SCALAR",
@@ -1222,6 +1267,13 @@ impl gridpnt::backend::Backend for Warehouse {
                 "             rate   DOUBLE",
                 "Returns:     DOUBLE",
                 "Comment:     Adds VAT",
+            ],
+            "DESCRIBE FUNCTION `main`.`default`.`vat`" => &[
+                "Function:    main.default.vat",
+                "Type:        SCALAR",
+                "Input:       amount DOUBLE",
+                "Returns:     DOUBLE",
+                "Comment:     The VAT on an amount",
             ],
             _ => return Err("[SCHEMA_NOT_FOUND] The schema `_impala_builtins` cannot be found.".into()),
         };
@@ -1231,19 +1283,21 @@ impl gridpnt::backend::Backend for Warehouse {
             ..ResultSet::default()
         })
     }
+    fn start_announced(&self) -> bool {
+        self.log.lock().unwrap().announced
+    }
     fn canceller(&self) -> gridpnt::backend::Cancel {
         Box::new(|| {})
     }
 }
 
-#[test]
-fn a_unity_catalog_function_listed_by_name_is_described_when_first_needed() {
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+/// A Databricks document over `source`, which is the connection `name`,
+/// with the cursor at `at`.
+fn databricks_doc(source: &std::sync::Arc<Source>, name: &str, text: &str, at: usize) -> Doc {
     let dialect = dialect::by_name("databricks").unwrap();
-    let text = "SELECT tax(total, 0.2) FROM main.sales.orders";
     let context = Context {
         connection: Some(ConnectionInfo {
-            name: "warehouse".into(),
+            name: name.into(),
             dialect,
             write: false,
             store: None,
@@ -1254,18 +1308,26 @@ fn a_unity_catalog_function_listed_by_name_is_described_when_first_needed() {
         chosen_by: "test",
         notes: Vec::new(),
     };
-    let backend = Warehouse {
-        asked: std::sync::Arc::clone(&asked),
-    };
-    let source = Source::new("warehouse", dialect, unity(), Some(Box::new(backend)), false);
-    let d = Doc {
+    Doc {
         document: Document::new("file:///t.sql", "sql", 1, text.to_string()),
         analysis: analysis::analyze(text, &context, None),
         context,
         view: source.view(),
         cancel: Cancel::default(),
-        at: text.find("tax").unwrap() + 1,
+        at,
+    }
+}
+
+#[test]
+fn a_unity_catalog_function_listed_by_name_is_described_when_first_needed() {
+    let log = log(true);
+    let dialect = dialect::by_name("databricks").unwrap();
+    let text = "SELECT tax(total, 0.2) FROM main.sales.orders";
+    let backend = Warehouse {
+        log: std::sync::Arc::clone(&log),
     };
+    let source = Source::new("warehouse", dialect, unity(), Some(Box::new(backend)), false);
+    let d = databricks_doc(&source, "warehouse", text, text.find("tax").unwrap() + 1);
     // The list is read in the background; the description arrives with it
     // or with a later request.
     let mut card = None;
@@ -1285,48 +1347,16 @@ fn a_unity_catalog_function_listed_by_name_is_described_when_first_needed() {
         .expect("signature help");
     assert_eq!(help.active_parameter, 1);
     assert_eq!(help.signatures[0].parameters, ["amount DOUBLE", "rate DOUBLE"]);
-    let asked = asked.lock().unwrap();
-    let described = asked.iter().filter(|sql| sql.starts_with("DESCRIBE")).count();
-    assert_eq!(described, 1, "{asked:?}");
+    let log = log.lock().unwrap();
+    let described = log.asked.iter().filter(|sql| sql.starts_with("DESCRIBE")).count();
+    assert_eq!(described, 1, "{:?}", log.asked);
     assert!(
-        asked
+        log.asked
             .iter()
             .all(|sql| gridpnt::guard::classify(sql).allowed_read_only()),
-        "every statement sent is a read: {asked:?}"
+        "every statement sent is a read: {:?}",
+        log.asked
     );
-}
-
-/// A warehouse that is stopped: it refuses every statement, as gridpnt's
-/// Databricks connection refuses the first one sent to a stopped
-/// warehouse, and would start the warehouse for the next.
-struct Stopped {
-    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-}
-
-impl gridpnt::backend::Backend for Stopped {
-    fn label(&self) -> String {
-        "stopped".into()
-    }
-    fn children(&mut self, _: &[String]) -> gridpnt::backend::Result<Vec<CatalogNode>> {
-        Ok(Vec::new())
-    }
-    fn relation_sql(&self, _: &[String]) -> Option<String> {
-        None
-    }
-    fn query(
-        &mut self,
-        sql: &str,
-        _: &gridpnt::backend::Limits,
-    ) -> gridpnt::backend::Result<gridpnt::backend::ResultSet> {
-        self.asked.lock().unwrap().push(sql.to_string());
-        Err(
-            "warehouse \"w\" is stopped. Running a query will start it, which costs money. Run again to go ahead."
-                .into(),
-        )
-    }
-    fn canceller(&self) -> gridpnt::backend::Cancel {
-        Box::new(|| {})
-    }
 }
 
 #[test]
@@ -1349,41 +1379,67 @@ fn a_stopped_warehouse_is_asked_for_nothing_after_it_refuses_the_first_statement
         }]
     });
     std::fs::write(dir.0.join("functions-stopped.json"), stored.to_string()).unwrap();
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = log(false);
     let dialect = dialect::by_name("databricks").unwrap();
     let text = "SELECT tax(total, 0.2) FROM t";
-    let context = Context {
-        connection: Some(ConnectionInfo {
-            name: "stopped".into(),
-            dialect,
-            write: false,
-            store: None,
-        }),
-        dialect,
-        directive: None,
-        body_start: 0,
-        chosen_by: "test",
-        notes: Vec::new(),
-    };
-    let backend = Stopped {
-        asked: std::sync::Arc::clone(&asked),
+    let backend = Warehouse {
+        log: std::sync::Arc::clone(&log),
     };
     let cache = CatalogCache::at(dir.0.join("catalog-stopped.json"));
     let source = Source::new("stopped", dialect, cache, Some(Box::new(backend)), false);
-    let d = Doc {
-        document: Document::new("file:///t.sql", "sql", 1, text.to_string()),
-        analysis: analysis::analyze(text, &context, None),
-        context,
-        view: source.view(),
-        cancel: Cancel::default(),
-        at: text.find("tax").unwrap() + 1,
-    };
+    let d = databricks_doc(&source, "stopped", text, text.find("tax").unwrap() + 1);
     // Hover and signature help a few times while the list is read.
     for _ in 0..10 {
         let _ = d.hover();
         let _ = d.service().signature_help(&d.q(), text.find("0.2").unwrap());
         std::thread::sleep(Duration::from_millis(50));
     }
-    let asked = asked.lock().unwrap();
-    assert_eq!(*asked, ["SELECT version()"], "nothing after the refusal");
+    let log = log.lock().unwrap();
+    assert_eq!(log.started, 0, "the warehouse was started: {:?}", log.asked);
+    assert_eq!(log.asked, ["SELECT version()"], "nothing after the refusal");
+}
+
+#[test]
+fn a_warehouse_that_stops_during_the_session_is_never_started() {
+    let log = log(true);
+    let dialect = dialect::by_name("databricks").unwrap();
+    let text = "SELECT tax(total, 0.2), vat(total) FROM main.sales.orders";
+    let backend = Warehouse {
+        log: std::sync::Arc::clone(&log),
+    };
+    let source = Source::new("warehouse", dialect, unity(), Some(Box::new(backend)), false);
+    // The list is read while the warehouse runs.
+    let mut read = false;
+    for _ in 0..100 {
+        read = source.functions().origin == gridpnt::lsp::functions::Origin::Connection;
+        if read {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(read, "the list was read: {:?}", log.lock().unwrap().asked);
+    // Then the warehouse stops. Describing `tax` is refused, which arms the
+    // connection: whatever it is sent next starts the warehouse.
+    log.lock().unwrap().running = false;
+    let tax = databricks_doc(&source, "warehouse", text, text.find("tax").unwrap() + 1);
+    let card = tax.hover().unwrap_or_default();
+    assert!(!card.contains("Adds VAT"), "{card}");
+    // So `vat`, which the list also knows by name alone, is not described,
+    // and nothing else is asked this session.
+    let vat = databricks_doc(&source, "warehouse", text, text.find("vat").unwrap() + 1);
+    for _ in 0..3 {
+        let _ = vat.hover();
+        let _ = vat.service().signature_help(&vat.q(), text.find("vat(").unwrap() + 4);
+        let _ = tax.hover();
+    }
+    let log = log.lock().unwrap();
+    assert_eq!(log.started, 0, "the warehouse was started: {:?}", log.asked);
+    assert_eq!(
+        log.asked,
+        [
+            "SELECT version()",
+            "SHOW FUNCTIONS",
+            "DESCRIBE FUNCTION `main`.`default`.`tax`"
+        ]
+    );
 }

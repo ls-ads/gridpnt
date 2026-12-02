@@ -2602,6 +2602,24 @@ fn every_setting_has_a_config_add_flag() {
     };
     assert_eq!(tools, Some(PathBuf::from("/opt/mdbtools/bin")));
 
+    // Spanner's dialect, which the language server needs before it connects.
+    let Kind::Spanner(ledger) = add(
+        "ledger",
+        &[
+            "--type",
+            "spanner",
+            "--instance",
+            "main",
+            "--database",
+            "ledger",
+            "--dialect",
+            "postgresql",
+        ],
+    ) else {
+        panic!("not Spanner")
+    };
+    assert!(ledger.postgres);
+
     // Nothing is left to `gridpnt config edit` alone.
     let help = call(cfg, &["--help"], "").unwrap();
     assert!(!help.contains("no flag"), "{help}");

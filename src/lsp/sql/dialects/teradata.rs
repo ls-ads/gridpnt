@@ -23,7 +23,8 @@ use crate::lsp::syntax::{Element, SyntaxKind};
 
 pub static TERADATA: Profile = Profile {
     id: "teradata",
-    checked: true,
+    // Teradata matches object names in any case, quoted ones too.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -39,6 +40,8 @@ pub static TERADATA: Profile = Profile {
             question: true,
             colon_name: true,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["||", "<=", ">=", "<>", "^=", "!=", "**"],
         free_operators: false,

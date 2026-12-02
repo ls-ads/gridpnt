@@ -650,6 +650,10 @@ impl Backend for Snowflake {
         }
     }
 
+    fn start_announced(&self) -> bool {
+        self.start_announced
+    }
+
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
         self.warn_if_warehouse_suspended()?;
         self.execute_statement(sql, limits, true)

@@ -418,7 +418,27 @@ impl Fmt {
             SyntaxKind::STATEMENT => self.statements(node),
             BLOCK => self.block(node),
             CONTROL_STMT => self.control(node),
+            GLUED => self.glued(node),
             _ => self.inline(node),
+        }
+    }
+
+    /// A value written as tokens side by side (`%(name)s`, `#1`): spaced
+    /// from what stands before it as its first token is, and written whole,
+    /// as a space inside would make it something else.
+    fn glued(&mut self, node: &Node) {
+        let mut first = true;
+        for child in node.children() {
+            if let Element::Token(token) = child {
+                if first {
+                    self.token(token, node.kind);
+                    first = false;
+                } else {
+                    self.out.push_str(&token.text);
+                    self.prev.kind = Some(token.kind);
+                    self.prev.text.push_str(&token.text);
+                }
+            }
         }
     }
 

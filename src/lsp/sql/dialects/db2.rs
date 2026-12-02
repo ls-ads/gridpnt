@@ -25,7 +25,8 @@ use crate::lsp::syntax::parser::CompletedMarker;
 
 pub static DB2: Profile = Profile {
     id: "db2",
-    checked: true,
+    // Db2 folds a bare name to upper case; a quoted one keeps its letters.
+    unquoted_case: Case::Upper,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: true,
@@ -41,6 +42,8 @@ pub static DB2: Profile = Profile {
             question: true,
             colon_name: true,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["||", "<=", ">=", "<>", "!=", "^=", "^<", "^>", "=>"],
         free_operators: false,
@@ -311,10 +314,6 @@ impl Grammar for Db2Grammar {
         }
         // A script's `@` terminator, and what follows one.
         p.at_op("@") || (p.prev_text() == "@" && !p.at_end())
-    }
-
-    fn unquoted_case(&self) -> Option<Case> {
-        Some(Case::Upper)
     }
 
     fn control_ends(&self) -> bool {

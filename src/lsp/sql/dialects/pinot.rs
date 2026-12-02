@@ -18,7 +18,8 @@ use crate::lsp::syntax::parser::CompletedMarker;
 
 pub static PINOT: Profile = Profile {
     id: "pinot",
-    checked: true,
+    // Pinot never folds a name; quotes only let it hold other characters.
+    unquoted_case: Case::Preserve,
     // `$docId`, `$hostName` and `$segmentName` are Pinot's own columns.
     lexing: Lexing {
         params: Params {

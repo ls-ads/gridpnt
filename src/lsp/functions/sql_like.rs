@@ -13,61 +13,61 @@
 //! Results are read by column name, as engines differ in what else they
 //! return.
 
-use super::{Function, FunctionKind, Reader, Signature, cell, group, split_list};
+use super::{Function, FunctionKind, Reader, Reads, Signature, cell, group, split_list};
 use crate::backend::ResultSet;
 
 const DRUID: Reader = Reader {
     version: "SELECT \"version\" FROM sys.servers LIMIT 1",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT ROUTINE_NAME, IS_AGGREGATOR, SIGNATURES FROM INFORMATION_SCHEMA.ROUTINES ORDER BY ROUTINE_NAME",
-    ],
+    ]),
     parse: parse_druid,
     complete: true,
 };
 
 const QUESTDB: Reader = Reader {
     version: "SELECT build()",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT name, signature_translated, type FROM functions() ORDER BY name",
         "SELECT name, signature, type FROM functions() ORDER BY name",
-    ],
+    ]),
     parse: parse_questdb,
     complete: true,
 };
 
 const TDENGINE: Reader = Reader {
     version: "SELECT SERVER_VERSION()",
-    functions: &["SELECT name, aggregate, output_type FROM information_schema.ins_functions"],
+    functions: Reads::FirstOf(&["SELECT name, aggregate, output_type FROM information_schema.ins_functions"]),
     parse: parse_tdengine,
     complete: false,
 };
 
 const SQLPP: Reader = Reader {
     version: "SELECT RAW ds_version()",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT f.`identity`.`name` AS name, f.`identity`.`bucket` AS bucket_name, \
          f.`identity`.`scope` AS scope_name, f.`definition`.`parameters` AS parameters \
          FROM system:functions AS f",
-    ],
+    ]),
     parse: parse_sqlpp,
     complete: false,
 };
 
 const CQL: Reader = Reader {
     version: "SELECT release_version FROM system.local",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT keyspace_name, function_name, argument_names, argument_types, return_type FROM system_schema.functions",
-    ],
+    ]),
     parse: parse_cql,
     complete: false,
 };
 
 const DATAFUSION: Reader = Reader {
     version: "SELECT version()",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SHOW FUNCTIONS",
         "SELECT routine_name, function_type, data_type, description FROM information_schema.routines",
-    ],
+    ]),
     parse: parse_datafusion,
     complete: true,
 };
@@ -84,10 +84,6 @@ pub(super) fn reader(dialect: &str) -> Option<&'static Reader> {
         _ => None,
     }
 }
-
-/// The dialects above, for the test that each passes its guard.
-#[cfg(test)]
-pub(super) const DIALECTS: &[&str] = &["druid", "questdb", "tdengine", "sqlpp", "cql", "datafusion"];
 
 /// The cell of `row` under the first of `names` the result has.
 fn named(result: &ResultSet, row: &[crate::backend::Value], names: &[&str]) -> String {
@@ -416,17 +412,5 @@ mod tests {
             &[&["approx_distinct", "AGGREGATE", "UInt64", "Approximate count"]],
         ));
         assert_eq!(routines[0].kind, FunctionKind::Aggregate);
-    }
-
-    #[test]
-    fn every_fixed_statement_passes_its_dialects_guard() {
-        for id in DIALECTS {
-            let dialect = crate::lsp::dialect::by_name(id).unwrap();
-            let reader = reader(id).unwrap();
-            for statement in std::iter::once(&reader.version).chain(reader.functions) {
-                let verdict = crate::guard::classify_in(dialect.language, statement);
-                assert!(verdict.allowed_read_only(), "{id}: {statement}\n{verdict:?}");
-            }
-        }
     }
 }

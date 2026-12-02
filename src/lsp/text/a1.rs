@@ -691,9 +691,8 @@ mod tests {
 
     #[test]
     fn deep_nesting_and_two_mebibytes_are_read() {
-        let depth = super::super::toolkit::fixture::DEPTH;
-        let deep = format!("'{}'!A1", "''".repeat(depth));
-        let big = format!("'{}'!A1", "x".repeat(2 * 1024 * 1024));
-        super::super::toolkit::fixture::robustness("a1", &deep, &big);
+        let deep = |depth: usize| format!("'{}'!A1", "''".repeat(depth));
+        let big = |size: usize| format!("'{}'!A1", "x".repeat(size));
+        super::super::toolkit::fixture::robustness("a1", deep, big);
     }
 }

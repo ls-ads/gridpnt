@@ -21,7 +21,8 @@ use crate::lsp::syntax::parser::{CompletedMarker, Lexeme};
 
 pub static QUESTDB: Profile = Profile {
     id: "questdb",
-    checked: true,
+    // QuestDB matches table and column names in any case, quoted or not.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -37,6 +38,8 @@ pub static QUESTDB: Profile = Profile {
             question: false,
             colon_name: false,
             at_name: true,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["<<=", ">>=", "::", ":=", "||", "<=", ">=", "<>", "!=", "!~", "<<", ">>"],
         free_operators: false,

@@ -109,7 +109,9 @@ not recognise. See [the read-only check](../safety.md#the-read-only-check).
 `gridpnt lsp` reads Impala's SQL with the Spark SQL dialect, as for
 [Databricks](databricks.md#in-your-editor), join hints such as
 `JOIN [SHUFFLE]` included. Impala's built-in functions are read with their
-signatures by `SHOW FUNCTIONS IN _impala_builtins`.
+signatures from `_impala_builtins`, its scalar, aggregate and analytic
+functions each by their own `SHOW`, and so are the functions users wrote
+in the current database.
 
 ## Notes
 

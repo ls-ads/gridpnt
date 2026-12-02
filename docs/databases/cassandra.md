@@ -122,7 +122,8 @@ adds `ALLOW FILTERING`, which gridpnt still warns about once when you run
 it.
 
 CQL reads a bare name in lower case, so a name with a capital letter
-completes in double quotes. CQL has no table aliases, so one is an error.
+completes in double quotes, and a code action that quotes a bare name
+writes it in lower case. CQL has no table aliases, so one is an error.
 Durations such as `1h30m`, UUIDs and `//` comments read as such. The
 functions users created are read from `system_schema.functions` and added
 to the built-in list. ScyllaDB and YugabyteDB's YCQL are read the same

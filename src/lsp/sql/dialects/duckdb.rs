@@ -17,7 +17,9 @@ use crate::lsp::syntax::parser::CompletedMarker;
 
 pub static DUCKDB: Profile = Profile {
     id: "duckdb",
-    checked: true,
+    // DuckDB matches a name in any case, quoted or not, and keeps the
+    // letters it was created with.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: true,
@@ -33,6 +35,8 @@ pub static DUCKDB: Profile = Profile {
             question: true,
             colon_name: false,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &[
             "!~~*", "->>", "~~*", "!~~", "<->", "::", "->", "**", "//", "||", "<=", ">=", "<>", "!=", "==", "<<", ">>",
@@ -359,6 +363,14 @@ pub fn join(p: &mut P<'_>) -> bool {
 
 /// `MAP {...}` and the `lambda x: x + 1` of newer versions.
 pub fn primary(p: &mut P<'_>) -> Option<CompletedMarker> {
+    // `#1`: a column of the select list by its place, in `GROUP BY #1` or
+    // `SELECT #2 FROM t`.
+    if p.at_op("#") && p.nth(1) == crate::lsp::syntax::SyntaxKind::NUMBER && p.joined(1) {
+        let m = p.start();
+        p.bump();
+        p.bump();
+        return Some(p.done(m, GLUED));
+    }
     if p.nth_kw(0, "MAP") && p.nth(1) == L_BRACE {
         let m = p.start();
         p.bump_kw();

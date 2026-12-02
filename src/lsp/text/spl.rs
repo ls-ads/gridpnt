@@ -3016,9 +3016,8 @@ mod tests {
 
     #[test]
     fn deep_nesting_and_two_mebibytes_are_read() {
-        let depth = super::super::toolkit::fixture::DEPTH;
-        let deep = format!("index=web | eval x={}1{}", "(".repeat(depth), ")".repeat(depth));
-        let big = format!("index=web{}", " term".repeat(450_000));
-        super::super::toolkit::fixture::robustness("spl", &deep, &big);
+        let deep = |depth: usize| format!("index=web | eval x={}1{}", "(".repeat(depth), ")".repeat(depth));
+        let big = |size: usize| format!("index=web{}", " term".repeat(size / 5));
+        super::super::toolkit::fixture::robustness("spl", deep, big);
     }
 }

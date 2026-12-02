@@ -11,8 +11,8 @@
 
 #[path = "common/sql_like_corpus.rs"]
 mod corpus;
-
-use std::time::{Duration, Instant};
+#[path = "common/timing.rs"]
+mod timing;
 
 use gridpnt::backend::{CatalogNode, NodeKind};
 use gridpnt::cache::CatalogCache;
@@ -60,7 +60,7 @@ fn every_profile_reads_its_corpus_without_an_error() {
     let mut problems = Vec::new();
     let mut read = 0;
     for id in corpus::PROFILES {
-        assert!(dialects::profile(id).checked, "{id} has a profile of its own");
+        assert_eq!(dialects::profile(id).id, *id, "{id} has a profile of its own");
         for text in corpus::for_profile(id) {
             read += 1;
             problems.extend(problems_in(id, text));
@@ -121,25 +121,15 @@ fn formatting_keeps_every_token_and_settles_in_one_pass() {
 
 #[test]
 fn every_prefix_of_every_query_reads_quickly() {
-    let started = Instant::now();
     for id in corpus::PROFILES {
         let profile = dialects::profile(id);
-        for text in corpus::for_profile(id) {
-            for (end, _) in text.char_indices().chain([(text.len(), ' ')]) {
-                let prefix = &text[..end];
-                let (tree, _) = grammar::parse(prefix, profile);
-                assert_eq!(tree.text(), prefix);
-                // What completion asks at the end of the prefix.
-                grammar::expected_at_end(prefix, profile);
-            }
-        }
+        timing::read_every_prefix(id, corpus::for_profile(id), |prefix| {
+            let (tree, _) = grammar::parse(prefix, profile);
+            assert_eq!(tree.text(), prefix);
+            // What completion asks at the end of the prefix.
+            grammar::expected_at_end(prefix, profile);
+        });
     }
-    assert!(
-        started.elapsed() < Duration::from_secs(60),
-        "reading every prefix took {:?}",
-        started.elapsed()
-    );
-    eprintln!("every prefix read in {:.2?}", started.elapsed());
 }
 
 /// Run `work` for every profile, each on a thread of its own with a small
@@ -219,35 +209,35 @@ fn nesting_is_capped_so_no_input_exhausts_a_stack() {
     });
 }
 
+/// A statement of 2 MiB (a quarter of that in a debug build, see
+/// `timing::HUGE`) reads without an error in every dialect, and reading
+/// grows linearly with its length: a sixteenth of it, read sixteen times,
+/// takes about as long. The dialects take turns, so that each is timed
+/// beside its own reads rather than thirteen others.
 #[test]
 fn a_two_mebibyte_statement_reads() {
-    let mut text = String::from("SELECT ");
-    let mut i = 0;
+    let read = |text: &str, id: &str| {
+        let (tree, errors) = grammar::parse(text, dialects::profile(id));
+        assert_eq!(tree.len(), text.len(), "{id}");
+        assert!(errors.is_empty(), "{id}: {:?}", errors.first());
+    };
     // Nothing every one of these dialects does not take: no alias with
     // `AS` (SOQL), no qualified column (CQL).
-    while text.len() < 2 * 1024 * 1024 {
-        text.push_str(&format!("max(col_{i}), "));
-        i += 1;
-    }
-    text.push_str("min(col) FROM t WHERE a = 1");
-    // The fourteen reads run at once, beside the other tests, so on a busy
-    // machine each waits its turn: the bound is loose (a few seconds is
-    // usual in a debug build), and only a read that grew with the square
-    // of its length would come near it.
-    std::thread::scope(|scope| {
-        for id in corpus::PROFILES {
-            let text = &text;
-            scope.spawn(move || {
-                let started = Instant::now();
-                let (tree, errors) = grammar::parse(text, dialects::profile(id));
-                let took = started.elapsed();
-                assert_eq!(tree.len(), text.len(), "{id}");
-                assert!(errors.is_empty(), "{id}: {:?}", errors.first());
-                assert!(took < Duration::from_secs(120), "{id}: 2 MiB read in {took:?}");
-                eprintln!("2 MiB statement, {id}: {took:.2?}");
-            });
+    let statement = |size: usize| {
+        let mut text = String::from("SELECT ");
+        let mut i = 0;
+        while text.len() < size {
+            text.push_str(&format!("max(col_{i}), "));
+            i += 1;
         }
-    });
+        text.push_str("min(col) FROM t WHERE a = 1");
+        text
+    };
+    let (small, huge) = (statement(timing::HUGE / 16), statement(timing::HUGE));
+    for id in corpus::PROFILES {
+        let what = format!("{id}, a statement of {} bytes", huge.len());
+        timing::assert_linear(&what, 16, || read(&small, id), || read(&huge, id));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1442,85 +1432,77 @@ fn large_statement(id: &str, i: usize) -> (String, &'static str, &'static str) {
     }
 }
 
-/// Every feature over 1,000 five-line statements in each dialect. The
-/// bound is loose, for a debug build on a busy machine; the times are
-/// printed (`cargo test --test lsp_sql_like large -- --nocapture`).
-#[test]
-fn a_large_document_in_every_dialect_answers_quickly() {
-    const STATEMENTS: usize = 1_000;
-    let mut slowest = (Duration::ZERO, String::new());
-    for id in corpus::PROFILES {
-        let mut text = String::new();
-        let mut middle = 0;
-        let (_, typed, function) = large_statement(id, 0);
-        for i in 0..STATEMENTS {
-            if i == STATEMENTS / 2 {
-                middle = text.len();
-            }
-            text.push_str(&large_statement(id, i).0);
+/// Every feature over `statements` five-line statements in `id`, each
+/// answer checked; how long each took.
+fn every_feature_of_a_large_document(id: &str, statements: usize) -> timing::Steps {
+    let mut text = String::new();
+    let mut middle = 0;
+    let (_, typed, function) = large_statement(id, 0);
+    for i in 0..statements {
+        if i == statements / 2 {
+            middle = text.len();
         }
-        assert!(text.lines().count() >= STATEMENTS * 5, "{id}");
-        let at = middle + text[middle..].find(typed).unwrap() + typed.len();
-        let marked = format!("{}‸{}", &text[..at], &text[at..]);
-        let mut times = Vec::new();
-        let mut time = |what: &'static str, took: Duration| {
-            times.push(format!("{what} {took:.0?}"));
-            if took > slowest.0 {
-                slowest = (took, format!("{id}: {what}"));
-            }
-        };
+        text.push_str(&large_statement(id, i).0);
+    }
+    assert!(text.lines().count() >= statements * 5, "{id}");
+    let at = middle + text[middle..].find(typed).unwrap() + typed.len();
+    let marked = format!("{}‸{}", &text[..at], &text[at..]);
+    let mut steps = timing::Steps::default();
 
-        let started = Instant::now();
-        let d = doc(id, &marked, None);
-        time("open", started.elapsed());
-        let s = d.service();
-        let q = d.q();
+    let d = steps.time("open", || doc(id, &marked, None));
+    let s = d.service();
+    let q = d.q();
 
-        let started = Instant::now();
-        let diagnostics = s.diagnostics(&q);
-        time("diagnostics", started.elapsed());
-        let first: Vec<&str> = diagnostics.iter().take(3).map(|d| d.message.as_str()).collect();
-        assert!(diagnostics.is_empty(), "{id}: {first:?}");
+    let diagnostics = steps.time("diagnostics", || s.diagnostics(&q));
+    let first: Vec<&str> = diagnostics.iter().take(3).map(|d| d.message.as_str()).collect();
+    assert!(diagnostics.is_empty(), "{id}: {first:?}");
 
-        let started = Instant::now();
-        let completion = s.completion(&q, d.at);
-        time("completion", started.elapsed());
-        assert!(
-            completion.items.iter().any(|i| i.label.eq_ignore_ascii_case(function)),
-            "{id}: no {function}"
-        );
+    let completion = steps.time("completion", || s.completion(&q, d.at));
+    assert!(
+        completion.items.iter().any(|i| i.label.eq_ignore_ascii_case(function)),
+        "{id}: no {function}"
+    );
 
-        let started = Instant::now();
-        let hover = s.hover(&q, d.at - 1);
-        time("hover", started.elapsed());
-        assert!(hover.is_some(), "{id}: no hover on {typed}");
+    let hover = steps.time("hover", || s.hover(&q, d.at - 1));
+    assert!(hover.is_some(), "{id}: no hover on {typed}");
 
-        let started = Instant::now();
-        let formatted = s.format(&q, None);
-        time("format", started.elapsed());
-        // Each statement is written as the formatter would, or nearly.
-        assert!(formatted.len() <= STATEMENTS, "{id}: {} edits", formatted.len());
+    let formatted = steps.time("format", || s.format(&q, None));
+    // Each statement is written as the formatter would, or nearly.
+    assert!(formatted.len() <= statements, "{id}: {} edits", formatted.len());
 
-        let started = Instant::now();
-        let tokens = s.semantic_tokens(&q, None);
-        time("tokens", started.elapsed());
-        assert!(tokens.len() > STATEMENTS * 10, "{id}");
+    let tokens = steps.time("tokens", || s.semantic_tokens(&q, None));
+    assert!(tokens.len() > statements * 10, "{id}");
 
-        let started = Instant::now();
-        let symbols = s.symbols(&q);
-        time("symbols", started.elapsed());
-        assert_eq!(symbols.len(), STATEMENTS, "{id}");
+    let symbols = steps.time("symbols", || s.symbols(&q));
+    assert_eq!(symbols.len(), statements, "{id}");
 
-        let started = Instant::now();
+    steps.time("hints, actions, folding", || {
         s.inlay_hints(&q, 0..d.text().len());
         s.code_actions(&q, d.at..d.at);
         s.folding(&q);
-        time("hints, actions, folding", started.elapsed());
-        eprintln!("{id:<11} {} bytes: {}", d.text().len(), times.join(", "));
+    });
+    steps
+}
+
+/// Every feature over 1,000 five-line statements in each dialect, and the
+/// work growing linearly with the document: a tenth of it, read ten times,
+/// takes about as long (`timing::assert_linear`). The times are printed
+/// (`cargo test --test lsp_sql_like large -- --nocapture`).
+#[test]
+fn a_large_document_in_every_dialect_answers_quickly() {
+    const STATEMENTS: usize = 1_000;
+    for id in corpus::PROFILES {
+        let mut steps = timing::Steps::default();
+        timing::assert_linear(
+            id,
+            10,
+            || {
+                every_feature_of_a_large_document(id, STATEMENTS / 10);
+            },
+            || steps = every_feature_of_a_large_document(id, STATEMENTS),
+        );
+        eprintln!("{id}, {STATEMENTS} statements:\n{steps}");
     }
-    let (took, what) = slowest;
-    eprintln!("slowest: {what} {took:.2?}");
-    assert!(took < Duration::from_secs(15), "slowest: {what} {took:?}");
 }
 
 /// While working on a dialect: the tree, errors and formatting of `SQL`

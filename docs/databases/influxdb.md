@@ -164,7 +164,9 @@ durations (`now() - 1h`) as such. A keyword used as a name, such as
 
 In SQL, `date_bin`, `date_bin_gapfill` and the `selector_` functions
 complete with their signatures, and functions are read with
-`SHOW FUNCTIONS`. InfluxQL's come from a built-in list. See
+`SHOW FUNCTIONS`. A bare name reads in lower case, as in PostgreSQL, so a
+measurement or column with capitals, such as `Cpu`, completes in double
+quotes. InfluxQL's functions come from a built-in list. See
 [Your editor](../editor.md#sql).
 
 ## Notes

@@ -16,7 +16,9 @@ use crate::lsp::syntax::parser::CompletedMarker;
 
 pub static SOLR: Profile = Profile {
     id: "solr",
-    checked: true,
+    // Solr never folds a field's name; backticks only let it hold other
+    // characters.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         backtick_names: true,
         ..CALCITE_LEXING

@@ -31,7 +31,8 @@ use crate::lsp::syntax::parser::{CompletedMarker, Lexeme};
 
 pub static CQL: Profile = Profile {
     id: "cql",
-    checked: true,
+    // CQL folds a bare name to lower case; a quoted one keeps its letters.
+    unquoted_case: Case::Lower,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -47,6 +48,8 @@ pub static CQL: Profile = Profile {
             question: true,
             colon_name: true,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["<=", ">=", "!=", "+=", "-="],
         free_operators: false,

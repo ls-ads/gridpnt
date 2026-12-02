@@ -1184,6 +1184,7 @@ pub mod fixture {
     use crate::lsp::dialect;
     use crate::lsp::document::Document;
     use crate::lsp::service::{Cancel, CodeAction, Diagnostic, LanguageService, Query, for_dialect};
+    use crate::lsp::timing;
 
     /// Marks the cursor in a fixture's text.
     pub const CURSOR: char = '‸';
@@ -1349,14 +1350,13 @@ pub mod fixture {
     /// formatting keeps its words (every token but whitespace and
     /// comments) and formatting again changes nothing; and every prefix,
     /// as an editor shows it being typed, parses back to itself and
-    /// answers completion, hover and signature help at its end, all within
-    /// a time bound.
+    /// answers completion, hover and signature help at its end, about as
+    /// quickly as whole queries do (`timing::read_every_prefix`).
     pub fn corpus(dialect_id: &str, corpus: &[&str]) {
         use crate::lsp::syntax::SyntaxKind;
         use crate::lsp::text::toolkit::words;
         let dialect = dialect::by_name(dialect_id).expect("a dialect");
         let service = for_dialect(dialect);
-        let started = std::time::Instant::now();
         for text in corpus {
             let (tree, errors) = service.parse_statement(text, dialect.language);
             assert!(errors.is_empty(), "{dialect_id}: {text:?}: {errors:?}");
@@ -1378,34 +1378,30 @@ pub mod fixture {
                 formatted,
                 "{dialect_id}: formatting is not stable for {text:?}"
             );
-            // Every prefix.
-            for end in (0..=text.len()).filter(|i| text.is_char_boundary(*i)) {
-                let prefix = &text[..end];
-                let (tree, _) = service.parse_statement(prefix, dialect.language);
-                assert_eq!(tree.text(), prefix);
-                let f = Fixture::new(dialect_id, prefix);
-                let q = f.query();
-                let _ = service.completion(&q, end);
-                let _ = service.hover(&q, end);
-                let _ = service.signature_help(&q, end);
-            }
         }
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(60),
-            "{dialect_id}: the corpus took {:?}",
-            started.elapsed()
-        );
+        timing::read_every_prefix(dialect_id, corpus, |prefix| {
+            let (tree, _) = service.parse_statement(prefix, dialect.language);
+            assert_eq!(tree.text(), prefix);
+            let f = Fixture::new(dialect_id, prefix);
+            let q = f.query();
+            let _ = service.completion(&q, prefix.len());
+            let _ = service.hover(&q, prefix.len());
+            let _ = service.signature_help(&q, prefix.len());
+        });
     }
 
-    /// How deep the nesting is that `robustness` is given.
-    pub const DEPTH: usize = 20_000;
+    /// How deep the nesting is that `robustness` reads.
+    const DEPTH: usize = 20_000;
 
-    /// Text that would exhaust a naive reader: `deep`, brackets nested
-    /// `DEPTH` times, and `big`, a statement of at least 2 MiB. Every
-    /// feature answers on both, within a time bound.
-    pub fn robustness(dialect_id: &str, deep: &str, big: &str) {
-        for text in [deep, big] {
-            let started = std::time::Instant::now();
+    /// Text that would exhaust a naive reader: `deep` makes brackets
+    /// nested as deep as it is asked, `DEPTH` at most, and `big` a
+    /// statement at least as long as it is asked, 2 MiB at most (a quarter
+    /// of that in a debug build, see `timing::HUGE`). Every feature answers
+    /// on both, and the work grows linearly with the depth and with the
+    /// length: a sixteenth of either, sixteen times over, takes about as
+    /// long (`timing::assert_linear`).
+    pub fn robustness(dialect_id: &str, deep: impl Fn(usize) -> String, big: impl Fn(usize) -> String) {
+        let every_feature = |text: &str| {
             let f = Fixture::new(dialect_id, text);
             assert_eq!(f.analysis.tree.text(), text);
             let q = f.query();
@@ -1422,14 +1418,18 @@ pub mod fixture {
             let _ = service.code_actions(&q, text.len() / 2..text.len() / 2);
             let formatted = f.formatted();
             assert!(!formatted.is_empty() || text.is_empty());
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(60),
-                "{dialect_id}: {} bytes took {:?}",
-                text.len(),
-                started.elapsed()
-            );
-        }
-        assert!(big.len() >= 2 * 1024 * 1024, "the big statement is 2 MiB");
+        };
+        let (small, large) = (deep(DEPTH / 16), deep(DEPTH));
+        let what = format!("{dialect_id}, nested {DEPTH} deep");
+        timing::assert_linear(&what, 16, || every_feature(&small), || every_feature(&large));
+        let (small, large) = (big(timing::HUGE / 16), big(timing::HUGE));
+        assert!(
+            large.len() >= timing::HUGE,
+            "the big statement is {} bytes",
+            large.len()
+        );
+        let what = format!("{dialect_id}, a statement of {} bytes", large.len());
+        timing::assert_linear(&what, 16, || every_feature(&small), || every_feature(&large));
     }
 }
 

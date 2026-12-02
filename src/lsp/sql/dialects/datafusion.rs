@@ -11,7 +11,9 @@ use crate::lsp::sql::service::SqlService;
 
 pub static DATAFUSION: Profile = Profile {
     id: "datafusion",
-    checked: true,
+    // DataFusion (InfluxDB 3's SQL) folds a bare name to lower case, as
+    // PostgreSQL does; a quoted one keeps its letters.
+    unquoted_case: Case::Lower,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: true,
@@ -27,6 +29,8 @@ pub static DATAFUSION: Profile = Profile {
             question: false,
             colon_name: false,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &[
             "!~*", "->>", "~*", "!~", "::", "->", "||", "<=", ">=", "<>", "!=", "@>", "<@", "<<", ">>",

@@ -18,7 +18,9 @@ use crate::lsp::syntax::parser::CompletedMarker;
 
 pub static TRINO: Profile = Profile {
     id: "trino",
-    checked: true,
+    // Trino reads every name in lower case, quoted or not, so a name
+    // quoted in lower case is the one it reads.
+    unquoted_case: Case::Lower,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -34,6 +36,8 @@ pub static TRINO: Profile = Profile {
             question: true,
             colon_name: false,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["->", "=>", "||", "<=", ">=", "<>", "!="],
         free_operators: false,

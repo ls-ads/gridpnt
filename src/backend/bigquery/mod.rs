@@ -842,6 +842,10 @@ impl Backend for BigQuery {
         Some(self.label.clone())
     }
 
+    fn location(&self) -> Option<String> {
+        self.location.clone()
+    }
+
     fn children(&mut self, path: &[String]) -> Result<Vec<CatalogNode>> {
         match path {
             [] => self.datasets(),

@@ -2740,9 +2740,8 @@ mod tests {
 
     #[test]
     fn deep_nesting_and_two_mebibytes_are_read() {
-        let depth = super::super::toolkit::fixture::DEPTH;
-        let deep = format!("SELECT * WHERE {}?s ?p ?o{}", "{ ".repeat(depth), " }".repeat(depth));
-        let big = format!("SELECT * WHERE {{{} }}", " ?s ?p ?o .".repeat(200_000));
-        super::super::toolkit::fixture::robustness("sparql", &deep, &big);
+        let deep = |depth: usize| format!("SELECT * WHERE {}?s ?p ?o{}", "{ ".repeat(depth), " }".repeat(depth));
+        let big = |size: usize| format!("SELECT * WHERE {{{} }}", " ?s ?p ?o .".repeat(size / 11));
+        super::super::toolkit::fixture::robustness("sparql", deep, big);
     }
 }

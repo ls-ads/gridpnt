@@ -25,7 +25,9 @@ use crate::lsp::syntax::parser::{CompletedMarker, Lexeme};
 
 pub static CLICKHOUSE: Profile = Profile {
     id: "clickhouse",
-    checked: true,
+    // ClickHouse never folds a name and matches it case for case, quoted
+    // or not.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: true,
         nested_comments: true,
@@ -42,6 +44,8 @@ pub static CLICKHOUSE: Profile = Profile {
             question: false,
             colon_name: false,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["->", "::", "||", "<=", ">=", "<>", "!=", "=="],
         free_operators: false,

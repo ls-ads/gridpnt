@@ -25,7 +25,9 @@ use crate::lsp::syntax::{Element, Node, SyntaxKind};
 
 pub static ORACLE: Profile = Profile {
     id: "oracle",
-    checked: true,
+    // Oracle folds a bare name to upper case; a quoted one keeps its
+    // letters.
+    unquoted_case: Case::Upper,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -41,6 +43,8 @@ pub static ORACLE: Profile = Profile {
             question: true,
             colon_name: true,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["||", "<=", ">=", "<>", "!=", "^=", "~=", "=>", ":=", "**", "<<", ">>"],
         free_operators: false,
@@ -467,10 +471,6 @@ impl Grammar for OracleGrammar {
 
     fn postfix(&self, p: &mut P<'_>) {
         postfix(p)
-    }
-
-    fn unquoted_case(&self) -> Option<Case> {
-        Some(Case::Upper)
     }
 
     fn control_ends(&self) -> bool {

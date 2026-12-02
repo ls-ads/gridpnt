@@ -2876,9 +2876,8 @@ mod tests {
 
     #[test]
     fn deep_nesting_and_two_mebibytes_are_read() {
-        let depth = super::super::toolkit::fixture::DEPTH;
-        let deep = format!("ROW a = {}1{}", "(".repeat(depth), ")".repeat(depth));
-        let big = format!("FROM logs | EVAL x = {}1", "a + ".repeat(550_000));
-        super::super::toolkit::fixture::robustness("esql", &deep, &big);
+        let deep = |depth: usize| format!("ROW a = {}1{}", "(".repeat(depth), ")".repeat(depth));
+        let big = |size: usize| format!("FROM logs | EVAL x = {}1", "a + ".repeat(size / 4));
+        super::super::toolkit::fixture::robustness("esql", deep, big);
     }
 }

@@ -85,6 +85,14 @@ fn token(rest: &str, rules: &Lexing) -> (SyntaxKind, usize) {
         '$' => dollar(rest, rules),
         '?' if rules.params.question => (PARAMETER, 1 + digits(&bytes[1..])),
         ':' if rules.params.colon_name && is_word_start(next) => (PARAMETER, 1 + word(&rest[1..], true)),
+        // psql's `:'name'` and `:"name"`; an unclosed quote is left to be
+        // read as one, as it is being typed.
+        ':' if rules.params.colon_quoted && matches!(next, b'\'' | b'"') => {
+            match quoted(rest, 1, next, PARAMETER, false) {
+                (PARAMETER, len) => (PARAMETER, len),
+                _ => (OPERATOR, 1),
+            }
+        }
         '@' if rules.params.at_name
             && (is_word_start(next) || (next == b'@' && is_word_start(bytes.get(2).copied().unwrap_or(0)))) =>
         {
@@ -271,11 +279,35 @@ fn operator(rest: &str, rules: &Lexing) -> usize {
         }
         len += 1;
     }
+    // A comparison written against a placeholder, `a=?` or psycopg's
+    // `a=%s`: PostgreSQL could name an operator `=?` or `=%`, but none of
+    // its own is one, so the placeholder's first character is given back.
+    if len > 1 && matches!(&rest[..len - 1], "=" | "<>" | "!=" | "<" | ">" | "<=" | ">=") {
+        let placeholder = match bytes[len - 1] {
+            b'?' => true,
+            b'%' => rules.params.percent && percent_placeholder(&rest[len..]),
+            _ => false,
+        };
+        if placeholder {
+            return len - 1;
+        }
+    }
     let special = rest[..len].bytes().any(|b| b"~!@#%^&|`?".contains(&b));
     while len > 1 && !special && matches!(bytes[len - 1], b'+' | b'-') {
         len -= 1;
     }
     len.max(1)
+}
+
+/// Whether `after`, the text after a `%`, finishes psycopg's `%s` or
+/// `%(name)s`.
+fn percent_placeholder(after: &str) -> bool {
+    let named = after
+        .strip_prefix('(')
+        .and_then(|inside| inside.split_once(')'))
+        .filter(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .map_or(after, |(_, rest)| rest);
+    named.starts_with('s') && !named[1..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
 }
 
 #[cfg(test)]
@@ -359,6 +391,28 @@ mod tests {
         assert_eq!(kinds_of("a<->b", "postgres"), ["a", "<->", "b"]);
         assert_eq!(kinds_of("a*--c\n", "postgres"), ["a", "*", "--c"]);
         assert_eq!(kinds_of("a ? b", "postgres"), ["a", "?", "b"]);
+        // A placeholder written against its comparison is given back; the
+        // operators of pg_trgm and jsonpath are not.
+        assert_eq!(kinds_of("a=?", "postgres"), ["a", "=", "?"]);
+        assert_eq!(kinds_of("a<>?", "postgres"), ["a", "<>", "?"]);
+        assert_eq!(kinds_of("a=%s", "postgres"), ["a", "=", "%", "s"]);
+        assert_eq!(kinds_of("a>=%(x)s", "postgres"), ["a", ">=", "%", "(", "x", ")", "s"]);
+        assert_eq!(kinds_of("a<%b", "postgres"), ["a", "<%", "b"]);
+        assert_eq!(kinds_of("a@?b", "postgres"), ["a", "@?", "b"]);
+    }
+
+    #[test]
+    fn psql_variables_read_whole() {
+        let pg = pieces("SELECT :\"col\" FROM t WHERE a = :'v' AND b = :c", "postgres");
+        for param in [":\"col\"", ":'v'", ":c"] {
+            assert!(pg.contains(&(PARAMETER, param.into())), "{param} {pg:?}");
+        }
+        // Being typed: the colon, then the unclosed string.
+        let typing = pieces("SELECT :'v", "postgres");
+        assert_eq!(typing[1], (OPERATOR, ":".into()));
+        assert_eq!(typing[2].0, SyntaxKind::UNTERMINATED);
+        // Elsewhere a colon before a quote is no variable.
+        assert!(!pieces("SELECT :'v'", "oracle").contains(&(PARAMETER, ":'v'".into())));
     }
 
     #[test]

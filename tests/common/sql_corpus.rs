@@ -77,6 +77,8 @@ pub const COMMON: &[&str] = &[
     "SELECT * FROM (SELECT * FROM (SELECT 1 AS x) AS a) AS b",
     "SELECT abs(-1), round(2.5), floor(1.2), ceil(1.2)",
     "SELECT * FROM t WHERE a LIKE '%x%' ESCAPE '!'",
+    // A placeholder written against its comparison.
+    "SELECT * FROM t WHERE a=? AND b<>? AND c>=?",
 ];
 
 /// PostgreSQL and the engines that speak it.
@@ -166,6 +168,15 @@ pub const POSTGRES: &[&str] = &[
     "SELECT * FROM t WHERE id = $1 FOR SHARE",
     "SELECT 'a' || 'b' || 'c'",
     "SELECT overlay('abc' PLACING 'x' FROM 2 FOR 1), position('b' IN 'abc'), substring('abc' FROM 2 FOR 1), trim(BOTH 'x' FROM 'xax')",
+    // SQL/XML, whose element names are written as names.
+    "SELECT xmlelement(name item, xmlattributes(id AS code, 'x' AS kind), total) FROM orders",
+    "SELECT xmlelement(NAME \"order\", xmlforest(id, total AS amount)), xmlpi(name php, 'echo 1')",
+    // psql's variables, as a value, a string and a name.
+    "SELECT :\"column\" FROM :\"schema\".t WHERE id = :id AND name = :'name'",
+    // psycopg's placeholders; `a %s` is still `a` modulo `s`.
+    "SELECT * FROM t WHERE a = %s AND b IN (%s, %s) AND c = %(name)s LIMIT %s",
+    "INSERT INTO t (a, b) VALUES (%(a)s, %(b)s) RETURNING id",
+    "SELECT a %s, a % 2 FROM t",
 ];
 
 /// MySQL and the engines that speak it.
@@ -245,6 +256,10 @@ pub const MYSQL: &[&str] = &[
     "ALTER TABLE t ADD COLUMN c INT AFTER b",
     "OPTIMIZE TABLE t",
     "KILL QUERY 42",
+    // A bracketed list of tables in a join.
+    "SELECT * FROM t1 LEFT JOIN (t2, t3, t4) ON (t2.a = t1.a AND t3.b = t1.b AND t4.c = t1.c)",
+    // PyMySQL's placeholders.
+    "SELECT * FROM t WHERE a = %s AND b = %(b)s",
 ];
 
 /// SQLite and the engines that speak it.
@@ -382,6 +397,9 @@ pub const DUCKDB: &[&str] = &[
     "USE memory.main",
     "SET threads TO 4",
     "SELECT * FROM t1 NATURAL JOIN t2",
+    // Columns by their place in the select list.
+    "SELECT #1, #2 FROM t",
+    "SELECT a, count(*) FROM t GROUP BY #1 ORDER BY #2 DESC",
 ];
 
 /// Also valid in the generic profile: what the families have that does not
@@ -415,6 +433,9 @@ pub const GENERIC_EXTRA: &[&str] = &[
     "SELECT data @> '{}', data->>'a', data #>> '{a}' FROM t",
     "SELECT a FROM t GROUP BY a WITH ROLLUP",
     "SELECT $$x$$",
+    "SELECT * FROM t1 JOIN (t2, t3) ON t2.a = t1.a AND t3.b = t1.b",
+    "SELECT a, count(*) FROM t GROUP BY #1",
+    "SELECT * FROM t WHERE a = %s AND b = %(b)s AND c = :'c'",
 ];
 
 /// SQL Server and the engines that speak T-SQL: Azure SQL, Fabric, Synapse

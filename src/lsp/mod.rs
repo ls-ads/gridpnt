@@ -59,6 +59,10 @@ pub mod sql;
 pub mod statements;
 pub mod syntax;
 pub mod text;
+/// Timing checks for the slow tests, shared with the integration tests.
+#[cfg(test)]
+#[path = "../../tests/common/timing.rs"]
+mod timing;
 pub mod uri;
 pub mod words;
 
@@ -135,6 +139,9 @@ struct State {
     initialized: bool,
     /// Whether the editor takes snippets in completion items.
     snippets: bool,
+    /// Whether the editor takes a signature's parameters as offsets into
+    /// its label (`labelOffsetSupport`), not only as text.
+    label_offsets: bool,
 }
 
 /// What the server keeps for one open document besides its text.
@@ -562,11 +569,18 @@ impl<W: Write> Reader<'_, W> {
             .pointer("/capabilities/textDocument/completion/completionItem/snippetSupport")
             .and_then(Json::as_bool)
             .unwrap_or(false);
+        let label_offsets = params
+            .pointer(
+                "/capabilities/textDocument/signatureHelp/signatureInformation/parameterInformation/labelOffsetSupport",
+            )
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
         {
             let mut state = write(&self.shared.state);
             state.encoding = encoding;
             state.initialized = true;
             state.snippets = snippets;
+            state.label_offsets = label_offsets;
         }
         let mut capabilities = capabilities();
         if !offered.is_empty() {

@@ -457,6 +457,7 @@ fn a_stopped_warehouse_is_announced_before_it_is_started() {
         ),
     });
     let mut databricks = workspace.connect(&[]);
+    assert!(!databricks.start_announced());
 
     let warning = exec::run(&mut databricks, "SELECT 1").unwrap_err();
     assert!(warning.contains("\"Main\" is stopped"), "{warning}");
@@ -466,10 +467,83 @@ fn a_stopped_warehouse_is_announced_before_it_is_started() {
         0,
         "nothing may be submitted before the warning"
     );
+    // The language server reads this and sends nothing more.
+    assert!(databricks.start_announced());
 
     // Running again is the go-ahead.
     assert!(exec::run(&mut databricks, "SELECT 1").is_ok());
     assert_eq!(workspace.count("POST", STATEMENTS), 1);
+}
+
+#[test]
+fn the_language_server_never_starts_a_warehouse_that_stops_during_its_session() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // A warehouse that runs while the function list is read, then stops.
+    let running = Arc::new(AtomicBool::new(true));
+    let state = Arc::clone(&running);
+    let workspace = Workspace::start(move |request, _| match request.method.as_str() {
+        "GET" => {
+            let now = if state.load(Ordering::SeqCst) {
+                "RUNNING"
+            } else {
+                "STOPPED"
+            };
+            (200, json!({"name": "Main", "state": now}))
+        }
+        _ => {
+            let body: Json = serde_json::from_str(&request.body).unwrap();
+            let rows = match body["statement"].as_str().unwrap_or("") {
+                "SELECT version()" => json!([["3.5.0 0a1b2c3"]]),
+                "SHOW FUNCTIONS" => json!([["abs"], ["main.default.tax"], ["main.default.vat"]]),
+                // Databricks has no `_impala_builtins`, and the functions
+                // are described only once it has stopped.
+                _ => {
+                    return (
+                        200,
+                        json!({"statement_id": "s1", "status": {"state": "FAILED",
+                               "error": {"message": "[SCHEMA_NOT_FOUND] not here"}}}),
+                    );
+                }
+            };
+            (
+                200,
+                json!({"statement_id": "s1", "status": {"state": "SUCCEEDED"},
+                       "manifest": {"schema": {"columns": [{"name": "function", "type_name": "STRING"}]}},
+                       "result": {"data_array": rows}}),
+            )
+        }
+    });
+    let dialect = gridpnt::lsp::dialect::by_name("databricks").unwrap();
+    let source = gridpnt::lsp::catalog::Source::new(
+        "work",
+        dialect,
+        CatalogCache::default(),
+        Some(Box::new(workspace.connect(&[]))),
+        false,
+    );
+    let mut read = false;
+    for _ in 0..100 {
+        read = source.functions().origin == gridpnt::lsp::functions::Origin::Connection;
+        if read {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(read, "the list was read");
+    assert!(!source.functions().find("vat").is_empty(), "the list names `vat`");
+    let sent = workspace.count("POST", STATEMENTS);
+
+    // The warehouse stops. Describing `tax` finds it stopped and is refused;
+    // `vat` is then never described, as that statement would start it.
+    running.store(false, Ordering::SeqCst);
+    let _ = source.describe_function("tax");
+    let _ = source.describe_function("vat");
+    let _ = source.describe_function("tax");
+    assert_eq!(
+        workspace.count("POST", STATEMENTS),
+        sent,
+        "no statement reached the stopped warehouse"
+    );
 }
 
 #[test]

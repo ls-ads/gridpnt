@@ -19,11 +19,14 @@ use super::service::Stmt;
 pub struct Profile {
     /// The `dialect::DIALECTS` id this profile was written for.
     pub id: &'static str,
-    /// Whether the dialect's own grammar reads it. A dialect without a
-    /// profile of its own yet is read with the generic one, for completion
-    /// and hover only: its syntax errors, unknown names and formatting
-    /// would be guesses, so they are not offered.
-    pub checked: bool,
+    /// How the database reads a name written without quotes: as its upper
+    /// case (Oracle, Snowflake), as its lower case (PostgreSQL, CQL), or as
+    /// written (`Preserve`) where quotes never change what a name names.
+    /// A name in other letters than its fold gives must be quoted to keep
+    /// them, so "Quote" writes a bare name in its folded letters and
+    /// completion quotes a catalog name whose letters differ
+    /// (`navigate::catalog_name`). Every dialect says, with its reason.
+    pub unquoted_case: Case,
     pub lexing: Lexing,
     pub syntax: Syntax,
     /// Words that are never bare names, upper case and sorted.
@@ -91,6 +94,12 @@ pub struct Params {
     pub colon_name: bool,
     /// `@name` (and `@@name`, MySQL's system variables)
     pub at_name: bool,
+    /// psql's `:'name'` and `:"name"`: a variable put in as a string or
+    /// as a name.
+    pub colon_quoted: bool,
+    /// `%s` and `%(name)s`, the placeholders of Python's drivers (psycopg,
+    /// PyMySQL), where a value goes; elsewhere `%` stays the remainder.
+    pub percent: bool,
 }
 
 /// Grammar the shared parser reads only for dialects that have it.
@@ -138,7 +147,7 @@ pub struct Style {
 pub enum Case {
     Upper,
     Lower,
-    /// Keywords are left as written.
+    /// Left as written: keywords by the formatter, names by the database.
     Preserve,
 }
 
@@ -214,10 +223,11 @@ pub trait Grammar: Sync {
     /// the shared one (letters, digits and `_`, not reserved): CQL folds a
     /// bare name to lower case, SOQL cannot quote a name at all, and most
     /// of wave L3's dialects take `$` or `#` in a name (`V$SESSION`,
-    /// T-SQL's `#recent`). Where a dialect folds bare names to upper case
-    /// (Oracle, Db2, HANA, Firebird), the fold is not this rule's: a name
-    /// written in the document is right as written, and one from the
-    /// catalog is quoted for its case by `navigate::catalog_name`.
+    /// T-SQL's `#recent`). Where a dialect folds bare names (Oracle, Db2,
+    /// HANA, Firebird), the fold need not be this rule's: a name written in
+    /// the document is right as written, and one from the catalog is
+    /// quoted for its case by `navigate::catalog_name`, from
+    /// `Profile::unquoted_case`.
     fn bare_name(&self, _name: &str) -> Option<bool> {
         None
     }
@@ -299,13 +309,6 @@ pub trait Grammar: Sync {
     /// function's name in upper case.
     fn arguments(&self, _p: &mut P<'_>, _name: &str) -> bool {
         false
-    }
-
-    /// How a name written without quotes is stored, where the dialect
-    /// folds its case (upper in Oracle, Db2, HANA and Firebird): such a
-    /// name in other letters must be quoted to keep them.
-    fn unquoted_case(&self) -> Option<Case> {
-        None
     }
 
     /// Whether the dialect's `IF ... THEN`, `LOOP`, `WHILE ... DO`, `REPEAT`

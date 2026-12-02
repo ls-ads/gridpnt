@@ -227,6 +227,20 @@ impl<'t> P<'t> {
         self.text[from..to].contains('\n')
     }
 
+    /// Whether the significant token `n` ahead touches the one before it,
+    /// with no space or comment between, as the pieces of psycopg's
+    /// `%(name)s` or DuckDB's `#1` do.
+    pub fn joined(&self, n: usize) -> bool {
+        let i = self.pos + n;
+        match (
+            i.checked_sub(1).and_then(|before| self.toks.get(before)),
+            self.toks.get(i),
+        ) {
+            (Some(before), Some(tok)) => before.end == tok.start,
+            _ => false,
+        }
+    }
+
     /// The text of the last significant token taken, or empty.
     pub fn prev_text(&self) -> &'t str {
         match self.pos.checked_sub(1).and_then(|before| self.toks.get(before)) {

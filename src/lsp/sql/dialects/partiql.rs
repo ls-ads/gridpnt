@@ -38,7 +38,9 @@ use crate::lsp::syntax::parser::{CompletedMarker, Lexeme};
 
 pub static PARTIQL: Profile = Profile {
     id: "partiql",
-    checked: true,
+    // DynamoDB matches table and attribute names case for case; quotes only
+    // let them hold other characters.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -54,6 +56,8 @@ pub static PARTIQL: Profile = Profile {
             question: true,
             colon_name: false,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["<<", ">>", "||", "<=", ">=", "<>", "!="],
         free_operators: false,

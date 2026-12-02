@@ -26,7 +26,9 @@ use crate::lsp::syntax::parser::{CompletedMarker, Lexeme};
 
 pub static SNOWFLAKE: Profile = Profile {
     id: "snowflake",
-    checked: true,
+    // Snowflake stores and reads a bare name in upper case; a quoted one
+    // keeps its letters.
+    unquoted_case: Case::Upper,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -42,6 +44,8 @@ pub static SNOWFLAKE: Profile = Profile {
             question: true,
             colon_name: true,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["->>", "::", "=>", "->", "||", "<=", ">=", "<>", "!=", "=="],
         free_operators: false,

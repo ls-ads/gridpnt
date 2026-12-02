@@ -24,7 +24,9 @@ use crate::lsp::syntax::{Element, Node};
 
 pub static DRUID: Profile = Profile {
     id: "druid",
-    checked: true,
+    // Druid SQL keeps a name as written and matches it case for case,
+    // quoted or not.
+    unquoted_case: Case::Preserve,
     lexing: CALCITE_LEXING,
     syntax: CALCITE_SYNTAX,
     reserved: calcite::RESERVED,
@@ -69,6 +71,8 @@ pub const CALCITE_LEXING: Lexing = Lexing {
         question: true,
         colon_name: false,
         at_name: false,
+        colon_quoted: false,
+        percent: false,
     },
     operators: &["||", "<=", ">=", "<>", "!="],
     free_operators: false,

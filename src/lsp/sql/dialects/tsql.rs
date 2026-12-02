@@ -25,7 +25,9 @@ use crate::lsp::syntax::{Node, SyntaxKind};
 
 pub static TSQL: Profile = Profile {
     id: "tsql",
-    checked: true,
+    // SQL Server matches names by the database's collation, the same in
+    // brackets or not.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: true,
@@ -41,6 +43,8 @@ pub static TSQL: Profile = Profile {
             question: false,
             colon_name: false,
             at_name: true,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &[
             "::", "!<", "!>", "<>", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "&=", "^=", "|=", "||",

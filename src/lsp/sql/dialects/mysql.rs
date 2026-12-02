@@ -18,7 +18,10 @@ use crate::lsp::syntax::parser::CompletedMarker;
 
 pub static MYSQL: Profile = Profile {
     id: "mysql",
-    checked: true,
+    // MySQL never folds a name, and backticks do not make one match case
+    // for case: whether table names match in any case is the server's
+    // `lower_case_table_names`, quoted or not.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: true,
         nested_comments: false,
@@ -34,6 +37,8 @@ pub static MYSQL: Profile = Profile {
             question: true,
             colon_name: true,
             at_name: true,
+            colon_quoted: false,
+            percent: true,
         },
         operators: &["<=>", "->>", "->", ":=", "&&", "||", "<=", ">=", "<>", "!=", "<<", ">>"],
         free_operators: false,
@@ -408,6 +413,10 @@ impl Grammar for MysqlGrammar {
         table_suffix(p)
     }
 
+    fn table(&self, p: &mut P<'_>) -> bool {
+        table_list(p)
+    }
+
     fn join(&self, p: &mut P<'_>) -> bool {
         straight_join(p)
     }
@@ -521,6 +530,26 @@ pub fn table_suffix(p: &mut P<'_>) -> bool {
         return true;
     }
     false
+}
+
+/// A bracketed group of tables, which MySQL lets a list be: `JOIN (t2, t3)
+/// ON ...` joins the cross join of the two. A bracketed join without a
+/// comma reads as the shared grammar reads it.
+pub fn table_list(p: &mut P<'_>) -> bool {
+    use crate::lsp::sql::grammar::{query, starts_query};
+    if !p.at(L_PAREN) || starts_query(p, 1) || !p.enter() {
+        return false;
+    }
+    let group = p.start();
+    p.bump();
+    query::from_item(p);
+    while p.eat(COMMA) {
+        query::from_item(p);
+    }
+    p.expect(R_PAREN, "`)`");
+    p.done(group, JOIN_EXPR);
+    p.leave();
+    true
 }
 
 /// `STRAIGHT_JOIN t [ON ...]`

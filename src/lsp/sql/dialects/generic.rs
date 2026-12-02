@@ -1,27 +1,21 @@
 //! Generic SQL: what a document with no other clue is read as. It accepts
-//! what the families of this wave accept where they do not conflict, so a
-//! statement written for any of them is not marked wrong; its reserved
-//! words are only those nearly every dialect reserves.
-//!
-//! `UNCHECKED` reads the SQL dialects that have no profile of their own
-//! yet the same way, for completion and hover only (`Profile::checked`).
+//! what the families of wave L2 (PostgreSQL, MySQL, SQLite, DuckDB) accept
+//! where they do not conflict, so a statement written for any of them is
+//! not marked wrong; its reserved words are only those nearly every
+//! dialect reserves.
 
 use super::{duckdb, mysql, sqlite};
 use crate::lsp::sql::parser::P;
 use crate::lsp::sql::profile::{Case, Grammar, Lexing, Params, Profile, RowLimit, Site, Style, Syntax};
 use crate::lsp::syntax::parser::CompletedMarker;
 
-pub static GENERIC: Profile = BASE;
-
-pub static UNCHECKED: Profile = Profile {
-    id: "unchecked",
-    checked: false,
-    ..BASE
-};
-
-const BASE: Profile = Profile {
+pub static GENERIC: Profile = Profile {
     id: "generic",
-    checked: true,
+    // The database is not known. The SQL standard folds a bare name to
+    // upper case, but most engines gridpnt reaches keep a name as written
+    // or fold it to lower case, so no fold is guessed: a name is quoted as
+    // it is written, and a catalog name only where its characters need it.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: true,
@@ -37,6 +31,8 @@ const BASE: Profile = Profile {
             question: true,
             colon_name: true,
             at_name: true,
+            colon_quoted: true,
+            percent: true,
         },
         operators: &[
             "!~~*", "->>", "#>>", "<=>", "!~*", "~~*", "!~~", "<->", "::", "->", "#>", "@>", "<@", "||", "<=", ">=",
@@ -233,7 +229,7 @@ const TYPES: &[&str] = &[
     "VARCHAR",
 ];
 
-/// The grammar of every family of this wave, where they do not conflict.
+/// The grammar of every family of wave L2, where they do not conflict.
 pub struct GenericGrammar;
 
 impl Grammar for GenericGrammar {
@@ -251,6 +247,10 @@ impl Grammar for GenericGrammar {
 
     fn table_suffix(&self, p: &mut P<'_>) -> bool {
         mysql::table_suffix(p) || sqlite::indexed_by(p) || duckdb::pivot(p)
+    }
+
+    fn table(&self, p: &mut P<'_>) -> bool {
+        mysql::table_list(p)
     }
 
     fn join(&self, p: &mut P<'_>) -> bool {

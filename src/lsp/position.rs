@@ -39,6 +39,12 @@ impl Encoding {
             Encoding::Utf16 => c.len_utf16() as u32,
         }
     }
+
+    /// How long `text` is in this encoding's units, as LSP counts the
+    /// offsets of a parameter in its signature's label.
+    pub fn units(self, text: &str) -> u32 {
+        text.chars().map(|c| self.width(c)).sum()
+    }
 }
 
 /// A place in a document as LSP writes it: zero-based line and character.

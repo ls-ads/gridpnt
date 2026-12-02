@@ -7,8 +7,8 @@
 
 #[path = "common/sql_corpus.rs"]
 mod corpus;
-
-use std::time::{Duration, Instant};
+#[path = "common/timing.rs"]
+mod timing;
 
 use gridpnt::lsp::sql::{dialects, format, grammar, model};
 use gridpnt::lsp::syntax::{Node, SyntaxKind};
@@ -163,26 +163,15 @@ fn formatting_keeps_every_token_and_settles_in_one_pass() {
 
 #[test]
 fn every_prefix_of_every_query_reads_quickly() {
-    let started = Instant::now();
     for id in PROFILES {
         let profile = dialects::profile(id);
-        for text in corpus::for_profile(id) {
-            for (end, _) in text.char_indices().chain([(text.len(), ' ')]) {
-                let prefix = &text[..end];
-                let (tree, _) = grammar::parse(prefix, profile);
-                assert_eq!(tree.text(), prefix);
-                // What completion asks at the end of the prefix.
-                grammar::expected_at_end(prefix, profile);
-            }
-        }
+        timing::read_every_prefix(id, &corpus::for_profile(id), |prefix| {
+            let (tree, _) = grammar::parse(prefix, profile);
+            assert_eq!(tree.text(), prefix);
+            // What completion asks at the end of the prefix.
+            grammar::expected_at_end(prefix, profile);
+        });
     }
-    // Twelve seconds a profile, for a debug build on a busy machine.
-    assert!(
-        started.elapsed() < Duration::from_secs(12 * PROFILES.len() as u64),
-        "reading every prefix took {:?}",
-        started.elapsed()
-    );
-    eprintln!("every prefix read in {:.2?}", started.elapsed());
 }
 
 /// Run `work` on a thread with a small stack, as a request might, so a
@@ -257,28 +246,34 @@ fn depth(node: &Node) -> usize {
     deepest
 }
 
+/// A statement of 2 MiB (a quarter of that in a debug build, see
+/// `timing::HUGE`) reads without an error in every profile, and reading
+/// grows linearly with its length: a sixteenth of it, read sixteen times,
+/// takes about as long.
 #[test]
 fn a_two_mebibyte_statement_reads() {
-    // Each read is bounded on its own, loosely, for a debug build on a
-    // slow or busy machine.
     let read = |text: &str, id: &str| {
-        let started = Instant::now();
         let (tree, errors) = grammar::parse(text, dialects::profile(id));
-        let took = started.elapsed();
         assert_eq!(tree.len(), text.len(), "{id}");
         assert!(errors.is_empty(), "{id}: {:?}", errors.first());
-        assert!(took < Duration::from_secs(30), "{id}: 2 MiB read in {took:?}");
-        eprintln!("2 MiB statement, {id}: {took:.2?}");
     };
-    let mut text = String::from("SELECT ");
-    let mut i = 0;
-    while text.len() < 2 * 1024 * 1024 {
-        text.push_str(&format!("coalesce(t.col_{i}, 'x''y') AS c{i}, "));
-        i += 1;
-    }
-    text.push_str("1 FROM t WHERE a = 1");
+    let statement = |size: usize| {
+        let mut text = String::from("SELECT ");
+        let mut i = 0;
+        while text.len() < size {
+            text.push_str(&format!("coalesce(t.col_{i}, 'x''y') AS c{i}, "));
+            i += 1;
+        }
+        text.push_str("1 FROM t WHERE a = 1");
+        text
+    };
+    let (small, huge) = (statement(timing::HUGE / 16), statement(timing::HUGE));
     for id in PROFILES {
-        read(&text, id);
+        let what = format!("{id}, a statement of {} bytes", huge.len());
+        timing::assert_linear(&what, 16, || read(&small, id), || read(&huge, id));
     }
-    read(&format!("SELECT '{}'", "x".repeat(2 * 1024 * 1024)), "generic");
+    let string = |size: usize| format!("SELECT '{}'", "x".repeat(size));
+    let (small, huge) = (string(timing::HUGE / 16), string(timing::HUGE));
+    let what = format!("a string of {} bytes", huge.len());
+    timing::assert_linear(&what, 16, || read(&small, "generic"), || read(&huge, "generic"));
 }

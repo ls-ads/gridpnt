@@ -40,7 +40,9 @@ use crate::lsp::syntax::{Element, Node, SyntaxKind};
 
 pub static SOQL: Profile = Profile {
     id: "soql",
-    checked: true,
+    // Salesforce matches object and field names in any case, and SOQL has
+    // no quoted names.
+    unquoted_case: Case::Preserve,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -56,6 +58,8 @@ pub static SOQL: Profile = Profile {
             question: false,
             colon_name: true,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["!=", "<=", ">="],
         free_operators: false,

@@ -172,6 +172,8 @@ Query behaviour:
   --max-bytes-billed N  BigQuery: hard cap on the bytes a query may bill
   --output-location URL  Athena: S3 location for query results
   --language NAME    InfluxDB 3: sql (default) or influxql
+  --dialect NAME     Spanner: googlesql (default) or postgresql, the dialect the language server
+                     reads the connection's queries in (gridpnt itself asks the database)
   --timespan SPAN    Azure Monitor: the ISO 8601 duration every query covers (e.g. P1D)";
 
 /// The text of `gridpnt config --help`. The type names come from the parser
@@ -540,7 +542,7 @@ pub fn add_flags() -> &'static [(&'static str, &'static str)] {
         ("agent-comments", "agent_comments"), ("agent-queries", "agent_queries"),
         ("workspace", "workspace"), ("app", "app"), ("timespan", "timespan"),
         ("oauth2-server-uri", "oauth2_server_uri"), ("oauth2-scope", "oauth2_scope"), ("name", "name"),
-        ("protocol", "protocol"), ("version", "version"), ("language", "language"),
+        ("protocol", "protocol"), ("version", "version"), ("language", "language"), ("dialect", "dialect"),
         ("serverless", "serverless"), ("mdbtools", "mdbtools"),
     ]
 }
@@ -3147,6 +3149,7 @@ fn credential_hint(kind: &Kind) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn upsert_and_remove_preserve_comments_and_other_sections() {
@@ -3161,5 +3164,222 @@ mod tests {
         assert!(!removed.contains("[first]"));
         assert!(removed.contains("# keep me"));
         assert!(removed.contains("[second]"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Every setting the connection parser reads has a `config add` flag
+    // -----------------------------------------------------------------------
+    //
+    // The settings the parser reads are found in two ways, because each is
+    // blind where the other sees:
+    //
+    // - Reading the parser's source (src/config.rs and src/config/*.rs) finds
+    //   every name written in quotes right after one of READERS. It sees every
+    //   branch, so it finds a setting that only one mode or sign-in method
+    //   reads. It cannot see a name in a list the parser loops over (most
+    //   lists of secrets, and the SPARQL stores' `dataset` and `repository`),
+    //   a name passed in a variable or built with `format!`, a name read by a
+    //   helper that READERS does not list, or a name on another line than its
+    //   reader.
+    // - Noting what `Section::get` is asked for while the parser reads SAMPLES,
+    //   a connection of every type, sees all of those: every way the parser
+    //   reads a setting ends in `Section::get`. It sees only the paths the
+    //   samples take, though.
+    //
+    // So a setting goes unseen only if it is read in an unusual way on a path
+    // that no sample takes.
+
+    /// Settings the parser reads that `gridpnt config add` has no flag for.
+    /// Every other setting it reads needs a flag. A secret by
+    /// `config::secret_key`'s rule needs no entry: the parser refuses it on
+    /// every connection, and `config add` refuses it as a flag.
+    #[rustfmt::skip]
+    const NO_FLAG: &[&str] = &[
+        // Other names for a setting whose flag writes its usual name.
+        "db",                // `database`, for the document stores and vector databases
+        "ns",                // `namespace`, for SurrealDB
+        "private_key_path",  // `private_key_file`, for Snowflake
+        "resource",          // `oauth_resource`, for Azure Data Explorer
+        "spreadsheet_id",    // `spreadsheet`, for Google Sheets
+        "target_org",        // `org`, for Salesforce
+        // Secrets that `config::secret_key` does not know by name. The
+        // parsers read these only to refuse them.
+        "access_key_id",     // the ID half of an AWS access key
+        "account_key",       // an Azure storage account key
+        "accountkey",        // the same, as Azure's connection strings spell it
+        "app_key",           // an Azure Data Explorer application key
+        "aws_access_key_id", // the ID half of an AWS access key
+        "bearer",            // a bearer token
+        "bearertoken",       // a Delta Sharing bearer token
+        "connection_string", // an Azure connection string, which holds the account key
+        "key",               // an API key, account key or service account key
+        "master_key",        // a Meilisearch master key
+        "sas",               // an Azure shared access signature
+        "sfdx_auth_url",     // a Salesforce CLI login URL, which holds a refresh token
+    ];
+
+    /// A connection of every type for the parser to read: settings that make
+    /// a valid section, then the types they are valid for. Each is as small
+    /// as it can be, so that the parser also asks for the other names it
+    /// tries when the usual one is missing.
+    #[rustfmt::skip]
+    const SAMPLES: &[(&str, &str)] = &[
+        ("", "snowflake bigquery bq athena dynamodb firestore cloudwatchlogs cloudwatch logs-insights"),
+        ("path = /data/shop.db", "sqlite access msaccess duckdb motherduck excelonline excel-online"),
+        ("host = localhost",
+         "clickhouse ch trino presto druid pinot dremio hive hiveserver2 spark sparksql spark-thrift impala \
+          mysql mariadb tidb singlestore starrocks doris planetscale dolt vitess oceanbase \
+          oracle hana saphana libsql turso rqlite tdengine taos \
+          elasticsearch elastic es opensearch solr meilisearch meili \
+          redis dragonfly dragonflydb garnet keydb kvrocks valkey etcd \
+          mongodb ferretdb documentdb docdb cosmos cosmosdb couchbase cb n1ql arangodb arango couchdb couch \
+          firebase rtdb firebase-rtdb cassandra scylla scylladb ycql neo4j neptune \
+          virtuoso qlever oxigraph neptune-sparql influxdb influx questdb \
+          prometheus victoriametrics victoria-metrics loki victorialogs splunk \
+          qdrant weaviate chroma chromadb milvus zilliz pinecone"),
+        ("host = localhost\ndatabase = shop",
+         "postgres postgresql pg cockroachdb cockroach timescaledb supabase neon alloydb greenplum \
+          yugabytedb yugabyte ysql materialize risingwave cratedb crate paradedb dsql aurora-dsql \
+          mssql sqlserver azuresql fabric synapse db2 firebird kusto adx eventhouse"),
+        ("host = localhost\nnamespace = app\ndatabase = shop", "surrealdb surreal"),
+        ("host = localhost\nsystem = shop", "teradata vantage"),
+        ("host = localhost\nrepository = shop", "fuseki jena graphdb stardog allegrograph"),
+        ("host = contoso.crm.dynamics.com", "dataverse"),
+        ("endpoint = https://example.com/sparql", "sparql"),
+        ("warehouse = abc123", "databricks"),
+        ("database = shop\nworkgroup = main", "redshift"),
+        ("instance = main\ndatabase = shop", "spanner"),
+        ("account_id = abc\ndatabase_id = def", "d1 cloudflare-d1"),
+        ("catalog = /data/shop.ducklake", "ducklake"),
+        ("uri = https://example.com/catalog\nwarehouse = main", "iceberg iceberg-rest"),
+        ("endpoint = https://example.com/sharing\nshare = shop", "deltasharing delta-sharing"),
+        ("account = shop", "azuretable azure-table azuretables"),
+        ("workspace = abc",
+         "azuremonitor azure-monitor loganalytics log-analytics sentinel appinsights applicationinsights"),
+        ("spreadsheet = abc", "sheets googlesheets google-sheets gsheets"),
+        ("org = shop", "salesforce sfdc"),
+    ];
+
+    /// What the parser's source writes right before a setting's name, in
+    /// quotes, wherever it reads a setting by name.
+    #[rustfmt::skip]
+    const READERS: &[&str] = &[
+        "get(",                    // section.get("pin"), self.get("pin")
+        "setting(",                // most parsers' `setting` closure; Section::setting in enterprise.rs
+        "optional(",               // config.rs's closures
+        "required(",
+        "set(",                    // lakehouse.rs
+        "program(",                // enterprise.rs: program("cli_path", "db2")
+        "optional_bool(section, ",
+        "optional_bool(self, ",
+        "optional_bool(s, ",
+    ];
+
+    /// Every setting name that the parser's source writes in quotes right
+    /// after one of READERS.
+    fn settings_named_in_the_source() -> BTreeSet<String> {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src.join("config.rs")];
+        for entry in fs::read_dir(src.join("config")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+        let mut names = BTreeSet::new();
+        for file in files {
+            let text = fs::read_to_string(&file).unwrap();
+            // A file's own tests come last, and name settings only to check them.
+            let code = text.lines().take_while(|line| line.trim() != "mod tests {");
+            for line in code.filter(|line| !line.trim_start().starts_with("//")) {
+                for reader in READERS {
+                    for (at, _) in line.match_indices(reader) {
+                        // A longer name that ends the same way is another call:
+                        // `reset(` is not `set(`.
+                        if line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                            continue;
+                        }
+                        let after = &line[at + reader.len()..];
+                        if let Some((name, _)) = after.strip_prefix('"').and_then(|rest| rest.split_once('"')) {
+                            names.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// Every setting the parser asks a section for while it reads SAMPLES.
+    fn settings_read_from_the_samples() -> BTreeSet<String> {
+        config::settings_read::while_running(|| {
+            for (settings, types) in SAMPLES {
+                for name in types.split_whitespace() {
+                    let text = format!("[sample]\ntype = {name}\n{settings}");
+                    if let Err(error) = config::connections(&config::parse_ini(&text)) {
+                        panic!("the sample for `type = {name}` does not parse: {error}");
+                    }
+                }
+            }
+        })
+    }
+
+    /// Every setting the parser reads, found both ways.
+    fn settings_the_parser_reads() -> BTreeSet<String> {
+        let mut names = settings_named_in_the_source();
+        names.extend(settings_read_from_the_samples());
+        names
+    }
+
+    /// The settings that `gridpnt config add`'s flags write.
+    fn settings_with_a_flag() -> BTreeSet<&'static str> {
+        add_flags().iter().map(|(_, setting)| *setting).collect()
+    }
+
+    /// Without a sample of a type, the tests below would never run its parser.
+    #[test]
+    fn samples_have_every_connection_type() {
+        let sampled: BTreeSet<&str> = SAMPLES.iter().flat_map(|(_, types)| types.split_whitespace()).collect();
+        let accepted: BTreeSet<&str> = config::type_names().iter().copied().collect();
+        let missing: Vec<_> = accepted.difference(&sampled).collect();
+        let unknown: Vec<_> = sampled.difference(&accepted).collect();
+        assert!(missing.is_empty(), "SAMPLES has no connection of type {missing:?}");
+        assert!(
+            unknown.is_empty(),
+            "SAMPLES names types the parser does not accept: {unknown:?}"
+        );
+    }
+
+    #[test]
+    fn every_setting_the_parser_reads_has_a_flag() {
+        let flagged = settings_with_a_flag();
+        let missing: Vec<String> = settings_the_parser_reads()
+            .into_iter()
+            .filter(|name| !flagged.contains(name.as_str()))
+            .filter(|name| !config::secret_key(name) && !NO_FLAG.contains(&name.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the connection parser reads settings that `gridpnt config add` has no flag for: {missing:?}\n\
+             Give each one a flag in add_flags(), the help above it and the docs, or, if it must not have \
+             one, add it to NO_FLAG with the reason."
+        );
+    }
+
+    /// NO_FLAG stays short: an entry goes once the parser stops reading it or
+    /// it gets a flag.
+    #[test]
+    fn no_flag_lists_only_settings_that_need_to_be_there() {
+        let read = settings_the_parser_reads();
+        let flagged = settings_with_a_flag();
+        let stale: Vec<&str> = NO_FLAG
+            .iter()
+            .copied()
+            .filter(|name| !read.contains(*name) || flagged.contains(name))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "NO_FLAG lists settings that the parser no longer reads, or that now have a flag: {stale:?}"
+        );
     }
 }

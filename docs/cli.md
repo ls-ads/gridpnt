@@ -332,6 +332,7 @@ read each setting; each database's page in the
 | `--max-bytes-billed N` | BigQuery: the most bytes a query may bill; a hard cap. |
 | `--output-location URL` | Athena: where query results are written, such as `s3://bucket/prefix/`. |
 | `--language NAME` | InfluxDB 3: `sql` (the default) or `influxql`. |
+| `--dialect NAME` | Spanner: `postgresql` for a database in Spanner's PostgreSQL dialect, else `googlesql` (the default). The language server reads the connection's queries in this dialect; gridpnt itself asks the database when it connects. |
 | `--timespan SPAN` | Azure Monitor: the ISO 8601 duration every query covers, such as `P1D`. |
 
 ## Files

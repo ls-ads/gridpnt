@@ -24,7 +24,9 @@ use crate::lsp::syntax::parser::{CompletedMarker, Lexeme, Marker};
 
 pub static FIREBIRD: Profile = Profile {
     id: "firebird",
-    checked: true,
+    // Firebird folds a bare name to upper case; a quoted one keeps its
+    // letters.
+    unquoted_case: Case::Upper,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -40,6 +42,8 @@ pub static FIREBIRD: Profile = Profile {
             question: true,
             colon_name: true,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &[
             "||", "<=", ">=", "<>", "!=", "^=", "~=", "!<", "!>", "^<", "^>", "~<", "~>",
@@ -453,10 +457,6 @@ impl Grammar for FirebirdGrammar {
         // isql's terminator after `SET TERM ^` (`END^`), and in PSQL what
         // follows a block's `END`, which takes no `;`.
         !p.at_cursor() && (terminator_ahead(p) || (p.prev_text().eq_ignore_ascii_case("END") && !p.at_end()))
-    }
-
-    fn unquoted_case(&self) -> Option<Case> {
-        Some(Case::Upper)
     }
 
     fn bare_name(&self, name: &str) -> Option<bool> {

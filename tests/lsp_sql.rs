@@ -5,8 +5,8 @@
 
 #[path = "common/lsp_session.rs"]
 mod session;
-
-use std::time::{Duration, Instant};
+#[path = "common/timing.rs"]
+mod timing;
 
 use gridpnt::backend::{CatalogNode, NodeKind};
 use gridpnt::cache::CatalogCache;
@@ -18,6 +18,8 @@ use gridpnt::lsp::dialect;
 use gridpnt::lsp::document::Document;
 use gridpnt::lsp::features::TokenType;
 use gridpnt::lsp::service::{self, Cancel, CompletionKind, Diagnostic, Edit, LanguageService, Query, Severity};
+use gridpnt::lsp::sql::dialects;
+use gridpnt::lsp::sql::profile::Case;
 use serde_json::json;
 use session::Session;
 
@@ -573,25 +575,6 @@ fn syntax_errors_are_reported_once_per_statement() {
             .diagnostics()
             .is_empty()
     );
-    // Dialects without a profile of their own are not checked.
-    if let Some(id) = unchecked_dialect() {
-        assert!(
-            doc(id, "SELECT a b c FROM t WHERE", None).diagnostics().is_empty(),
-            "{id}"
-        );
-    }
-}
-
-/// A SQL dialect still read without a profile of its own, if any is left.
-fn unchecked_dialect() -> Option<&'static str> {
-    dialect::DIALECTS
-        .iter()
-        .find(|d| {
-            d.engine == dialect::Engine::Sql
-                && d.language == gridpnt::guard::QueryLanguage::Sql
-                && !gridpnt::lsp::sql::dialects::for_dialect(d).checked
-        })
-        .map(|d| d.id)
 }
 
 #[test]
@@ -728,18 +711,13 @@ fn formatting_puts_each_clause_on_a_line_in_the_dialects_keyword_case() {
 
 #[test]
 fn formatting_leaves_what_it_does_not_know_alone() {
-    // A statement with a syntax error, one read only as words, and one in
-    // a dialect without its own profile.
+    // A statement with a syntax error, and ones read only as words.
     let d = doc(
         "postgres",
         "select a b c from t;\ngrant select on t to bob;\nvacuum  t",
         None,
     );
     assert!(d.service().format(&d.q(), None).is_empty());
-    if let Some(id) = unchecked_dialect() {
-        let d = doc(id, "select a from t", None);
-        assert!(d.service().format(&d.q(), None).is_empty(), "{id}");
-    }
     // Range formatting touches only the statements in the range.
     let d = doc("postgres", "select 1;\nselect  2;\nselect 3", None);
     let second = d.text().find("select  2").unwrap();
@@ -844,6 +822,216 @@ fn columns_are_qualified_and_names_quoted_the_dialects_way() {
 }
 
 #[test]
+fn placeholders_and_positions_written_as_one_stay_whole() {
+    // psycopg's and psql's forms and a `?` against its comparison in
+    // PostgreSQL, PyMySQL's in MySQL, DuckDB's columns by place: read
+    // without an error, and formatted without a space inside, so they mean
+    // what they meant.
+    for (id, text, kept) in [
+        (
+            "postgres",
+            "select * from t where a=%(a)s and b in (%s, %s) and c = :'c' and d = :\"d\" and e=?",
+            &["%(a)s", "(%s, %s)", ":'c'", ":\"d\"", "e = ?"][..],
+        ),
+        (
+            "mysql",
+            "select * from t where a = %s and b = %(b)s",
+            &["= %s", "= %(b)s"],
+        ),
+        (
+            "duckdb",
+            "select a, count(*) from t group by #1 order by #2",
+            &["#1", "#2"],
+        ),
+    ] {
+        let d = doc(id, text, None);
+        assert!(d.diagnostics().is_empty(), "{id}: {:?}", messages(&d.diagnostics()));
+        let formatted = d.format();
+        for piece in kept {
+            assert!(formatted.contains(piece), "{id}: {piece} in {formatted}");
+        }
+        assert_eq!(doc(id, &formatted, None).format(), formatted, "{id}");
+    }
+    // After a value `%` is the remainder: `a %s` is `a` modulo `s`.
+    let d = doc("postgres", "SELECT a %s FROM t", None);
+    assert!(d.diagnostics().is_empty());
+    assert_eq!(d.format(), "SELECT a % s\nFROM t");
+    // The placeholder is a parameter to highlight, whole.
+    let d = doc("postgres", "SELECT * FROM t WHERE a = %(a)s", None);
+    let tokens = d.service().semantic_tokens(&d.q(), None);
+    let at = d.text().find("%(a)s").unwrap();
+    let pieces: Vec<TokenType> = tokens
+        .iter()
+        .filter(|t| t.range.start >= at && t.range.end <= at + 5)
+        .map(|t| t.token_type)
+        .collect();
+    assert!(
+        !pieces.is_empty() && pieces.iter().all(|k| *k == TokenType::Parameter),
+        "{pieces:?}"
+    );
+}
+
+/// Tables `t1` (`a`, `b`), `t2` (`a`, `x`) and `t3` (`b`, `y`).
+fn three_tables() -> CatalogCache {
+    let mut cache = CatalogCache::default();
+    cache.put(
+        &[],
+        &[
+            node("t1", NodeKind::Table, ""),
+            node("t2", NodeKind::Table, ""),
+            node("t3", NodeKind::Table, ""),
+        ],
+    );
+    for (table, columns) in [("t1", ["a", "b"]), ("t2", ["a", "x"]), ("t3", ["b", "y"])] {
+        let nodes: Vec<CatalogNode> = columns.iter().map(|c| node(c, NodeKind::Column, "int")).collect();
+        cache.put(&path(&[table]), &nodes);
+    }
+    cache
+}
+
+#[test]
+fn a_bracketed_list_of_tables_joins_each_of_them() {
+    let text = "SELECT t2.x, t3.y FROM t1 LEFT JOIN (t2, t3) ON t2.a = t1.a AND t3.b = t1.b";
+    for id in ["mysql", "generic"] {
+        let d = doc(id, text, Some(three_tables()));
+        assert!(d.diagnostics().is_empty(), "{id}: {:?}", messages(&d.diagnostics()));
+    }
+    let d = doc(
+        "mysql",
+        "SELECT t3.‸ FROM t1 LEFT JOIN (t2, t3) ON t2.a = t1.a",
+        Some(three_tables()),
+    );
+    assert_eq!(d.labels(), ["b", "y"]);
+    let d = doc(
+        "mysql",
+        "SELECT t3.z FROM t1 JOIN (t2, t3) ON t2.a = t1.a",
+        Some(three_tables()),
+    );
+    assert_eq!(
+        messages(&d.diagnostics()),
+        [(Severity::Warning, "no column `z` in `t3`".to_string())]
+    );
+}
+
+#[test]
+fn an_xml_elements_name_is_not_a_column() {
+    let d = doc(
+        "postgres",
+        "SELECT xmlelement(name item, xmlattributes(id AS code), total) FROM orders",
+        Some(shop()),
+    );
+    assert!(d.diagnostics().is_empty(), "{:?}", messages(&d.diagnostics()));
+    // What the element holds is still checked.
+    let d = doc(
+        "postgres",
+        "SELECT xmlelement(name item, totl) FROM orders",
+        Some(shop()),
+    );
+    assert_eq!(
+        messages(&d.diagnostics()),
+        [(Severity::Warning, "unknown column `totl`".to_string())]
+    );
+}
+
+/// How each SQL dialect's database reads a name written without quotes:
+/// in upper case, in lower case, or as written (`Preserve`: quotes never
+/// change what a name names). Every SQL dialect is listed, so a new one
+/// must say; the reasons are beside each profile's `unquoted_case`.
+const FOLDS: &[(&str, Case)] = &[
+    ("generic", Case::Preserve),
+    ("postgres", Case::Lower),
+    ("mysql", Case::Preserve),
+    ("sqlite", Case::Preserve),
+    ("access", Case::Preserve),
+    ("duckdb", Case::Preserve),
+    ("tsql", Case::Preserve),
+    ("oracle", Case::Upper),
+    ("db2", Case::Upper),
+    ("hana", Case::Upper),
+    ("teradata", Case::Preserve),
+    ("firebird", Case::Upper),
+    ("snowflake", Case::Upper),
+    ("googlesql", Case::Preserve),
+    ("spark", Case::Preserve),
+    ("trino", Case::Lower),
+    ("redshift", Case::Lower),
+    ("clickhouse", Case::Preserve),
+    ("druid", Case::Preserve),
+    ("pinot", Case::Preserve),
+    ("dremio", Case::Preserve),
+    ("solr", Case::Preserve),
+    ("opensearch", Case::Preserve),
+    ("datafusion", Case::Lower),
+    ("questdb", Case::Preserve),
+    ("tdengine", Case::Lower),
+    ("sqlpp", Case::Preserve),
+    ("cosmos", Case::Preserve),
+    ("cql", Case::Lower),
+    ("partiql", Case::Preserve),
+    ("influxql", Case::Preserve),
+    ("soql", Case::Preserve),
+];
+
+/// A table `t` whose columns are written in `kept` letters and in others.
+fn columns(kept: &str, other: &str) -> CatalogCache {
+    let mut cache = CatalogCache::default();
+    cache.put(&[], &[node("t", NodeKind::Table, "")]);
+    cache.put(
+        &path(&["t"]),
+        &[
+            node(kept, NodeKind::Column, "int"),
+            node(other, NodeKind::Column, "int"),
+        ],
+    );
+    cache
+}
+
+#[test]
+fn every_dialect_quotes_and_completes_names_in_the_letters_its_database_reads() {
+    for sql in dialect::DIALECTS.iter().filter(|d| d.engine == dialect::Engine::Sql) {
+        assert!(FOLDS.iter().any(|(id, _)| *id == sql.id), "{} is not in FOLDS", sql.id);
+    }
+    for (id, fold) in FOLDS {
+        let profile = dialects::for_dialect(dialect::by_name(id).unwrap());
+        assert_eq!(profile.unquoted_case, *fold, "{id}");
+        // Cosmos DB and Salesforce have no quoted names.
+        if matches!(*id, "cosmos" | "soql") {
+            continue;
+        }
+        let (open, close) = profile.style.quote;
+        let quoted = |name: &str| format!("{open}{name}{close}");
+        // "Quote" writes a bare name in the letters the database reads it
+        // in, so it still names the same table.
+        let read = match fold {
+            Case::Upper => "ORDERS",
+            Case::Lower => "orders",
+            Case::Preserve => "Orders",
+        };
+        let d = doc(id, "SELECT * FROM Ord‸ers", None);
+        assert_eq!(
+            take_action(&d, "Quote"),
+            format!("SELECT * FROM {}", quoted(read)),
+            "{id}"
+        );
+        // A catalog name in the letters a bare name is read in completes
+        // bare; one in other letters, quoted, or it would name another.
+        let (kept, other) = match fold {
+            Case::Upper => ("AMOUNT", "paid_at"),
+            Case::Lower => ("amount", "Paid_At"),
+            Case::Preserve => ("amount", "Paid_At"),
+        };
+        let d = doc(id, "SELECT ‸ FROM t", Some(columns(kept, other)));
+        let labels = d.labels();
+        assert!(labels.iter().any(|l| l == kept), "{id}: {labels:?}");
+        let other = match fold {
+            Case::Preserve => other.to_string(),
+            _ => quoted(other),
+        };
+        assert!(labels.contains(&other), "{id}: {other} in {labels:?}");
+    }
+}
+
+#[test]
 fn a_row_limit_is_added_and_converted_in_the_dialects_own_syntax() {
     let d = doc("postgres", "SELECT * FROM t‸ ORDER BY a", None);
     assert_eq!(
@@ -861,16 +1049,6 @@ fn a_row_limit_is_added_and_converted_in_the_dialects_own_syntax() {
     // MySQL has only LIMIT, so there is nothing to convert to.
     let d = doc("mysql", "SELECT * FROM t‸ LIMIT 5", None);
     assert!(!action_titles(&d).iter().any(|t| t.starts_with("Write the limit")));
-    // A dialect without a profile of its own gets no dialect-specific action.
-    if let Some(id) = unchecked_dialect() {
-        let d = doc(id, "SELECT * FROM t‸", None);
-        assert!(
-            !action_titles(&d)
-                .iter()
-                .any(|t| t.starts_with("Limit") || t.starts_with("Quote")),
-            "{id}"
-        );
-    }
 }
 
 #[test]
@@ -956,28 +1134,16 @@ fn semantic_tokens_tell_tables_columns_and_functions_apart() {
 }
 
 #[test]
-fn every_sql_dialect_is_served_and_only_those_with_their_own_profile_are_checked() {
+fn every_sql_dialect_is_served_and_checked_by_its_own_grammar() {
     for dialect in dialect::DIALECTS {
         if dialect.engine != dialect::Engine::Sql {
             continue;
         }
         let d = doc(dialect.id, "SELECT a FROM t WHERE", None);
-        let checked = !d.diagnostics().is_empty();
-        let own = matches!(
-            dialect.id,
-            "generic" | "postgres" | "mysql" | "sqlite" | "access" | "duckdb"
-            // and wave L3's
-            | "tsql" | "oracle" | "db2" | "hana" | "teradata" | "firebird"
-            // and wave L5's
-            | "druid" | "pinot" | "dremio" | "solr" | "opensearch" | "datafusion" | "questdb"
-            | "tdengine" | "sqlpp" | "cosmos" | "cql" | "partiql" | "influxql" | "soql"
-            // and wave L4's
-            | "snowflake" | "googlesql" | "spark" | "trino" | "redshift" | "clickhouse"
-        );
         if dialect.language == gridpnt::guard::QueryLanguage::Sql
             || dialect.language == gridpnt::guard::QueryLanguage::Cql
         {
-            assert_eq!(checked, own, "{}", dialect.id);
+            assert!(!d.diagnostics().is_empty(), "{}", dialect.id);
         }
     }
 }
@@ -1080,23 +1246,11 @@ fn syntax_errors_reach_the_editor() {
 // A large document (EDIT-009)
 // ---------------------------------------------------------------------------
 
-/// How long `work` takes, printed for the record.
-fn timed<T>(what: &str, work: impl FnOnce() -> T) -> (T, Duration) {
-    let started = Instant::now();
-    let answer = work();
-    let took = started.elapsed();
-    eprintln!("  {what:<40} {took:.2?}");
-    (answer, took)
-}
-
-/// Every feature over 1,000 five-line statements with a catalog. The
-/// bounds are loose, for a debug build on a slow machine; the times are
-/// printed (`cargo test --test lsp_sql -- --nocapture`).
-#[test]
-fn every_feature_answers_quickly_in_a_five_thousand_line_document() {
-    const STATEMENTS: usize = 1_000;
+/// Every feature over `statements` five-line statements with a catalog,
+/// each answer checked; how long each took.
+fn every_feature(statements: usize) -> timing::Steps {
     let mut text = String::new();
-    for i in 0..STATEMENTS {
+    for i in 0..statements {
         text.push_str(&format!(
             "WITH r{i} AS (SELECT id, total FROM orders WHERE total > {i})\n\
              SELECT r{i}.id, c.name, round(r{i}.total, 2) AS amount\n\
@@ -1105,47 +1259,56 @@ fn every_feature_answers_quickly_in_a_five_thousand_line_document() {
              WHERE c.email LIKE '%x%';\n"
         ));
     }
-    assert_eq!(text.lines().count(), STATEMENTS * 5);
-    let middle = text.find("SELECT r500.id").unwrap() + "SELECT r500.".len();
+    assert_eq!(text.lines().count(), statements * 5);
+    let half = statements / 2;
+    let middle = text.find(&format!("SELECT r{half}.id")).unwrap() + format!("SELECT r{half}.").len();
     let marked = format!("{}‸{}", &text[..middle], &text[middle..]);
-    let mut slowest = Duration::ZERO;
-    eprintln!("{} lines:", STATEMENTS * 5);
-    let (d, took) = timed("open (parse every statement)", || {
+    let mut steps = timing::Steps::default();
+    let d = steps.time("open (parse every statement)", || {
         doc("postgres", &marked, Some(shop()))
     });
-    slowest = slowest.max(took);
     let s = d.service();
     let q = d.q();
     let everything = 0..d.text().len();
 
-    let (diagnostics, took) = timed("diagnostics, names checked", || s.diagnostics(&q));
+    let diagnostics = steps.time("diagnostics, names checked", || s.diagnostics(&q));
     assert!(diagnostics.is_empty(), "{:?}", messages(&diagnostics));
-    slowest = slowest.max(took);
-    let (completion, took) = timed("completion of a CTE's columns", || s.completion(&q, d.at));
+    let completion = steps.time("completion of a CTE's columns", || s.completion(&q, d.at));
     let labels: Vec<&str> = completion.items.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels, ["id", "total"]);
-    slowest = slowest.max(took);
-    let (hover, took) = timed("hover over a column", || s.hover(&q, d.at + 1));
+    let hover = steps.time("hover over a column", || s.hover(&q, d.at + 1));
     assert!(hover.is_some());
-    slowest = slowest.max(took);
     // `WITH r500`, `r500.id` twice, `r500.total` and `FROM r500`.
-    let (references, took) = timed("references of a CTE", || s.references(&q, d.at - 2, true));
+    let references = steps.time("references of a CTE", || s.references(&q, d.at - 2, true));
     assert_eq!(references.len(), 5);
-    slowest = slowest.max(took);
-    let (formatted, took) = timed("formatting the whole document", || s.format(&q, None));
+    let formatted = steps.time("formatting the whole document", || s.format(&q, None));
     assert!(!formatted.is_empty());
-    slowest = slowest.max(took);
-    let (tokens, took) = timed("semantic tokens", || s.semantic_tokens(&q, None));
-    assert!(tokens.len() > STATEMENTS * 20);
-    slowest = slowest.max(took);
-    let (symbols, took) = timed("symbols", || s.symbols(&q));
-    assert_eq!(symbols.len(), STATEMENTS);
-    slowest = slowest.max(took);
-    let (hints, took) = timed("inlay hints", || s.inlay_hints(&q, everything.clone()));
-    assert_eq!(hints.len(), STATEMENTS * 2);
-    slowest = slowest.max(took);
-    let (actions, took) = timed("code actions", || s.code_actions(&q, d.at..d.at));
+    let tokens = steps.time("semantic tokens", || s.semantic_tokens(&q, None));
+    assert!(tokens.len() > statements * 20);
+    let symbols = steps.time("symbols", || s.symbols(&q));
+    assert_eq!(symbols.len(), statements);
+    let hints = steps.time("inlay hints", || s.inlay_hints(&q, everything.clone()));
+    assert_eq!(hints.len(), statements * 2);
+    let actions = steps.time("code actions", || s.code_actions(&q, d.at..d.at));
     assert!(!actions.is_empty());
-    slowest = slowest.max(took);
-    assert!(slowest < Duration::from_secs(15), "slowest {slowest:?}");
+    steps
+}
+
+/// Every feature over 1,000 five-line statements with a catalog, and the
+/// work growing linearly with the document: a tenth of it, read ten times,
+/// takes about as long (`timing::assert_linear`). The times are printed
+/// (`cargo test --test lsp_sql -- --nocapture`).
+#[test]
+fn every_feature_answers_quickly_in_a_five_thousand_line_document() {
+    const STATEMENTS: usize = 1_000;
+    let mut steps = timing::Steps::default();
+    timing::assert_linear(
+        "every feature",
+        10,
+        || {
+            every_feature(STATEMENTS / 10);
+        },
+        || steps = every_feature(STATEMENTS),
+    );
+    eprintln!("{} lines:\n{steps}", STATEMENTS * 5);
 }

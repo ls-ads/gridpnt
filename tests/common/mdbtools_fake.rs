@@ -7,15 +7,37 @@
 #![allow(dead_code)]
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// A value only the "file" holds.
 pub const SERVER_SECRET: &str = "CANARY_ACCESS_SERVER_SIDE_42";
 
+/// Write `body` as an executable shell script, `dir/name`.
+///
+/// A child process writes the file, not this one. Other tests in the same
+/// binary start programs at any moment, and a program started while this
+/// process had the script open for writing inherits that open file until it
+/// gets going; running the script meanwhile fails with "Text file busy"
+/// (ETXTBSY). Writing under another name and renaming it into place does
+/// not help, since the rename keeps the same file, still open. A child's
+/// open files are all closed once it has exited, and nothing this process
+/// starts can inherit them.
 fn script(dir: &Path, name: &str, body: &str) {
     let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\"", "sh"])
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = writer.stdin.take().unwrap();
+    stdin.write_all(format!("#!/bin/sh\n{body}").as_bytes()).unwrap();
+    // Closing the pipe ends the file, and `cat` with it.
+    drop(stdin);
+    assert!(writer.wait().unwrap().success(), "writing {}", path.display());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 

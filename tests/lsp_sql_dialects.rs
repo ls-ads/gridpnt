@@ -4,7 +4,8 @@
 //! answers. Then every feature timed over a 5,000-line document in each.
 //! (EDIT-003, EDIT-005, EDIT-008, EDIT-009, D-052)
 
-use std::time::{Duration, Instant};
+#[path = "common/timing.rs"]
+mod timing;
 
 use gridpnt::backend::{CatalogNode, NodeKind};
 use gridpnt::cache::CatalogCache;
@@ -885,15 +886,6 @@ fn each_dialects_built_in_functions_are_listed_once_and_described() {
 // A large document (EDIT-009)
 // ---------------------------------------------------------------------------
 
-/// How long `work` takes, printed for the record.
-fn timed<T>(what: &str, work: impl FnOnce() -> T) -> (T, Duration) {
-    let started = Instant::now();
-    let answer = work();
-    let took = started.elapsed();
-    eprintln!("  {what:<40} {took:.2?}");
-    (answer, took)
-}
-
 /// Five lines of each dialect's own syntax, numbered `i`, with a keyword in
 /// lower case to give the formatter something to do.
 fn five_lines(id: &str, i: usize) -> String {
@@ -936,70 +928,74 @@ fn five_lines(id: &str, i: usize) -> String {
     }
 }
 
+/// Every feature over `statements` five-line statements with a catalog, in
+/// `id`, each answer checked; how long each took.
+fn every_feature(id: &str, statements: usize) -> timing::Steps {
+    let cache = match id {
+        "tsql" => catalog(Some("dbo"), false),
+        "teradata" => catalog(Some("sales"), false),
+        "firebird" => catalog(None, true),
+        _ => catalog(Some("SALES"), true),
+    };
+    let text: String = (0..statements).map(|i| five_lines(id, i)).collect();
+    assert_eq!(text.lines().count(), statements * 5, "{id}");
+    // The cursor after `c.` in the middle statement's select list.
+    let (middle, _) = text.match_indices("c.name").nth(statements / 2).unwrap();
+    let at = middle + 2;
+    let marked = format!("{}‸{}", &text[..at], &text[at..]);
+    let mut steps = timing::Steps::default();
+    let d = steps.time("open (parse every statement)", || doc(id, &marked, Some(cache)));
+    let s = d.service();
+    let q = d.q();
+    let diagnostics = steps.time("diagnostics, names checked", || s.diagnostics(&q));
+    assert!(diagnostics.is_empty(), "{id}: {:?}", diagnostics.first());
+    let completion = steps.time("completion of a table's columns", || s.completion(&q, d.at));
+    let labels: Vec<String> = completion.items.iter().map(|i| i.label.to_lowercase()).collect();
+    assert_eq!(labels, ["customer_id", "name"], "{id}");
+    let hover = steps.time("hover over a column", || s.hover(&q, d.at + 1));
+    assert!(hover.is_some(), "{id}");
+    let formatted = steps.time("formatting the whole document", || s.format(&q, None));
+    assert!(!formatted.is_empty(), "{id}");
+    let tokens = steps.time("semantic tokens", || s.semantic_tokens(&q, None));
+    assert!(tokens.len() > statements * 20, "{id}: {}", tokens.len());
+    let symbols = steps.time("symbols", || s.symbols(&q));
+    assert!(!symbols.is_empty() || id != "tsql", "{id}");
+    steps.time("inlay hints", || s.inlay_hints(&q, 0..d.text().len()));
+    let actions = steps.time("code actions", || s.code_actions(&q, d.at..d.at));
+    assert!(!actions.is_empty(), "{id}");
+    // Where a value goes, everything in scope: the columns and (T-SQL)
+    // the variables the batch has declared so far.
+    let round = middle + text[middle..].find("ROUND").unwrap();
+    let everything = steps.time("completion of everything in scope", || s.completion(&q, round));
+    assert!(everything.items.len() > 6, "{id}: {}", everything.items.len());
+    if id == "tsql" {
+        // `DECLARE @n500`, `TOP (@n500)` and `> @n500`.
+        let at = text.find(&format!("> @n{}", statements / 2)).unwrap() + 3;
+        let references = steps.time("references of a variable", || s.references(&q, at, true));
+        assert_eq!(references.len(), 3);
+    }
+    steps
+}
+
 /// Every feature over 1,000 five-line statements with a catalog, in each
-/// dialect. The bounds are loose, for a debug build on a slow machine; the
+/// dialect, and the work growing linearly with the document: a tenth of
+/// it, read ten times, takes about as long (`timing::assert_linear`). The
 /// times are printed (`cargo test --test lsp_sql_dialects -- --nocapture`).
 #[test]
 fn every_feature_answers_quickly_in_a_five_thousand_line_document_in_each_dialect() {
     const STATEMENTS: usize = 1_000;
-    let mut slowest = Duration::ZERO;
     for id in ["tsql", "oracle", "db2", "hana", "teradata", "firebird"] {
-        let cache = match id {
-            "tsql" => catalog(Some("dbo"), false),
-            "teradata" => catalog(Some("sales"), false),
-            "firebird" => catalog(None, true),
-            _ => catalog(Some("SALES"), true),
-        };
-        let text: String = (0..STATEMENTS).map(|i| five_lines(id, i)).collect();
-        assert_eq!(text.lines().count(), STATEMENTS * 5, "{id}");
-        // The cursor after `c.` in the middle statement's select list.
-        let (middle, _) = text.match_indices("c.name").nth(STATEMENTS / 2).unwrap();
-        let at = middle + 2;
-        let marked = format!("{}‸{}", &text[..at], &text[at..]);
-        eprintln!("{id}, {} lines:", STATEMENTS * 5);
-        let (d, took) = timed("open (parse every statement)", || doc(id, &marked, Some(cache)));
-        slowest = slowest.max(took);
-        let s = d.service();
-        let q = d.q();
-        let (diagnostics, took) = timed("diagnostics, names checked", || s.diagnostics(&q));
-        assert!(diagnostics.is_empty(), "{id}: {:?}", diagnostics.first());
-        slowest = slowest.max(took);
-        let (completion, took) = timed("completion of a table's columns", || s.completion(&q, d.at));
-        let labels: Vec<String> = completion.items.iter().map(|i| i.label.to_lowercase()).collect();
-        assert_eq!(labels, ["customer_id", "name"], "{id}");
-        slowest = slowest.max(took);
-        let (hover, took) = timed("hover over a column", || s.hover(&q, d.at + 1));
-        assert!(hover.is_some(), "{id}");
-        slowest = slowest.max(took);
-        let (formatted, took) = timed("formatting the whole document", || s.format(&q, None));
-        assert!(!formatted.is_empty(), "{id}");
-        slowest = slowest.max(took);
-        let (tokens, took) = timed("semantic tokens", || s.semantic_tokens(&q, None));
-        assert!(tokens.len() > STATEMENTS * 20, "{id}: {}", tokens.len());
-        slowest = slowest.max(took);
-        let (symbols, took) = timed("symbols", || s.symbols(&q));
-        assert!(!symbols.is_empty() || id != "tsql", "{id}");
-        slowest = slowest.max(took);
-        let (_, took) = timed("inlay hints", || s.inlay_hints(&q, 0..d.text().len()));
-        slowest = slowest.max(took);
-        let (actions, took) = timed("code actions", || s.code_actions(&q, d.at..d.at));
-        assert!(!actions.is_empty(), "{id}");
-        slowest = slowest.max(took);
-        // Where a value goes, everything in scope: the columns and (T-SQL)
-        // the variables the batch has declared so far.
-        let round = middle + text[middle..].find("ROUND").unwrap();
-        let (everything, took) = timed("completion of everything in scope", || s.completion(&q, round));
-        assert!(everything.items.len() > 6, "{id}: {}", everything.items.len());
-        slowest = slowest.max(took);
-        if id == "tsql" {
-            // `DECLARE @n500`, `TOP (@n500)` and `> @n500`.
-            let at = text.find(&format!("> @n{}", STATEMENTS / 2)).unwrap() + 3;
-            let (references, took) = timed("references of a variable", || s.references(&q, at, true));
-            assert_eq!(references.len(), 3);
-            slowest = slowest.max(took);
-        }
+        let mut steps = timing::Steps::default();
+        timing::assert_linear(
+            id,
+            10,
+            || {
+                every_feature(id, STATEMENTS / 10);
+            },
+            || steps = every_feature(id, STATEMENTS),
+        );
+        eprintln!("{id}, {} lines:\n{steps}", STATEMENTS * 5);
     }
-    assert!(slowest < Duration::from_secs(15), "slowest {slowest:?}");
 }
 
 // ---------------------------------------------------------------------------

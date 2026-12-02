@@ -693,6 +693,13 @@ Athena: where query results are written, such as
 \fB\-\-language\fR \fIname\fR
 InfluxDB 3: \fBsql\fR (the default) or \fBinfluxql\fR.
 .TP
+\fB\-\-dialect\fR \fIname\fR
+Spanner: \fBpostgresql\fR for a database in Spanner's PostgreSQL dialect,
+else \fBgooglesql\fR (the default).
+The language server reads the connection's queries in this dialect;
+.B gridpnt
+itself asks the database when it connects.
+.TP
 \fB\-\-timespan\fR \fIspan\fR
 Azure Monitor: the ISO 8601 duration every query covers, such as
 \fBP1D\fR.

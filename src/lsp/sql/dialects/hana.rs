@@ -22,7 +22,8 @@ use crate::lsp::syntax::parser::{CompletedMarker, Lexeme, Marker};
 
 pub static HANA: Profile = Profile {
     id: "hana",
-    checked: true,
+    // HANA folds a bare name to upper case; a quoted one keeps its letters.
+    unquoted_case: Case::Upper,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -38,6 +39,8 @@ pub static HANA: Profile = Profile {
             question: true,
             colon_name: true,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["||", "<=", ">=", "<>", "!=", "=>", ":="],
         free_operators: false,
@@ -262,10 +265,6 @@ impl Grammar for HanaGrammar {
     fn infix_word(&self, word: &str) -> Option<u8> {
         // `note LIKE_REGEXPR 'urgent|asap' FLAG 'i'`
         (word.eq_ignore_ascii_case("LIKE_REGEXPR") || word.eq_ignore_ascii_case("FLAG")).then_some(expr::power::LIKE)
-    }
-
-    fn unquoted_case(&self) -> Option<Case> {
-        Some(Case::Upper)
     }
 
     fn control_ends(&self) -> bool {

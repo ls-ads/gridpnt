@@ -196,7 +196,8 @@ privileges are the real limit, so use a read-only role. See
 `AT` and `BEFORE`, `LATERAL FLATTEN`, `MATCH_RECOGNIZE`, `CONNECT BY`,
 `@stage` paths, and the `:path` of semi-structured values with `::` casts.
 Snowflake reads a bare name in upper case, so a catalog name with
-lower-case letters completes in double quotes. The `INFORMATION_SCHEMA`
+lower-case letters completes in double quotes, and a code action that
+quotes a bare name writes it in upper case. The `INFORMATION_SCHEMA`
 and `SNOWFLAKE.ACCOUNT_USAGE` views are offered with what each holds, and
 never flagged unknown. Code actions add `LIMIT 100` to a query with no
 limit, write a limit as `TOP` or `FETCH FIRST` and back, and write
@@ -205,9 +206,10 @@ limit, write a limit as `TOP` or `FETCH FIRST` and back, and write
 
 The language server never resumes a suspended warehouse. The first
 statement it sends asks for the server's version; when the warehouse is
-suspended, gridpnt refuses it, and the language server reads no functions
-for the rest of the session. Its catalog needs no warehouse. See
-[Your editor](../editor.md#sql).
+suspended, gridpnt refuses it. Once a statement it sends for functions
+fails, at the start or later because the warehouse was suspended, the
+language server reads no more functions for the rest of the session. Its
+catalog needs no warehouse. See [Your editor](../editor.md#sql).
 
 ## Notes
 

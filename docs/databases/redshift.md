@@ -173,7 +173,8 @@ real limit there.
 `QUALIFY`, `PIVOT`, `SUPER` navigation such as `c.orders[0].id`,
 `APPROXIMATE COUNT(DISTINCT ...)`, and `DISTKEY`, `SORTKEY` and `ENCODE`.
 Redshift reads a bare name in lower case, so a catalog name with capitals
-completes in double quotes. Its system views, such as `stl_query`,
+completes in double quotes, and a code action that quotes a bare name
+writes it in lower case. Its system views, such as `stl_query`,
 `svv_table_info` and `sys_query_history`, are offered with what each
 holds, and names starting `stl_`, `stv_`, `svl_`, `svcs_`, `svv_`, `sys_`
 or `pg_` are never flagged unknown.

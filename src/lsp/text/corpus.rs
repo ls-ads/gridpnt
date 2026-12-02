@@ -7,13 +7,12 @@
 //! The queries are the guard corpus's accepted cases for these languages,
 //! examples in the style of each language's documentation, and our own.
 
-use std::time::{Duration, Instant};
-
 use crate::lsp::dialect;
 use crate::lsp::service;
 use crate::lsp::syntax::{Node, SyntaxKind};
 use crate::lsp::text::kinds::{CONSTANT, KEYWORD};
 use crate::lsp::text::testing::{Fixture, format};
+use crate::lsp::timing;
 
 pub const CYPHER: &[&str] = &[
     "RETURN 1 AS ok;",
@@ -393,19 +392,11 @@ fn every_corpus_query_parses_cleanly() {
 
 #[test]
 fn every_prefix_parses_quickly() {
-    // Generous for a debug build on a slow machine; the parsers are linear.
-    let bound = Duration::from_secs(20);
     for (dialect, corpus) in DIALECTS {
-        let started = Instant::now();
-        for text in *corpus {
-            for (end, _) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
-                let prefix = &text[..end];
-                let (tree, _) = parse(dialect, prefix);
-                assert_eq!(tree.text(), prefix, "{dialect}");
-            }
-        }
-        let took = started.elapsed();
-        assert!(took < bound, "{dialect}: every prefix took {took:?}");
+        timing::read_every_prefix(dialect, corpus, |prefix| {
+            let (tree, _) = parse(dialect, prefix);
+            assert_eq!(tree.text(), prefix, "{dialect}");
+        });
     }
 }
 
@@ -441,18 +432,22 @@ fn depth(node: &Node) -> usize {
     deepest
 }
 
+/// A statement of 2 MiB (a quarter of that in a debug build, see
+/// `timing::HUGE`) parses without an error in every dialect, and parsing
+/// grows linearly with its length: a sixteenth of it, parsed sixteen
+/// times, takes about as long.
 #[test]
 fn a_statement_of_two_mebibytes_is_handled() {
-    const SIZE: usize = 2 * 1024 * 1024;
     for (dialect, _) in DIALECTS {
-        let text = long_statement(dialect, SIZE);
-        let started = Instant::now();
-        let (tree, errors) = parse(dialect, &text);
-        let took = started.elapsed();
-        assert_eq!(tree.text(), text, "{dialect}");
-        assert_eq!(errors, 0, "{dialect}");
-        assert!(took < Duration::from_secs(30), "{dialect}: parsing 2 MiB took {took:?}");
-        eprintln!("{dialect}: parsed 2 MiB in {took:.2?}");
+        let read = |text: &str| {
+            let (tree, errors) = parse(dialect, text);
+            assert_eq!(tree.text(), text, "{dialect}");
+            assert_eq!(errors, 0, "{dialect}");
+        };
+        let small = long_statement(dialect, timing::HUGE / 16);
+        let huge = long_statement(dialect, timing::HUGE);
+        let what = format!("{dialect}, a statement of {} bytes", huge.len());
+        timing::assert_linear(&what, 16, || read(&small), || read(&huge));
     }
 }
 

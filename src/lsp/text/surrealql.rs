@@ -2316,9 +2316,8 @@ mod tests {
 
     #[test]
     fn deep_nesting_and_two_mebibytes_are_read() {
-        let depth = super::super::toolkit::fixture::DEPTH;
-        let deep = format!("SELECT * FROM person WHERE {}1{}", "(".repeat(depth), ")".repeat(depth));
-        let big = format!("SELECT * FROM person WHERE {}true", "a = 1 AND ".repeat(220_000));
-        super::super::toolkit::fixture::robustness("surrealql", &deep, &big);
+        let deep = |depth: usize| format!("SELECT * FROM person WHERE {}1{}", "(".repeat(depth), ")".repeat(depth));
+        let big = |size: usize| format!("SELECT * FROM person WHERE {}true", "a = 1 AND ".repeat(size / 10));
+        super::super::toolkit::fixture::robustness("surrealql", deep, big);
     }
 }

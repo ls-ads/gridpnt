@@ -22,7 +22,9 @@ use crate::lsp::syntax::parser::CompletedMarker;
 
 pub static TDENGINE: Profile = Profile {
     id: "tdengine",
-    checked: true,
+    // TDengine folds a bare name to lower case; one in backticks keeps its
+    // letters.
+    unquoted_case: Case::Lower,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: false,
@@ -38,6 +40,8 @@ pub static TDENGINE: Profile = Profile {
             question: true,
             colon_name: false,
             at_name: false,
+            colon_quoted: false,
+            percent: false,
         },
         operators: &["<=", ">=", "<>", "!=", "||"],
         free_operators: false,

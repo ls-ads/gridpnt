@@ -110,7 +110,9 @@ complete, `MATCH_RECOGNIZE`, lambdas, `ROW`, `MAP` and `ARRAY` types,
 `system.runtime` and `system.metadata` tables are offered with what each
 holds, and never flagged unknown. Code actions add `LIMIT 100` to a query
 with no limit, and write it as `FETCH FIRST` and back. Functions are read
-with `SHOW FUNCTIONS`. Presto, Athena and Starburst are read the same way.
+with `SHOW FUNCTIONS`. Trino reads every name in lower case, quoted or
+not, so a code action that quotes a name writes it in lower case. Presto,
+Athena and Starburst are read the same way.
 See [Your editor](../editor.md#sql).
 
 ## Notes

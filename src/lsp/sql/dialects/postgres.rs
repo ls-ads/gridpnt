@@ -13,7 +13,9 @@ use crate::lsp::sql::profile::{Case, Lexing, Params, Profile, RowLimit, Shared, 
 
 pub static POSTGRES: Profile = Profile {
     id: "postgres",
-    checked: true,
+    // PostgreSQL, and the engines that speak its dialect, fold a bare name
+    // to lower case; a quoted one keeps its letters.
+    unquoted_case: Case::Lower,
     lexing: Lexing {
         hash_comments: false,
         nested_comments: true,
@@ -29,6 +31,8 @@ pub static POSTGRES: Profile = Profile {
             question: false,
             colon_name: true,
             at_name: false,
+            colon_quoted: true,
+            percent: true,
         },
         operators: &["::", ":="],
         free_operators: true,

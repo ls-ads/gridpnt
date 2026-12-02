@@ -5,12 +5,11 @@
 //! - qualify the column names of a query that reads several tables;
 //! - add a row limit to a query that has none (`LIMIT 100`, or `FETCH
 //!   FIRST 100 ROWS ONLY` where that is the dialect's way);
-//! - quote a name in the dialect's quotes;
+//! - quote a name in the dialect's quotes, in the letters the database
+//!   reads it in (`Profile::unquoted_case`);
 //! - write a query's `LIMIT n` as `FETCH FIRST n ROWS ONLY` or back, where
-//!   the dialect accepts both.
-//!
-//! The ones that depend on how a dialect writes things are offered only
-//! for dialects with a profile of their own.
+//!   the dialect accepts both;
+//! - and each dialect's own (`Grammar::code_actions`).
 
 use std::ops::Range;
 
@@ -37,12 +36,10 @@ pub fn code_actions(profile: &'static Profile, q: &Query<'_>, range: Range<usize
     let mut out = Vec::new();
     expand_star(profile, &statement, &model, &lookup, rel, &mut out);
     qualify(profile, &statement, &model, &lookup, rel, &mut out);
-    if profile.checked {
-        quote_name(profile, &statement, rel, &mut out);
-        add_limit(profile, &statement, rel, &mut out);
-        convert_limit(profile, &statement, rel, &mut out);
-        profile.grammar.code_actions(q, &statement, rel, &mut out);
-    }
+    quote_name(profile, &statement, rel, &mut out);
+    add_limit(profile, &statement, rel, &mut out);
+    convert_limit(profile, &statement, rel, &mut out);
+    profile.grammar.code_actions(q, &statement, rel, &mut out);
     out
 }
 

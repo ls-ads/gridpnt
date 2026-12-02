@@ -176,6 +176,10 @@ pub const LABEL: SyntaxKind = k(186);
 /// ClickHouse's `WITH expr AS name`: a value named for the query.
 pub const WITH_VALUE: SyntaxKind = k(200);
 
+/// A value written as several tokens with nothing between them, read as
+/// one and formatted as written: psycopg's `%(name)s`, DuckDB's `#1`.
+pub const GLUED: SyntaxKind = k(220);
+
 /// Whether `kind` is one of the statement kinds above.
 pub fn is_statement(kind: SyntaxKind) -> bool {
     (QUERY.0..=OTHER_STMT.0).contains(&kind.0)

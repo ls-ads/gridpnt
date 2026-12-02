@@ -511,7 +511,9 @@ columns each of them makes, and the variables procedural code declares.
   how much of it is cached; a variable's type and the line that declares
   it; and a function's signatures and what it does.
 - **Signature help** shows a function's parameters while you type its
-  arguments, and which one you are on.
+  arguments, and which one you are on. Your editor highlights that
+  parameter in the signature, even where its name is part of another's,
+  as `date` is of `datepart` in `DATEADD(datepart, number, date)`.
 - **Syntax errors** as you type: the first problem in each statement,
   since what follows it is usually a consequence. A statement the grammar
   does not know at all, such as Cypher in a `.sql` file, is left to the
@@ -560,11 +562,11 @@ columns each of them makes, and the variables procedural code declares.
   into the columns it stands for, once they are known, qualified when the
   query reads several tables; qualify the column names of a query that
   reads several tables with their table's alias or name; quote the name at
-  the cursor in the dialect's quotes, in upper case in Oracle, Db2, HANA
-  and Firebird, which read it so bare; limit a query that has no limit to
-  100 rows, in the dialect's way; write a query's limit in another way the
-  dialect has, such as `LIMIT n` as `FETCH FIRST n ROWS ONLY`; and the
-  dialect's own, below.
+  the cursor in the dialect's quotes, in the letters the database reads it
+  in, so it still names the same thing (see the table below); limit a
+  query that has no limit to 100 rows, in the dialect's way; write a
+  query's limit in another way the dialect has, such as `LIMIT n` as
+  `FETCH FIRST n ROWS ONLY`; and the dialect's own, below.
 - **Inlay hints**: before each argument of a call with two or more, its
   parameter's name, as in `power(base: 2, exponent: 10)`, where the
   function list names it and the argument is not already that name; and
@@ -599,7 +601,15 @@ and `duckdb` serve these four and the databases that speak their dialects,
 such as CockroachDB, MariaDB, libSQL and MotherDuck; `access` reads Access
 queries as SQLite, which runs them. `generic`, for a `.sql` file with
 nothing else to go on, accepts what those four accept where they do not
-conflict.
+conflict. PostgreSQL reads the variables of psql (`:name`, `:'name'`
+and `:"name"`), and PostgreSQL and MySQL read the placeholders of
+Python's drivers, such as psycopg and PyMySQL (`%s` and `%(name)s`; after
+a value, `a %s` is still `a` modulo `s`). MySQL reads a list of tables in
+a join (`JOIN (t2, t3) ON ...`), DuckDB a column by its place in the
+select list (`GROUP BY #1`), and PostgreSQL the names SQL/XML gives
+elements and attributes (`xmlelement(name item, xmlattributes(id AS
+code))`). A `?` placeholder may stand right after its comparison, as in
+`a=?`. `generic` reads all of these.
 
 **T-SQL, Oracle, Db2, HANA, Teradata and Firebird.** Besides procedural
 code, these read T-SQL's `APPLY`, table hints, `OPTION` and `#temp`
@@ -666,7 +676,12 @@ which cannot quote a name at all. A name needs quotes when it holds
 characters the dialect does not allow bare, or is one of its reserved
 words, and, where the dialect reads a bare name in one case, when a
 catalog name has letters of the other: Snowflake reads a bare `total` as
-`TOTAL`, so a column stored as `total` completes as `"total"`.
+`TOTAL`, so a column stored as `total` completes as `"total"`, and
+PostgreSQL reads a bare `Total` as `total`, so a table created as
+`"Total"` completes as `"Total"`. The column "Quoted for its case" in the
+table says which dialects read a bare name in one case. The others keep a
+name as written, or match it in any case, quoted or not, so quotes never
+change what a name names there.
 
 In the table, the row limit is what a code action adds to a query with no
 limit, then how a limit may be rewritten. Where an engine gives only the
@@ -679,7 +694,7 @@ in `information_schema` or `pg_catalog` is never flagged.
 | Dialect | Quotes | Quoted for its case | Row limit | Functions read from the engine | Never flagged |
 |---|---|---|---|---|---|
 | `generic` | Double quotes | No | `LIMIT 100`; as `FETCH FIRST` and back | None | `information_schema`, `mysql`, `performance_schema`, `sys`, `dual`; names starting `pg_`, `sqlite_` or `duckdb_` |
-| `postgres` | Double quotes | No | `LIMIT 100`; as `FETCH FIRST` and back | All, from `pg_proc` | `information_schema`; names starting `pg_` |
+| `postgres` | Double quotes | With capitals | `LIMIT 100`; as `FETCH FIRST` and back | All, from `pg_proc` | `information_schema`; names starting `pg_` |
 | `mysql` | Backticks | No | `LIMIT 100` | User-defined, from `information_schema.ROUTINES` | `information_schema`, `mysql`, `performance_schema`, `sys`, `dual` |
 | `sqlite`, `access` | Double quotes | No | `LIMIT 100` | All, from `pragma_function_list()`; none in `access` | Names starting `sqlite_` or `pragma_` |
 | `duckdb` | Double quotes | No | `LIMIT 100` | All, from `duckdb_functions()` | `information_schema`; names starting `duckdb_`, `pg_` or `sqlite_` |
@@ -690,9 +705,9 @@ in `information_schema` or `pg_catalog` is never flagged.
 | `teradata` | Double quotes | No | `TOP 100`; as `QUALIFY` or `SAMPLE` | All, from `DBC.FunctionsV` | `dbc`, `sys_calendar`, `sysbar`, `syslib`, `sysspatial`, `sysudtlib`, `td_analytics_db`, `td_sysfnlib`, `td_sysxml`, `tdstats` |
 | `firebird` | Double quotes | With lower-case letters | `FETCH FIRST 100 ROWS ONLY`; as `FIRST` and back, and `ROWS` as `FETCH FIRST` | User-defined, from `RDB$FUNCTIONS` | Names starting `rdb$`, `mon$` or `sec$` |
 | `snowflake` | Double quotes | With lower-case letters | `LIMIT 100`; as `TOP` or `FETCH FIRST`, and back | All, from `SHOW FUNCTIONS` | `information_schema`, `snowflake` |
-| `googlesql` | Backticks | No | `LIMIT 100`, as a step in pipe syntax | User-defined, from `INFORMATION_SCHEMA.ROUTINES`, in BigQuery | `information_schema`, `spanner_sys`; wildcard tables (`events_*`) |
-| `spark` | Backticks | No | `LIMIT 100`, as a step in pipe syntax | All, from `SHOW FUNCTIONS`, each described by `DESCRIBE FUNCTION` when first needed | `global_temp`, `information_schema`, `system` |
-| `trino` | Double quotes | No | `LIMIT 100`; as `FETCH FIRST` and back | All, from `SHOW FUNCTIONS` | `information_schema`, `system` |
+| `googlesql` | Backticks | No | `LIMIT 100`, as a step in pipe syntax | User-defined, in BigQuery: from `INFORMATION_SCHEMA.ROUTINES` of the connection's `location`, or of `region-us` and `region-eu` | `information_schema`, `spanner_sys`; wildcard tables (`events_*`) |
+| `spark` | Backticks | No | `LIMIT 100`, as a step in pipe syntax | All, from `SHOW FUNCTIONS`, each described by `DESCRIBE FUNCTION` when first needed; in Impala, the built-ins from `_impala_builtins` with the current database's own | `global_temp`, `information_schema`, `system` |
+| `trino` | Double quotes | With capitals | `LIMIT 100`; as `FETCH FIRST` and back | All, from `SHOW FUNCTIONS` | `information_schema`, `system` |
 | `redshift` | Double quotes | With capitals | `LIMIT 100`; as `TOP` and back | User-defined, from `svv_redshift_functions` or `pg_proc` | `information_schema`; names starting `pg_`, `stl_`, `stv_`, `svcs_`, `svl_`, `svv_` or `sys_` |
 | `clickhouse` | Backticks | No | `LIMIT 100`; as `FETCH FIRST` and back | All, from `system.functions` | `information_schema`, `system` |
 | `druid` | Double quotes | No | `LIMIT 100` | All, from `INFORMATION_SCHEMA.ROUTINES` | `information_schema`, `sys` |
@@ -700,9 +715,9 @@ in `information_schema` or `pg_catalog` is never flagged.
 | `dremio` | Double quotes | No | `LIMIT 100`; as `FETCH FIRST` and back | None | `information_schema`, `sys` |
 | `solr` | Backticks | No | `LIMIT 100` | None | None |
 | `opensearch` | Backticks | No | `LIMIT 100` | None | None |
-| `datafusion` | Double quotes | No | `LIMIT 100` | All, from `SHOW FUNCTIONS` | `information_schema` |
+| `datafusion` | Double quotes | With capitals | `LIMIT 100` | All, from `SHOW FUNCTIONS` | `information_schema` |
 | `questdb` | Double quotes | No | `LIMIT 100` | All, from `functions()` | `information_schema`, `telemetry`; names starting `pg_` |
-| `tdengine` | Backticks | No | `LIMIT 100` | User-defined, from `information_schema.ins_functions` | `information_schema`, `performance_schema` |
+| `tdengine` | Backticks | With capitals | `LIMIT 100` | User-defined, from `information_schema.ins_functions` | `information_schema`, `performance_schema` |
 | `sqlpp` | Backticks | No | `LIMIT 100` | User-defined, from `system:functions` | `system` |
 | `cosmos` | None | No | `TOP 100`; as `OFFSET 0 LIMIT` and back | None | Every name: none is flagged |
 | `cql` | Double quotes | With capitals | `LIMIT 100` | User-defined, from `system_schema.functions` | `system`; names starting `system_` |
@@ -1415,24 +1430,33 @@ where. Where an engine gives only the functions its users wrote, they are
 added to the built-in list. Databricks, Spark and Hive name their
 functions without describing them, so the language server asks
 `DESCRIBE FUNCTION` about one the first time it needs it, for hover,
-completion or signature help, up to 32 a session. It reads only through a
-connection it may open, with fixed queries that pass the same read-only
-check as any other. It keeps the list beside the connection's catalog
-cache, as `functions-NAME.json`; in later sessions it asks only for the
-server's version, and reads the list again when that has changed. BigQuery
-gives no version, so the date stands in, and its list is read at most once
-a day. Until a list arrives, and where the engine gives none, a built-in
-list answers: the dialect's own functions, with their signatures and
-descriptions, and standard SQL's where the dialect has them. The text
-languages' lists of functions, commands and operators are built into
-gridpnt.
+completion or signature help, up to 32 a session. Impala lists its
+built-ins with their signatures in `_impala_builtins`, scalar, aggregate
+and analytic apart, and its users' functions in the current database: each
+list is read. BigQuery keeps a project's functions per region: they are
+read from the region of the connection's `location`, or from both
+multi-regions, `region-us` and `region-eu`, when it names none. The
+language server reads only through a connection it may open, with fixed
+queries that pass the same read-only check as any other. It keeps the
+list beside the connection's catalog cache, as `functions-NAME.json`; in
+later sessions it asks only for the server's version, and reads the list
+again when that has changed. BigQuery gives no version, so the date
+stands in, and its list is read at most once a day. Until a list arrives,
+and where the engine gives none, a built-in list answers: the dialect's
+own functions, with their signatures and descriptions, and standard SQL's
+where the dialect has them. The text languages' lists of functions,
+commands and operators are built into gridpnt.
 
 The language server never starts a stopped Databricks warehouse or resumes
-a suspended Snowflake one. On either, the first statement it sends asks
-for the server's version; when the warehouse is not running, gridpnt
-refuses that statement, as it refuses any first query that would start
-one, and the language server then reads and describes no functions for the
-rest of the session. It browses the catalog of both without a warehouse.
+a suspended Snowflake one. On either, gridpnt refuses the first statement
+that would start the warehouse, as it does for a query you run, and runs
+whatever comes next. So once a statement the language server sends for
+functions fails, because the warehouse stopped or for any other reason, it
+sends nothing more for functions on that connection for the rest of the
+session: no other form of the list, and no `DESCRIBE FUNCTION`, not even
+one already asked for. Its first statement asks for the server's version,
+so a warehouse that is not running when the session starts is asked
+nothing else. It browses the catalog of both without a warehouse.
 
 Apart from those catalog and function reads, the language server never
 sends anything to a database.

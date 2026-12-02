@@ -116,7 +116,40 @@ pub struct Section {
 
 impl Section {
     pub fn get(&self, key: &str) -> Option<&str> {
+        #[cfg(test)]
+        settings_read::note(key);
         self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+}
+
+/// In unit tests only: the names of the settings the parser asks a section
+/// for, so that a test can check each one has a `gridpnt config add` flag
+/// (see the tests at the end of `config_cli.rs`).
+#[cfg(test)]
+pub(crate) mod settings_read {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+
+    thread_local! {
+        // `Some` only while a test is noting names. Every thread has its
+        // own, so tests that run side by side never mix their notes.
+        static NOTED: RefCell<Option<BTreeSet<String>>> = const { RefCell::new(None) };
+    }
+
+    /// Run `parse`, and return the name of every setting it asked for.
+    pub fn while_running(parse: impl FnOnce()) -> BTreeSet<String> {
+        NOTED.set(Some(BTreeSet::new()));
+        parse();
+        NOTED.take().unwrap_or_default()
+    }
+
+    /// Called by `Section::get`; does nothing outside `while_running`.
+    pub(super) fn note(key: &str) {
+        NOTED.with_borrow_mut(|noted| {
+            if let Some(noted) = noted {
+                noted.insert(key.to_string());
+            }
+        });
     }
 }
 

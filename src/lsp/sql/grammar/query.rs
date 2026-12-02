@@ -453,7 +453,15 @@ pub fn table_ref(p: &mut P<'_>) {
         p.done(call, CALL_EXPR);
         p.eat_kws(&["WITH", "ORDINALITY"]);
     } else if p.at(PARAMETER) {
+        // A variable standing for a table, or for its schema in psql's
+        // `:"schema".t`.
         p.bump();
+        while p.at(DOT) {
+            p.bump();
+            if !p.member(Role::Table) {
+                break;
+            }
+        }
     } else if p.nth_kw(0, "DUAL") && p.profile.is_reserved("DUAL") {
         // MySQL's one-row table, a reserved word there.
         p.bump_kw();

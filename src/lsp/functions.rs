@@ -8,6 +8,12 @@
 //! then, and for engines that cannot list theirs, a built-in list answers.
 //! MySQL and SQL Server list only user-defined functions, so theirs are
 //! added to the built-in list rather than replacing it.
+//!
+//! Nothing here may start a stopped warehouse (SAFE-008). Databricks and
+//! Snowflake refuse the first statement that would start one, and run the
+//! next; so no statement is sent once a connection has warned so
+//! (`Backend::start_announced`), and the catalog sends no read at all once
+//! one has failed (`catalog::Source`).
 
 mod analytic;
 mod builtin;
@@ -152,17 +158,55 @@ pub fn built_in(dialect: &Dialect) -> FunctionList {
 /// The fixed statements that read an engine's version and functions.
 pub struct Reader {
     pub version: &'static str,
-    /// Tried in order until one works, for older servers.
-    pub functions: &'static [&'static str],
+    pub functions: Reads,
     parse: fn(&ResultSet) -> Vec<Function>,
     /// Whether the engine lists its built-in functions too; otherwise its
     /// list is added to the built-in one.
     complete: bool,
 }
 
+/// How a reader reads the list once the server has said its version.
+#[derive(Clone, Copy)]
+pub enum Reads {
+    /// One read, its forms tried in order until one works: older servers
+    /// know only the later ones.
+    FirstOf(&'static [&'static str]),
+    /// One read of each place the engine keeps functions, every read's
+    /// functions kept. Which places depends on what the server and the
+    /// connection said: Impala keeps its built-ins apart from its users'
+    /// functions, BigQuery keeps routines per region. The statements are
+    /// fixed text; all that may vary is a region's name, and only a plain
+    /// one (letters, digits and hyphens) is let in.
+    Each(fn(&Server<'_>) -> Vec<String>),
+}
+
+/// What a reader knows when it chooses its statements.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Server<'a> {
+    /// The server's answer to the version statement.
+    pub version: Option<&'a str>,
+    /// Where the connection runs its queries, when it says
+    /// (`Backend::location`).
+    pub location: Option<&'a str>,
+}
+
+impl Reader {
+    /// Every statement the reader may send to `server`, for the tests that
+    /// check each one passes the guard.
+    #[cfg(test)]
+    pub(crate) fn statements(&self, server: &Server<'_>) -> Vec<String> {
+        let mut out = vec![self.version.to_string()];
+        match self.functions {
+            Reads::FirstOf(forms) => out.extend(forms.iter().map(|form| form.to_string())),
+            Reads::Each(choose) => out.extend(choose(server)),
+        }
+        out
+    }
+}
+
 const POSTGRES_READER: Reader = Reader {
     version: "SELECT version()",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT n.nspname, p.proname, pg_catalog.pg_get_function_arguments(p.oid), \
          pg_catalog.pg_get_function_result(p.oid), p.prokind::text, \
          coalesce(pg_catalog.obj_description(p.oid, 'pg_proc'), '') \
@@ -174,46 +218,46 @@ const POSTGRES_READER: Reader = Reader {
          pg_catalog.pg_get_function_result(p.oid), CASE WHEN p.proisagg THEN 'a' ELSE 'f' END, '' \
          FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
          ORDER BY 2, 1",
-    ],
+    ]),
     parse: parse_postgres,
     complete: true,
 };
 
 const DUCKDB_READER: Reader = Reader {
     version: "SELECT version()",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT schema_name, function_name, function_type, CAST(parameters AS VARCHAR), \
          CAST(parameter_types AS VARCHAR), return_type, coalesce(description, ''), internal \
          FROM duckdb_functions() WHERE NOT starts_with(function_name, '__') ORDER BY function_name",
         "SELECT schema_name, function_name, function_type, CAST(parameters AS VARCHAR), \
          CAST(parameter_types AS VARCHAR), return_type, '', internal \
          FROM duckdb_functions() ORDER BY function_name",
-    ],
+    ]),
     parse: parse_duckdb,
     complete: true,
 };
 
 const SQLITE_READER: Reader = Reader {
     version: "SELECT sqlite_version()",
-    functions: &["SELECT name, type, narg FROM pragma_function_list() ORDER BY name"],
+    functions: Reads::FirstOf(&["SELECT name, type, narg FROM pragma_function_list() ORDER BY name"]),
     parse: parse_sqlite,
     complete: true,
 };
 
 const CLICKHOUSE_READER: Reader = Reader {
     version: "SELECT version()",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT name, is_aggregate, origin, syntax, arguments, returned_value, description, create_query \
          FROM system.functions ORDER BY name",
         "SELECT name, is_aggregate, origin, '', '', '', '', '' FROM system.functions ORDER BY name",
-    ],
+    ]),
     parse: parse_clickhouse,
     complete: true,
 };
 
 const MYSQL_READER: Reader = Reader {
     version: "SELECT VERSION()",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT r.ROUTINE_SCHEMA, r.ROUTINE_NAME, r.DTD_IDENTIFIER, r.ROUTINE_COMMENT, \
          (SELECT GROUP_CONCAT(CONCAT(p.PARAMETER_NAME, ' ', p.DTD_IDENTIFIER) ORDER BY p.ORDINAL_POSITION SEPARATOR ', ') \
           FROM information_schema.PARAMETERS p WHERE p.SPECIFIC_SCHEMA = r.ROUTINE_SCHEMA \
@@ -221,14 +265,14 @@ const MYSQL_READER: Reader = Reader {
          FROM information_schema.ROUTINES r WHERE r.ROUTINE_TYPE = 'FUNCTION' \
          AND r.ROUTINE_SCHEMA NOT IN ('sys', 'mysql', 'information_schema', 'performance_schema') \
          ORDER BY r.ROUTINE_NAME",
-    ],
+    ]),
     parse: parse_user_functions,
     complete: false,
 };
 
 const TSQL_READER: Reader = Reader {
     version: "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128))",
-    functions: &[
+    functions: Reads::FirstOf(&[
         "SELECT s.name, o.name, \
          (SELECT TYPE_NAME(p.user_type_id) FROM sys.parameters p WHERE p.object_id = o.object_id AND p.parameter_id = 0), \
          CAST(ISNULL(ep.value, '') AS nvarchar(4000)), \
@@ -241,7 +285,7 @@ const TSQL_READER: Reader = Reader {
         // Before SQL Server 2017 there was no STRING_AGG.
         "SELECT s.name, o.name, '', '', '' FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id \
          WHERE o.type IN ('FN', 'IF', 'TF', 'FS', 'FT', 'AF') AND o.is_ms_shipped = 0 ORDER BY o.name",
-    ],
+    ]),
     parse: parse_user_functions,
     complete: false,
 };
@@ -283,23 +327,45 @@ const DESCRIBE_LIMITS: Limits = Limits {
 };
 
 /// `known` with the function `name` described by the connection
-/// (`DESCRIBE FUNCTION`), when the list knew only its name. `None` when
-/// there was nothing to describe or the connection could not.
-pub fn describe_live(backend: &mut dyn Backend, known: &FunctionList, name: &str) -> Option<FunctionList> {
-    let at = known
+/// (`DESCRIBE FUNCTION`), when the list knew only its name. `Ok(None)` when
+/// there was nothing to describe or the answer said nothing; an error when
+/// the connection would not or could not answer, after which the caller
+/// asks it nothing more (see `catalog::State::functions_failed`).
+pub fn describe_live(
+    backend: &mut dyn Backend,
+    known: &FunctionList,
+    name: &str,
+) -> Result<Option<FunctionList>, String> {
+    let Some(at) = known
         .functions
         .iter()
-        .position(|f| f.name.eq_ignore_ascii_case(name) && analytic::undescribed(f))?;
+        .position(|f| f.name.eq_ignore_ascii_case(name) && analytic::undescribed(f))
+    else {
+        return Ok(None);
+    };
+    refuse_if_start_announced(backend)?;
     let statement = analytic::describe_statement(&known.functions[at]);
-    let result = exec::run_within(backend, &statement, &DESCRIBE_LIMITS).ok()?;
-    let (signatures, description) = analytic::parse_described(&result)?;
+    let result = exec::run_within(backend, &statement, &DESCRIBE_LIMITS)?;
+    let Some((signatures, description)) = analytic::parse_described(&result) else {
+        return Ok(None);
+    };
     let mut list = known.clone();
     let function = &mut list.functions[at];
     function.signatures = signatures;
     if function.description.is_empty() {
         function.description = description;
     }
-    Some(list)
+    Ok(Some(list))
+}
+
+/// An error instead of a statement when the connection has warned that
+/// its next statement would start a stopped warehouse: the language
+/// server never starts one. (SAFE-008)
+fn refuse_if_start_announced(backend: &dyn Backend) -> Result<(), String> {
+    if backend.start_announced() {
+        return Err("not sent: the next statement would start the connection's warehouse".into());
+    }
+    Ok(())
 }
 
 /// The most rows of a function list, and how long reading it may take.
@@ -317,6 +383,7 @@ pub fn read_live(
     known: Option<&FunctionList>,
 ) -> Result<FunctionList, String> {
     let reader = reader(dialect.id).ok_or("this engine cannot list its functions")?;
+    refuse_if_start_announced(backend)?;
     // A server that will not say its version is not asked for its
     // functions either: Databricks and Snowflake refuse the first statement
     // on a stopped warehouse, and would start it for the next one.
@@ -334,20 +401,62 @@ pub fn read_live(
     {
         return Ok(known.clone());
     }
-    let mut last_error = String::new();
-    for statement in reader.functions {
+    let location = backend.location();
+    let server = Server {
+        version: version.as_deref(),
+        location: location.as_deref(),
+    };
+    let mut functions = match reader.functions {
+        Reads::FirstOf(forms) => read_first(backend, forms, reader.parse)?,
+        Reads::Each(choose) => read_each(backend, &choose(&server), reader.parse)?,
+    };
+    if !reader.complete {
+        functions.extend(built_in(dialect).functions);
+    }
+    Ok(FunctionList::new(dialect.id, version, Origin::Connection, functions))
+}
+
+/// The functions of the first of `forms` that works. After a failure the
+/// next form is tried, unless the connection warned that its next
+/// statement would start a stopped warehouse: then nothing more is sent.
+fn read_first(
+    backend: &mut dyn Backend,
+    forms: &[&str],
+    parse: fn(&ResultSet) -> Vec<Function>,
+) -> Result<Vec<Function>, String> {
+    let mut last_error = String::from("nothing to read");
+    for statement in forms {
         match exec::run_within(backend, statement, &LIMITS) {
-            Ok(result) => {
-                let mut functions = (reader.parse)(&result);
-                if !reader.complete {
-                    functions.extend(built_in(dialect).functions);
-                }
-                return Ok(FunctionList::new(dialect.id, version, Origin::Connection, functions));
-            }
+            Ok(result) => return Ok(parse(&result)),
+            Err(error) if backend.start_announced() => return Err(error),
             Err(error) => last_error = error,
         }
     }
     Err(last_error)
+}
+
+/// The functions of each of `statements` that works, read in turn; an
+/// error only when none does. As in `read_first`, a warning that the next
+/// statement would start a stopped warehouse ends the read.
+fn read_each(
+    backend: &mut dyn Backend,
+    statements: &[String],
+    parse: fn(&ResultSet) -> Vec<Function>,
+) -> Result<Vec<Function>, String> {
+    let mut functions = Vec::new();
+    let mut read_any = false;
+    let mut last_error = String::from("nothing to read");
+    for statement in statements {
+        match exec::run_within(backend, statement, &LIMITS) {
+            Ok(result) => {
+                functions.extend(parse(&result));
+                read_any = true;
+            }
+            Err(error) if backend.start_announced() => return Err(error),
+            Err(error) => last_error = error,
+        }
+    }
+    if read_any { Ok(functions) } else { Err(last_error) }
 }
 
 fn text(value: &Value) -> String {
@@ -691,31 +800,51 @@ mod tests {
     }
 
     #[test]
-    fn every_fixed_statement_passes_the_guard() {
-        for id in [
-            "postgres",
-            "duckdb",
-            "sqlite",
-            "clickhouse",
-            "mysql",
-            "tsql",
-            "oracle",
-            "db2",
-            "hana",
-            "teradata",
-            "firebird",
-            "snowflake",
-            "spark",
-            "trino",
-            "googlesql",
-            "redshift",
+    fn every_statement_a_reader_sends_passes_its_dialects_guard() {
+        // What readers may be told: versions that choose other statements
+        // (Impala names itself in its own) and locations for BigQuery,
+        // including ones that are not plain names.
+        let impala = "impalad version 4.4.1-RELEASE RELEASE (build 0a1b2c3)";
+        let mut servers = vec![
+            Server::default(),
+            Server {
+                version: Some("3.5.0 0a1b2c3"),
+                location: None,
+            },
+            Server {
+                version: Some(impala),
+                location: None,
+            },
+        ];
+        for location in [
+            "US",
+            "EU",
+            "us-central1",
+            "europe-west2",
+            "asia-northeast1",
+            "eu`.x; DROP TABLE t; --",
+            "eu' OR '1'='1",
+            "",
         ] {
-            let reader = reader(id).unwrap();
-            for statement in std::iter::once(&reader.version).chain(reader.functions) {
-                let verdict = crate::guard::classify(statement);
-                assert!(verdict.allowed_read_only(), "{id}: {statement}\n{verdict:?}");
+            servers.push(Server {
+                version: Some("2026-12-01"),
+                location: Some(location),
+            });
+        }
+        let mut readers = 0;
+        for dialect in dialect::DIALECTS {
+            let Some(reader) = reader(dialect.id) else {
+                continue;
+            };
+            readers += 1;
+            for server in &servers {
+                for statement in reader.statements(server) {
+                    let verdict = crate::guard::classify_in(dialect.language, &statement);
+                    assert!(verdict.allowed_read_only(), "{}: {statement}\n{verdict:?}", dialect.id);
+                }
             }
         }
+        assert_eq!(readers, 22, "every engine that lists its functions is checked");
     }
 
     #[test]
@@ -862,6 +991,9 @@ mod tests {
             }
             Ok(ResultSet::default())
         }
+        fn start_announced(&self) -> bool {
+            self.sent >= 1
+        }
         fn canceller(&self) -> crate::backend::Cancel {
             Box::new(|| {})
         }
@@ -925,7 +1057,7 @@ mod tests {
             }],
         );
         let mut backend = Describing { asked: Vec::new() };
-        let described = describe_live(&mut backend, &known, "TAX").unwrap();
+        let described = describe_live(&mut backend, &known, "TAX").unwrap().unwrap();
         assert_eq!(backend.asked, ["DESCRIBE FUNCTION `main`.`default`.`tax`"]);
         let verdict = crate::guard::classify(&backend.asked[0]);
         assert!(verdict.allowed_read_only(), "{verdict:?}");
@@ -935,7 +1067,7 @@ mod tests {
         assert_eq!(tax.description, "Adds VAT");
         // Once described, it is not asked about again.
         known = described;
-        assert!(describe_live(&mut backend, &known, "tax").is_none());
+        assert!(describe_live(&mut backend, &known, "tax").unwrap().is_none());
         assert_eq!(backend.asked.len(), 1);
     }
 
@@ -945,6 +1077,194 @@ mod tests {
         let mut backend = Stopped { sent: 0 };
         assert!(read_live(&mut backend, spark, None).is_err());
         assert_eq!(backend.sent, 1, "the warehouse must not be started");
+    }
+
+    /// A warehouse that stops just after it answers the version, behind a
+    /// connection that refuses the first statement a stopped warehouse
+    /// would take and starts the warehouse for the next one, as gridpnt's
+    /// Databricks and Snowflake connections do. (SAFE-008)
+    struct StopsAfterVersion {
+        asked: Vec<String>,
+        announced: bool,
+        started: usize,
+    }
+
+    impl Backend for StopsAfterVersion {
+        fn label(&self) -> String {
+            "stops".into()
+        }
+        fn children(&mut self, _: &[String]) -> crate::backend::Result<Vec<crate::backend::CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn relation_sql(&self, _: &[String]) -> Option<String> {
+            None
+        }
+        fn query(&mut self, sql: &str, _: &Limits) -> crate::backend::Result<ResultSet> {
+            self.asked.push(sql.to_string());
+            if self.asked.len() == 1 {
+                return Ok(ResultSet {
+                    rows: vec![row(&["1.0"])],
+                    ..ResultSet::default()
+                });
+            }
+            if !self.announced {
+                self.announced = true;
+                return Err("warehouse \"w\" is stopped. Run again to go ahead.".into());
+            }
+            self.started += 1;
+            Ok(ResultSet::default())
+        }
+        fn start_announced(&self) -> bool {
+            self.announced
+        }
+        fn canceller(&self) -> crate::backend::Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    /// A stand-in answering statements as recorded from an engine: each
+    /// answer is for the statement written out, or for the statement that
+    /// reads the region named in backticks. Anything else fails.
+    struct Recorded {
+        answers: Vec<(&'static str, ResultSet)>,
+        location: Option<&'static str>,
+        asked: Vec<String>,
+    }
+
+    impl Backend for Recorded {
+        fn label(&self) -> String {
+            "recorded".into()
+        }
+        fn children(&mut self, _: &[String]) -> crate::backend::Result<Vec<crate::backend::CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn relation_sql(&self, _: &[String]) -> Option<String> {
+            None
+        }
+        fn query(&mut self, sql: &str, _: &Limits) -> crate::backend::Result<ResultSet> {
+            self.asked.push(sql.to_string());
+            self.answers
+                .iter()
+                .find(|(key, _)| sql == *key || sql.contains(&format!("`{key}`")))
+                .map(|(_, answer)| answer.clone())
+                .ok_or_else(|| format!("no such thing: {sql}"))
+        }
+        fn location(&self) -> Option<String> {
+            self.location.map(str::to_string)
+        }
+        fn canceller(&self) -> crate::backend::Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    fn answer(columns: &[&str], rows: &[&[&str]]) -> ResultSet {
+        ResultSet {
+            columns: columns.iter().map(|c| c.to_string()).collect(),
+            rows: rows.iter().map(|cells| row(cells)).collect(),
+            ..ResultSet::default()
+        }
+    }
+
+    #[test]
+    fn impala_lists_its_built_ins_and_its_users_functions_together() {
+        let shown = ["return type", "signature", "binary type", "is persistent"];
+        let mut backend = Recorded {
+            answers: vec![
+                (
+                    "SELECT version()",
+                    answer(
+                        &["version()"],
+                        &[&["impalad version 4.4.1-RELEASE RELEASE (build 0a1b2c3)"]],
+                    ),
+                ),
+                (
+                    "SHOW FUNCTIONS IN _impala_builtins",
+                    answer(&shown, &[&["BIGINT", "abs(BIGINT)", "BUILTIN", "true"]]),
+                ),
+                (
+                    "SHOW AGGREGATE FUNCTIONS IN _impala_builtins",
+                    answer(&shown, &[&["BIGINT", "count(BIGINT)", "BUILTIN", "true"]]),
+                ),
+                (
+                    "SHOW ANALYTIC FUNCTIONS IN _impala_builtins",
+                    answer(&shown, &[&["BIGINT", "row_number()", "BUILTIN", "true"]]),
+                ),
+                (
+                    "SHOW FUNCTIONS",
+                    answer(&shown, &[&["DOUBLE", "add_tax(DOUBLE, DOUBLE)", "NATIVE", "true"]]),
+                ),
+            ],
+            location: None,
+            asked: Vec::new(),
+        };
+        let impala = dialect::by_name("impala").unwrap();
+        let list = read_live(&mut backend, impala, None).unwrap();
+        // The users' aggregates failed to list; the rest still counts.
+        assert_eq!(backend.asked.len(), 6, "{:?}", backend.asked);
+        for name in ["abs", "count", "row_number"] {
+            let found = list.find(name);
+            assert!(!found.is_empty() && !found[0].user_defined, "{name}");
+        }
+        let tax = list.find("add_tax");
+        assert!(tax.len() == 1 && tax[0].user_defined, "{tax:?}");
+    }
+
+    #[test]
+    fn bigquery_lists_the_routines_of_the_connections_region_or_of_both_multi_regions() {
+        let routines = |schema: &str, name: &str| {
+            answer(
+                &["routine_schema", "routine_name", "routine_type", "data_type", "ddl"],
+                &[&[
+                    schema,
+                    name,
+                    "FUNCTION",
+                    "FLOAT64",
+                    "CREATE FUNCTION f(x FLOAT64) AS (x)",
+                ]],
+            )
+        };
+        let recorded = |location| Recorded {
+            answers: vec![
+                (
+                    "SELECT CAST(CURRENT_DATE() AS STRING)",
+                    answer(&["f0_"], &[&["2026-12-01"]]),
+                ),
+                ("region-us", routines("analytics", "add_tax")),
+                ("region-eu", routines("finance", "fx_rate")),
+            ],
+            location,
+            asked: Vec::new(),
+        };
+        let bigquery = dialect::by_name("bigquery").unwrap();
+        // A connection in the EU reads the EU's routines alone.
+        let mut backend = recorded(Some("EU"));
+        let list = read_live(&mut backend, bigquery, None).unwrap();
+        assert_eq!(backend.asked.len(), 2, "{:?}", backend.asked);
+        assert!(backend.asked[1].contains("`region-eu`"), "{:?}", backend.asked);
+        assert_eq!(list.find("fx_rate").len(), 1);
+        assert!(list.find("add_tax").is_empty());
+        // One that names no location reads both multi-regions, and keeps
+        // what each holds beside the built-in functions.
+        let mut backend = recorded(None);
+        let list = read_live(&mut backend, bigquery, None).unwrap();
+        assert_eq!(backend.asked.len(), 3, "{:?}", backend.asked);
+        assert_eq!(list.find("add_tax")[0].schema.as_deref(), Some("analytics"));
+        assert_eq!(list.find("fx_rate")[0].schema.as_deref(), Some("finance"));
+        assert!(!list.find("SAFE_DIVIDE").is_empty());
+    }
+
+    #[test]
+    fn no_reader_sends_another_statement_after_a_warning_that_the_next_would_start_a_warehouse() {
+        for dialect in dialect::DIALECTS.iter().filter(|d| reader(d.id).is_some()) {
+            let mut backend = StopsAfterVersion {
+                asked: Vec::new(),
+                announced: false,
+                started: 0,
+            };
+            assert!(read_live(&mut backend, dialect, None).is_err(), "{}", dialect.id);
+            assert_eq!(backend.started, 0, "{}: {:?}", dialect.id, backend.asked);
+            assert_eq!(backend.asked.len(), 2, "{}: {:?}", dialect.id, backend.asked);
+        }
     }
 
     #[test]

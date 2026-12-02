@@ -227,9 +227,11 @@ each is described with `DESCRIBE FUNCTION` the first time you hover over
 it, complete it or type its arguments, up to 32 a session. The language
 server never starts a stopped warehouse. The first statement it sends asks
 for the server's version; when the warehouse is not running, gridpnt
-refuses it, and the language server then reads and describes no functions
-for the rest of the session. Its catalog comes from Unity Catalog, which
-needs no warehouse. See [Your editor](../editor.md#sql).
+refuses it. Once a statement it sends for functions fails, at the start or
+later because the warehouse stopped, the language server reads and
+describes no more functions for the rest of the session. Its catalog
+comes from Unity Catalog, which needs no warehouse. See
+[Your editor](../editor.md#sql).
 
 ## Notes
 

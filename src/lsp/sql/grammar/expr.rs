@@ -497,10 +497,39 @@ pub fn primary(p: &mut P<'_>) -> Option<CompletedMarker> {
             p.bump_as(PARAMETER);
             Some(p.done(m, LITERAL))
         }
+        // Where a value goes, `%` starts no operator: `%s` and `%(name)s`
+        // are placeholders of Python's drivers. After a value, `a %s` is
+        // still `a` modulo `s`, as the parser reads an operator there.
+        OPERATOR if p.text() == "%" && p.profile.lexing.params.percent => percent_placeholder(p),
         IDENT => word(p),
         SyntaxKind::QUOTED_NAME => Some(name_or_call(p)),
         _ => None,
     }
+}
+
+/// psycopg's `%s` or `%(name)s`, its pieces side by side, as one value;
+/// `None` for a `%` that starts neither.
+fn percent_placeholder(p: &mut P<'_>) -> Option<CompletedMarker> {
+    let is_s = |p: &P<'_>, n: usize| p.nth(n) == IDENT && p.nth_text(n) == "s" && p.joined(n);
+    let pieces = if is_s(p, 1) {
+        2
+    } else if p.nth(1) == L_PAREN
+        && p.joined(1)
+        && p.nth(2) == IDENT
+        && p.joined(2)
+        && p.nth(3) == R_PAREN
+        && p.joined(3)
+        && is_s(p, 4)
+    {
+        5
+    } else {
+        return None;
+    };
+    let m = p.start();
+    for _ in 0..pieces {
+        p.bump_as(PARAMETER);
+    }
+    Some(p.done(m, GLUED))
 }
 
 fn word(p: &mut P<'_>) -> Option<CompletedMarker> {
@@ -684,13 +713,31 @@ pub fn args(p: &mut P<'_>, name: &str) {
     if name == "EXTRACT" && p.at(IDENT) {
         p.bump_kw();
     }
+    // SQL/XML's `XMLELEMENT(NAME item, ...)` and `XMLPI(NAME php, ...)`:
+    // the name the element is given, not a column.
+    if matches!(name, "XMLELEMENT" | "XMLPI") && p.at_kw("NAME") && matches!(p.nth(1), IDENT | SyntaxKind::QUOTED_NAME)
+    {
+        p.bump_kw();
+        p.bump();
+        p.eat(COMMA);
+    }
     let mut commas = 0;
     while !p.at_end() && !p.at(R_PAREN) {
         // Keywords that part arguments in SQL's special forms:
         // `EXTRACT(YEAR FROM d)`, `SUBSTRING(s FROM 1 FOR 2)`,
         // `GROUP_CONCAT(x SEPARATOR ',')`, `CONVERT(x USING utf8)`.
         if at_argument_keyword(p) {
+            // `XMLATTRIBUTES(id AS code)`, `XMLFOREST(total AS amount)`:
+            // the name an attribute or element is given, not a column.
+            let label = matches!(name, "XMLATTRIBUTES" | "XMLFOREST") && p.at_kw("AS");
             p.bump_kw();
+            if label && matches!(p.current(), IDENT | SyntaxKind::QUOTED_NAME) {
+                p.bump();
+                if p.eat(COMMA) {
+                    commas += 1;
+                }
+                continue;
+            }
             if p.at_kw("OVERFLOW") {
                 // `LISTAGG(x, ',' ON OVERFLOW TRUNCATE)`
                 while !p.at_end() && !p.at(R_PAREN) {

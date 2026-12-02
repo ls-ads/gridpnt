@@ -255,10 +255,14 @@ struct State {
     functions_asked: bool,
     functions_pending: bool,
     /// The connection answered for its function list this session. Until
-    /// it has, nothing is described: a server that refused the list's
-    /// first statement (a stopped warehouse, which the next statement
-    /// would start) is asked nothing more.
+    /// it has, nothing is described.
     functions_live: bool,
+    /// A function read (the list, or describing one) failed this session,
+    /// so nothing more is asked, not even what is already waiting. The
+    /// failure may be a stopped warehouse refusing the statement, and
+    /// gridpnt's Databricks and Snowflake connections run whatever they are
+    /// sent next, which starts the warehouse. (SAFE-008)
+    functions_failed: bool,
     /// Functions asked to be described, in lower case, and those still
     /// being described.
     described: HashSet<String>,
@@ -318,6 +322,7 @@ impl Source {
                 functions_asked: false,
                 functions_pending: false,
                 functions_live: false,
+                functions_failed: false,
                 described: HashSet::new(),
                 describing: HashSet::new(),
             }),
@@ -402,7 +407,7 @@ impl Source {
     pub fn functions(&self) -> Arc<FunctionList> {
         let mut state = lock(&self.shared.state);
         let read_live = functions::reader(self.shared.dialect.id).is_some() && self.can_fetch();
-        if read_live && !state.functions_asked {
+        if read_live && !state.functions_asked && !state.functions_failed {
             state.functions_asked = true;
             state.functions_pending = true;
             drop(state);
@@ -419,13 +424,14 @@ impl Source {
     /// engines whose list gives names alone (EDIT-008): each function is
     /// asked about once a session, at most `MAX_DESCRIBED` of them, and a
     /// request waits no longer than for a catalog listing; a slower answer
-    /// serves the next one.
+    /// serves the next one. Nothing is asked once a function read failed.
     pub fn describe_function(&self, name: &str) -> Arc<FunctionList> {
         let key = name.to_lowercase();
         let mut state = lock(&self.shared.state);
         let ask = functions::describes(self.shared.dialect.id)
             && self.can_fetch()
             && state.functions_live
+            && !state.functions_failed
             && !state.described.contains(&key)
             && state.described.len() < MAX_DESCRIBED;
         if ask {
@@ -584,38 +590,57 @@ fn run_fetcher(shared: Arc<Shared>, connection: Connection, jobs: mpsc::Receiver
             Job::Functions => {
                 // A list stored from an earlier session is kept while the
                 // server's version is the same.
-                let known = Arc::clone(&lock(&shared.state).functions);
-                let list = backend
-                    .as_mut()
-                    .and_then(|backend| functions::read_live(backend.as_mut(), shared.dialect, Some(&known)).ok());
-                if let Some(list) = list.as_ref().filter(|list| **list != *known) {
+                let (known, failed) = function_state(&shared);
+                let list = match backend.as_mut() {
+                    Some(backend) if !failed => functions::read_live(backend.as_mut(), shared.dialect, Some(&known)),
+                    _ => Err("not read".to_string()),
+                };
+                if let Ok(list) = list.as_ref()
+                    && *list != *known
+                {
                     functions::store(shared.file.as_deref(), list);
                 }
                 let mut state = lock(&shared.state);
-                if let Some(list) = list {
-                    state.functions = Arc::new(list);
-                    state.functions_live = true;
+                match list {
+                    Ok(list) => {
+                        state.functions = Arc::new(list);
+                        state.functions_live = true;
+                    }
+                    Err(_) => state.functions_failed = true,
                 }
                 state.functions_pending = false;
                 shared.changed.notify_all();
             }
             Job::Describe(name) => {
-                let known = Arc::clone(&lock(&shared.state).functions);
-                let list = backend
-                    .as_mut()
-                    .and_then(|backend| functions::describe_live(backend.as_mut(), &known, &name));
-                if let Some(list) = &list {
+                // A description asked for before an earlier read failed is
+                // dropped here, unsent.
+                let (known, failed) = function_state(&shared);
+                let described = match backend.as_mut() {
+                    _ if failed => Ok(None),
+                    Some(backend) => functions::describe_live(backend.as_mut(), &known, &name),
+                    None => Err("no connection".to_string()),
+                };
+                if let Ok(Some(list)) = &described {
                     functions::store(shared.file.as_deref(), list);
                 }
                 let mut state = lock(&shared.state);
-                if let Some(list) = list {
-                    state.functions = Arc::new(list);
+                match described {
+                    Ok(Some(list)) => state.functions = Arc::new(list),
+                    Ok(None) => {}
+                    Err(_) => state.functions_failed = true,
                 }
                 state.describing.remove(&name.to_lowercase());
                 shared.changed.notify_all();
             }
         }
     }
+}
+
+/// The function list as it stands, and whether a function read has failed
+/// this session.
+fn function_state(shared: &Shared) -> (Arc<FunctionList>, bool) {
+    let state = lock(&shared.state);
+    (Arc::clone(&state.functions), state.functions_failed)
 }
 
 /// List `path` and remember it in the cache, as `worker::children` does.
@@ -943,17 +968,21 @@ mod tests {
         assert!(view.is_cached_child(&["Main".into(), "SALES".into()]));
     }
 
-    #[test]
-    fn a_large_catalog_answers_quickly() {
-        let names: Vec<String> = (0..100_000).map(|i| format!("table_{i:06}")).collect();
+    /// A schema of `count` tables, `table_000000` on.
+    fn tables(count: usize) -> View {
+        let names: Vec<String> = (0..count).map(|i| format!("table_{i:06}")).collect();
         let nodes: Vec<CatalogNode> = names.iter().map(|n| node(n, NodeKind::Table)).collect();
         let index = Index::build([(vec!["main".to_string(), "big".to_string()], nodes.as_slice())].into_iter());
-        let view = View {
+        View {
             index: Arc::new(index),
             extra: Arc::new(Listings::new()),
             source: None,
-        };
-        let started = Instant::now();
+        }
+    }
+
+    #[test]
+    fn a_large_catalog_answers_quickly() {
+        let view = tables(100_000);
         // The 100 prefix matches come first, then names that hold the
         // letters in order, such as `table_009099`.
         let (hits, more) = view.search_relations("table_0999", 200);
@@ -963,7 +992,104 @@ mod tests {
         assert_eq!(hits[100].rank, Rank::Subsequence);
         let (hits, more) = view.search_relations("zzz", 200);
         assert!(hits.is_empty() && !more);
-        // Generous, for slow machines in debug builds.
-        assert!(started.elapsed() < Duration::from_secs(5));
+        // Searching grows linearly with the catalog: a sixteenth of it,
+        // searched sixteen times, takes about as long.
+        let sixteenth = tables(100_000 / 16);
+        let search = |view: &View| {
+            view.search_relations("table_0999", 200);
+            view.search_relations("zzz", 200);
+        };
+        crate::lsp::timing::assert_linear("searching 100,000 tables", 16, || search(&sixteenth), || search(&view));
+    }
+
+    /// A connection to a stopped warehouse, as gridpnt's Databricks
+    /// connection behaves: it refuses the first statement with a warning
+    /// and starts the warehouse for the next. It does not say it warned
+    /// (`Backend::start_announced`), so only the rule that a failed read
+    /// ends every read keeps the next statement from being sent.
+    struct Stopped {
+        asked: Arc<Mutex<Vec<String>>>,
+        announced: bool,
+    }
+
+    impl Backend for Stopped {
+        fn label(&self) -> String {
+            "stopped".into()
+        }
+        fn children(&mut self, _: &[String]) -> crate::backend::Result<Vec<CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn relation_sql(&self, _: &[String]) -> Option<String> {
+            None
+        }
+        fn query(
+            &mut self,
+            sql: &str,
+            _: &crate::backend::Limits,
+        ) -> crate::backend::Result<crate::backend::ResultSet> {
+            lock(&self.asked).push(sql.to_string());
+            if !self.announced {
+                self.announced = true;
+                return Err("warehouse \"w\" is stopped. Run again to go ahead.".into());
+            }
+            Ok(crate::backend::ResultSet::default())
+        }
+        fn canceller(&self) -> crate::backend::Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    #[test]
+    fn functions_waiting_to_be_described_are_dropped_once_a_function_read_fails() {
+        use super::super::functions::{Function, FunctionKind, Origin, Signature};
+        let bare = |name: &str| Function {
+            name: name.into(),
+            schema: Some("main.default".into()),
+            kind: FunctionKind::Scalar,
+            signatures: vec![Signature {
+                parameters: vec!["...".into()],
+                returns: String::new(),
+            }],
+            description: String::new(),
+            user_defined: true,
+        };
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let backend = Stopped {
+            asked: Arc::clone(&asked),
+            announced: false,
+        };
+        let spark = super::super::dialect::by_name("databricks").unwrap();
+        let source = Source::new("w", spark, CatalogCache::default(), Some(Box::new(backend)), false);
+        {
+            // The list was read while the warehouse ran; then two requests
+            // asked for descriptions at once.
+            let mut state = lock(&source.shared.state);
+            state.functions = Arc::new(FunctionList {
+                dialect: "spark".into(),
+                server_version: Some("3.5.0".into()),
+                origin: Origin::Connection,
+                functions: vec![bare("tax"), bare("vat")],
+            });
+            state.functions_live = true;
+            for name in ["tax", "vat"] {
+                state.described.insert(name.into());
+                state.describing.insert(name.into());
+            }
+        }
+        source.send(Job::Describe("tax".into()));
+        source.send(Job::Describe("vat".into()));
+        let state = wait_while(
+            &source.shared,
+            lock(&source.shared.state),
+            Duration::from_secs(10),
+            |s| !s.describing.is_empty(),
+        );
+        assert!(state.describing.is_empty());
+        drop(state);
+        // The first was refused, so the second was never sent: it would
+        // have started the warehouse. Nor is anything asked afterwards.
+        let _ = source.describe_function("other");
+        let _ = source.functions();
+        assert_eq!(*lock(&asked), ["DESCRIBE FUNCTION `main`.`default`.`tax`"]);
     }
 }

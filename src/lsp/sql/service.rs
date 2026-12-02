@@ -29,12 +29,9 @@ pub struct SqlService {
     pub profile: &'static Profile,
 }
 
-static SERVICES: [SqlService; 18] = [
+static SERVICES: [SqlService; 17] = [
     SqlService {
         profile: &generic::GENERIC,
-    },
-    SqlService {
-        profile: &generic::UNCHECKED,
     },
     SqlService {
         profile: &postgres::POSTGRES,
@@ -83,7 +80,7 @@ pub fn for_dialect(dialect: &Dialect) -> &'static dyn LanguageService {
     SERVICES
         .iter()
         .find(|service| std::ptr::eq(service.profile, profile))
-        .unwrap_or(&SERVICES[1])
+        .unwrap_or(&SERVICES[0])
 }
 
 /// A service, for advertising what SQL answers.
@@ -195,16 +192,14 @@ impl LanguageService for SqlService {
     fn completion(&self, q: &Query<'_>, at: usize) -> CompletionList {
         // After `@`, `@@` or `:`: the variables the code declares, and
         // T-SQL's globals.
-        if self.profile.checked
-            && let Some(list) = variables::complete(q, at, self.has_globals())
-        {
+        if let Some(list) = variables::complete(q, at, self.has_globals()) {
             return list;
         }
         complete::completion(self.profile, q, at)
     }
 
     fn completion_range(&self, q: &Query<'_>, at: usize) -> Option<Range<usize>> {
-        complete::range(self.profile, q, at).or_else(|| complete::name_range(self.profile, q, at))
+        complete::range(q, at).or_else(|| complete::name_range(q, at))
     }
 
     /// A function's signatures and description, or the card of a table,
@@ -229,13 +224,7 @@ impl LanguageService for SqlService {
     }
 
     fn hover(&self, q: &Query<'_>, at: usize) -> Option<Hover> {
-        let variable = || {
-            self.profile
-                .checked
-                .then(|| variables::hover(q, at, self.has_globals()))
-                .flatten()
-        };
-        info::hover(self.profile, q, at).or_else(variable)
+        info::hover(self.profile, q, at).or_else(|| variables::hover(q, at, self.has_globals()))
     }
 
     fn signature_help(&self, q: &Query<'_>, at: usize) -> Option<SignatureHelp> {
@@ -270,9 +259,6 @@ impl LanguageService for SqlService {
     }
 
     fn format(&self, q: &Query<'_>, range: Option<Range<usize>>) -> Vec<Edit> {
-        if !self.profile.checked {
-            return Vec::new();
-        }
         format::format(self.profile, q, range)
     }
 
@@ -281,9 +267,6 @@ impl LanguageService for SqlService {
     }
 
     fn diagnostics(&self, q: &Query<'_>) -> Vec<Diagnostic> {
-        if !self.profile.checked {
-            return Vec::new();
-        }
         check::diagnostics(self.profile, q)
     }
 
@@ -338,21 +321,19 @@ impl LanguageService for SqlService {
             }
         }
         // The variables procedural code declares, under their statement.
-        if self.profile.checked {
-            for declared in variables::declared_in(q) {
-                if let Some(symbol) = symbols
-                    .iter_mut()
-                    .find(|s| s.range.start <= declared.range.start && declared.range.end <= s.range.end)
-                {
-                    symbol.children.push(Symbol {
-                        name: declared.name,
-                        detail: declared.detail,
-                        kind: SymbolKind::Variable,
-                        range: declared.range.clone(),
-                        selection: declared.range,
-                        children: Vec::new(),
-                    });
-                }
+        for declared in variables::declared_in(q) {
+            if let Some(symbol) = symbols
+                .iter_mut()
+                .find(|s| s.range.start <= declared.range.start && declared.range.end <= s.range.end)
+            {
+                symbol.children.push(Symbol {
+                    name: declared.name,
+                    detail: declared.detail,
+                    kind: SymbolKind::Variable,
+                    range: declared.range.clone(),
+                    selection: declared.range,
+                    children: Vec::new(),
+                });
             }
         }
         symbols
@@ -460,5 +441,28 @@ fn walk_tokens(
             }
         }
         at += len;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_sql_dialect_is_served_with_its_own_profile() {
+        // A dialect whose answers need more than its grammar has a service
+        // of its own; every other one must find its profile here, or it
+        // would be read as generic SQL without a word.
+        for dialect in crate::lsp::dialect::DIALECTS {
+            if dialect.engine != crate::lsp::dialect::Engine::Sql || dialects::service(dialect.id).is_some() {
+                continue;
+            }
+            let profile = dialects::for_dialect(dialect);
+            assert!(
+                SERVICES.iter().any(|service| std::ptr::eq(service.profile, profile)),
+                "{} has no service",
+                dialect.id
+            );
+        }
     }
 }
