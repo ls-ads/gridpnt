@@ -11,7 +11,7 @@ port: it starts the job, waits for it to finish and reads its results.
 | Default port | 8089, the management port, over HTTPS even on this machine |
 | Read-only on the server | No: some SPL commands write, so give gridpnt a role with only the `search` capability. gridpnt's check runs only commands that read |
 | Write mode | Not available: gridpnt only reads from Splunk |
-| Wizard | `gridpnt config add`, then choose `splunk`; or `gridpnt config add NAME --type splunk --host HOST` |
+| Wizard | `gridpnt config set`, then choose `splunk`; or `gridpnt config set NAME --type splunk --host HOST` |
 
 ## Quick start
 

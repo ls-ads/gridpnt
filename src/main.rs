@@ -65,6 +65,7 @@ use gridpnt::lsp::catalog::Opener;
 use gridpnt::lsp::context as lsp_context;
 use gridpnt::lsp::dialect as lsp_dialect;
 use gridpnt::lsp::{Configured, LspServer};
+use gridpnt::operations;
 use gridpnt::privacy::AgentSession;
 use gridpnt::{config_cli, erd, mcp, remote, tui};
 
@@ -72,20 +73,24 @@ const USAGE: &str = "\
 gridpnt — one safe, fast door to every database
 
 Usage:
-  gridpnt <connection>   open a connection from connections.ini
+  gridpnt <connection>   open a connection from connections.ini in the grid
   gridpnt <file>         open a SQLite, DuckDB or Access database, or a data file
+  gridpnt view <target>  open a connection or file in the grid, whatever its name
   gridpnt config [...]   add, list, show, edit, remove, or validate connections.ini
   gridpnt mcp <target>   run an MCP server on stdio for a connection or file
   gridpnt lsp [target]   run the language server on stdio
-  gridpnt run [--to TARGET] [FILE]
+  gridpnt send [--to TARGET] [FILE]
                          send SQL (from FILE or standard input) to a
                          running gridpnt by connection name or pid:NUMBER
   gridpnt erd <target> [--schema NAME] [TABLE...]
                          print a Mermaid ERD of tables from their declared keys
-  gridpnt --help         show this help
-  gridpnt --version      show the version
+  gridpnt tools [TARGET] [--json]
+                         list the operations below as the MCP server lists them
+  gridpnt help           show this help (also --help, -h)
+  gridpnt --version      show the version (also -V)
 
-Connections open read-only unless their section sets write = on.
+Every command takes --help. Connections open read-only unless their section
+sets write = on.
 
 Keys:
   j k h l             move                gg G    first / last row
@@ -96,91 +101,270 @@ Keys:
   Ctrl-c              cancel query        ?       all keys
   q                   quit";
 
+const TOOLS_USAGE: &str = "\
+usage: gridpnt tools [TARGET] [--json]
+
+List the operations gridpnt offers on the command line and as MCP tools,
+with each tool's name. --json prints them exactly as the MCP server's
+tools/list does for TARGET (or for a database across a network, without one).";
+
+const VIEW_USAGE: &str = "\
+usage: gridpnt view <connection|file>
+
+Open a connection or a file in the grid. Use it for a connection whose name
+is also a command word.";
+
+const MCP_USAGE: &str = "\
+usage: gridpnt mcp <connection|file>
+
+Run a Model Context Protocol server on standard input and output for one
+connection or file. It is read-only, and privacy mode is on unless the
+connection turns it off.";
+
+const LSP_USAGE: &str = "\
+usage: gridpnt lsp [<connection|file>]
+
+Run the language server on standard input and output. Documents use the
+connection chosen for them, else the one a `gridpnt:` first line names, else
+the target.";
+
+const SEND_USAGE: &str = "\
+usage: gridpnt send [--to TARGET] [FILE]
+
+Send SQL from FILE, or from standard input when there is no FILE or it is -,
+to a gridpnt running on this machine. `gridpnt run` is its old name and
+still works.
+
+  --to TARGET   a connection's name, name:NAME, or pid:NUMBER (also --to=TARGET)";
+
+const ERD_USAGE: &str = "\
+usage: gridpnt erd <connection|file> [--schema NAME] [TABLE...]
+
+Print a Mermaid ERD of tables from the keys their database declares.
+
+  --schema NAME   the schema to draw, or to find each TABLE in (also --schema=NAME)";
+
+/// How a command failed. A usage error (wrong arguments) exits with 2, any
+/// other failure with 1 (convention §6.4).
+enum Failure {
+    Usage(String),
+    Error(String),
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        // These are about the arguments, wherever they were raised.
+        const USAGE_ERRORS: [&str; 4] = [
+            "usage:",
+            "unknown flag",
+            "unexpected argument",
+            "unknown `gridpnt config` subcommand",
+        ];
+        if USAGE_ERRORS.iter().any(|start| message.starts_with(start)) {
+            Failure::Usage(message)
+        } else {
+            Failure::Error(message)
+        }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        Failure::from(message.to_string())
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-
-    if args.first().is_some_and(|arg| arg == "config") {
-        return match config_cli::run(&args[1..]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("gridpnt: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-
-    if args.first().is_some_and(|arg| arg == "run") {
-        return match send(&args[1..]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("gridpnt: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-
-    if args.first().is_some_and(|arg| arg == "mcp") {
-        return match serve_mcp(&args[1..]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("gridpnt: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-
-    if args.first().is_some_and(|arg| arg == "erd") {
-        return match print_erd(&args[1..]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("gridpnt: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-
-    if args.first().is_some_and(|arg| arg == "lsp") {
-        return match serve_lsp(&args[1..]) {
-            Ok(code) => ExitCode::from(code),
-            Err(error) => {
-                eprintln!("gridpnt: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-
-    let target = match args.as_slice() {
-        [flag] if flag == "--help" || flag == "-h" => {
-            println!("{USAGE}");
-            print_connections();
-            return ExitCode::SUCCESS;
+    match dispatch(&args) {
+        Ok(code) => code,
+        Err(Failure::Usage(message)) => {
+            eprintln!("gridpnt: {message}");
+            ExitCode::from(2)
         }
-        [flag] if flag == "--version" || flag == "-V" => {
-            println!("gridpnt {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
-        }
-        [target] if !target.starts_with('-') => target,
-        _ => {
-            eprintln!("{USAGE}");
-            print_connections();
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let outcome = tui::theme::load()
-        .and_then(|theme| open(resolve(target)?, true).map(|opened| (opened, theme)))
-        .and_then(|(opened, theme)| {
-            tui::run(opened.backend, opened.env, opened.write_enabled, theme).map_err(|e| e.to_string())
-        });
-    match outcome {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("gridpnt: {error}");
+        Err(Failure::Error(message)) => {
+            eprintln!("gridpnt: {message}");
             ExitCode::FAILURE
         }
     }
 }
 
+/// Whether a command's arguments ask for its help.
+fn asks_for_help(args: &[String]) -> bool {
+    matches!(args, [flag] if flag == "--help" || flag == "-h")
+}
+
+/// Print a command's help on standard output: asked for, it is not an error.
+fn help(text: &str) -> Result<ExitCode, Failure> {
+    println!("{text}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn dispatch(args: &[String]) -> Result<ExitCode, Failure> {
+    let Some((command, rest)) = args.split_first() else {
+        // Bare `gridpnt` has no target to open: usage, all on standard error.
+        eprintln!("{USAGE}");
+        print_connections(&mut std::io::stderr());
+        return Ok(ExitCode::from(2));
+    };
+    match command.as_str() {
+        "--help" | "-h" | "help" if rest.is_empty() => {
+            println!("{USAGE}\n\n{}", operations_help());
+            print_connections(&mut std::io::stdout());
+            Ok(ExitCode::SUCCESS)
+        }
+        "--version" | "-V" if rest.is_empty() => {
+            println!("gridpnt {}", env!("CARGO_PKG_VERSION"));
+            Ok(ExitCode::SUCCESS)
+        }
+        "config" => {
+            config_cli::run(rest)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        // `run` is send's old name, kept so existing editor keymaps work
+        // (D-058); the convention keeps `run` for executing.
+        "send" | "run" if asks_for_help(rest) => help(SEND_USAGE),
+        "send" | "run" => {
+            send(rest)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "mcp" if asks_for_help(rest) => help(MCP_USAGE),
+        "mcp" => {
+            serve_mcp(rest)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "erd" if asks_for_help(rest) => help(ERD_USAGE),
+        "erd" => {
+            print_erd(rest)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "lsp" if asks_for_help(rest) => help(LSP_USAGE),
+        "lsp" => Ok(ExitCode::from(serve_lsp(rest)?)),
+        "tools" if asks_for_help(rest) => help(TOOLS_USAGE),
+        "tools" => print_tools(rest),
+        noun if operations::is_noun(noun) => run_operation(noun, rest),
+        "view" if asks_for_help(rest) => help(VIEW_USAGE),
+        "view" => match rest {
+            [target] if !target.starts_with('-') => view(target),
+            _ => Err(Failure::Usage(
+                "usage: gridpnt view <connection|file>; see gridpnt view --help".into(),
+            )),
+        },
+        target if !target.starts_with('-') && rest.is_empty() => view(target),
+        _ => Err(Failure::Usage(
+            "usage: gridpnt <connection|file>, or a command; see gridpnt --help".into(),
+        )),
+    }
+}
+
+/// The operations' part of `gridpnt --help`, from the operation table.
+fn operations_help() -> String {
+    let mut text = String::from(
+        "Operations (each is also an MCP tool; gridpnt NOUN VERB --help shows one, \
+         and --json prints what the tool returns):",
+    );
+    for op in operations::OPERATIONS {
+        text.push_str(&format!("\n  {}", op.usage()));
+    }
+    text
+}
+
+/// `gridpnt tools [TARGET] [--json]`.
+fn print_tools(args: &[String]) -> Result<ExitCode, Failure> {
+    let json_out = args.iter().any(|arg| arg == "--json");
+    let targets: Vec<&String> = args.iter().filter(|arg| *arg != "--json").collect();
+    let network = match targets[..] {
+        [] => true,
+        [target] if !target.starts_with('-') => reaches_network(&resolve(target)?.kind),
+        _ => {
+            return Err(Failure::Usage(
+                "usage: gridpnt tools [TARGET] [--json]; see gridpnt tools --help".into(),
+            ));
+        }
+    };
+    if json_out {
+        println!("{}", serde_json::json!({ "tools": mcp::tools(network) }));
+    } else {
+        for op in operations::OPERATIONS {
+            println!("{:<20} {:<18} {}", op.command(), op.tool, op.description);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `gridpnt NOUN VERB TARGET ...`: one operation, run for the person at
+/// the command line, who holds every power (IFACE-004).
+fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
+    let verbs: Vec<&str> = operations::OPERATIONS
+        .iter()
+        .filter(|op| op.noun == noun)
+        .map(|op| op.verb)
+        .collect();
+    let choices = || {
+        Failure::Usage(format!(
+            "usage: gridpnt {noun} {} TARGET ...; see gridpnt --help",
+            verbs.join("|")
+        ))
+    };
+    let Some((verb, rest)) = rest.split_first() else {
+        return Err(choices());
+    };
+    let Some(op) = operations::by_command(noun, verb) else {
+        return Err(choices());
+    };
+    if asks_for_help(rest) {
+        return help(&op.help());
+    }
+    let usage = || Failure::Usage(format!("usage: {}; see gridpnt {} --help", op.usage(), op.command()));
+    let Some((target, words)) = rest.split_first().filter(|(target, _)| !target.starts_with('-')) else {
+        return Err(usage());
+    };
+    let (mut args, json_out) = operations::parse_command_line(op, words).map_err(Failure::Usage)?;
+    // A statement can come on standard input, as `gridpnt send` takes it.
+    if op.params.iter().any(|p| p.name == "sql") && args.get("sql").is_none() {
+        use std::io::{IsTerminal, Read};
+        if std::io::stdin().is_terminal() {
+            return Err(usage());
+        }
+        let mut sql = String::new();
+        std::io::stdin().read_to_string(&mut sql).map_err(|e| e.to_string())?;
+        args["sql"] = serde_json::json!(sql.trim());
+    }
+    operations::check_arguments(op, &args).map_err(|e| Failure::Usage(format!("usage: {}", e.as_str())))?;
+
+    let connection = resolve(target)?;
+    let network = reaches_network(&connection.kind);
+    let opened = open(connection, false)?;
+    // The person holds every power: content, comments and queries.
+    let everything = AgentPolicy {
+        privacy: false,
+        comments: true,
+        queries: true,
+    };
+    let mut session = AgentSession::new(
+        opened.backend,
+        opened.name,
+        opened.env,
+        everything,
+        AuditLog::default_location(),
+    )
+    .with_network(network);
+    let value = operations::run(&mut session, op, &args).map_err(|e| e.as_str().to_string())?;
+    if json_out {
+        println!("{value}");
+    } else {
+        print!("{}", operations::render_text(&value));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Open a target in the grid.
+fn view(target: &str) -> Result<ExitCode, Failure> {
+    let theme = tui::theme::load()?;
+    let opened = open(resolve(target)?, true)?;
+    tui::run(opened.backend, opened.env, opened.write_enabled, theme).map_err(|e| e.to_string())?;
+    Ok(ExitCode::SUCCESS)
+}
 struct Opened {
     backend: Box<dyn Backend>,
     name: String,
@@ -354,10 +538,10 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
 /// `gridpnt mcp <target>`: run an MCP server on stdio for one connection or file.
 fn serve_mcp(args: &[String]) -> Result<(), String> {
     let [target] = args else {
-        return Err("usage: gridpnt mcp <connection|file>".into());
+        return Err("usage: gridpnt mcp <connection|file>; see gridpnt mcp --help".into());
     };
     if target.starts_with('-') {
-        return Err("usage: gridpnt mcp <connection|file>".into());
+        return Err("usage: gridpnt mcp <connection|file>; see gridpnt mcp --help".into());
     }
     let connection = resolve(target)?;
     let network = reaches_network(&connection.kind);
@@ -395,7 +579,7 @@ fn serve_lsp(args: &[String]) -> Result<u8, String> {
     let target = match args {
         [] => None,
         [target] if !target.starts_with('-') => Some(target),
-        _ => return Err("usage: gridpnt lsp [<connection|file>]".into()),
+        _ => return Err("usage: gridpnt lsp [<connection|file>]; see gridpnt lsp --help".into()),
     };
 
     // A broken connections.ini must not stop the language server; it then
@@ -452,7 +636,7 @@ fn serve_lsp(args: &[String]) -> Result<u8, String> {
 /// read-only and reads only the catalog, as the catalog pane does; no query
 /// is run. (MODEL-001)
 fn print_erd(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: gridpnt erd <connection|file> [--schema NAME] [TABLE...]";
+    const USAGE: &str = "usage: gridpnt erd <connection|file> [--schema NAME] [TABLE...]; see gridpnt erd --help";
     if matches!(args, [flag] if flag == "--help" || flag == "-h") {
         println!("{USAGE}");
         return Ok(());
@@ -491,15 +675,30 @@ fn print_erd(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// `gridpnt run [--to TARGET] [FILE]`: send SQL to a running gridpnt.
+/// `gridpnt send [--to TARGET] [FILE]`: send SQL to a running gridpnt.
 fn send(args: &[String]) -> Result<(), String> {
-    let (to, file) = match args {
-        [] => (None, None),
-        [file] if file != "--to" => (None, Some(file)),
-        [flag, target] if flag == "--to" => (Some(target.as_str()), None),
-        [flag, target, file] if flag == "--to" => (Some(target.as_str()), Some(file)),
-        _ => return Err("usage: gridpnt run [--to TARGET] [FILE]".into()),
-    };
+    const USAGE: &str = "usage: gridpnt send [--to TARGET] [FILE]; see gridpnt send --help";
+    let mut to: Option<&str> = None;
+    let mut file: Option<&String> = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let target = if arg == "--to" {
+            rest.next().ok_or(USAGE)?.as_str()
+        } else if let Some(value) = arg.strip_prefix("--to=") {
+            value
+        } else if arg.starts_with('-') && arg != "-" {
+            return Err(USAGE.into());
+        } else if file.is_none() {
+            file = Some(arg);
+            continue;
+        } else {
+            return Err(USAGE.into());
+        };
+        if target.is_empty() || to.is_some() {
+            return Err(USAGE.into());
+        }
+        to = Some(target);
+    }
     let sql = match file.filter(|file| *file != "-") {
         Some(file) => std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?,
         None => std::io::read_to_string(std::io::stdin()).map_err(|e| format!("cannot read standard input: {e}"))?,
@@ -509,20 +708,20 @@ fn send(args: &[String]) -> Result<(), String> {
     remote::send(lsp_context::strip_directive(&sql), to)
 }
 
-fn print_connections() {
+/// List the connections after the usage, on the stream the usage went to.
+fn print_connections(out: &mut dyn std::io::Write) {
     let Some(file) = config::config_dir().map(|dir| dir.join("connections.ini")) else {
         return;
     };
-    match config::load_connections() {
+    // Nothing useful can be done if the help itself cannot be written.
+    let _ = match config::load_connections() {
         Ok(connections) if connections.is_empty() => {
-            println!("\nNo connections yet. Define them in {}", file.display())
+            writeln!(out, "\nNo connections yet. Define them in {}", file.display())
         }
         Ok(connections) => {
-            println!("\nConnections ({}):", file.display());
-            for connection in connections {
-                println!("  {}", connection.name);
-            }
+            let names: Vec<String> = connections.iter().map(|c| format!("  {}", c.name)).collect();
+            writeln!(out, "\nConnections ({}):\n{}", file.display(), names.join("\n"))
         }
-        Err(error) => println!("\n{error}"),
-    }
+        Err(error) => writeln!(out, "\n{error}"),
+    };
 }

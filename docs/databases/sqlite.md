@@ -9,7 +9,7 @@ gridpnt itself, so there is nothing else to install.
 | Query language | SQL (SQLite dialect) |
 | Read-only on the server | Yes: the file is opened read-only, with `query_only` on, and SQLite refuses anything but reading as it prepares each statement |
 | Write mode | Supported with `write = on` in `connections.ini`; a file opened by its path is always read-only |
-| Wizard | `gridpnt config add NAME --type sqlite --path FILE` |
+| Wizard | `gridpnt config set NAME --type sqlite --path FILE` |
 
 ## Quick start
 

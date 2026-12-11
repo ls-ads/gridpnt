@@ -11,7 +11,7 @@ on [Redis](redis.md).
 | Default port | 6379 |
 | Read-only on the server | No: sign in as an ACL user that may only read |
 | Write mode | Not available: gridpnt only reads from KeyDB |
-| Wizard | `gridpnt config add`, then choose `keydb`; or `gridpnt config add NAME --type keydb --host HOST` |
+| Wizard | `gridpnt config set`, then choose `keydb`; or `gridpnt config set NAME --type keydb --host HOST` |
 
 ## Quick start
 

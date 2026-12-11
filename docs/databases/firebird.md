@@ -11,7 +11,7 @@ works with Firebird 3, 4 and 5.
 | Default port | 3050 |
 | Read-only on the server | Yes: every statement runs in its own read-only transaction, which is then rolled back |
 | Write mode | Not available: gridpnt only reads from Firebird |
-| Wizard | `gridpnt config add NAME --type firebird --host HOST --database DB --user USER` |
+| Wizard | `gridpnt config set NAME --type firebird --host HOST --database DB --user USER` |
 
 ## Quick start
 
@@ -29,7 +29,7 @@ gridpnt shop
 ```
 
 `database` is a path on the server, or an alias from the server's
-`databases.conf`. `gridpnt config add` with no flags starts the wizard;
+`databases.conf`. `gridpnt config set` with no flags starts the wizard;
 choose `firebird`.
 
 ## Sign-in methods

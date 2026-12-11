@@ -11,7 +11,7 @@ headers instead of Trino's.
 | Default port | 443 over HTTPS, 8080 over plain HTTP |
 | Read-only on the server | No: Presto has no read-only session, so use a user whose access control allows only reads |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `presto`; or `gridpnt config add NAME --type presto --host HOST` |
+| Wizard | `gridpnt config set`, then choose `presto`; or `gridpnt config set NAME --type presto --host HOST` |
 
 ## Quick start
 
@@ -29,7 +29,7 @@ export PRESTO_PASSWORD=your-password
 gridpnt presto_prod
 ```
 
-`gridpnt config add` with no flags starts the wizard; choose `presto` and
+`gridpnt config set` with no flags starts the wizard; choose `presto` and
 it saves `type = presto`, which sends Presto's headers. A `type = trino`
 connection sends Trino's; add `protocol = presto` (`--protocol presto`) to
 send Presto's from it instead.

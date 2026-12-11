@@ -13,9 +13,10 @@
 //! - `audit`   — append-only local log for agent-executed statements.
 //! - `profile` — whole-table structural profiling (counts only).
 //! - `privacy` — the core boundary enforcing privacy mode and audit logging for MCP.
+//! - `operations` — the operations the CLI and MCP offer, defined once.
 //! - `mcp`     — Model Context Protocol server over stdio.
 //! - `lsp`     — the language server for every query language (LSP).
-//! - `remote`  — accepts SQL sent by `gridpnt run` from an editor.
+//! - `remote`  — accepts SQL sent by `gridpnt send` from an editor.
 //! - `worker`  — runs backend calls on a thread so the UI never waits.
 //! - `tui`     — the terminal interface.
 //!
@@ -33,6 +34,7 @@ pub mod export;
 pub mod guard;
 pub mod lsp;
 pub mod mcp;
+pub mod operations;
 pub mod privacy;
 mod private_file;
 pub mod profile;

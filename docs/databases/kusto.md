@@ -11,7 +11,7 @@ run read-only.
 | Default port | 443; 8080 for the local emulator |
 | Read-only on the server | Yes: every request asks the server to run read-only |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `kusto`; or `gridpnt config add NAME --type kusto --host URL --database NAME` |
+| Wizard | `gridpnt config set`, then choose `kusto`; or `gridpnt config set NAME --type kusto --host URL --database NAME` |
 
 ## Quick start
 

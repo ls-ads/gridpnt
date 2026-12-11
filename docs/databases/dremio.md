@@ -11,7 +11,7 @@ folders and datasets.
 | Default port | 9047 |
 | Read-only on the server | No: Dremio has no read-only session, so use a user that may only `SELECT` |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `dremio`; or `gridpnt config add NAME --type dremio --host URL` |
+| Wizard | `gridpnt config set`, then choose `dremio`; or `gridpnt config set NAME --type dremio --host URL` |
 
 ## Quick start
 

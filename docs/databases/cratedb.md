@@ -12,7 +12,7 @@ page covers what differs.
 | Default port | 5432 |
 | Read-only on the server | No: CrateDB has no transactions, so the `READ ONLY` transaction gridpnt asks for does not bind it. Use a user with only `DQL` privileges |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `cratedb`; or `gridpnt config add NAME --type cratedb --host HOST --database doc` |
+| Wizard | `gridpnt config set`, then choose `cratedb`; or `gridpnt config set NAME --type cratedb --host HOST --database doc` |
 
 ## Quick start
 

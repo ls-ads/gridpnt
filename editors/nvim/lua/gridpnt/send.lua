@@ -1,6 +1,7 @@
--- Running a statement in the gridpnt for the buffer's connection.
+-- Sending a statement to the gridpnt for the buffer's connection, which
+-- runs it.
 --
--- The language server does the work through its gridpnt.run command: it
+-- The language server does the work through its gridpnt.send command: it
 -- finds the statement at the cursor, or takes the selected text, and hands
 -- it to the running gridpnt showing the buffer's connection, whose own
 -- read-only check decides and whose grid shows the result. Neither the
@@ -25,7 +26,14 @@ end
 
 --- The position of byte `col` on line `row` (both counted from 0).
 local function position(server, bufnr, row, col)
-  return { line = row, character = vim.lsp.util.character_offset(bufnr, row, col, server.offset_encoding) }
+  local encoding = server.offset_encoding
+  -- Neovim 0.11 gave vim.str_utfindex an encoding argument, and later
+  -- versions deprecate vim.lsp.util.character_offset in its favour.
+  if vim.fn.has("nvim-0.11") == 1 then
+    local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1] or ""
+    return { line = row, character = vim.str_utfindex(line, encoding, col, false) }
+  end
+  return { line = row, character = vim.lsp.util.character_offset(bufnr, row, col, encoding) }
 end
 
 --- Whole lines `first` to `last` (counted from 1), as a range.
@@ -60,10 +68,10 @@ end
 
 --- Ask the server to send `where` (a position or a range).
 local function send(server, bufnr, where, handler)
-  client.command(server, "gridpnt.run", { vim.uri_from_bufnr(bufnr), where }, handler, bufnr)
+  client.command(server, "gridpnt.send", { vim.uri_from_bufnr(bufnr), where }, handler, bufnr)
 end
 
---- Whether an answer from gridpnt.run says no gridpnt was running.
+--- Whether an answer from gridpnt.send says no gridpnt was running.
 local function nothing_running(err)
   return client.value(err.data, "running") == false
 end
@@ -113,7 +121,7 @@ local function choose_connection(server, bufnr, prompt, then_do)
     end
     local names = client.value(result, "connections") or {}
     if #names == 0 then
-      return vim.notify("gridpnt: there are no connections; add one with `gridpnt config add`", vim.log.levels.WARN)
+      return vim.notify("gridpnt: there are no connections; add one with `gridpnt config set`", vim.log.levels.WARN)
     end
     vim.ui.select(names, { prompt = prompt }, function(name)
       if not name then
@@ -149,10 +157,10 @@ local function offer(server, bufnr, where, connection)
   end)
 end
 
---- Run, in the gridpnt for the current buffer's connection, the statement
+--- Send to the gridpnt for the current buffer's connection the statement
 --- under the cursor; with `selection = true` the last visual selection;
 --- with `lines = { first, last }` those lines.
-function M.run(opts)
+function M.send(opts)
   opts = opts or {}
   local bufnr = vim.api.nvim_get_current_buf()
   local server = client.for_buffer(bufnr)

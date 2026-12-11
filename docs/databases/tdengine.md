@@ -11,7 +11,7 @@ sensors. gridpnt runs SQL through its REST interface, taosAdapter
 | Default port | 6041 (taosAdapter) |
 | Read-only on the server | No: the REST interface runs any statement, so use a user granted only `READ` |
 | Write mode | Not available: gridpnt only reads from TDengine |
-| Wizard | `gridpnt config add`, then choose `tdengine`; or `gridpnt config add NAME --type tdengine --host HOST --user USER` |
+| Wizard | `gridpnt config set`, then choose `tdengine`; or `gridpnt config set NAME --type tdengine --host HOST --user USER` |
 
 ## Quick start
 

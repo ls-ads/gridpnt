@@ -11,7 +11,7 @@ share; a connection reads an app when it names one with `app`.
 | Query language | KQL |
 | Read-only on the server | Yes: the query API only runs queries |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `appinsights`; or `gridpnt config add NAME --type appinsights --app APPLICATION-ID` |
+| Wizard | `gridpnt config set`, then choose `appinsights`; or `gridpnt config set NAME --type appinsights --app APPLICATION-ID` |
 
 ## Quick start
 

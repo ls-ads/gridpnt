@@ -12,7 +12,7 @@ applies; this page covers what differs.
 | Default port | 3306 |
 | Read-only on the server | Not checked: gridpnt asks for a read-only session and transaction as on MySQL, but does not check that Dolt enforces them. Use a user that may only read |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `dolt`; or `gridpnt config add NAME --type dolt --host HOST` |
+| Wizard | `gridpnt config set`, then choose `dolt`; or `gridpnt config set NAME --type dolt --host HOST` |
 
 ## Quick start
 

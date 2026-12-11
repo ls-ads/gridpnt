@@ -12,7 +12,7 @@ with its CQL client on port 9042. Each is a connection of its own.
 | Default port | 5433 for YSQL, 9042 for YCQL |
 | Read-only on the server | YSQL: yes, as on PostgreSQL. YCQL: no, so use a role that may only `SELECT` |
 | Write mode | YSQL: supported with `write = on`. YCQL: not available |
-| Wizard | `gridpnt config add`, then choose `yugabytedb` or `ycql`; or `gridpnt config add NAME --type yugabytedb --host HOST --database DB`, or `--type ycql --host HOST` |
+| Wizard | `gridpnt config set`, then choose `yugabytedb` or `ycql`; or `gridpnt config set NAME --type yugabytedb --host HOST --database DB`, or `--type ycql --host HOST` |
 
 ## Quick start
 

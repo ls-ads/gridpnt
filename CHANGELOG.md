@@ -190,6 +190,29 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **The datapnt command-line convention** (IFACE-001, IFACE-002, IFACE-004 to IFACE-009,
+  IFACE-018): every command takes `-h`/`--help`, which prints on standard
+  output and exits with 0; wrong arguments exit with 2, as does bare
+  `gridpnt`, whose usage now goes to standard error; `--to=TARGET` works as
+  well as `--to TARGET`. Command words such as `status`, `query` and `view`
+  can no longer be connection names, and `gridpnt view TARGET` opens any
+  connection or file. Handing SQL to a running gridpnt is now
+  `gridpnt send`, `:GridpntSend`, `require("gridpnt").send()` and the
+  language server's `gridpnt.send`; the `run` names still work.
+  `gridpnt config set` (formerly `add`, which still works) changes only the
+  settings given; a change that gives an agent more asks for the connection's
+  name, typed at a terminal; `config remove` asks first or takes `--yes`;
+  `config check NAME` checks one connection; `config list` shows every agent
+  setting; `ls`, `rm`, `delete`, `validate` and `new` are gone. Every MCP
+  tool is also a command, `gridpnt NOUN VERB TARGET`, with the same parameters
+  and, with `--json`, the same result (`catalog list`, `catalog search`,
+  `table show`, `table profile`, `key check`, `duplicates check`, `query run`,
+  `proposal add`), and `gridpnt tools` lists them. Three tools are renamed:
+  `describe_table` is `show_table`, `check_candidate_key` is `check_key` and
+  `propose_statement` is `add_proposal`; `search_catalog` returns `items`. MCP tools
+  carry accurate hints, refuse unknown or out-of-range arguments instead of
+  clamping them, and page with an opaque `cursor` and `next_cursor` in place
+  of `offset`.
 - **`gridpnt config add` offers every database by name:** type a name, or
   pick a kind and then a product; all 116 products and their aliases are
   reachable, and the choice is saved as typed (Presto now saves `presto`).
@@ -217,6 +240,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The Neovim plugin no longer uses `vim.lsp.util.character_offset`, which
+  Neovim 0.13 deprecates.
 - **Stopped warehouses stay stopped:** `gridpnt lsp` never starts a stopped
   Databricks warehouse or resumes a suspended Snowflake one, even when it
   stops partway through a session; once any function read fails, nothing

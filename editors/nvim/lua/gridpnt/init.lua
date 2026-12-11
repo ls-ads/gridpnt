@@ -2,7 +2,7 @@
 --
 -- Everything an editor can have over the Language Server Protocol comes
 -- from `gridpnt lsp`, so every editor gets it. This plugin starts that
--- server and adds only what the protocol cannot do: run a statement in the
+-- server and adds only what the protocol cannot do: send a statement to the
 -- gridpnt beside the editor (opening one if none is running), pick a
 -- buffer's connection and dialect from a list, and find catalog objects.
 -- It runs nothing itself, and stores nothing. See :help gridpnt.
@@ -69,11 +69,15 @@ function M.setup(opts)
   end
 end
 
---- Run in gridpnt the statement under the cursor; `{ selection = true }`
---- runs the last visual selection, `{ lines = { first, last } }` lines.
-function M.run(opts)
-  require("gridpnt.run").run(opts)
+--- Send the statement under the cursor to gridpnt, which runs it;
+--- `{ selection = true }` sends the last visual selection,
+--- `{ lines = { first, last } }` lines.
+function M.send(opts)
+  require("gridpnt.send").send(opts)
 end
+
+--- The old name of send(), kept for configurations that call it (D-058).
+M.run = M.send
 
 --- Choose the current buffer's connection: `name`, or one picked from a
 --- list. `{ write = true }` also writes it into the `gridpnt:` directive.
@@ -96,7 +100,7 @@ end
 --- Go to gridpnt for `connection`, or for the buffer's connection, opening
 --- it in a terminal window if this Neovim has not opened it already.
 function M.open(connection)
-  require("gridpnt.run").open(connection)
+  require("gridpnt.send").open(connection)
 end
 
 return M

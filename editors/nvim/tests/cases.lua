@@ -26,10 +26,10 @@ function cases.attach()
   local notes = H.edit("notes.txt", { "SELECT 1" })
   vim.wait(200)
   H.equal(H.server(notes), nil, "a server for a text file")
-  vim.cmd("GridpntRun")
+  vim.cmd("GridpntSend")
   H.message("no gridpnt language server for this buffer")
 
-  for _, command in ipairs({ "GridpntRun", "GridpntConnection", "GridpntDialect", "GridpntFind", "GridpntOpen" }) do
+  for _, command in ipairs({ "GridpntSend", "GridpntRun", "GridpntConnection", "GridpntDialect", "GridpntFind", "GridpntOpen" }) do
     H.equal(vim.fn.exists(":" .. command), 2, ":" .. command)
   end
   H.equal(vim.fn.maparg("<localleader>r", "n"), "", "a key nobody asked for")
@@ -52,12 +52,14 @@ function cases.help()
     "gridpnt-install",
     "gridpnt-setup",
     "gridpnt-options",
+    "gridpnt-send",
     "gridpnt-run",
     "gridpnt-pane",
     "gridpnt-choose",
     "gridpnt-find",
     "gridpnt-keys",
     "gridpnt-lua",
+    ":GridpntSend",
     ":GridpntRun",
     ":GridpntConnection",
     ":GridpntDialect",
@@ -68,7 +70,7 @@ function cases.help()
   end
 end
 
--- :GridpntRun sends the statement under the cursor, the lines of a range,
+-- :GridpntSend sends the statement under the cursor, the lines of a range,
 -- or with the key in visual mode the selection, to the gridpnt showing the
 -- buffer's connection. tests/nvim_plugin.rs puts a stand-in pane there for
 -- `work` and checks what reaches it: never the directive, never the write.
@@ -86,9 +88,10 @@ function cases.run()
   H.truthy(vim.fn.maparg("<localleader>r", "x") ~= "", "the run key in visual mode")
 
   vim.api.nvim_win_set_cursor(0, { 4, 3 })
-  vim.cmd("GridpntRun")
+  vim.cmd("GridpntSend")
   H.message("gridpnt: sent")
 
+  -- The old name works too (D-058).
   vim.cmd("2GridpntRun")
   H.message("gridpnt: sent")
 
@@ -99,7 +102,7 @@ function cases.run()
 
   -- The pane's own check refuses a write, and the editor hears why.
   vim.api.nvim_win_set_cursor(0, { 6, 0 })
-  vim.cmd("GridpntRun")
+  vim.cmd("GridpntSend")
   H.message("refused (read-only)")
 end
 
@@ -172,7 +175,7 @@ local function describe_panes_on_timeout()
   end)
 end
 
--- With no gridpnt running, :GridpntRun offers to open one in a terminal
+-- With no gridpnt running, :GridpntSend offers to open one in a terminal
 -- window and sends the statement there once it listens. This is the real
 -- gridpnt, on the sandbox's SQLite connection `shop`.
 function cases.pane()
@@ -188,7 +191,7 @@ function cases.pane()
   vim.api.nvim_win_set_cursor(editing, { 2, 0 })
 
   H.answer("Open gridpnt shop")
-  vim.cmd("GridpntRun")
+  vim.cmd("GridpntSend")
   H.message("gridpnt: sent", 40000)
   H.equal(H.asked[1].prompt, "No gridpnt is running for shop", "the offer")
   local float = vim.api.nvim_get_current_win()
@@ -203,7 +206,7 @@ function cases.pane()
   -- brings it back.
   vim.api.nvim_win_close(float, true)
   back()
-  vim.cmd("GridpntRun")
+  vim.cmd("GridpntSend")
   H.message("gridpnt: sent")
   H.truthy(#vim.fn.win_findbuf(term) > 0, "gridpnt shown again")
 
@@ -218,7 +221,7 @@ function cases.pane()
   back()
   local plain = H.edit("plain.sql", { "SELECT 2" })
   H.served(plain)
-  vim.cmd("GridpntRun")
+  vim.cmd("GridpntSend")
   H.message("gridpnt: sent")
 
   -- q quits gridpnt, and its window goes with it.
@@ -232,7 +235,7 @@ function cases.pane()
   back()
   vim.api.nvim_win_set_buf(editing, plain)
   H.answer("shop")
-  vim.cmd("GridpntRun")
+  vim.cmd("GridpntSend")
   H.message("gridpnt: sent", 40000)
   H.equal(H.asked[#H.asked].prompt, "No gridpnt is running. Open one for", "the question")
   local listed = H.command(plain, "gridpnt.useConnection", { vim.uri_from_bufnr(plain) })
@@ -251,7 +254,7 @@ function cases.pane()
   H.served(broken)
   vim.api.nvim_win_set_cursor(0, { 2, 0 })
   H.answer("Open gridpnt broken")
-  vim.cmd("GridpntRun")
+  vim.cmd("GridpntSend")
   H.message("stopped before it took the statement", 20000)
   local split = vim.api.nvim_get_current_win()
   H.equal(vim.api.nvim_win_get_config(split).relative, "", "gridpnt opens in a split")

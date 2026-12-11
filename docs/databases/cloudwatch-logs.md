@@ -10,7 +10,7 @@ reading its results, and signs every request with AWS Signature Version 4.
 | Query language | The CloudWatch Logs Insights query language |
 | Read-only on the server | Yes: the language cannot write, and gridpnt calls only five actions, which list log groups and fields and start, read and stop queries |
 | Write mode | Not available: gridpnt only reads from CloudWatch Logs |
-| Wizard | `gridpnt config add`, then choose `cloudwatchlogs`; or `gridpnt config add NAME --type cloudwatchlogs --region REGION --log-groups GROUPS` |
+| Wizard | `gridpnt config set`, then choose `cloudwatchlogs`; or `gridpnt config set NAME --type cloudwatchlogs --region REGION --log-groups GROUPS` |
 
 ## Quick start
 

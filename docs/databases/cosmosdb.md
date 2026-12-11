@@ -14,7 +14,7 @@ Cosmos DB's Table API has a page of its own:
 | Default port | 443; 8081 for the emulator on this machine |
 | Read-only on the server | Yes: Cosmos DB's query API cannot write, and gridpnt sends only reads; a read-only key or a reader role makes the server refuse writes as well |
 | Write mode | Not available: gridpnt only reads from Cosmos DB |
-| Wizard | `gridpnt config add`, then choose `cosmos`; or `gridpnt config add NAME --type cosmos --host https://ACCOUNT.documents.azure.com --database DB --container CONTAINER` |
+| Wizard | `gridpnt config set`, then choose `cosmos`; or `gridpnt config set NAME --type cosmos --host https://ACCOUNT.documents.azure.com --database DB --container CONTAINER` |
 
 ## Quick start
 

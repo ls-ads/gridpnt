@@ -11,7 +11,7 @@ spreadsheet's list of sheets and one for a range's values.
 | Query language | A1 ranges, such as `People`, `People!A1:D50` or `'Q1 budget'!B:D` |
 | Read-only on the server | Only with read-only access. A service account's token gets only the read-only Sheets scope, and an account with Viewer access cannot change the spreadsheet with any token |
 | Write mode | Not available: gridpnt only reads from Google Sheets |
-| Wizard | `gridpnt config add`, then choose `sheets`; or `gridpnt config add NAME --type sheets --spreadsheet ID` |
+| Wizard | `gridpnt config set`, then choose `sheets`; or `gridpnt config set NAME --type sheets --spreadsheet ID` |
 
 ## Quick start
 
@@ -34,7 +34,7 @@ gridpnt budget
 
 Without `credentials_file`, gridpnt uses Google's usual credentials on
 your machine; see below. Nothing secret is stored in `connections.ini`
-([Credentials](../connections.md#credentials)). `gridpnt config add` with
+([Credentials](../connections.md#credentials)). `gridpnt config set` with
 no flags starts the wizard; choose `sheets` and it asks for the ID, the
 header setting, the credentials file and pins.
 

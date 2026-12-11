@@ -170,7 +170,7 @@ Each line is one JSON object:
 |---|---|
 | `time` | When, in UTC, such as `2026-11-28T09:14:03Z` |
 | `connection` | The connection's name |
-| `tool` | The agent's tool: `run_query`, `propose_statement`, `profile_table`, `check_candidate_key` or `check_duplicates` |
+| `tool` | The agent's tool: `run_query`, `add_proposal`, `profile_table`, `check_key` or `check_duplicates` |
 | `statement` | The statement itself |
 | `classification` | What the check made of it: `read`, `write`, `ddl`, `session`, `multiple`, `empty` or `unknown` |
 | `row_count` | Rows returned, when it ran |
@@ -197,7 +197,7 @@ Besides your settings, gridpnt writes a few files of its own:
   their names, arguments and descriptions, never query results.
 - **The audit log** and **agent proposals**, described above and in
   [AI agents](agents.md). On Linux and macOS only you can read them.
-- **A file for `gridpnt run`** while the grid is open, holding the port it
+- **A file for `gridpnt send`** while the grid is open, holding the port it
   listens on and a random secret. Only you can read it. See
   [Your editor](editor.md).
 

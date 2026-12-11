@@ -11,7 +11,7 @@ TLS, with the same client and checks as for [Cassandra](cassandra.md).
 | Default port | 9042 |
 | Read-only on the server | No: give gridpnt a role with only `SELECT` permission |
 | Write mode | Not available: gridpnt only reads from ScyllaDB |
-| Wizard | `gridpnt config add`, then choose `scylladb`; or `gridpnt config add NAME --type scylladb --host HOST --user USER` |
+| Wizard | `gridpnt config set`, then choose `scylladb`; or `gridpnt config set NAME --type scylladb --host HOST --user USER` |
 
 ## Quick start
 

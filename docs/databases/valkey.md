@@ -12,7 +12,7 @@ TLS, with the same client and the same read-only commands as
 | Default port | 6379 |
 | Read-only on the server | No: Valkey has no read-only session, so sign in as an ACL user that may only read |
 | Write mode | Not available: gridpnt only reads from Valkey |
-| Wizard | `gridpnt config add`, then choose `valkey`; or `gridpnt config add NAME --type valkey --host HOST --user USER` |
+| Wizard | `gridpnt config set`, then choose `valkey`; or `gridpnt config set NAME --type valkey --host HOST --user USER` |
 
 ## Quick start
 

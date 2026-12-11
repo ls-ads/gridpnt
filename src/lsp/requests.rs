@@ -71,7 +71,7 @@ type Answer = Result<Json, Failure>;
 struct Failure {
     code: i64,
     message: String,
-    /// What an editor plugin can act on, such as `gridpnt.run` finding no
+    /// What an editor plugin can act on, such as `gridpnt.send` finding no
     /// gridpnt running.
     data: Option<Json>,
 }
@@ -475,7 +475,7 @@ fn lenses(snapshot: &Snapshot) -> Json {
                 let arguments = json!([snapshot.document.uri, start]);
                 json!({
                     "range": { "start": start, "end": start },
-                    "command": { "title": title, "command": commands::RUN, "arguments": arguments },
+                    "command": { "title": title, "command": commands::SEND, "arguments": arguments },
                     "data": { "title": title, "arguments": arguments },
                 })
             })
@@ -490,7 +490,7 @@ fn resolve_lens(params: &Json) -> Json {
     {
         lens["command"] = json!({
             "title": data.get("title").cloned().unwrap_or(json!("▶ Run")),
-            "command": commands::RUN,
+            "command": commands::SEND,
             "arguments": data.get("arguments").cloned().unwrap_or(json!([])),
         });
     }
@@ -694,7 +694,7 @@ fn execute<W: Write>(shared: &Shared, outbox: &Outbox<W>, params: &Json, snapsho
             let directive = choose(shared, outbox, &uri, |choice| choice.dialect = Some(dialect));
             Ok(json!({ "directive": directive }))
         }
-        commands::RUN => {
+        commands::SEND | commands::SEND_OLD_NAME => {
             let Some(snapshot) = snapshot else {
                 return invalid(format!("{uri} is not open"));
             };
@@ -724,7 +724,7 @@ fn execute<W: Write>(shared: &Shared, outbox: &Outbox<W>, params: &Json, snapsho
             // plugin can show that gridpnt, or, when `data` says none was
             // running, offer to open one.
             let connection = snapshot.context.connection_name();
-            match commands::run(&statement, connection, shared.run_dir.as_deref()) {
+            match commands::send(&statement, connection, shared.run_dir.as_deref()) {
                 Ok(()) => Ok(json!({ "sent": true, "connection": connection })),
                 Err(not_sent) => Err(Failure {
                     code: rpc::REQUEST_FAILED,

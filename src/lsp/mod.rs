@@ -125,7 +125,7 @@ pub struct LspServer {
 struct Shared {
     state: RwLock<State>,
     catalogs: Catalogs,
-    /// Where `gridpnt.run` looks for running instances; `None` for the
+    /// Where `gridpnt.send` looks for running instances; `None` for the
     /// usual place.
     run_dir: Option<PathBuf>,
 }

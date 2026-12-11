@@ -10,7 +10,7 @@ calls, which cost nothing; queries run as Athena query executions.
 | Query language | SQL (Athena's Trino-based dialect) |
 | Read-only on the server | No: use an IAM policy, and Lake Formation permissions, that only read |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `athena`; or `gridpnt config add NAME --type athena --region REGION` |
+| Wizard | `gridpnt config set`, then choose `athena`; or `gridpnt config set NAME --type athena --region REGION` |
 
 ## Quick start
 

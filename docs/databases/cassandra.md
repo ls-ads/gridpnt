@@ -14,7 +14,7 @@ The same client opens [ScyllaDB](scylladb.md) and YugabyteDB's YCQL
 | Default port | 9042 |
 | Read-only on the server | No: give gridpnt a role with only `SELECT` permission |
 | Write mode | Not available: gridpnt only reads from Cassandra |
-| Wizard | `gridpnt config add`, then choose `cassandra`; or `gridpnt config add NAME --type cassandra --host HOST --user USER --keyspace KEYSPACE` |
+| Wizard | `gridpnt config set`, then choose `cassandra`; or `gridpnt config set NAME --type cassandra --host HOST --user USER --keyspace KEYSPACE` |
 
 ## Quick start
 

@@ -12,7 +12,7 @@ covers what differs.
 | Default port | 3306 |
 | Read-only on the server | No: SingleStore refuses MySQL's read-only session switch, so use a user that may only read |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `singlestore`; or `gridpnt config add NAME --type singlestore --host HOST` |
+| Wizard | `gridpnt config set`, then choose `singlestore`; or `gridpnt config set NAME --type singlestore --host HOST` |
 
 ## Quick start
 

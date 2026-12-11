@@ -12,7 +12,7 @@ client, signing in with a token from the AWS CLI. The
 | Default port | 5432 |
 | Read-only on the server | Yes: every query runs in a `READ ONLY` transaction |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `dsql`; or `gridpnt config add NAME --type dsql --host ENDPOINT` |
+| Wizard | `gridpnt config set`, then choose `dsql`; or `gridpnt config set NAME --type dsql --host ENDPOINT` |
 
 ## Quick start
 

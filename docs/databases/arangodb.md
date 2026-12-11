@@ -10,7 +10,7 @@ in one. gridpnt runs AQL through its HTTP cursor API, over HTTP or HTTPS.
 | Default port | 8529 |
 | Read-only on the server | No: sign in as a user with read-only (`ro`) access to the database |
 | Write mode | Not available: gridpnt only reads from ArangoDB |
-| Wizard | `gridpnt config add`, then choose `arangodb`; or `gridpnt config add NAME --type arangodb --host URL --database DB --user USER` |
+| Wizard | `gridpnt config set`, then choose `arangodb`; or `gridpnt config set NAME --type arangodb --host URL --database DB --user USER` |
 
 ## Quick start
 

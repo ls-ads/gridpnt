@@ -11,7 +11,7 @@ reads an Application Insights app; see
 | Query language | KQL |
 | Read-only on the server | Yes: the Logs query API only runs queries |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `azuremonitor`; or `gridpnt config add NAME --type azuremonitor --workspace ID` |
+| Wizard | `gridpnt config set`, then choose `azuremonitor`; or `gridpnt config set NAME --type azuremonitor --workspace ID` |
 
 ## Quick start
 

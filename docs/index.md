@@ -24,7 +24,7 @@ long can be cancelled with `Ctrl-c`. Start with
 
 ## Your editor
 
-`gridpnt run` sends the SQL under your cursor to the gridpnt running beside
+`gridpnt send` sends the SQL under your cursor to the gridpnt running beside
 your editor, which runs it as if you had typed it. `gridpnt lsp` is a
 language server for every query language gridpnt connects to. As you
 type, it marks each statement the read-only check would refuse, completes
@@ -92,7 +92,7 @@ language, ways to sign in and whether it can write.
   credentials, TLS and proxies
 - [Safety](safety.md): the read-only check, write mode, privacy mode and
   the audit log
-- [Your editor](editor.md): `gridpnt run` and `gridpnt lsp`
+- [Your editor](editor.md): `gridpnt send` and `gridpnt lsp`
 - [AI agents](agents.md): `gridpnt mcp`
 - [Keys](keys.md)
 - [Colours](colours.md)

@@ -1,6 +1,6 @@
 # Your editor
 
-Two commands connect gridpnt to the editor you already use. `gridpnt run`
+Two commands connect gridpnt to the editor you already use. `gridpnt send`
 sends SQL from the editor to a running gridpnt. `gridpnt lsp` is a
 language server for every query language gridpnt connects to: it marks
 the statements gridpnt would refuse, completes names from your catalog,
@@ -17,21 +17,21 @@ Open gridpnt in one terminal, or one tmux pane, and send SQL to it from your
 editor or from any other terminal:
 
 ```sh
-echo 'select 1' | gridpnt run
-gridpnt run query.sql
-gridpnt run --to work query.sql       # the gridpnt showing the connection called work
-gridpnt run --to pid:12345 query.sql  # one gridpnt in particular
+echo 'select 1' | gridpnt send
+gridpnt send query.sql
+gridpnt send --to work query.sql       # the gridpnt showing the connection called work
+gridpnt send --to pid:12345 query.sql  # one gridpnt in particular
 ```
 
-`gridpnt run` reads the SQL from the file you name, or from standard input
+`gridpnt send` reads the SQL from the file you name, or from standard input
 when you name none (or name `-`), and leaves out a
 [`gridpnt:` directive](#the-directive) on its first line. The running
 gridpnt checks it with the same
 [read-only check](safety.md#the-read-only-check) and runs it as if you had
 typed it at `:`. The results appear in gridpnt, not in your editor.
 
-When gridpnt accepts the SQL, `gridpnt run` prints nothing and exits with
-status 0. When it refuses it, `gridpnt run` prints the reason and exits
+When gridpnt accepts the SQL, `gridpnt send` prints nothing and exits with
+status 0. When it refuses it, `gridpnt send` prints the reason and exits
 with status 1. On a connection in [write mode](connections.md#write-mode),
 a write opens the usual confirmation in gridpnt, where you type the
 connection's name.
@@ -44,7 +44,7 @@ connection's name.
   write `--to name:NAME` to match it as it is.
 - `--to pid:NUMBER` chooses one process. Press `?` in gridpnt to see its
   own `--to pid:NUMBER` at the top of the help.
-- When several match, `gridpnt run` lists their `--to` choices and sends
+- When several match, `gridpnt send` lists their `--to` choices and sends
   nothing. Inside tmux it first looks at the window you are in: if exactly
   one of them is in that window, the SQL goes there.
 
@@ -54,22 +54,22 @@ Any editor that can pipe text to a command works. In Neovim, these send
 the paragraph under the cursor, or the selected lines:
 
 ```lua
-vim.keymap.set("n", "<leader>r", "vip:w !gridpnt run<CR>")
-vim.keymap.set("x", "<leader>r", ":w !gridpnt run<CR>")
+vim.keymap.set("n", "<leader>r", "vip:w !gridpnt send<CR>")
+vim.keymap.set("x", "<leader>r", ":w !gridpnt send<CR>")
 ```
 
 In Vim, the same in your `.vimrc`:
 
 ```vim
-nnoremap <leader>r vip:w !gridpnt run<CR>
-xnoremap <leader>r :w !gridpnt run<CR>
+nnoremap <leader>r vip:w !gridpnt send<CR>
+xnoremap <leader>r :w !gridpnt send<CR>
 ```
 
-In Helix, select the SQL and run `:pipe-to gridpnt run`. In Emacs, select
-it and use `M-|` (`shell-command-on-region`) with `gridpnt run`.
+In Helix, select the SQL and run `:pipe-to gridpnt send`. In Emacs, select
+it and use `M-|` (`shell-command-on-region`) with `gridpnt send`.
 
 With the [language server](#the-language-server) running, its Run lens
-and the `gridpnt.run` command do the same for the statement under the
+and the `gridpnt.send` command do the same for the statement under the
 cursor, in any query language. The [Neovim plugin](#the-neovim-plugin)
 puts that on a key, and opens gridpnt when none is running.
 
@@ -77,15 +77,15 @@ puts that on a key, and opens gridpnt when none is running.
 
 A running gridpnt listens on this machine only (`127.0.0.1`), on a port
 the system picks, and writes the port and a random 256-bit secret to a
-file only you can read. `gridpnt run` reads that file and sends the secret
+file only you can read. `gridpnt send` reads that file and sends the secret
 with the SQL, so another user on the same machine can reach the port but
 cannot use it. Nothing comes back but `sent` or a refusal: results never
 leave the gridpnt screen. A request larger than 4 MiB is refused.
 
 The file goes when gridpnt quits, and files left by a gridpnt that stopped
-without tidying up are removed the next time `gridpnt run` looks.
+without tidying up are removed the next time `gridpnt send` looks.
 [Files](cli.md#files) says where they live. If gridpnt cannot listen, it
-works as usual; only `gridpnt run` cannot reach it.
+works as usual; only `gridpnt send` cannot reach it.
 
 ## The language server
 
@@ -226,7 +226,7 @@ Of gridpnt's query languages, Helix knows SQL. For another, add a
 `[[language]]` of your own that lists its `file-types` and
 `language-servers = ["gridpnt"]`. In Helix, choose a document's connection
 with a [directive](#the-directive), and send a statement with
-`:pipe-to gridpnt run` as above.
+`:pipe-to gridpnt send` as above.
 
 #### Zed
 
@@ -367,7 +367,7 @@ both, in a comment that starts `gridpnt:`:
 - An unknown setting, connection or dialect gets a warning where it is
   written, and is ignored.
 - The line is never part of a statement, so it is never checked, run or
-  sent to a database. `gridpnt run` leaves it out too.
+  sent to a database. `gridpnt send` leaves it out too.
 
 ### Commands
 
@@ -378,10 +378,10 @@ protocol's `workspace/executeCommand`:
 |---|---|---|
 | `gridpnt.useConnection` | The document's URI, then a connection's name | Uses that connection for the document until the server stops, in its dialect unless you chose another with `gridpnt.useDialect`. It answers with the edit that writes the choice into the document's [directive](#the-directive), for an editor to offer. With the URI alone, it answers with the names it knows and the one the document uses. |
 | `gridpnt.useDialect` | The document's URI, then a dialect's name | Uses that dialect for the document until the server stops, and answers with the same kind of edit. With the URI alone, it answers with every dialect's `id` and `name`, and the one the document uses. |
-| `gridpnt.run` | The document's URI, then a position or a range | Sends the statement at that position, or the text of that range, such as a selection, to the gridpnt showing the document's connection, as `gridpnt run --to NAME` would, or as `gridpnt run` would when the document has no connection. The directive line is never sent. |
+| `gridpnt.send` | The document's URI, then a position or a range | Sends the statement at that position, or the text of that range, such as a selection, to the gridpnt showing the document's connection, as `gridpnt send --to NAME` would, or as `gridpnt send` would when the document has no connection. The directive line is never sent. |
 | `gridpnt.describe` | A `gridpnt://catalog/` URI, as workspace symbols give | Answers with the object's connection, the name a query writes for it, and what the catalog holds about it, in Markdown. |
 
-The Run lens above each statement sends `gridpnt.run` for you. The
+The Run lens above each statement sends `gridpnt.send` for you. The
 language server never runs a statement itself: the gridpnt that receives
 it checks it again and runs it as if you had typed it at `:`, so a write
 on a connection with `write = on` still waits for you to type the
@@ -1485,7 +1485,7 @@ A small plugin for Neovim 0.10 or newer, in the repository's
 
 Everything else comes from the [language server](#the-language-server),
 which the plugin starts. Neither runs a statement itself: the gridpnt that
-receives one checks it and runs it, as with `gridpnt run`.
+receives one checks it and runs it, as with `gridpnt send`.
 
 ### Installing it
 
@@ -1528,7 +1528,7 @@ has none for, such as `.kql` and `.promql`. Its options are all optional:
 
 | Command | What it does |
 |---|---|
-| `:GridpntRun` | Runs the statement under the cursor; with a range, such as `:'<,'>GridpntRun`, those lines |
+| `:GridpntSend` | Runs the statement under the cursor; with a range, such as `:'<,'>GridpntRun`, those lines |
 | `:GridpntConnection [NAME]` | Uses the connection `NAME`, or one chosen from a list, which marks the one in use; after a choice from the list, offers to write it into the directive. With `!`, writes it without asking. |
 | `:GridpntDialect [NAME]` | The same for the dialect |
 | `:GridpntFind [TEXT]` | Finds catalog objects whose names match, then inserts the name of the one you choose or shows its details |
@@ -1543,7 +1543,7 @@ leaves another out.
 
 ### Running a statement
 
-The statement goes where `gridpnt run --to NAME` would send it: to the
+The statement goes where `gridpnt send --to NAME` would send it: to the
 gridpnt showing the document's connection or, for a document with no
 connection, to the one gridpnt that is running. Neovim says
 `gridpnt: sent` when it arrives, and the reason when gridpnt refuses it.

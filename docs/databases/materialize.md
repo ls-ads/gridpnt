@@ -12,7 +12,7 @@ page applies; this page covers what differs.
 | Default port | 6875 |
 | Read-only on the server | Yes: every query runs in a `READ ONLY` transaction |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `materialize`; or `gridpnt config add NAME --type materialize --host HOST --database DB` |
+| Wizard | `gridpnt config set`, then choose `materialize`; or `gridpnt config set NAME --type materialize --host HOST --database DB` |
 
 ## Quick start
 

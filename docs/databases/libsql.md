@@ -11,7 +11,7 @@ Hrana protocol's `/v2/pipeline` endpoint.
 | Default port | 443 over HTTPS; 8080 for a bare host name on this machine, which uses plain HTTP |
 | Read-only on the server | Yes: every query runs in a `BEGIN READONLY` transaction that is then rolled back |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type turso --host libsql://DATABASE-ORG.turso.io` |
+| Wizard | `gridpnt config set NAME --type turso --host libsql://DATABASE-ORG.turso.io` |
 
 ## Quick start
 
@@ -28,7 +28,7 @@ gridpnt turso_prod
 
 Turso's command-line tool makes a token for one database with
 `turso db tokens create mydb`; add `--read-only` for a token that cannot
-write. `gridpnt config add` with no flags starts the wizard; choose
+write. `gridpnt config set` with no flags starts the wizard; choose
 `libsql`.
 
 ## Sign-in methods

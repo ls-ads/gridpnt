@@ -10,7 +10,7 @@ Execution API. Databricks on AWS, Azure and Google Cloud work the same way.
 | Query language | SQL (Databricks SQL) |
 | Read-only on the server | No: Databricks has no read-only session, so use a token that can only read |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `databricks`; or `gridpnt config add NAME --type databricks --warehouse ID` |
+| Wizard | `gridpnt config set`, then choose `databricks`; or `gridpnt config set NAME --type databricks --warehouse ID` |
 
 ## Quick start
 
@@ -32,7 +32,7 @@ The warehouse ID is the last part of the warehouse's HTTP path, which its
 Connection details tab shows as `/sql/1.0/warehouses/1234567890abcdef`.
 Queries run only on a SQL warehouse; all-purpose clusters are not used.
 
-`gridpnt config add` with no flags starts the wizard, which lists the
+`gridpnt config set` with no flags starts the wizard, which lists the
 profiles it finds in `~/.databrickscfg` and asks for the rest.
 
 Without a profile, give the workspace address and export a token:

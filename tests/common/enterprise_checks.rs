@@ -99,7 +99,7 @@ pub fn mcp_lsp(kind: &str, server: &Server) {
     let cmds = [
         ("run_query", json!({"sql":"SELECT error_canary"})),
         ("profile_table", json!({"path":["APP","people"]})),
-        ("check_candidate_key", json!({"path":["APP","people"],"columns":["id"]})),
+        ("check_key", json!({"path":["APP","people"],"columns":["id"]})),
     ];
     let mut input = String::new();
     for (i, (name, args)) in cmds.into_iter().enumerate() {

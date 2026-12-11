@@ -11,7 +11,7 @@ ever sends `GET` requests, opens no workbook session and saves nothing.
 | Query language | A1 ranges, such as `People`, `People!A1:D50` or `'Q1 budget'!B:D` |
 | Read-only on the server | Only with view-only access. Graph's workbook API wants a token that may write even to read, so the file's own sharing is the barrier: use an account that can only view the workbook |
 | Write mode | Not available: gridpnt only reads from Excel Online |
-| Wizard | `gridpnt config add`, then choose `excelonline`; or `gridpnt config add NAME --type excelonline --path /Reports/Q3.xlsx` |
+| Wizard | `gridpnt config set`, then choose `excelonline`; or `gridpnt config set NAME --type excelonline --path /Reports/Q3.xlsx` |
 
 ## Quick start
 
@@ -31,7 +31,7 @@ gridpnt q3
 ```
 
 No token is stored in `connections.ini`
-([Credentials](../connections.md#credentials)). `gridpnt config add` with
+([Credentials](../connections.md#credentials)). `gridpnt config set` with
 no flags starts the wizard; choose `excelonline` and it asks for the
 OneDrive path, or a SharePoint site, or a drive and item.
 

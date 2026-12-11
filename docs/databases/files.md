@@ -11,7 +11,7 @@ nothing else.
 | Query language | SQL (DuckDB dialect) |
 | Read-only on the server | Yes: DuckDB reads the file in safe mode, allowed that file and nothing else |
 | Write mode | Not available: `write = on` is refused for DuckDB |
-| Wizard | `gridpnt config add NAME --type duckdb --path FILE` |
+| Wizard | `gridpnt config set NAME --type duckdb --path FILE` |
 
 ## Quick start
 

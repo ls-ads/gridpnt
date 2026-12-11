@@ -12,7 +12,7 @@ server.
 | Default port | 9000 |
 | Read-only on the server | No: the HTTP API runs any statement. Make the server read-only (`http.security.readonly`) or, on QuestDB Enterprise, use a user that can only read |
 | Write mode | Not available: gridpnt only reads from QuestDB |
-| Wizard | `gridpnt config add`, then choose `questdb`; or `gridpnt config add NAME --type questdb --host HOST` |
+| Wizard | `gridpnt config set`, then choose `questdb`; or `gridpnt config set NAME --type questdb --host HOST` |
 
 ## Quick start
 

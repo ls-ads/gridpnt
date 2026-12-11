@@ -12,7 +12,7 @@ database or CLPPlus for a host and port.
 | Default port | 50000, the database's port (for CLPPlus, and for the REST service's own connection) |
 | Read-only on the server | No: Db2 has no read-only session here. The command-line clients roll back after every query, but use a user with read-only privileges |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type db2 --host https://REST-HOST:PORT --database DB --user USER` |
+| Wizard | `gridpnt config set NAME --type db2 --host https://REST-HOST:PORT --database DB --user USER` |
 
 ## Quick start
 
@@ -59,7 +59,7 @@ user = report_reader
 uses a command-line client when `cli` or `cli_path` is set or `host` is not
 an `http://` or `https://` URL (or there is no `host`), and the REST service
 otherwise. The client is `clpplus` when there is a `host`, else `db2`.
-`gridpnt config add` with no flags starts the wizard; choose `db2`.
+`gridpnt config set` with no flags starts the wizard; choose `db2`.
 
 ## Sign-in methods
 

@@ -11,7 +11,7 @@ or newer, on your own servers or hosted.
 | Default port | 9200 for a bare host name; a URL keeps its own port |
 | Read-only on the server | Yes: ES\|QL has no command that changes data |
 | Write mode | Not available: gridpnt only reads from Elasticsearch |
-| Wizard | `gridpnt config add`, then choose `elasticsearch`; or `gridpnt config add NAME --type elasticsearch --host HOST` |
+| Wizard | `gridpnt config set`, then choose `elasticsearch`; or `gridpnt config set NAME --type elasticsearch --host HOST` |
 
 ## Quick start
 
@@ -32,7 +32,7 @@ gridpnt logs
 ```
 
 With an API key instead, leave `user` out and export `ELASTIC_API_KEY`.
-`gridpnt config add` with no flags starts the wizard; choose
+`gridpnt config set` with no flags starts the wizard; choose
 `elasticsearch` and it asks for the host, port, user, sign-in method,
 `sslmode` and pins.
 
@@ -46,7 +46,7 @@ When `auth` names a method, gridpnt uses that one only, and for `apikey`,
 
 There is no AWS signing for this type. `auth = aws` (also `iam` or
 `sigv4`) is refused when `connections.ini` is read, so
-`gridpnt config check` and `gridpnt config add` report it too, and the
+`gridpnt config check` and `gridpnt config set` report it too, and the
 wizard does not offer it. AWS signing is for Amazon OpenSearch Service,
 whose domains run OpenSearch, or Elasticsearch 7.10 at most: none of them
 has ES|QL. For an OpenSearch domain or OpenSearch Serverless, use

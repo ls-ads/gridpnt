@@ -292,13 +292,13 @@ fn sqlite_privacy_mode_never_leaks_cells_min_max_or_duplicates() {
         &mut session,
         &[
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_catalog","arguments":{}}}),
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["secrets"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["secrets"]}}}),
             // Attempt to pass spoofed privacy-override flags in tool arguments.
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM secrets","privacy":false,"agent_privacy":"off","privacy_mode":false}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM single_row"}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["secrets"]}}}),
             json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["single_row"]}}}),
-            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"check_candidate_key","arguments":{"path":["secrets"],"columns":["email"]}}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"check_key","arguments":{"path":["secrets"],"columns":["email"]}}}),
             json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"check_duplicates","arguments":{"path":["secrets"],"columns":["email"]}}}),
             // Database error on a missing column/table must be scrubbed too.
             json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT nope FROM secrets"}}}),
@@ -678,7 +678,7 @@ fn elasticsearch_agent_sessions_are_shape_only_and_never_profile() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["people"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["people"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"ROW typed_sample"}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"FROM people | WHERE missing == 1"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM people"}}}),
@@ -783,7 +783,7 @@ fn firebird_agent_sessions_are_shape_only() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["PEOPLE"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["PEOPLE"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT typed_sample"}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT nope"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT blob_rows"}}}),
@@ -870,7 +870,7 @@ fn cassandra_agent_sessions_are_shape_only_and_never_profile() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["shop","people"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["shop","people"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT typed_sample"}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT nope"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["shop","people"]}}}),
@@ -1033,7 +1033,7 @@ fn neo4j_agent_sessions_are_shape_only_and_never_profile() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":people}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":people}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"RETURN typed_sample"}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"RETURN server_error"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":people}}}),
@@ -1107,7 +1107,7 @@ fn mongodb_mcp_withholds_cells_computed_headers_and_error_details() {
                 "run_query",
                 json!({"sql":"db.people.aggregate([{$replaceWith:{$arrayToObject:'$entries'}}])"}),
             ),
-            call(5, "describe_table", json!({"path":["shop","people"]})),
+            call(5, "show_table", json!({"path":["shop","people"]})),
         ],
     );
     for expected in [
@@ -1189,7 +1189,7 @@ fn dynamodb_agent_sessions_are_shape_only_and_never_profile() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["Secret"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["Secret"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM \"Secret\""}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM \"server_error\""}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["Secret"]}}}),
@@ -1263,7 +1263,7 @@ fn d1_agent_sessions_are_shape_only() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["people"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["people"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT secret FROM vault"}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM nosuch"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM people"}}}),
@@ -1342,7 +1342,7 @@ fn kusto_agent_sessions_are_shape_only_and_refuse_data_named_columns() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":[kusto_mock::DATABASE,"people"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":[kusto_mock::DATABASE,"people"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"secret_cells"}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"server_error"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"T | evaluate pivot(name)"}}}),
@@ -1415,7 +1415,7 @@ fn cosmos_agent_sessions_are_shape_only_and_hide_keys_taken_from_data() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["shop","people"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["shop","people"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM c"}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT VALUE c.byUser FROM c"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT c.missing.field FROM c"}}}),
@@ -1648,7 +1648,7 @@ fn assert_shape_only_with_canaries(
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":describe}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":describe}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":read}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":missing}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":write}}}),
@@ -1916,7 +1916,7 @@ fn prometheus_agent_sessions_are_shape_only() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["vault_secret"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["vault_secret"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"vault_secret"}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"rate(nope[5m])"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM up"}}}),
@@ -2731,7 +2731,7 @@ fn cloudwatch_agent_sessions_are_warned_once_then_shape_only() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["vault"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["vault"]}}}),
             call(2, read),
             call(3, read),
             call(4, broken),
@@ -2932,7 +2932,7 @@ fn azure_monitor_agent_sessions_are_shape_only_and_refuse_data_named_columns() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["vault"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["vault"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"vault"}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"nosuch | take 1"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"vault | evaluate pivot(secret)"}}}),
@@ -3132,7 +3132,7 @@ fn assert_header_cells_stay_hidden(backend: Box<dyn Backend>, name: &str) {
     let output = run_mcp(
         &mut session,
         &[
-            call(1, "describe_table", json!({"path": ["vault"]})),
+            call(1, "show_table", json!({"path": ["vault"]})),
             call(2, "list_catalog", json!({"path": ["vault"]})),
             call(3, "search_catalog", json!({"pattern": "CANARY_SHEETS"})),
             call(4, "run_query", json!({"sql": "vault"})),
@@ -3144,7 +3144,7 @@ fn assert_header_cells_stay_hidden(backend: Box<dyn Backend>, name: &str) {
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("column_2") && text(0).contains("\"B\""), "{}", text(0));
     assert!(text(1).contains("column_1"), "{}", text(1));
-    assert!(text(2).contains("\"matches\":[]"), "{}", text(2));
+    assert!(text(2).contains("\"items\":[]"), "{}", text(2));
     assert!(
         text(3).contains("column_2") && text(3).contains("privacy_mode"),
         "{}",
@@ -3190,7 +3190,7 @@ fn google_sheets_header_cells_never_reach_an_agent() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["vault"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["vault"]}}}),
         ],
     );
     assert!(output.contains(spreadsheet_mock::HEADER_SECRET), "{output}");
@@ -3262,7 +3262,7 @@ fn firebase_keys_and_field_names_never_reach_an_agent() {
         &mut session,
         &[
             call(1, "list_catalog", json!({})),
-            call(2, "describe_table", json!({"path": ["vault"]})),
+            call(2, "show_table", json!({"path": ["vault"]})),
             call(3, "search_catalog", json!({"pattern": "CANARY_RTDB"})),
             call(4, "run_query", json!({"sql": "{\"path\": \"vault\"}"})),
             call(5, "run_query", json!({"sql": "{\"path\": \"locked\"}"})),
@@ -3277,7 +3277,7 @@ fn firebase_keys_and_field_names_never_reach_an_agent() {
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("vault"), "{}", text(0));
     assert!(text(1).contains("$key") && text(1).contains("column_2"), "{}", text(1));
-    assert!(text(2).contains("\"matches\":[]"), "{}", text(2));
+    assert!(text(2).contains("\"items\":[]"), "{}", text(2));
     assert!(
         text(3).contains("$key") && text(3).contains("column_2") && text(3).contains("privacy_mode"),
         "{}",
@@ -3491,7 +3491,7 @@ fn etcd_agent_sessions_are_shape_only() {
     let output = run_mcp(
         &mut session,
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe_table","arguments":{"path":["/vault/"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["/vault/"]}}}),
             call(2, r#"{"prefix": "/vault/"}"#),
             call(3, r#"{"prefix": "/denied/"}"#),
             call(4, r#"{"key": "/vault/secret", "value": "b3ZlcndyaXR0ZW4="}"#),

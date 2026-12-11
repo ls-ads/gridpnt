@@ -11,7 +11,7 @@ from the index and settings routes.
 | Default port | 7700 |
 | Read-only on the server | Yes: gridpnt sends only searches and reads of the index list, an index and its settings |
 | Write mode | Not available: gridpnt only reads from Meilisearch |
-| Wizard | `gridpnt config add`, then choose `meilisearch`; or `gridpnt config add NAME --type meilisearch --host HOST --index INDEX` |
+| Wizard | `gridpnt config set`, then choose `meilisearch`; or `gridpnt config set NAME --type meilisearch --host HOST --index INDEX` |
 
 ## Quick start
 

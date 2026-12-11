@@ -9,7 +9,7 @@ local M = {}
 -- The keys `keymaps = true` maps in each buffer the server serves. Any of
 -- them can be changed, or turned off with false, through `keymaps = { ... }`.
 M.default_keys = {
-  run = "<localleader>r",
+  send = "<localleader>r",
   connection = "<localleader>c",
   dialect = "<localleader>d",
   find = "<localleader>f",
@@ -41,7 +41,8 @@ local function argument(command)
   return command.args ~= "" and command.args or nil
 end
 
---- Define :GridpntRun, :GridpntConnection, :GridpntDialect, :GridpntFind
+--- Define :GridpntSend (and its old name :GridpntRun), :GridpntConnection,
+--- :GridpntDialect, :GridpntFind
 --- and :GridpntOpen, and the reader for gridpnt://catalog/ buffers.
 function M.define()
   local function gridpnt()
@@ -50,13 +51,19 @@ function M.define()
   local define = vim.api.nvim_create_user_command
   local connections = complete_from("gridpnt.useConnection", "connections")
 
-  define("GridpntRun", function(command)
+  local function send(command)
     if command.range > 0 then
-      gridpnt().run({ lines = { command.line1, command.line2 } })
+      gridpnt().send({ lines = { command.line1, command.line2 } })
     else
-      gridpnt().run()
+      gridpnt().send()
     end
-  end, { range = true, desc = "Run the statement under the cursor, or the lines in the range, in gridpnt" })
+  end
+  define("GridpntSend", send, {
+    range = true,
+    desc = "Send the statement under the cursor, or the lines in the range, to gridpnt",
+  })
+  -- The old name, kept so existing mappings work (D-058).
+  define("GridpntRun", send, { range = true, desc = "The old name of :GridpntSend" })
 
   define("GridpntConnection", function(command)
     gridpnt().connection(argument(command), { write = command.bang })
@@ -99,7 +106,12 @@ function M.map(bufnr, keys)
   if keys == true then
     keys = M.default_keys
   elseif type(keys) == "table" then
-    keys = vim.tbl_extend("force", M.default_keys, keys)
+    local chosen = keys
+    keys = vim.tbl_extend("force", M.default_keys, chosen)
+    -- `run` is the old name of `send` (D-058).
+    if chosen.run ~= nil and chosen.send == nil then
+      keys.send = chosen.run
+    end
   else
     return
   end
@@ -109,10 +121,10 @@ function M.map(bufnr, keys)
     end
   end
   local gridpnt = require("gridpnt")
-  map("n", keys.run, gridpnt.run, "run the statement under the cursor")
-  map("x", keys.run, function()
-    gridpnt.run({ selection = true })
-  end, "run the selection")
+  map("n", keys.send, gridpnt.send, "send the statement under the cursor")
+  map("x", keys.send, function()
+    gridpnt.send({ selection = true })
+  end, "send the selection")
   map("n", keys.connection, gridpnt.connection, "choose the buffer's connection")
   map("n", keys.dialect, gridpnt.dialect, "choose the buffer's dialect")
   map("n", keys.find, gridpnt.find, "find in the catalog")

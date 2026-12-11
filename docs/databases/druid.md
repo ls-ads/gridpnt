@@ -10,7 +10,7 @@ and reads each reply as it arrives.
 | Default port | 8888 (the Router) |
 | Read-only on the server | Yes: Druid's SQL query API cannot write |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `druid`; or `gridpnt config add NAME --type druid --host URL` |
+| Wizard | `gridpnt config set`, then choose `druid`; or `gridpnt config set NAME --type druid --host URL` |
 
 ## Quick start
 

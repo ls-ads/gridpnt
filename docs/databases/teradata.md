@@ -11,7 +11,7 @@ needed on your machine.
 | Default port | 1443, the Query Service's usual port, for a bare host name |
 | Read-only on the server | No: the Query Service has no read-only session, so use a user granted only `SELECT` |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type teradata --host HOST --system SYSTEM --user USER` |
+| Wizard | `gridpnt config set NAME --type teradata --host HOST --system SYSTEM --user USER` |
 
 ## Quick start
 
@@ -30,7 +30,7 @@ gridpnt td
 
 `system` is the name the Query Service gives the database system. If the
 service sits under a path, such as `/api/query`, include it in `host`.
-`gridpnt config add` with no flags starts the wizard; choose `teradata`.
+`gridpnt config set` with no flags starts the wizard; choose `teradata`.
 
 ## Sign-in methods
 

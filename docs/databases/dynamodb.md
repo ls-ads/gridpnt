@@ -11,7 +11,7 @@ over HTTPS, signing every request with AWS Signature Version 4.
 | Default port | 443 (HTTPS) |
 | Read-only on the server | No: use an IAM policy that allows only `dynamodb:PartiQLSelect`, `dynamodb:ListTables` and `dynamodb:DescribeTable` |
 | Write mode | Not available: gridpnt only reads from DynamoDB |
-| Wizard | `gridpnt config add`, then choose `dynamodb`; or `gridpnt config add NAME --type dynamodb --region REGION --profile PROFILE` |
+| Wizard | `gridpnt config set`, then choose `dynamodb`; or `gridpnt config set NAME --type dynamodb --region REGION --profile PROFILE` |
 
 ## Quick start
 

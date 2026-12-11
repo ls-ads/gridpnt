@@ -11,7 +11,7 @@ client libraries.
 | Query language | SQL (Oracle dialect) |
 | Read-only on the server | Yes: every query runs in a read-only transaction (`SET TRANSACTION READ ONLY`) that is then rolled back |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type oracle --host https://ORDS-HOST --schema SCHEMA --user USER` |
+| Wizard | `gridpnt config set NAME --type oracle --host https://ORDS-HOST --schema SCHEMA --user USER` |
 
 ## Quick start
 
@@ -46,7 +46,7 @@ user = report_reader
 
 `mode = ords` or `mode = sqlcl` chooses the way in. Without `mode`, gridpnt
 uses SQLcl when `connect` or `sqlcl_path` is set or `host` is not an
-`http://` or `https://` URL, and ORDS otherwise. `gridpnt config add` with
+`http://` or `https://` URL, and ORDS otherwise. `gridpnt config set` with
 no flags starts the wizard; choose `oracle`.
 
 ## Sign-in methods

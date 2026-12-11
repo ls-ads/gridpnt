@@ -150,13 +150,13 @@ block marked `mermaid`.
 The wizard asks for a name, a type, and only the settings that type needs:
 
 ```sh
-gridpnt config add
+gridpnt config set
 ```
 
 Or give it everything at once:
 
 ```sh
-gridpnt config add shop --type postgres --host db.example.com --database shop --user reader
+gridpnt config set shop --type postgres --host db.example.com --database shop --user reader
 ```
 
 Either way it saves the connection to `connections.ini` and shows how to

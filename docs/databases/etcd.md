@@ -11,7 +11,7 @@ over HTTP or HTTPS, and makes no other call.
 | Default port | 2379 |
 | Read-only on the server | Yes: gridpnt calls only the range read (and sign-in), which cannot write |
 | Write mode | Not available: gridpnt only reads from etcd |
-| Wizard | `gridpnt config add`, then choose `etcd`; or `gridpnt config add NAME --type etcd --host URL --user USER` |
+| Wizard | `gridpnt config set`, then choose `etcd`; or `gridpnt config set NAME --type etcd --host URL --user USER` |
 
 ## Quick start
 

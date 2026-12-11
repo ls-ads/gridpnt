@@ -12,7 +12,7 @@ you turn TLS off, and you query it as you query
 | Default port | 27017 |
 | Read-only on the server | No: sign in as a user with only the `read` role, or connect to the cluster's reader endpoint |
 | Write mode | Not available: gridpnt only reads from DocumentDB |
-| Wizard | `gridpnt config add`, then choose `documentdb`; or `gridpnt config add NAME --type documentdb --host HOST --user USER --ssl-ca FILE` |
+| Wizard | `gridpnt config set`, then choose `documentdb`; or `gridpnt config set NAME --type documentdb --host HOST --user USER --ssl-ca FILE` |
 
 ## Quick start
 

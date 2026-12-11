@@ -11,7 +11,7 @@ records nearest a vector, records by id, or records in Chroma's own order.
 | Default port | 8000 |
 | Read-only on the server | No: gridpnt calls only Chroma's read endpoints, and its own check is the barrier it relies on |
 | Write mode | Not available: gridpnt only reads from Chroma |
-| Wizard | `gridpnt config add`, then choose `chroma`; or `gridpnt config add NAME --type chroma --host URL` |
+| Wizard | `gridpnt config set`, then choose `chroma`; or `gridpnt config set NAME --type chroma --host URL` |
 
 ## Quick start
 
@@ -43,7 +43,7 @@ gridpnt notes_cloud
 ```
 
 The token comes from the environment, never from `connections.ini`
-([Credentials](../connections.md#credentials)). `gridpnt config add` with
+([Credentials](../connections.md#credentials)). `gridpnt config set` with
 no flags starts the wizard; choose `chroma` and it asks for the URL, the
 database, the tenant, a default collection and pins.
 

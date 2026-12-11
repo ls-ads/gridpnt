@@ -12,7 +12,7 @@ Google Cloud and Azure.
 | Default port | 9090 for a bare host name; a URL keeps its own port |
 | Read-only on the server | Yes: PromQL cannot write, and gridpnt calls only the query, label and metadata APIs |
 | Write mode | Not available: gridpnt only reads from Prometheus |
-| Wizard | `gridpnt config add`, then choose `prometheus`; or `gridpnt config add NAME --type prometheus --host HOST` |
+| Wizard | `gridpnt config set`, then choose `prometheus`; or `gridpnt config set NAME --type prometheus --host HOST` |
 
 ## Quick start
 

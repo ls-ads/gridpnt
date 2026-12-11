@@ -15,7 +15,7 @@ MySQL-compatible databases listed under [See also](#see-also).
 | Default port | 3306 |
 | Read-only on the server | Yes: the session is read-only and every query runs in a `READ ONLY` transaction |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `mysql`; or `gridpnt config add NAME --type mysql --host HOST` |
+| Wizard | `gridpnt config set`, then choose `mysql`; or `gridpnt config set NAME --type mysql --host HOST` |
 
 ## Quick start
 

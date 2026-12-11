@@ -11,7 +11,7 @@ catalog read-only and reads the tables' files.
 | Query language | SQL (DuckDB dialect) |
 | Read-only on the server | Yes: DuckDB attaches the catalog read-only |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `iceberg`; or `gridpnt config add NAME --type iceberg --uri URL --warehouse NAME` |
+| Wizard | `gridpnt config set`, then choose `iceberg`; or `gridpnt config set NAME --type iceberg --uri URL --warehouse NAME` |
 
 ## Quick start
 

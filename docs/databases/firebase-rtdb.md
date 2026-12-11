@@ -11,7 +11,7 @@ reads it through the database's REST API, with plain `GET`s of
 | Default port | 443 (HTTPS); 9000 for the emulator on this machine |
 | Read-only on the server | Yes: gridpnt sends only `GET`s, which never write, and no method override |
 | Write mode | Not available: gridpnt only reads from the Firebase Realtime Database |
-| Wizard | `gridpnt config add`, then choose `firebase`; or `gridpnt config add NAME --type firebase --database NAME --region REGION` |
+| Wizard | `gridpnt config set`, then choose `firebase`; or `gridpnt config set NAME --type firebase --database NAME --region REGION` |
 
 ## Quick start
 

@@ -11,7 +11,7 @@ object. Weaviate Cloud works the same way as a server of your own.
 | Default port | 8080 |
 | Read-only on the server | Only with a key that may only read. gridpnt sends only GraphQL `Get` queries, but Weaviate's own authorization decides what the key may do |
 | Write mode | Not available: gridpnt only reads from Weaviate |
-| Wizard | `gridpnt config add`, then choose `weaviate`; or `gridpnt config add NAME --type weaviate --host URL` |
+| Wizard | `gridpnt config set`, then choose `weaviate`; or `gridpnt config set NAME --type weaviate --host URL` |
 
 ## Quick start
 
@@ -38,7 +38,7 @@ type = weaviate
 host = localhost               ; http://localhost:8080, no key needed
 ```
 
-`gridpnt config add` with no flags starts the wizard; choose `weaviate`.
+`gridpnt config set` with no flags starts the wizard; choose `weaviate`.
 
 ## Sign-in methods
 

@@ -12,7 +12,7 @@ the same way as a server of your own.
 | Default port | 6333 |
 | Read-only on the server | Only with a read-only API key. gridpnt calls only Qdrant's read endpoints, but the key decides what the server allows |
 | Write mode | Not available: gridpnt only reads from Qdrant |
-| Wizard | `gridpnt config add`, then choose `qdrant`; or `gridpnt config add NAME --type qdrant --host URL` |
+| Wizard | `gridpnt config set`, then choose `qdrant`; or `gridpnt config set NAME --type qdrant --host URL` |
 
 ## Quick start
 
@@ -40,7 +40,7 @@ type = qdrant
 host = localhost               ; http://localhost:6333, no key needed
 ```
 
-`gridpnt config add` with no flags starts the wizard; choose `qdrant` and
+`gridpnt config set` with no flags starts the wizard; choose `qdrant` and
 it asks for the URL, a default collection and pins.
 
 ## Sign-in methods

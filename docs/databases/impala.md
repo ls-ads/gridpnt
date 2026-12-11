@@ -10,7 +10,7 @@ Thrift protocol itself over TCP or HTTP(S), with no JDBC or ODBC driver.
 | Default port | 21050 over TCP, 28000 over HTTP |
 | Read-only on the server | No: Impala has no read-only session, so grant only `SELECT` (Ranger or Sentry) |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `impala`; or `gridpnt config add NAME --type impala --host HOST` |
+| Wizard | `gridpnt config set`, then choose `impala`; or `gridpnt config set NAME --type impala --host HOST` |
 
 ## Quick start
 

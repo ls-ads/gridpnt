@@ -20,15 +20,19 @@ gridpnt config — manage connections.ini (never stores passwords or tokens)
 
 Usage:
   gridpnt config                    show config paths and configured connections
-  gridpnt config add [NAME] [FLAGS] add or update a connection (interactive if flags omitted)
-  gridpnt config list               list configured connections
+  gridpnt config set [NAME] [FLAGS] add a connection, or change the settings given of one;
+                                    with only a name, asks its questions at a terminal
+  gridpnt config list               list the connections, with every agent setting
   gridpnt config show NAME          print one connection's block from connections.ini
-  gridpnt config remove NAME        remove a connection from connections.ini
+  gridpnt config remove NAME [--yes]  remove a connection; asks first unless --yes
   gridpnt config path               print the path to connections.ini
   gridpnt config edit               open connections.ini in $VISUAL / $EDITOR and validate it
-  gridpnt config check              validate connections.ini and colors.ini
+  gridpnt config check [NAME]       validate connections.ini and colors.ini, or one connection
 
-Flags for `gridpnt config add NAME` (`--host=x` works as `--host x`, and `_` as `-`).
+`gridpnt config add` is the old name of `set`. A change that gives an agent more (privacy
+off, comments or queries on) asks for the connection's name, typed at a terminal.
+
+Flags for `gridpnt config set NAME` (`--host=x` works as `--host x`, and `_` as `-`).
 Each database's page says which settings it reads.
 
 Every connection:
@@ -38,10 +42,10 @@ Every connection:
   --agent-privacy on|off  privacy mode for `gridpnt mcp` (default on)
   --agent-comments on|off  catalog comments for agents (default on only without privacy mode)
   --agent-queries on|off  agents' own read-only queries (default on)
-  -f, --force        replace an existing connection without asking
+  -f, --force        replace an existing connection's settings rather than change them
   --type TYPE        the kind of database, one of:";
 
-/// The rest of the flags of `gridpnt config add`, grouped, with the
+/// The rest of the flags of `gridpnt config set`, grouped, with the
 /// databases that read each. It starts with a line break rather than `\`,
 /// which would also swallow the indent of a first flag. tests/docs.rs checks
 /// that the help names every flag in `add_flags`.
@@ -203,7 +207,7 @@ fn type_list() -> String {
 
 const STARTER_INI: &str = "\
 # gridpnt connections — credentials are never stored here.
-# Run `gridpnt config add` for an interactive setup wizard.
+# Run `gridpnt config set` for an interactive setup wizard.
 #
 # [sf_free]
 # type = snowflake
@@ -218,17 +222,33 @@ const STARTER_INI: &str = "\
 ";
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    use std::io::IsTerminal;
     let stdin = io::stdin();
     let stdout = io::stdout();
-    run_with_io(args, None, &mut stdin.lock(), &mut stdout.lock())
+    let terminal = stdin.is_terminal();
+    run_at(args, None, &mut stdin.lock(), &mut stdout.lock(), terminal)
 }
 
-/// Testable entry point with explicit config file override and stdio streams.
+/// Testable entry point with explicit config file override and stdio
+/// streams, as if a person typed `input` at a terminal.
 pub fn run_with_io(
     args: &[String],
     config_file_override: Option<PathBuf>,
     input: &mut dyn BufRead,
     out: &mut dyn Write,
+) -> Result<(), String> {
+    run_at(args, config_file_override, input, out, true)
+}
+
+/// The same, saying whether `input` is a person at a terminal. Questions
+/// that confirm a change are asked only there: from a script or an agent's
+/// shell, such a change is refused (convention §8).
+pub fn run_at(
+    args: &[String],
+    config_file_override: Option<PathBuf>,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    terminal: bool,
 ) -> Result<(), String> {
     let path = match config_file_override {
         Some(p) => p,
@@ -238,26 +258,41 @@ pub fn run_with_io(
     };
 
     let sub = args.first().map(String::as_str);
+    // `gridpnt config set --help` and the like show the same help as
+    // `gridpnt config --help` (convention §3).
+    if matches!(args.get(1..), Some([flag]) if flag == "--help" || flag == "-h") {
+        return writeln!(out, "{}", config_usage()).map_err(|e| e.to_string());
+    }
     match sub {
         None => cmd_overview(&path, out),
         Some("--help" | "-h" | "help") => writeln!(out, "{}", config_usage()).map_err(|e| e.to_string()),
         Some("path") => writeln!(out, "{}", path.display()).map_err(|e| e.to_string()),
-        Some("list" | "ls") => cmd_list(&path, out),
+        Some("list") => cmd_list(&path, out),
         Some("show") => {
             let [_, name] = args else {
                 return Err("usage: gridpnt config show <connection>".into());
             };
             cmd_show(&path, name, out)
         }
-        Some("remove" | "rm" | "delete") => {
-            let [_, name] = args else {
-                return Err("usage: gridpnt config remove <connection>".into());
-            };
-            cmd_remove(&path, name, out)
-        }
-        Some("check" | "validate") => cmd_check(&path, out),
+        Some("remove") => cmd_remove(&path, &args[1..], input, out, terminal),
+        Some("check") => match args {
+            [_] => cmd_check(&path, None, out),
+            [_, name] => cmd_check(&path, Some(name), out),
+            _ => Err("usage: gridpnt config check [<connection>]".into()),
+        },
         Some("edit") => cmd_edit(&path, out),
-        Some("add" | "new" | "set") => cmd_add(&path, &args[1..], input, out),
+        // `add` is the old name of `set`, kept because so much shows it.
+        Some("set" | "add") => cmd_set(&path, &args[1..], input, out, terminal),
+        // The other old names say what replaced them.
+        Some(old @ ("ls" | "rm" | "delete" | "validate" | "new")) => {
+            let new = match old {
+                "ls" => "list",
+                "rm" | "delete" => "remove",
+                "validate" => "check",
+                _ => "set",
+            };
+            Err(format!("usage: `gridpnt config {old}` is now `gridpnt config {new}`"))
+        }
         Some(other) => Err(format!(
             "unknown `gridpnt config` subcommand `{other}`\n\n{}",
             config_usage()
@@ -281,7 +316,7 @@ fn cmd_list(path: &Path, out: &mut dyn Write) -> Result<(), String> {
     if conns.is_empty() {
         writeln!(
             out,
-            "No connections configured yet. Run `gridpnt config add` to create one."
+            "No connections configured yet. Run `gridpnt config set` to create one."
         )
         .map_err(|e| e.to_string())?;
         return Ok(());
@@ -294,14 +329,12 @@ fn cmd_list(path: &Path, out: &mut dyn Write) -> Result<(), String> {
         if conn.write {
             tags.push("write=on".into());
         }
-        if !conn.agent.privacy {
-            tags.push("agent_privacy=off".into());
-        }
-        let suffix = if tags.is_empty() {
-            String::new()
-        } else {
-            format!(" [{}]", tags.join(", "))
-        };
+        // Every agent setting, granted or not (IFACE-009).
+        let on_off = |on: bool| if on { "on" } else { "off" };
+        tags.push(format!("agent_privacy={}", on_off(conn.agent.privacy)));
+        tags.push(format!("agent_comments={}", on_off(conn.agent.comments)));
+        tags.push(format!("agent_queries={}", on_off(conn.agent.queries)));
+        let suffix = format!(" [{}]", tags.join(", "));
         writeln!(
             out,
             "  {:<16} {:<11} {}{suffix}",
@@ -323,11 +356,36 @@ fn cmd_show(path: &Path, name: &str, out: &mut dyn Write) -> Result<(), String> 
     writeln!(out, "{block}").map_err(|e| e.to_string())
 }
 
-fn cmd_remove(path: &Path, name: &str, out: &mut dyn Write) -> Result<(), String> {
+fn cmd_remove(
+    path: &Path,
+    args: &[String],
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    terminal: bool,
+) -> Result<(), String> {
+    const USAGE: &str = "usage: gridpnt config remove <connection> [--yes]";
+    let yes = args.iter().any(|arg| arg == "--yes" || arg == "-y");
+    let names: Vec<&String> = args.iter().filter(|arg| !(*arg == "--yes" || *arg == "-y")).collect();
+    let [name] = names[..] else {
+        return Err(USAGE.into());
+    };
+    if name.starts_with('-') {
+        return Err(USAGE.into());
+    }
     let text = read_existing(path)?;
     let Some(updated) = remove_section(&text, name) else {
         return Err(format!("connection [{name}] not found in {}", path.display()));
     };
+    if !yes {
+        if !terminal {
+            return Err(format!("removing [{name}] needs --yes when not at a terminal"));
+        }
+        let question = format!("Remove [{name}] from {}? (y/N)", path.display());
+        let answer = prompt_optional(input, out, &question)?;
+        if !answer.is_some_and(|answer| answer.eq_ignore_ascii_case("y")) {
+            return Err("cancelled".into());
+        }
+    }
     // Ensure remaining file still parses cleanly before writing.
     config::connections(&config::parse_ini(&updated))
         .map_err(|e| format!("internal error after removing [{name}]: {e}"))?;
@@ -335,8 +393,16 @@ fn cmd_remove(path: &Path, name: &str, out: &mut dyn Write) -> Result<(), String
     writeln!(out, "Removed [{name}] from {}", path.display()).map_err(|e| e.to_string())
 }
 
-fn cmd_check(path: &Path, out: &mut dyn Write) -> Result<(), String> {
+fn cmd_check(path: &Path, name: Option<&String>, out: &mut dyn Write) -> Result<(), String> {
     let text = read_existing(path)?;
+    if let Some(name) = name {
+        let Some(block) = extract_section(&text, name) else {
+            return Err(format!("connection [{name}] not found in {}", path.display()));
+        };
+        validate_ini_syntax(block).map_err(|e| format!("{}: {e}", path.display()))?;
+        config::connections(&config::parse_ini(block)).map_err(|e| format!("{}: {e}", path.display()))?;
+        return writeln!(out, "OK: [{name}] in {}", path.display()).map_err(|e| e.to_string());
+    }
     validate_ini_syntax(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let conns = config::connections(&config::parse_ini(&text)).map_err(|e| format!("{}: {e}", path.display()))?;
     // Also check colors.ini if present in the same directory.
@@ -390,11 +456,11 @@ fn cmd_edit(path: &Path, out: &mut dyn Write) -> Result<(), String> {
         return Err("connections.ini changed while the editor was open".into());
     }
     write_config_file(path, &edited)?;
-    cmd_check(path, out)
+    cmd_check(path, None, out)
 }
 
 // ---------------------------------------------------------------------------
-// `gridpnt config add [NAME] [FLAGS]`
+// `gridpnt config set [NAME] [FLAGS]` (and its old name, `add`)
 // ---------------------------------------------------------------------------
 
 struct AddFlags {
@@ -403,28 +469,50 @@ struct AddFlags {
     entries: Vec<(String, String)>,
 }
 
-fn cmd_add(path: &Path, args: &[String], input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(), String> {
+fn cmd_set(
+    path: &Path,
+    args: &[String],
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    terminal: bool,
+) -> Result<(), String> {
     let parsed = parse_add_args(args)?;
     let existing_text = read_existing(path)?;
     let existing_sections = config::parse_ini(&existing_text);
 
     let (name, entries) = if !parsed.entries.is_empty() {
-        // Non-interactive flag mode.
+        // Flag mode: the settings given change those of an existing
+        // connection and leave the rest; --force replaces them all.
         let name = parsed
             .name
-            .ok_or("non-interactive `gridpnt config add` requires a connection NAME before flags")?;
+            .ok_or("usage: gridpnt config set NAME [FLAGS]: the connection's name comes before the flags")?;
         validate_name(&name)?;
-        let exists = existing_sections.iter().any(|s| s.name == name);
-        if exists && !parsed.force {
-            return Err(format!(
-                "connection [{name}] already exists in {} (pass --force to overwrite)",
-                path.display()
-            ));
-        }
-        (name, parsed.entries)
-    } else {
+        let entries = match existing_sections.iter().find(|s| s.name == name) {
+            Some(existing) if !parsed.force => {
+                // Settings of one database mean nothing to another, so a
+                // new type replaces the connection, and only on purpose.
+                let given_type = parsed
+                    .entries
+                    .iter()
+                    .find(|(k, _)| k == "type")
+                    .map(|(_, v)| v.as_str());
+                if let (Some(given), Some(current)) = (given_type, existing.get("type"))
+                    && given != current
+                {
+                    return Err(format!(
+                        "connection [{name}] already exists as type {current}; pass --force to replace it with a {given} connection"
+                    ));
+                }
+                merge(&existing.entries, parsed.entries)
+            }
+            _ => parsed.entries,
+        };
+        (name, entries)
+    } else if terminal {
         // Interactive wizard mode.
         interactive_add(parsed.name, parsed.force, &existing_sections, input, out)?
+    } else {
+        return Err("usage: gridpnt config set NAME FLAGS: without flags it asks its questions at a terminal".into());
     };
 
     for (k, v) in &entries {
@@ -441,6 +529,30 @@ fn cmd_add(path: &Path, args: &[String], input: &mut dyn BufRead, out: &mut dyn 
         .find(|c| c.name == name)
         .ok_or("internal error: saved connection missing after parse")?;
 
+    // A change that gives an agent more needs the person, at a terminal,
+    // to type the connection's name: never a flag, so an agent with a
+    // shell cannot grant itself more (IFACE-009, convention §8).
+    let before = config::connections(&existing_sections)
+        .ok()
+        .and_then(|conns| conns.into_iter().find(|c| c.name == name))
+        .map_or_else(config::AgentPolicy::default, |c| c.agent);
+    let granted = agent_grants(&before, &saved.agent);
+    if !granted.is_empty() {
+        if !terminal {
+            return Err(format!(
+                "this gives an agent more of [{name}] ({}); run it at a terminal and type the connection's name",
+                granted.join(", ")
+            ));
+        }
+        let question = format!(
+            "This gives an agent more of [{name}]: {}. Type the connection's name to confirm",
+            granted.join(", ")
+        );
+        if prompt_optional(input, out, &question)?.as_deref() != Some(name.as_str()) {
+            return Err("cancelled: the name typed did not match".into());
+        }
+    }
+
     write_config_file(path, &updated)?;
     writeln!(out, "\nSaved [{name}] to {}:\n", path.display()).map_err(|e| e.to_string())?;
     write!(out, "{block}").map_err(|e| e.to_string())?;
@@ -449,6 +561,34 @@ fn cmd_add(path: &Path, args: &[String], input: &mut dyn BufRead, out: &mut dyn 
         writeln!(out, "Auth hint: {hint}").map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// `existing` settings with `given` ones put in place of the same key, and
+/// the new ones added after.
+fn merge(existing: &[(String, String)], given: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut merged = existing.to_vec();
+    for (key, value) in given {
+        match merged.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = value,
+            None => merged.push((key, value)),
+        }
+    }
+    merged
+}
+
+/// What `after` lets an agent have that `before` did not.
+fn agent_grants(before: &config::AgentPolicy, after: &config::AgentPolicy) -> Vec<&'static str> {
+    let mut granted = Vec::new();
+    if before.privacy && !after.privacy {
+        granted.push("privacy mode off: cell values and database errors");
+    }
+    if !before.comments && after.comments {
+        granted.push("catalog comments");
+    }
+    if !before.queries && after.queries {
+        granted.push("its own queries");
+    }
+    granted
 }
 
 fn parse_add_args(args: &[String]) -> Result<AddFlags, String> {
@@ -502,7 +642,7 @@ fn parse_add_args(args: &[String]) -> Result<AddFlags, String> {
     Ok(AddFlags { name, force, entries })
 }
 
-/// Every flag `gridpnt config add` takes, with the setting it writes. A flag
+/// Every flag `gridpnt config set` takes, with the setting it writes. A flag
 /// may also be spelled with `_` for `-` (`--db_host`). The parser reads only
 /// this list, and tests/docs.rs checks the help, the man page and
 /// docs/cli.md against it, so a new flag cannot go undocumented.
@@ -2292,7 +2432,7 @@ fn validate_name(name: &str) -> Result<(), String> {
             "invalid connection name `{name}` (no whitespace, brackets, `#`, `;`, or `=`)"
         ));
     }
-    Ok(())
+    config::check_not_a_command(name)
 }
 
 fn validate_value(key: &str, val: &str) -> Result<(), String> {
@@ -3167,7 +3307,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Every setting the connection parser reads has a `config add` flag
+    // Every setting the connection parser reads has a `config set` flag
     // -----------------------------------------------------------------------
     //
     // The settings the parser reads are found in two ways, because each is
@@ -3189,10 +3329,10 @@ mod tests {
     // So a setting goes unseen only if it is read in an unusual way on a path
     // that no sample takes.
 
-    /// Settings the parser reads that `gridpnt config add` has no flag for.
+    /// Settings the parser reads that `gridpnt config set` has no flag for.
     /// Every other setting it reads needs a flag. A secret by
     /// `config::secret_key`'s rule needs no entry: the parser refuses it on
-    /// every connection, and `config add` refuses it as a flag.
+    /// every connection, and `config set` refuses it as a flag.
     #[rustfmt::skip]
     const NO_FLAG: &[&str] = &[
         // Other names for a setting whose flag writes its usual name.
@@ -3331,7 +3471,7 @@ mod tests {
         names
     }
 
-    /// The settings that `gridpnt config add`'s flags write.
+    /// The settings that `gridpnt config set`'s flags write.
     fn settings_with_a_flag() -> BTreeSet<&'static str> {
         add_flags().iter().map(|(_, setting)| *setting).collect()
     }
@@ -3360,7 +3500,7 @@ mod tests {
             .collect();
         assert!(
             missing.is_empty(),
-            "the connection parser reads settings that `gridpnt config add` has no flag for: {missing:?}\n\
+            "the connection parser reads settings that `gridpnt config set` has no flag for: {missing:?}\n\
              Give each one a flag in add_flags(), the help above it and the docs, or, if it must not have \
              one, add it to NO_FLAG with the reason."
         );

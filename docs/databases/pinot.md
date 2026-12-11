@@ -10,7 +10,7 @@ the Pinot Controller, both over HTTP(S).
 | Default port | 8099 for the Broker, 9000 for the Controller |
 | Read-only on the server | Yes: a Broker only runs queries |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `pinot`; or `gridpnt config add NAME --type pinot --host BROKER --controller CONTROLLER` |
+| Wizard | `gridpnt config set`, then choose `pinot`; or `gridpnt config set NAME --type pinot --host BROKER --controller CONTROLLER` |
 
 ## Quick start
 

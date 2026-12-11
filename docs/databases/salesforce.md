@@ -11,7 +11,7 @@ Salesforce's own hosts.
 | Query language | SOQL: one `SELECT` |
 | Read-only on the server | Only with a read-only user: a profile and permission sets that grant only Read on the objects |
 | Write mode | Not available: gridpnt only reads from Salesforce |
-| Wizard | `gridpnt config add`, then choose `salesforce`; or `gridpnt config add NAME --type salesforce --org ALIAS` |
+| Wizard | `gridpnt config set`, then choose `salesforce`; or `gridpnt config set NAME --type salesforce --org ALIAS` |
 
 ## Quick start
 
@@ -36,7 +36,7 @@ gridpnt crm
 
 gridpnt asks the CLI for the org's address and a fresh token each time it
 connects, so nothing is stored in `connections.ini`
-([Credentials](../connections.md#credentials)). `gridpnt config add` with
+([Credentials](../connections.md#credentials)). `gridpnt config set` with
 no flags starts the wizard; choose `salesforce` and it asks for the alias,
 or for the instance URL when you have none.
 

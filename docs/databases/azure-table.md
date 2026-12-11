@@ -12,7 +12,7 @@ which speaks the same protocol.
 | Default port | 443; 10002 for Azurite on this machine |
 | Read-only on the server | Yes: gridpnt sends only `GET`s of tables and entities |
 | Write mode | Not available: gridpnt only reads from Azure Table Storage |
-| Wizard | `gridpnt config add`, then choose `azuretable`; or `gridpnt config add NAME --type azuretable --account ACCOUNT` |
+| Wizard | `gridpnt config set`, then choose `azuretable`; or `gridpnt config set NAME --type azuretable --account ACCOUNT` |
 
 ## Quick start
 

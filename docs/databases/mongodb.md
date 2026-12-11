@@ -15,7 +15,7 @@ own, and MongoDB Atlas when you list the cluster's hosts.
 | Default port | 27017 |
 | Read-only on the server | No: MongoDB has no read-only session, so sign in as a user with only the `read` role |
 | Write mode | Not available: gridpnt only reads from MongoDB |
-| Wizard | `gridpnt config add`, then choose `mongodb`; or `gridpnt config add NAME --type mongodb --host HOST --user USER` |
+| Wizard | `gridpnt config set`, then choose `mongodb`; or `gridpnt config set NAME --type mongodb --host HOST --user USER` |
 
 ## Quick start
 

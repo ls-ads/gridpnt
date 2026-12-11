@@ -30,7 +30,7 @@ use crate::worker::{Response, Worker};
 enum Message {
     Input(Event),
     Worker(Response),
-    /// SQL sent by `gridpnt run`.
+    /// SQL sent by `gridpnt send`.
     Remote(String),
 }
 
@@ -45,7 +45,7 @@ pub fn run(backend: Box<dyn Backend>, env: Option<String>, write_enabled: bool, 
         .with_review_store(ReviewStore::default_location());
     let (sender, inbox) = mpsc::channel::<Message>();
 
-    // Accept statements from `gridpnt run`. If listening is not possible
+    // Accept statements from `gridpnt send`. If listening is not possible
     // gridpnt still works; only the editor hand-off is unavailable.
     let listener = {
         let sender = sender.clone();

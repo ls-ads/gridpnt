@@ -10,7 +10,7 @@ warehouse.
 | Query language | SQL (Snowflake dialect) |
 | Read-only on the server | No: the SQL API has no read-only session, so use a read-only role |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `snowflake`; or `gridpnt config add NAME --type snowflake --account ORG-ACCOUNT` |
+| Wizard | `gridpnt config set`, then choose `snowflake`; or `gridpnt config set NAME --type snowflake --account ORG-ACCOUNT` |
 
 ## Quick start
 
@@ -41,7 +41,7 @@ gridpnt sf_prod
 The account identifier is `orgname-accountname`, or an account locator with
 its region, such as `xy12345.us-east-2.aws`. gridpnt reaches it at
 `https://ACCOUNT.snowflakecomputing.com`, with any `_` in the name written as
-`-`. `gridpnt config add` with no flags starts the wizard, which lists the
+`-`. `gridpnt config set` with no flags starts the wizard, which lists the
 profiles it finds in `~/.snowflake`.
 
 ## Sign-in methods

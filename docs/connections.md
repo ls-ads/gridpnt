@@ -95,7 +95,7 @@ pin = main.sales, main.finance
 
 ## The wizard
 
-`gridpnt config add` with no settings runs the wizard. It asks for:
+`gridpnt config set` with no settings runs the wizard. It asks for:
 
 1. a name for the connection;
 2. which database. Type its name, such as `postgres`, `cockroachdb` or
@@ -115,14 +115,14 @@ For Databricks and Snowflake it offers the profiles it finds in
 You can give the settings as flags instead, and skip the questions:
 
 ```sh
-gridpnt config add shop --type postgres --host db.example.com --database shop --user reader --env dev
+gridpnt config set shop --type postgres --host db.example.com --database shop --user reader --env dev
 ```
 
 Every setting has a flag, nearly always of the same name with hyphens for
 underscores (`--host`, `--database`, `--tls-server-name`). `--host=x`
 works as well as `--host x`, and `--force` replaces a connection that
 already exists. `--type` takes every name the database pages list, as the
-wizard does. [Command line](cli.md#options-for-gridpnt-config-add) lists
+wizard does. [Command line](cli.md#options-for-gridpnt-config-set) lists
 every flag and the databases that read it.
 
 Either way, gridpnt checks the new connection before it saves anything, as
@@ -150,7 +150,7 @@ gridpnt stores no passwords, tokens or keys, and refuses them in
 `api_key`, `apikey`, `secret_access_key` or `aws_secret_access_key`, or
 one whose name ends in `_password`, `_token` or `_secret`, stops the file
 from loading. Host URLs may not carry credentials either.
-`gridpnt config add` refuses such flags, and `gridpnt config edit` will not
+`gridpnt config set` refuses such flags, and `gridpnt config edit` will not
 save such a file.
 
 Instead, gridpnt borrows credentials from where they already are:
@@ -274,7 +274,7 @@ With `write = on`:
   session commands such as `BEGIN`, `COMMIT`, `SET` and `USE`,
   administrative commands, and anything the read-only check does not
   recognise.
-- SQL sent with `gridpnt run` or your editor's Run lens, and statements
+- SQL sent with `gridpnt send` or your editor's Run lens, and statements
   from the agent review queue, go through the same confirmation.
 - `gridpnt mcp` and `gridpnt lsp` never write, whatever this setting says.
 

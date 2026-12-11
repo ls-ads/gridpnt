@@ -360,7 +360,7 @@ fn run_hands_the_statement_to_a_running_gridpnt_without_the_directive() {
     let lenses = s.result("textDocument/codeLens", doc(uri));
     let lenses = lenses.as_array().unwrap();
     assert_eq!(lenses.len(), 3);
-    assert_eq!(lenses[1]["command"]["command"], "gridpnt.run");
+    assert_eq!(lenses[1]["command"]["command"], "gridpnt.send");
     assert_eq!(lenses[1]["command"]["title"], "▶ Run on work");
     let arguments = lenses[1]["command"]["arguments"].clone();
     assert_eq!(arguments[1], json!({ "line": 3, "character": 0 }));
@@ -372,7 +372,7 @@ fn run_hands_the_statement_to_a_running_gridpnt_without_the_directive() {
 
     let sent = s.result(
         "workspace/executeCommand",
-        json!({ "command": "gridpnt.run", "arguments": arguments }),
+        json!({ "command": "gridpnt.send", "arguments": arguments }),
     );
     assert_eq!(sent, json!({ "sent": true, "connection": "work" }));
     assert_eq!(inbox.recv_timeout(Duration::from_secs(5)).unwrap(), "SELECT 2\nFROM t");
@@ -382,6 +382,14 @@ fn run_hands_the_statement_to_a_running_gridpnt_without_the_directive() {
     let selection = json!({ "start": { "line": 0, "character": 0 }, "end": after(text, "SELECT 1", false) });
     let sent = s.result(
         "workspace/executeCommand",
+        json!({ "command": "gridpnt.send", "arguments": [uri, selection] }),
+    );
+    assert_eq!(sent["sent"], true);
+    assert_eq!(inbox.recv_timeout(Duration::from_secs(5)).unwrap(), "SELECT 1");
+    // The command's old name still works, for editor settings written
+    // before it was renamed (D-058).
+    let sent = s.result(
+        "workspace/executeCommand",
         json!({ "command": "gridpnt.run", "arguments": [uri, selection] }),
     );
     assert_eq!(sent["sent"], true);
@@ -389,14 +397,14 @@ fn run_hands_the_statement_to_a_running_gridpnt_without_the_directive() {
     let empty = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 1, "character": 0 } });
     let nothing = s.call(
         "workspace/executeCommand",
-        json!({ "command": "gridpnt.run", "arguments": [uri, empty] }),
+        json!({ "command": "gridpnt.send", "arguments": [uri, empty] }),
     );
     assert_eq!(nothing["error"]["message"], "there is nothing to run in the selection");
 
     // The receiving gridpnt's guard still decides.
     let refused = s.call(
         "workspace/executeCommand",
-        json!({ "command": "gridpnt.run", "arguments": [uri, after(text, "DROP", false)] }),
+        json!({ "command": "gridpnt.send", "arguments": [uri, after(text, "DROP", false)] }),
     );
     let reason = refused["error"]["message"].as_str().unwrap();
     assert!(reason.starts_with("refused (read-only)"), "{reason}");
@@ -415,7 +423,7 @@ fn run_hands_the_statement_to_a_running_gridpnt_without_the_directive() {
     s.open("file:///x.sql", "sql", "SELECT 1");
     let failed = s.call(
         "workspace/executeCommand",
-        json!({ "command": "gridpnt.run", "arguments": ["file:///x.sql", { "line": 0, "character": 3 }] }),
+        json!({ "command": "gridpnt.send", "arguments": ["file:///x.sql", { "line": 0, "character": 3 }] }),
     );
     let reason = failed["error"]["message"].as_str().unwrap();
     assert!(reason.contains("no running gridpnt"), "{reason}");

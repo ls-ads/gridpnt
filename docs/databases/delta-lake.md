@@ -10,7 +10,7 @@ directory through the DuckDB command-line program and DuckDB's `delta` or
 | Query language | SQL (DuckDB dialect) |
 | Read-only on the server | Yes: DuckDB reads the table in safe mode, allowed that directory and nothing else |
 | Write mode | Not available: `write = on` is refused for DuckDB |
-| Wizard | `gridpnt config add NAME --type duckdb --path DIRECTORY` |
+| Wizard | `gridpnt config set NAME --type duckdb --path DIRECTORY` |
 
 ## Quick start
 

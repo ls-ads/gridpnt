@@ -87,7 +87,7 @@ target      A connection, or a database file, that buffers use unless they
 filetypes   The filetypes to start the server for. Default: SQL and every
             filetype a query-language file gets (see |gridpnt.setup()|).
 
-pane        Where gridpnt opens when you run a statement and none is
+pane        Where gridpnt opens when you send a statement and none is
             running: "float", "split", "vsplit" or "tab". Default: "float".
 
 keymaps     false for no keys, true for the keys in |gridpnt-keys|, or a
@@ -102,20 +102,23 @@ Example: >lua
     })
 <
 ==============================================================================
-4. Running statements                                          *gridpnt-run*
+4. Sending statements                             *gridpnt-send* *gridpnt-run*
 
-                                                                *:GridpntRun*
-:GridpntRun
-    Run the statement under the cursor in the gridpnt showing the buffer's
-    connection. Statements end where gridpnt's language server says, which
-    for SQL is at `;`; the first line's `gridpnt:` directive is never sent.
+                                                  *:GridpntSend* *:GridpntRun*
+:GridpntSend
+    Send the statement under the cursor to the gridpnt showing the buffer's
+    connection, which runs it. Statements end where gridpnt's language
+    server says, which for SQL is at `;`; the first line's `gridpnt:`
+    directive is never sent.
 
-:[range]GridpntRun
-    Run the lines in [range] instead, such as the lines of a selection
-    (`:'<,'>GridpntRun`). The key in |gridpnt-keys| sends exactly the
+:[range]GridpntSend
+    Send the lines in [range] instead, such as the lines of a selection
+    (`:'<,'>GridpntSend`). The key in |gridpnt-keys| sends exactly the
     characters you selected.
 
-The statement goes where `gridpnt run --to CONNECTION` would send it: to the
+:GridpntRun is the old name of :GridpntSend, and still works.
+
+The statement goes where `gridpnt send --to CONNECTION` would send it: to the
 gridpnt showing the buffer's connection, or, for a buffer with no
 connection, to the one gridpnt that is running. That gridpnt checks the
 statement and runs it, and its grid shows the result. "gridpnt: sent" means
@@ -125,7 +128,7 @@ as a message. When no gridpnt is running, see |gridpnt-pane|.
 ==============================================================================
 5. The gridpnt window                                          *gridpnt-pane*
 
-When you run a statement and no gridpnt is running for the buffer's
+When you send a statement and no gridpnt is running for the buffer's
 connection, the plugin offers to open one. It runs `gridpnt CONNECTION` in a
 terminal window, a float unless the `pane` option says otherwise, and sends
 the statement as soon as gridpnt is listening. It waits up to 30 seconds,
@@ -134,7 +137,7 @@ connection, it first asks which one to open, and the buffer uses that
 connection for the rest of the session, as |:GridpntConnection| would.
 
 Closing the window does not stop gridpnt: it keeps its connection and goes
-on taking statements, and its window comes back with the next one you run.
+on taking statements, and its window comes back with the next one you send.
 `q` in gridpnt quits it and closes the window. If gridpnt stops with an
 error, the window stays open to show it.
 
@@ -205,7 +208,7 @@ The language server gives each object a location such as
 With `keymaps = true`, each buffer the language server serves gets these
 keys:
 
-    <LocalLeader>r   Run the statement under the cursor; in Visual mode,
+    <LocalLeader>r   Send the statement under the cursor; in Visual mode,
                      the characters or lines selected.
     <LocalLeader>c   |:GridpntConnection|
     <LocalLeader>d   |:GridpntDialect|
@@ -213,15 +216,17 @@ keys:
 
 A table changes some of them, by action, and false leaves one out: >lua
 
-    keymaps = { run = "<leader>r", find = false }
+    keymaps = { send = "<leader>r", find = false }
 <
+`run` is the old name of `send`, and still works.
 ==============================================================================
 9. Lua functions                                                *gridpnt-lua*
 
-                                                               *gridpnt.run()*
-require("gridpnt").run({opts})
-    |:GridpntRun|. `{ selection = true }` runs the last Visual selection,
-    exactly; `{ lines = { first, last } }` runs those lines.
+                                              *gridpnt.send()* *gridpnt.run()*
+require("gridpnt").send({opts})
+    |:GridpntSend|. `{ selection = true }` sends the last Visual selection,
+    exactly; `{ lines = { first, last } }` sends those lines. `run()` is its
+    old name, and still works.
 
                                                         *gridpnt.connection()*
 require("gridpnt").connection({name}, {opts})

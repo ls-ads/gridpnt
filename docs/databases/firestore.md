@@ -11,7 +11,7 @@ structured query, sent to `runQuery`.
 | Default port | 443 (HTTPS); 8080 for the emulator on this machine |
 | Read-only on the server | Yes: gridpnt calls only `runQuery` and `listCollectionIds`, which cannot write |
 | Write mode | Not available: gridpnt only reads from Firestore |
-| Wizard | `gridpnt config add`, then choose `firestore`; or `gridpnt config add NAME --type firestore --project PROJECT` |
+| Wizard | `gridpnt config set`, then choose `firestore`; or `gridpnt config set NAME --type firestore --project PROJECT` |
 
 ## Quick start
 

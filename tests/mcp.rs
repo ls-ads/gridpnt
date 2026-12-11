@@ -113,12 +113,12 @@ fn handshake_notifications_and_error_codes() {
         [
             "list_catalog",
             "search_catalog",
-            "describe_table",
+            "show_table",
             "profile_table",
-            "check_candidate_key",
+            "check_key",
             "check_duplicates",
-            "propose_statement",
-            "run_query"
+            "run_query",
+            "add_proposal"
         ]
     );
 
@@ -164,18 +164,14 @@ fn schema_tools_list_search_and_describe() {
     assert!(err, "a cursor from another path must be refused");
 
     // `reason` must be a string when given.
-    let (_, err) = call(
-        &mut session,
-        "propose_statement",
-        json!({"sql": "SELECT 1", "reason": 5}),
-    );
+    let (_, err) = call(&mut session, "add_proposal", json!({"sql": "SELECT 1", "reason": 5}));
     assert!(err);
 
     // Search pages the same way.
     let (hits, err) = call(&mut session, "search_catalog", json!({"pattern": "e", "limit": 1}));
     assert!(!err);
-    assert_eq!(hits["matches"].as_array().unwrap().len(), 1);
-    let first = hits["matches"][0]["path"].clone();
+    assert_eq!(hits["items"].as_array().unwrap().len(), 1);
+    let first = hits["items"][0]["path"].clone();
     let cursor = hits["next_cursor"].as_str().unwrap().to_string();
     let (more, err) = call(
         &mut session,
@@ -183,9 +179,9 @@ fn schema_tools_list_search_and_describe() {
         json!({"pattern": "e", "limit": 1, "cursor": cursor}),
     );
     assert!(!err);
-    assert_ne!(more["matches"][0]["path"], first, "the next page starts after the first");
+    assert_ne!(more["items"][0]["path"], first, "the next page starts after the first");
 
-    let (desc, err) = call(&mut session, "describe_table", json!({"path": ["people"]}));
+    let (desc, err) = call(&mut session, "show_table", json!({"path": ["people"]}));
     assert!(!err);
     let cols: Vec<&str> = desc["columns"]
         .as_array()
@@ -199,7 +195,7 @@ fn schema_tools_list_search_and_describe() {
     // Search finds both table names and already-cached columns (smartcase).
     let (hits, err) = call(&mut session, "search_catalog", json!({"pattern": "peo"}));
     assert!(!err);
-    assert_eq!(hits["matches"][0]["path"], json!(["people"]));
+    assert_eq!(hits["items"][0]["path"], json!(["people"]));
 
     let (col_hits, err) = call(
         &mut session,
@@ -207,7 +203,7 @@ fn schema_tools_list_search_and_describe() {
         json!({"pattern": "score", "path": ["people"]}),
     );
     assert!(!err);
-    assert_eq!(col_hits["matches"][0]["path"], json!(["people", "score"]));
+    assert_eq!(col_hits["items"][0]["path"], json!(["people", "score"]));
 }
 
 #[test]
@@ -267,7 +263,7 @@ fn profiling_candidate_key_and_duplicate_checks() {
     // `id` is a candidate key.
     let (pk, err) = call(
         &mut session,
-        "check_candidate_key",
+        "check_key",
         json!({"path": ["orders"], "columns": ["id"]}),
     );
     assert!(!err);
@@ -278,7 +274,7 @@ fn profiling_candidate_key_and_duplicate_checks() {
     // `(customer, region)` is not a candidate key because of the NULL customer.
     let (ck, err) = call(
         &mut session,
-        "check_candidate_key",
+        "check_key",
         json!({"path": ["orders"], "columns": ["customer", "region"]}),
     );
     assert!(!err);
@@ -301,7 +297,7 @@ fn profiling_candidate_key_and_duplicate_checks() {
     // An empty table is not a candidate key.
     let (empty_ck, err) = call(
         &mut session,
-        "check_candidate_key",
+        "check_key",
         json!({"path": ["empty_t"], "columns": ["id"]}),
     );
     assert!(!err);
@@ -314,7 +310,7 @@ fn profiling_candidate_key_and_duplicate_checks() {
     assert_eq!(entries.len(), 5);
     assert_eq!(entries[0]["tool"], "profile_table");
     assert_eq!(entries[0]["outcome"], "ok");
-    assert_eq!(entries[1]["tool"], "check_candidate_key");
+    assert_eq!(entries[1]["tool"], "check_key");
     assert_eq!(entries[3]["tool"], "check_duplicates");
 
     #[cfg(unix)]
@@ -418,7 +414,7 @@ fn propose_statement_queues_for_human_review_without_executing() {
 
     let (receipt, err) = call(
         &mut session,
-        "propose_statement",
+        "add_proposal",
         json!({
             "sql": "DELETE FROM people",
             "reason": "clear staging rows"
@@ -432,7 +428,7 @@ fn propose_statement_queues_for_human_review_without_executing() {
     // Multi-statement proposals are refused fail-closed.
     let (bad, err) = call(
         &mut session,
-        "propose_statement",
+        "add_proposal",
         json!({"sql": "DELETE FROM people WHERE id = 1; DROP TABLE people"}),
     );
     assert!(err);
@@ -466,7 +462,7 @@ fn tool_hints_and_schemas_are_accurate() {
     for tool in list(&mut local) {
         let name = tool["name"].as_str().unwrap();
         let hints = &tool["annotations"];
-        let proposes = name == "propose_statement";
+        let proposes = name == "add_proposal";
         assert_eq!(hints["readOnlyHint"], !proposes, "{name}");
         assert_eq!(hints["idempotentHint"], !proposes, "{name}");
         assert_eq!(hints["destructiveHint"], false, "{name}");
@@ -478,7 +474,7 @@ fn tool_hints_and_schemas_are_accurate() {
     let mut remote = session.with_network(true);
     for tool in list(&mut remote) {
         let name = tool["name"].as_str().unwrap();
-        let expected = name != "propose_statement";
+        let expected = name != "add_proposal";
         assert_eq!(tool["annotations"]["openWorldHint"], expected, "{name} over a network");
     }
 }
@@ -509,7 +505,7 @@ fn arguments_outside_the_schema_are_refused() {
         "{text}"
     );
 
-    let (text, is_error) = call(&mut session, "describe_table", json!({}));
+    let (text, is_error) = call(&mut session, "show_table", json!({}));
     assert!(is_error);
     assert!(text.as_str().unwrap().contains("`path` is required"), "{text}");
 

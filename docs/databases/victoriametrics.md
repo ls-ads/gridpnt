@@ -11,7 +11,7 @@ API. gridpnt queries it with PromQL, as it queries
 | Default port | 8428 for a bare host name; a URL keeps its own port |
 | Read-only on the server | Yes: PromQL cannot write, and gridpnt calls only the query, label and metadata APIs |
 | Write mode | Not available: gridpnt only reads from VictoriaMetrics |
-| Wizard | `gridpnt config add`, then choose `victoriametrics`; or `gridpnt config add NAME --type victoriametrics --host HOST` |
+| Wizard | `gridpnt config set`, then choose `victoriametrics`; or `gridpnt config set NAME --type victoriametrics --host HOST` |
 
 ## Quick start
 
@@ -65,7 +65,7 @@ The managed-service sign-ins on the
 managed Prometheus, which is never a VictoriaMetrics server, so this type
 refuses them. `auth = aws`, `google` or `azure` (or their other names
 `sigv4`, `amp`, `gcp`, `gmp` and `entra`) stops `connections.ini` from
-loading, and `gridpnt config check` and `gridpnt config add` report it
+loading, and `gridpnt config check` and `gridpnt config set` report it
 too; the wizard does not ask for one. Use `type = prometheus` for a
 managed service. `auth = standard` (also `token` or `basic`) is accepted
 and changes nothing.

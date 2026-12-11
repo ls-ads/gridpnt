@@ -12,7 +12,7 @@ as on [Redis](redis.md).
 | Default port | 6666 |
 | Read-only on the server | No: Kvrocks has no read-only session or read-only users, so gridpnt's own check is the guard; a replica, which refuses writes, is the safest server to read from |
 | Write mode | Not available: gridpnt only reads from Kvrocks |
-| Wizard | `gridpnt config add`, then choose `kvrocks`; or `gridpnt config add NAME --type kvrocks --host HOST` |
+| Wizard | `gridpnt config set`, then choose `kvrocks`; or `gridpnt config set NAME --type kvrocks --host HOST` |
 
 ## Quick start
 

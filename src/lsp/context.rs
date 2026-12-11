@@ -30,7 +30,7 @@
 //! ranges and SOQL) write it after `//` all the same, as JSON-with-comments
 //! files do. The directive line is never part of a statement: diagnostics,
 //! Run and every request start on the line below it, so no database is
-//! ever sent it, and `gridpnt run` drops it too.
+//! ever sent it, and `gridpnt send` drops it too.
 
 use std::ops::Range;
 
@@ -325,7 +325,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Context {
     }
 }
 
-/// `text` without its directive line, for `gridpnt run`.
+/// `text` without its directive line, for `gridpnt send`.
 pub fn strip_directive(text: &str) -> &str {
     match directive(text) {
         Some(found) => &text[found.line.end..],

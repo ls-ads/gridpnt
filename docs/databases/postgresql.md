@@ -15,7 +15,7 @@ in how you sign in.
 | Default port | 5432 |
 | Read-only on the server | Yes: the session starts read-only and every query runs in a `READ ONLY` transaction |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `postgres`; or `gridpnt config add NAME --type postgres --host HOST --database DB` |
+| Wizard | `gridpnt config set`, then choose `postgres`; or `gridpnt config set NAME --type postgres --host HOST --database DB` |
 
 ## Quick start
 

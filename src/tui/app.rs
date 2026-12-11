@@ -735,7 +735,7 @@ impl App {
         self.submit_sql(line, None);
     }
 
-    /// Route SQL from `:`, `gridpnt run`, or the Agent Review queue through the
+    /// Route SQL from `:`, `gridpnt send`, or the Agent Review queue through the
     /// guard. Reads execute immediately; in write-enabled mode, single-statement
     /// writes/DDL open the `SAFE-006` typed confirmation dialog.
     fn submit_sql(&mut self, sql: String, proposal_id: Option<String>) {

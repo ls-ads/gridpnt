@@ -12,7 +12,7 @@ Neo4j 5.19 and later and on Aura, and the older transaction API on 4.4 to
 | Default port | 7474 over HTTP, 7473 over HTTPS; an `https://` URL without a port uses 443 |
 | Read-only on the server | Yes: every statement runs in a read transaction |
 | Write mode | Not available: gridpnt only reads from Neo4j |
-| Wizard | `gridpnt config add`, then choose `neo4j`; or `gridpnt config add NAME --type neo4j --host HOST --user USER` |
+| Wizard | `gridpnt config set`, then choose `neo4j`; or `gridpnt config set NAME --type neo4j --host HOST --user USER` |
 
 ## Quick start
 

@@ -83,7 +83,7 @@ function M.connection(name, opts)
     end
     local names = client.value(result, "connections") or {}
     if #names == 0 then
-      return vim.notify("gridpnt: there are no connections; add one with `gridpnt config add`", vim.log.levels.WARN)
+      return vim.notify("gridpnt: there are no connections; add one with `gridpnt config set`", vim.log.levels.WARN)
     end
     local current = client.value(result, "current")
     vim.ui.select(names, {

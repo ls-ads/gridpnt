@@ -11,7 +11,7 @@ service to run every request read-only.
 | Default port | 8093, or 18093 over TLS |
 | Read-only on the server | Yes: every request carries `readonly: true`, so the query service refuses writes |
 | Write mode | Not available: gridpnt only reads from Couchbase |
-| Wizard | `gridpnt config add`, then choose `couchbase`; or `gridpnt config add NAME --type couchbase --host HOST --user USER --bucket BUCKET --bucket-scope SCOPE` |
+| Wizard | `gridpnt config set`, then choose `couchbase`; or `gridpnt config set NAME --type couchbase --host HOST --user USER --bucket BUCKET --bucket-scope SCOPE` |
 
 ## Quick start
 

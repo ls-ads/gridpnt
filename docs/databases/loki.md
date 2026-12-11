@@ -11,7 +11,7 @@ API, on your own servers or on Grafana Cloud.
 | Default port | 3100 for a bare host name; a URL keeps its own port |
 | Read-only on the server | Yes: LogQL cannot write, and gridpnt calls only Loki's read endpoints |
 | Write mode | Not available: gridpnt only reads from Loki |
-| Wizard | `gridpnt config add`, then choose `loki`; or `gridpnt config add NAME --type loki --host HOST` |
+| Wizard | `gridpnt config set`, then choose `loki`; or `gridpnt config set NAME --type loki --host HOST` |
 
 ## Quick start
 

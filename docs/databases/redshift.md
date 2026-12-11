@@ -17,7 +17,7 @@ Both work with Redshift Serverless and with provisioned clusters.
 | Default port | None for the Data API, which uses HTTPS; over the wire protocol, set `port = 5439`, since `type = postgres` assumes 5432 |
 | Read-only on the server | Data API: no, so use a database user that may only read. Wire protocol: every query runs in a `READ ONLY` transaction |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `redshift`; or `gridpnt config add NAME --type redshift --database DB --workgroup NAME` |
+| Wizard | `gridpnt config set`, then choose `redshift`; or `gridpnt config set NAME --type redshift --database DB --workgroup NAME` |
 
 ## Quick start
 

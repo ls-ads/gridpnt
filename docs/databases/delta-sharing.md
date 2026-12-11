@@ -11,7 +11,7 @@ server for that table's files, which the DuckDB command-line program reads.
 | Query language | SQL (DuckDB dialect) |
 | Read-only on the server | Yes: the protocol has no call that writes |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `deltasharing`; or `gridpnt config add NAME --type deltasharing --profile FILE --share NAME` |
+| Wizard | `gridpnt config set`, then choose `deltasharing`; or `gridpnt config set NAME --type deltasharing --profile FILE --share NAME` |
 
 ## Quick start
 

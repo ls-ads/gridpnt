@@ -208,7 +208,9 @@ impl ReviewStore {
                 let Ok(entry) = serde_json::from_str::<AuditLine>(line) else {
                     continue;
                 };
-                if entry.connection != connection || entry.tool == "propose_statement" {
+                // Proposals are listed from the queue itself; older logs call them propose_statement.
+                if entry.connection != connection || matches!(entry.tool.as_str(), "add_proposal" | "propose_statement")
+                {
                     continue;
                 }
                 history.push(ReviewItem {

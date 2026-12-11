@@ -12,7 +12,7 @@ Entra ID token for the environment.
 | Default port | 5558 |
 | Read-only on the server | Yes: the TDS endpoint runs only reads |
 | Write mode | Not available: `write = on` is refused |
-| Wizard | `gridpnt config add NAME --type dataverse --host ENVIRONMENT.crm.dynamics.com` |
+| Wizard | `gridpnt config set NAME --type dataverse --host ENVIRONMENT.crm.dynamics.com` |
 
 ## Quick start
 
@@ -32,7 +32,7 @@ gridpnt crm
 The database defaults to the environment's name, the first part of the
 host (`contoso` here). The TDS endpoint must be turned on for the
 environment, which an administrator does in the Power Platform admin
-center. The wizard (`gridpnt config add` with no flags) offers `dataverse`
+center. The wizard (`gridpnt config set` with no flags) offers `dataverse`
 and asks for the host.
 
 ## Sign-in methods

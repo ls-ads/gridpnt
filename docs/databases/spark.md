@@ -11,7 +11,7 @@ or HTTP(S), with no JDBC driver.
 | Default port | 10000 over TCP, 10001 over HTTP |
 | Read-only on the server | No: the Thrift Server has no read-only session, so give the user read-only access |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `spark`; or `gridpnt config add NAME --type spark --host HOST` |
+| Wizard | `gridpnt config set`, then choose `spark`; or `gridpnt config set NAME --type spark --host HOST` |
 
 ## Quick start
 

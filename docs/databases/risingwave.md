@@ -12,7 +12,7 @@ gridpnt reaches it with its PostgreSQL client, so the
 | Default port | 4566 |
 | Read-only on the server | Yes: every query runs in a `READ ONLY` transaction |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `risingwave`; or `gridpnt config add NAME --type risingwave --host HOST --database DB` |
+| Wizard | `gridpnt config set`, then choose `risingwave`; or `gridpnt config set NAME --type risingwave --host HOST --database DB` |
 
 ## Quick start
 

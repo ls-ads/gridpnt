@@ -1,6 +1,6 @@
 .\" gridpnt(1), written by hand. docs/cli.md says the same in Markdown, and
 .\" tests/docs.rs checks both against the commands in --help and the flags
-.\" `gridpnt config add` accepts.
+.\" `gridpnt config set` accepts.
 .TH GRIDPNT 1 2026-12-01 gridpnt "User Commands"
 .\" Option names and paths read badly when hyphenated.
 .nh
@@ -13,6 +13,9 @@ gridpnt \- one safe, fast door to every database
 .B gridpnt
 .I file
 .br
+.B gridpnt view
+.I target
+.br
 .B gridpnt config
 .RI [ command ]
 .RI [ arguments ]
@@ -23,7 +26,7 @@ gridpnt \- one safe, fast door to every database
 .B gridpnt lsp
 .RI [ target ]
 .br
-.B gridpnt run
+.B gridpnt send
 .RB [ \-\-to
 .IR target ]
 .RI [ file ]
@@ -33,6 +36,17 @@ gridpnt \- one safe, fast door to every database
 .RB [ \-\-schema
 .IR name ]
 .RI [ table ...]
+.br
+.B gridpnt
+.I noun verb target
+.RI [ arguments ]
+.RB [ \-\-json ]
+.br
+.B gridpnt tools
+.RI [ target ]
+.RB [ \-\-json ]
+.br
+.B gridpnt help
 .br
 .B gridpnt \-\-help
 .br
@@ -62,6 +76,40 @@ Anything that is not one of the commands below is taken as a
 .I connection
 or a
 .IR file .
+Command words
+.RB ( catalog ,
+.BR check ,
+.BR config ,
+.BR duplicates ,
+.BR erd ,
+.BR format ,
+.BR help ,
+.BR install ,
+.BR key ,
+.BR lsp ,
+.BR mcp ,
+.BR proposal ,
+.BR query ,
+.BR run ,
+.BR send ,
+.BR settings ,
+.BR status ,
+.BR table ,
+.BR tools ,
+.B version
+and
+.BR view )
+cannot be connection names; for a file with such a name, use
+.BI "gridpnt view " file\fR.
+.PP
+Every command takes
+.B \-h
+or
+.BR \-\-help ,
+and every option takes its value as
+.BI \-\- "name value"
+or
+.BI \-\- name = value\fR.
 .SH COMMANDS
 .TP
 \fBgridpnt\fR \fIconnection\fR
@@ -82,6 +130,14 @@ files, Delta Lake and Iceberg table folders,
 command-line program.
 Anything else opens as a SQLite database.
 .TP
+\fBgridpnt view\fR \fItarget\fR
+Open a connection or a file in the grid, whatever its name.
+.TP
+\fBgridpnt help\fR
+Show the usage, the main keys and your connections, as
+.B gridpnt \-\-help
+does.
+.TP
 \fBgridpnt config\fR
 Print where
 .I connections.ini
@@ -90,9 +146,9 @@ and
 are, then list the connections.
 Its commands below never store a password or token.
 .TP
-\fBgridpnt config add\fR [\fIname\fR] [\fIoptions\fR]
-Add a connection, or replace one.
-Without options, run the wizard: it asks for
+\fBgridpnt config set\fR [\fIname\fR] [\fIoptions\fR]
+Add a connection, or change one.
+Without options, at a terminal, run the wizard: it asks for
 .I name
 (unless given), the database, then only what that database needs, an
 environment label, write mode and privacy mode.
@@ -101,29 +157,35 @@ Type the database's name, any name
 takes, or choose a kind of database by number and then one of its
 databases.
 The wizard saves the name you type.
+Away from a terminal, options are needed.
 With options,
 .I name
-must come first, nothing is asked, and an existing connection is replaced
-only with
-.BR \-\-force .
+must come first and nothing is asked; for an existing connection the
+settings given replace those of the same name and the rest stay, and
+.B \-\-force
+replaces all of them.
+A change that gives an agent more of a connection (privacy mode off,
+catalog comments on, or the agent's own queries on) asks you to type the
+connection's name, and is refused away from a terminal.
 Either way, the connection is checked as
 .B gridpnt config check
 would check it and saved without touching the rest of the file; then the
 new section, how to open it and where its credentials come from are
 printed.
-.B new
-and
-.B set
-are other names for
-.BR add .
+.B add
+is its old name and still works.
 .TP
 \fBgridpnt config list\fR
-List the connections: name, type, where each points, and its
-.BR env ,
+List the connections: name, type, where each points, its
+.B env
+and
 .B write
-and privacy settings.
-.B ls
-is another name for it.
+settings, and every agent setting
+.RB ( agent_privacy ,
+.B agent_comments
+and
+.BR agent_queries ),
+on or off.
 .TP
 \fBgridpnt config show\fR \fIname\fR
 Print one connection's section.
@@ -145,23 +207,28 @@ did not change while you edited; then it is checked as by
 .BR "gridpnt config check" .
 A new file starts from a short, commented example.
 .TP
-\fBgridpnt config check\fR
+\fBgridpnt config check\fR [\fIname\fR]
 Check
 .IR connections.ini :
 its syntax (stray lines, broken section headers, settings outside a
-section), then every connection.
+section), then every connection, or only
+.IR name .
 Check
 .I colors.ini
 as well when it exists.
-.B validate
-is another name for it.
 .TP
-\fBgridpnt config remove\fR \fIname\fR
-Remove a connection, keeping the rest of the file as it was.
-.B rm
+\fBgridpnt config remove\fR \fIname\fR [\fB\-\-yes\fR]
+Ask, then remove a connection, keeping the rest of the file as it was.
+.B \-\-yes
+removes it without asking, and is needed away from a terminal.
+The old names
+.BR ls ,
+.BR rm ,
+.BR delete ,
+.B validate
 and
-.B delete
-are other names for it.
+.B new
+are refused with the name that replaced them.
 .TP
 \fBgridpnt config path\fR
 Print the path of
@@ -197,7 +264,7 @@ When
 is a connection, the server starts even if the database cannot be
 reached, and answers from the catalog cache.
 .TP
-\fBgridpnt run\fR [\fB\-\-to\fR \fItarget\fR] [\fIfile\fR]
+\fBgridpnt send\fR [\fB\-\-to\fR \fItarget\fR] [\fIfile\fR]
 Send SQL from
 .IR file ,
 or from standard input when there is no
@@ -212,8 +279,83 @@ That
 checks it and runs it as if it had been typed at its
 .B :
 prompt; the results stay on its screen.
+.B gridpnt run
+is its old name and still works.
 .TP
-\fBgridpnt erd\fR \fItarget\fR [\fB\-\-schema\fR \fIname\fR] [\fItable\fR ...]
+\fBgridpnt catalog list\fR \fItarget\fR [\fIpath\fR] [\fB\-\-refresh\fR] [\fB\-\-limit\fR \fIn\fR] [\fB\-\-cursor\fR \fIcursor\fR]
+List what the catalog holds under
+.IR path ,
+one level down (MCP tool
+.BR list_catalog ).
+.TP
+\fBgridpnt catalog search\fR \fItarget pattern\fR [\fB\-\-path\fR \fIpath\fR] [\fB\-\-limit\fR \fIn\fR] [\fB\-\-cursor\fR \fIcursor\fR]
+Find names containing
+.I pattern
+in the parts of the catalog already read
+.RB ( search_catalog ).
+.TP
+\fBgridpnt table show\fR \fItarget path\fR [\fB\-\-refresh\fR]
+Show a table's or view's columns, types and keys
+.RB ( show_table ).
+.TP
+\fBgridpnt table profile\fR \fItarget path\fR [\fB\-\-columns\fR \fIcolumns\fR]
+Profile a whole table: its row count, and nulls and distinct values per
+column
+.RB ( profile_table ).
+.TP
+\fBgridpnt key check\fR \fItarget path\fR \fB\-\-columns\fR \fIcolumns\fR
+Check whether the columns form a candidate key
+.RB ( check_key ).
+.TP
+\fBgridpnt duplicates check\fR \fItarget path\fR \fB\-\-columns\fR \fIcolumns\fR
+Count the duplicate combinations of the columns
+.RB ( check_duplicates ).
+.TP
+\fBgridpnt query run\fR \fItarget\fR [\fIsql\fR]
+Run one read-only statement, from
+.I sql
+or standard input, and print its rows
+.RB ( run_query ).
+.TP
+\fBgridpnt proposal add\fR \fItarget\fR [\fIsql\fR] [\fB\-\-reason\fR \fItext\fR]
+Queue a statement for you to review in the grid
+.RB ( add_proposal ).
+.TP
+\fBgridpnt tools\fR [\fItarget\fR] [\fB\-\-json\fR]
+List the operations above, each with its MCP tool's name; with
+.BR \-\-json ,
+exactly as the MCP server's
+.B tools/list
+does for
+.IR target .
+.PP
+The operations above are the MCP server's tools, with the same
+parameters, defaults, limits and results.
+On the command line they run for you, with everything you can see: cell
+values, comments and your own queries; give an agent
+.BR "gridpnt mcp" ,
+not a shell.
+.I path
+is written with dots
+.RB ( main.sales.orders )
+and
+.I columns
+with commas
+.RB ( id,email ).
+.B \-\-limit
+is 100 unless set and at most 500 for
+.BR "catalog list" ,
+50 and at most 200 for
+.BR "catalog search" ;
+a page ends with a
+.B next_cursor
+to pass back as
+.BR \-\-cursor .
+.B \-\-refresh
+reads from the database instead of the catalog cache.
+.B \-\-json
+prints the result exactly as the MCP tool returns it.
+.TP\fBgridpnt erd\fR \fItarget\fR [\fB\-\-schema\fR \fIname\fR] [\fItable\fR ...]
 Print an entity-relationship diagram (ERD) of tables as Mermaid
 .B erDiagram
 text, drawn from the primary and foreign keys the database declares.
@@ -266,9 +408,23 @@ or
 shows the commands of
 .BR "gridpnt config" ,
 every option of
-.BR "gridpnt config add" ,
-and every type name.
-.SS Options for gridpnt run
+.BR "gridpnt config set" ,
+and every type name; so does
+.B \-\-help
+after any
+.B gridpnt config
+command.
+.B \-\-help
+after
+.BR view ,
+.BR mcp ,
+.BR lsp ,
+.B run
+or
+.B erd
+shows that command's usage.
+Help goes to standard output and exits with 0.
+.SS Options for gridpnt send
 .TP
 .BI \-\-to " target"
 Which running
@@ -279,6 +435,8 @@ for a name taken as it is, or
 .BI pid: number
 for one process.
 Without it, the only one running, or the only match in your tmux window.
+Also
+.BI \-\-to= target .
 .SS Options for gridpnt erd
 .TP
 .BI \-\-schema " name"
@@ -291,7 +449,7 @@ or
 when a catalog holds the schema.
 Also
 .BI \-\-schema= name .
-.SS Options for gridpnt config add
+.SS Options for gridpnt config set
 Each option sets the connection setting of the same name, with hyphens
 for underscores, unless it says otherwise.
 All but
@@ -770,7 +928,7 @@ Statements agents have proposed, beside the audit log.
 .TP
 .I PID.ini
 One for each running grid, so that
-.B gridpnt run
+.B gridpnt send
 can find it: the port it listens on and a random secret.
 .br
 .I $XDG_RUNTIME_DIR/gridpnt/PID.ini
@@ -827,7 +985,7 @@ turns colour off.
 .TP
 .BR TMUX ", " TMUX_PANE
 Let
-.B gridpnt run
+.B gridpnt send
 prefer the
 .B gridpnt
 in your tmux window.
@@ -867,14 +1025,18 @@ An error: the connection could not be opened,
 or
 .I colors.ini
 is not valid,
-.B gridpnt run
+.B gridpnt send
 was refused or found no
 .BR gridpnt ,
+or
 .B gridpnt erd
-found no such table or schema,
-or the arguments were wrong.
+found no such table or schema.
+.TP
+.B 2
+The arguments were wrong: an unknown command or option, a missing or
+extra argument.
 .B gridpnt
-with no arguments prints its usage and exits with 1.
+with no arguments prints its usage on standard error and exits with 2.
 .PP
 .B gridpnt lsp
 exits with 0 when the editor sends
@@ -899,8 +1061,8 @@ Add a connection with the wizard, or all at once, then open it:
 .PP
 .RS 4
 .EX
-gridpnt config add
-gridpnt config add shop \-\-type postgres \-\-host db.example.com \(rs
+gridpnt config set
+gridpnt config set shop \-\-type postgres \-\-host db.example.com \(rs
     \-\-database shop \-\-user reader \-\-env prod
 gridpnt shop
 .EE
@@ -910,8 +1072,8 @@ Send SQL to the running grid from another terminal or an editor:
 .PP
 .RS 4
 .EX
-echo \(aqselect 1\(aq | gridpnt run
-gridpnt run \-\-to shop query.sql
+echo \(aqselect 1\(aq | gridpnt send
+gridpnt send \-\-to shop query.sql
 .EE
 .RE
 .PP

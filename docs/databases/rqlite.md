@@ -11,7 +11,7 @@ with Raft. gridpnt queries one node over HTTP or HTTPS, through its
 | Default port | 4001 |
 | Read-only on the server | Yes: gridpnt calls only `/db/query`, which rqlite runs on a read-only connection |
 | Write mode | Not available: gridpnt only reads from rqlite |
-| Wizard | `gridpnt config add NAME --type rqlite --host HOST` |
+| Wizard | `gridpnt config set NAME --type rqlite --host HOST` |
 
 ## Quick start
 
@@ -28,7 +28,7 @@ gridpnt cluster
 ```
 
 A node with no authentication needs no `user` and no password. `gridpnt
-config add` with no flags starts the wizard; choose `rqlite`.
+config set` with no flags starts the wizard; choose `rqlite`.
 
 ## Sign-in methods
 

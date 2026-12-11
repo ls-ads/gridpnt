@@ -34,7 +34,7 @@ the programs a few connections use, such as the DuckDB command line.
 ```sh
 gridpnt shop.db           # open a SQLite file
 gridpnt sales.parquet     # open a data file, through DuckDB
-gridpnt config add        # add a connection with the wizard
+gridpnt config set        # add a connection with the wizard
 gridpnt work              # open the connection you called work
 ```
 

@@ -37,7 +37,7 @@ function M.request(client, method, params, handler, bufnr)
   return client.request(method, params, answered, bufnr)
 end
 
---- Run one of the server's commands, such as gridpnt.run.
+--- Run one of the server's commands, such as gridpnt.send.
 function M.command(client, command, arguments, handler, bufnr)
   return M.request(client, "workspace/executeCommand", { command = command, arguments = arguments }, handler, bufnr)
 end

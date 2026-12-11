@@ -12,7 +12,7 @@ on Amazon OpenSearch Service, including OpenSearch Serverless.
 | Default port | 9200 for a bare host name; a URL keeps its own port |
 | Read-only on the server | No: OpenSearch SQL can run `DELETE` where the cluster allows it. gridpnt refuses it, but use a user that can only read as well |
 | Write mode | Not available: gridpnt only reads from OpenSearch |
-| Wizard | `gridpnt config add`, then choose `opensearch`; or `gridpnt config add NAME --type opensearch --host HOST` (add `--auth aws --region REGION` for Amazon OpenSearch Service) |
+| Wizard | `gridpnt config set`, then choose `opensearch`; or `gridpnt config set NAME --type opensearch --host HOST` (add `--auth aws --region REGION` for Amazon OpenSearch Service) |
 
 ## Quick start
 

@@ -12,7 +12,7 @@ FalkorDB itself keeps from writing.
 | Default port | 6379 |
 | Read-only on the server | Graph queries, yes: FalkorDB refuses any write inside `GRAPH.RO_QUERY`. For the server's other commands, sign in as an ACL user that may only read |
 | Write mode | Not available: gridpnt only reads from Redis |
-| Wizard | `gridpnt config add`, then choose `redis`; or `gridpnt config add NAME --type redis --host HOST` |
+| Wizard | `gridpnt config set`, then choose `redis`; or `gridpnt config set NAME --type redis --host HOST` |
 
 ## Quick start
 

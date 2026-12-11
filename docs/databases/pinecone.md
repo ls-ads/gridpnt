@@ -12,7 +12,7 @@ Pinecone's order.
 | Query language | JSON: one read per query, the same form on every vector database |
 | Read-only on the server | Only with a read-only API key. gridpnt calls only Pinecone's read endpoints, but the key decides what Pinecone allows |
 | Write mode | Not available: gridpnt only reads from Pinecone |
-| Wizard | `gridpnt config add`, then choose `pinecone`; or `gridpnt config add NAME --type pinecone` |
+| Wizard | `gridpnt config set`, then choose `pinecone`; or `gridpnt config set NAME --type pinecone` |
 
 ## Quick start
 
@@ -29,7 +29,7 @@ gridpnt pinecone
 
 No `host` is needed: gridpnt uses `https://api.pinecone.io`. The key comes
 from the environment, never from `connections.ini`
-([Credentials](../connections.md#credentials)). `gridpnt config add` with
+([Credentials](../connections.md#credentials)). `gridpnt config set` with
 no flags starts the wizard; choose `pinecone`.
 
 ## Sign-in methods

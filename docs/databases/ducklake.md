@@ -11,7 +11,7 @@ storage.
 | Query language | SQL (DuckDB dialect) |
 | Read-only on the server | Yes: DuckDB attaches the lake read-only |
 | Write mode | Not available |
-| Wizard | `gridpnt config add`, then choose `ducklake`; or `gridpnt config add NAME --type ducklake --catalog FILE` |
+| Wizard | `gridpnt config set`, then choose `ducklake`; or `gridpnt config set NAME --type ducklake --catalog FILE` |
 
 ## Quick start
 

@@ -13,7 +13,7 @@ SolrCloud collections.
 | Default port | 8983; `/solr` is added to an address with no path |
 | Read-only on the server | Yes: gridpnt calls only the search handler, the SQL handler (which runs only `SELECT`) and the lists of collections and fields |
 | Write mode | Not available: gridpnt only reads from Solr |
-| Wizard | `gridpnt config add`, then choose `solr`; or `gridpnt config add NAME --type solr --host HOST --collection NAME` |
+| Wizard | `gridpnt config set`, then choose `solr`; or `gridpnt config set NAME --type solr --host HOST --collection NAME` |
 
 ## Quick start
 

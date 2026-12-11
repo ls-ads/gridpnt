@@ -13,7 +13,7 @@ see [Zilliz Cloud](zilliz.md).
 | Default port | 19530 |
 | Read-only on the server | Only with a read-only role. gridpnt calls only Milvus's read endpoints, but the user's role decides what the server allows |
 | Write mode | Not available: gridpnt only reads from Milvus |
-| Wizard | `gridpnt config add`, then choose `milvus`; or `gridpnt config add NAME --type milvus --host URL` |
+| Wizard | `gridpnt config set`, then choose `milvus`; or `gridpnt config set NAME --type milvus --host URL` |
 
 ## Quick start
 
@@ -35,7 +35,7 @@ The token comes from the environment, never from `connections.ini`
 19530, with HTTPS unless it is this machine, so `host = localhost` reaches
 a Milvus in a container at `http://localhost:19530`.
 
-`gridpnt config add` with no flags starts the wizard; choose `milvus` and
+`gridpnt config set` with no flags starts the wizard; choose `milvus` and
 it asks for the URL, the database, a default collection and pins.
 
 ## Sign-in methods

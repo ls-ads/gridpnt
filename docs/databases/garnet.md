@@ -11,7 +11,7 @@ the same read-only commands as on [Redis](redis.md).
 | Default port | 6379 |
 | Read-only on the server | No: sign in as an ACL user that may only read |
 | Write mode | Not available: gridpnt only reads from Garnet |
-| Wizard | `gridpnt config add`, then choose `garnet`; or `gridpnt config add NAME --type garnet --host HOST` |
+| Wizard | `gridpnt config set`, then choose `garnet`; or `gridpnt config set NAME --type garnet --host HOST` |
 
 ## Quick start
 

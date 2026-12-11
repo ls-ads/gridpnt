@@ -11,7 +11,7 @@ or HTTPS.
 | Default port | 5984 |
 | Read-only on the server | Yes: gridpnt sends only `_find` queries, which cannot write, and reads the database list and its own session |
 | Write mode | Not available: gridpnt only reads from CouchDB |
-| Wizard | `gridpnt config add`, then choose `couchdb`; or `gridpnt config add NAME --type couchdb --host URL --database DB --user USER` |
+| Wizard | `gridpnt config set`, then choose `couchdb`; or `gridpnt config set NAME --type couchdb --host URL --database DB --user USER` |
 
 ## Quick start
 

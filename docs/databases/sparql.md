@@ -11,7 +11,7 @@ URL from a host name instead.
 | Query language | SPARQL 1.1 queries: `SELECT`, `ASK`, `CONSTRUCT` and `DESCRIBE` |
 | Read-only on the server | Only with a read-only user. gridpnt sends only queries, never updates, but the endpoint decides what its users may do |
 | Write mode | Not available: gridpnt only sends SPARQL queries, never updates |
-| Wizard | `gridpnt config add`, then choose `sparql`; or `gridpnt config add NAME --type sparql --endpoint URL` |
+| Wizard | `gridpnt config set`, then choose `sparql`; or `gridpnt config set NAME --type sparql --endpoint URL` |
 
 ## Quick start
 
@@ -30,7 +30,7 @@ add `user` and export `SPARQL_PASSWORD`, or export `SPARQL_TOKEN`; neither
 is ever stored in `connections.ini`
 ([Credentials](../connections.md#credentials)).
 
-`gridpnt config add` with no flags starts the wizard; choose `sparql` and
+`gridpnt config set` with no flags starts the wizard; choose `sparql` and
 it asks for the endpoint's URL, an optional user, and whether to sign
 with AWS IAM (`auth`, for Amazon Neptune only).
 
@@ -55,7 +55,7 @@ in `host` keeps its own scheme and port. Any preset also takes `endpoint`
 in place of `host`, for an endpoint at another path. The wizard offers
 each preset by its type: it asks for the host, then the dataset,
 repository or database when the store needs one. With flags:
-`gridpnt config add kg --type fuseki --host localhost --dataset people`.
+`gridpnt config set kg --type fuseki --host localhost --dataset people`.
 
 ## Sign-in methods
 

@@ -11,7 +11,7 @@ and port, or a named instance through SQL Server Browser.
 | Default port | 1433; a named instance (`HOST\INSTANCE`) is looked up through SQL Server Browser on UDP 1434 |
 | Read-only on the server | No: SQL Server has no read-only session. Each query runs in a transaction that gridpnt always rolls back, but use a read-only login as well |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type mssql --host HOST --database DB` |
+| Wizard | `gridpnt config set NAME --type mssql --host HOST --database DB` |
 
 ## Quick start
 
@@ -31,7 +31,7 @@ export MSSQL_PASSWORD='your-password'
 gridpnt sales
 ```
 
-`gridpnt config add` with no flags starts the wizard; choose `mssql` and it
+`gridpnt config set` with no flags starts the wizard; choose `mssql` and it
 asks for the host, port, database, sign-in method and the rest. See
 [Credentials](../connections.md#credentials) for how gridpnt keeps secrets
 out of files.

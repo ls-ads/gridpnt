@@ -11,7 +11,7 @@ over HTTP or HTTPS.
 | Default port | 8000 |
 | Read-only on the server | No: sign in as a user with the `VIEWER` role |
 | Write mode | Not available: gridpnt only reads from SurrealDB |
-| Wizard | `gridpnt config add`, then choose `surrealdb`; or `gridpnt config add NAME --type surrealdb --host URL --namespace NS --database DB --user USER --auth-level database` |
+| Wizard | `gridpnt config set`, then choose `surrealdb`; or `gridpnt config set NAME --type surrealdb --host URL --namespace NS --database DB --user USER --auth-level database` |
 
 ## Quick start
 

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use dir::Dir;
-use gridpnt::config_cli::run_with_io;
+use gridpnt::config_cli::{run_at, run_with_io};
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
@@ -134,8 +134,12 @@ fn flag_mode_adds_lists_shows_overwrites_checks_and_removes_connections() {
     assert!(!disk.contains("account = myorg-free"), "{disk}");
     assert!(disk.contains("[pg_local]"), "{disk}");
 
-    // Remove leaves the other section intact.
-    let removed = call(cfg.clone(), &["remove", "sf_free"], "").unwrap();
+    // Remove asks first, and leaves the other section intact.
+    assert_eq!(
+        call(cfg.clone(), &["remove", "sf_free"], "n\n").unwrap_err(),
+        "cancelled"
+    );
+    let removed = call(cfg.clone(), &["remove", "sf_free"], "y\n").unwrap();
     assert!(removed.contains("Removed [sf_free]"), "{removed}");
     let disk = fs::read_to_string(&cfg).unwrap();
     assert!(!disk.contains("[sf_free]") && disk.contains("[pg_local]"), "{disk}");
@@ -2673,4 +2677,95 @@ fn auth_hints_name_every_credential() {
         ],
     );
     assert!(rds.contains("MYSQL_PWD") && !rds.contains("PGPASSWORD"), "{rds}");
+}
+
+/// Like `call`, from a script or an agent's shell: nobody at a terminal.
+fn call_away(cfg: PathBuf, argv: &[&str]) -> Result<String, String> {
+    let mut input = Cursor::new(&b""[..]);
+    let mut out = Vec::new();
+    run_at(&args(argv), Some(cfg), &mut input, &mut out, false)?;
+    Ok(String::from_utf8(out).unwrap())
+}
+
+/// `config set` changes only the settings given, a change that gives an
+/// agent more needs the connection's name typed at a terminal, `remove`
+/// asks or takes `--yes`, `check` takes a name, `list` shows every agent
+/// setting, and the old command names say what replaced them. (IFACE-009)
+#[test]
+fn set_merges_and_agent_grants_need_the_name_typed() {
+    let dir = Dir::new("cfg-cli-set");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+
+    call_away(
+        cfg.clone(),
+        &["set", "shop", "--type", "sqlite", "--path", "shop.db", "--env", "dev"],
+    )
+    .unwrap();
+    call_away(cfg.clone(), &["set", "shop", "--env", "prod"]).unwrap();
+    let shown = call(cfg.clone(), &["show", "shop"], "").unwrap();
+    assert!(
+        shown.contains("path = shop.db") && shown.contains("env = prod"),
+        "{shown}"
+    );
+    assert!(!shown.contains("env = dev"), "{shown}");
+
+    // A new type replaces the connection, and only with --force.
+    let err = call_away(cfg.clone(), &["set", "shop", "--type", "duckdb"]).unwrap_err();
+    assert!(err.contains("--force"), "{err}");
+
+    // Giving an agent more: refused away from a terminal, asked at one.
+    let err = call_away(cfg.clone(), &["set", "shop", "--agent-privacy", "off"]).unwrap_err();
+    assert!(
+        err.contains("at a terminal") && err.contains("type the connection's name"),
+        "{err}"
+    );
+    let err = call(cfg.clone(), &["set", "shop", "--agent-privacy", "off"], "yes\n").unwrap_err();
+    assert!(err.contains("did not match"), "{err}");
+    assert!(!fs::read_to_string(&cfg).unwrap().contains("agent_privacy"));
+    let out = call(cfg.clone(), &["set", "shop", "--agent-privacy", "off"], "shop\n").unwrap();
+    assert!(out.contains("Type the connection's name"), "{out}");
+    // Taking a grant back needs nothing.
+    call_away(
+        cfg.clone(),
+        &["set", "shop", "--agent-privacy", "on", "--agent-queries", "off"],
+    )
+    .unwrap();
+    let err = call_away(cfg.clone(), &["set", "shop", "--agent-queries", "on"]).unwrap_err();
+    assert!(err.contains("its own queries"), "{err}");
+
+    let listed = call(cfg.clone(), &["list"], "").unwrap();
+    for setting in ["agent_privacy=on", "agent_comments=off", "agent_queries=off"] {
+        assert!(listed.contains(setting), "{setting}: {listed}");
+    }
+
+    assert!(
+        call(cfg.clone(), &["check", "shop"], "")
+            .unwrap()
+            .contains("OK: [shop]")
+    );
+    assert!(call(cfg.clone(), &["check", "nobody"], "").is_err());
+
+    // Without flags, set asks its questions only at a terminal.
+    let err = call_away(cfg.clone(), &["set", "other"]).unwrap_err();
+    assert!(err.starts_with("usage:"), "{err}");
+
+    for (old, new) in [
+        ("ls", "list"),
+        ("rm", "remove"),
+        ("delete", "remove"),
+        ("validate", "check"),
+        ("new", "set"),
+    ] {
+        let err = call(cfg.clone(), &[old], "").unwrap_err();
+        assert!(
+            err.starts_with("usage:") && err.contains(&format!("config {new}`")),
+            "{old}: {err}"
+        );
+    }
+
+    let err = call_away(cfg.clone(), &["remove", "shop"]).unwrap_err();
+    assert!(err.contains("--yes"), "{err}");
+    call_away(cfg.clone(), &["remove", "shop", "--yes"]).unwrap();
+    assert!(!fs::read_to_string(&cfg).unwrap().contains("[shop]"));
 }

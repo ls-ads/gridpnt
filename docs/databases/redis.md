@@ -16,7 +16,7 @@ The same client opens [Valkey](valkey.md), [Dragonfly](dragonfly.md),
 | Default port | 6379 |
 | Read-only on the server | No: Redis has no read-only session, so sign in as an ACL user that may only read |
 | Write mode | Not available: gridpnt only reads from Redis |
-| Wizard | `gridpnt config add`, then choose `redis`; or `gridpnt config add NAME --type redis --host HOST --user USER` |
+| Wizard | `gridpnt config set`, then choose `redis`; or `gridpnt config set NAME --type redis --host HOST --user USER` |
 
 ## Quick start
 

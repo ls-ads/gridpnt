@@ -11,7 +11,7 @@ client, and you query it as you query [MongoDB](mongodb.md).
 | Default port | 27017 |
 | Read-only on the server | No: sign in as a user that may only read |
 | Write mode | Not available: gridpnt only reads from FerretDB |
-| Wizard | `gridpnt config add`, then choose `ferretdb`; or `gridpnt config add NAME --type ferretdb --host HOST --user USER` |
+| Wizard | `gridpnt config set`, then choose `ferretdb`; or `gridpnt config set NAME --type ferretdb --host HOST --user USER` |
 
 ## Quick start
 

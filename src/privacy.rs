@@ -1347,7 +1347,7 @@ pub struct SearchHit {
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchPage {
     pub pattern: String,
-    pub matches: Vec<SearchHit>,
+    pub items: Vec<SearchHit>,
     /// Pass back as `cursor` for the next page; `null` on the last one.
     pub next_cursor: Option<String>,
 }
@@ -1578,7 +1578,7 @@ impl AgentSession {
         let page: Vec<SearchHit> = matches.drain(start..end).collect();
         Ok(SearchPage {
             pattern: pattern.to_string(),
-            matches: page,
+            items: page,
             next_cursor: (end < total).then(|| found.cursor(end)),
         })
     }
@@ -1720,7 +1720,7 @@ impl AgentSession {
         if !verdict.allowed_read_only() && !verdict.is_confirmed_write() {
             let error = SafeError::own(format!("refused proposal: {}", verdict.reason));
             self.record_audit(
-                "propose_statement",
+                "add_proposal",
                 trimmed,
                 verdict.kind,
                 None,
@@ -1742,16 +1742,7 @@ impl AgentSession {
                 reason.map(str::to_string),
             )
             .map_err(|e| SafeError::own(format!("could not save proposal: {e}")))?;
-        self.record_audit(
-            "propose_statement",
-            trimmed,
-            verdict.kind,
-            None,
-            false,
-            0,
-            "proposed",
-            None,
-        );
+        self.record_audit("add_proposal", trimmed, verdict.kind, None, false, 0, "proposed", None);
         Ok(ProposalReceipt {
             id: proposal.id,
             connection: self.connection.clone(),
@@ -1836,7 +1827,7 @@ impl AgentSession {
                 .copied()
                 .unwrap_or_else(|| profile::is_comparable_type(detail))
         };
-        let mut run = |sql: &str| self.execute_internal("check_candidate_key", sql);
+        let mut run = |sql: &str| self.execute_internal("check_key", sql);
         profile::check_candidate_key(
             path,
             &relation,

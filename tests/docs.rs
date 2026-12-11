@@ -491,7 +491,7 @@ fn help_commands_and_flags_are_in_the_man_page_and_cli_md() {
     let commands: BTreeSet<String> = helps.iter().flat_map(|help| help_commands(help)).collect();
     let flags: BTreeSet<String> = helps.iter().flat_map(|help| long_flags(help)).collect();
     // Guard against a change to the help's layout that would hide everything.
-    assert!(commands.contains("gridpnt config add") && commands.contains("gridpnt run"));
+    assert!(commands.contains("gridpnt config set") && commands.contains("gridpnt send"));
     assert!(flags.contains("to") && flags.contains("force"));
 
     let mut problems = Vec::new();
@@ -517,11 +517,21 @@ fn help_commands_and_flags_are_in_the_man_page_and_cli_md() {
 
 #[test]
 fn documented_flags_are_ones_gridpnt_accepts() {
-    // `gridpnt` itself reads `--help`, `--version`, `run --to` and
-    // `erd --schema` (main.rs), and `config add` reads `--force` before its
-    // table.
-    let mut accepted: BTreeSet<String> = ["help", "version", "to", "schema", "force"].map(String::from).into();
+    // `gridpnt` itself reads `--help`, `--version`, `send --to` and
+    // `erd --schema` (main.rs), `config set` reads `--force` before its
+    // table, and `config remove` reads `--yes`.
+    let mut accepted: BTreeSet<String> = ["help", "version", "to", "schema", "force", "yes"]
+        .map(String::from)
+        .into();
     accepted.extend(add_flags().iter().map(|(name, _)| name.to_string()));
+    // Every operation takes its parameters as flags, and `--json`.
+    accepted.extend(
+        gridpnt::operations::OPERATIONS
+            .iter()
+            .flat_map(|op| op.params)
+            .map(|p| p.name.to_string()),
+    );
+    accepted.insert("json".into());
     let mut problems = Vec::new();
     for (name, text) in [
         ("gridpnt --help", gridpnt_output(&["--help"])),
@@ -709,4 +719,30 @@ fn docs_pages_have_no_html() {
         "docs pages may not hold HTML (a placeholder such as <name> belongs in `code`):\n  {}\n",
         problems.join("\n  ")
     );
+}
+
+/// Every operation is documented on both faces: its MCP tool in
+/// docs/agents.md beside its command, and its command in docs/cli.md and
+/// the man page (IFACE-001). The help itself is checked against them above.
+#[test]
+fn every_operation_is_documented_on_both_faces() {
+    let agents = read_text(&repo().join("docs/agents.md")).expect("docs/agents.md exists");
+    let (cli, man) = (cli_text(), man_text());
+    let mut problems = Vec::new();
+    for op in gridpnt::operations::OPERATIONS {
+        let command = format!("gridpnt {}", op.command());
+        if !agents.contains(&format!("| `{}` | `{}` |", op.tool, op.command())) {
+            problems.push(format!(
+                "docs/agents.md's table lacks `{}` as `{}`",
+                op.tool,
+                op.command()
+            ));
+        }
+        for (name, text) in [("docs/cli.md", &cli), ("man/gridpnt.1", &man)] {
+            if !has_phrase(text, &command) || !text.contains(op.tool) {
+                problems.push(format!("{name} lacks `{command}` with its tool `{}`", op.tool));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

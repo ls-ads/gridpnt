@@ -11,7 +11,7 @@ have pages of their own.
 | Query language | SQL (DuckDB dialect) |
 | Read-only on the server | Yes: the file is opened read-only, in DuckDB's safe mode, and each query runs through DuckDB's own single-`SELECT` wrapper |
 | Write mode | Not available: `write = on` is refused for DuckDB |
-| Wizard | `gridpnt config add NAME --type duckdb --path FILE` |
+| Wizard | `gridpnt config set NAME --type duckdb --path FILE` |
 
 ## Quick start
 
@@ -32,7 +32,7 @@ path = /home/me/data/analytics.duckdb
 ```
 
 gridpnt knows a DuckDB database by the header inside the file, so its name
-does not matter. `gridpnt config add` with no flags starts the wizard;
+does not matter. `gridpnt config set` with no flags starts the wizard;
 choose `duckdb`.
 
 ## Sign-in methods

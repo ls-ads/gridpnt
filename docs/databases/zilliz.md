@@ -11,7 +11,7 @@ an API key. A query is one JSON object that names a single read.
 | Default port | 443 |
 | Read-only on the server | Only with a read-only key. gridpnt calls only the read endpoints, but the key's role decides what the cluster allows |
 | Write mode | Not available: gridpnt only reads from Zilliz |
-| Wizard | `gridpnt config add`, then choose `zilliz`; or `gridpnt config add NAME --type zilliz --host URL` |
+| Wizard | `gridpnt config set`, then choose `zilliz`; or `gridpnt config set NAME --type zilliz --host URL` |
 
 ## Quick start
 
@@ -34,7 +34,7 @@ port and all. A bare host name gets HTTPS on port 443. The key comes from
 the environment, never from `connections.ini`
 ([Credentials](../connections.md#credentials)).
 
-`gridpnt config add` with no flags starts the wizard; choose `zilliz` and
+`gridpnt config set` with no flags starts the wizard; choose `zilliz` and
 it asks for the endpoint, the database, a default collection and pins.
 
 ## Sign-in methods

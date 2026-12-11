@@ -11,7 +11,7 @@ REST gateway that runs statements for it.
 | Default port | 30015 for `hdbsql` (instance 00's SQL port) |
 | Read-only on the server | Yes: `hdbsql` runs every query in a read-only transaction (`SET TRANSACTION READ ONLY`) that is then rolled back, and the REST gateway is asked to run each query read-only |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add NAME --type hana --userstore-key KEY` |
+| Wizard | `gridpnt config set NAME --type hana --userstore-key KEY` |
 
 ## Quick start
 
@@ -55,7 +55,7 @@ user = REPORT_READER
 `mode = hdbsql` or `mode = rest` chooses the way in. Without `mode`,
 gridpnt uses `hdbsql` when `userstore_key` or `hdbsql_path` is set or
 `host` is not an `http://` or `https://` URL, and the REST gateway
-otherwise. `gridpnt config add` with no flags starts the wizard; choose
+otherwise. `gridpnt config set` with no flags starts the wizard; choose
 `hana`.
 
 ## Sign-in methods

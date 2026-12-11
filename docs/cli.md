@@ -8,11 +8,15 @@ include the manual page itself; see [Install](install.md#install-the-man-page).
 ```
 gridpnt CONNECTION
 gridpnt FILE
+gridpnt view TARGET
 gridpnt config [COMMAND] [ARGUMENTS]
 gridpnt mcp TARGET
 gridpnt lsp [TARGET]
-gridpnt run [--to TARGET] [FILE]
+gridpnt send [--to TARGET] [FILE]
 gridpnt erd TARGET [--schema NAME] [TABLE...]
+gridpnt NOUN VERB TARGET [ARGUMENTS] [--json]
+gridpnt tools [TARGET] [--json]
+gridpnt help
 gridpnt --help
 gridpnt --version
 ```
@@ -32,7 +36,14 @@ command-line tools you are signed in to.
 
 `TARGET` is a connection's name or a file. A connection's name always comes
 before a file with the same name. Anything that is not one of the commands
-below is taken as a `CONNECTION` or a `FILE`.
+below is taken as a `CONNECTION` or a `FILE`. Command words (`catalog`,
+`check`, `config`, `duplicates`, `erd`, `format`, `help`, `install`, `key`,
+`lsp`, `mcp`, `proposal`, `query`, `run`, `send`, `settings`, `status`,
+`table`, `tools`, `version` and `view`) cannot be connection names; for a
+file with such a name, use `gridpnt view FILE`.
+
+Every command takes `-h` or `--help`, and every option takes its value as
+`--name value` or `--name=value`.
 
 ## Commands
 
@@ -50,32 +61,51 @@ table folders, `md:` (MotherDuck) and remote `https://` or `s3://` URLs
 open through the DuckDB command-line program. Anything else opens as a
 SQLite database.
 
+### `gridpnt view`
+
+`gridpnt view TARGET` opens a connection or a file in the grid, whatever
+its name.
+
+### `gridpnt help`
+
+Shows the usage, the main keys and your connections, as `gridpnt --help`
+does.
+
 ### `gridpnt config`
 
 Prints where `connections.ini` and `colors.ini` are, then lists the
 connections. Its commands below never store a password or token.
 
-### `gridpnt config add`
+### `gridpnt config set`
 
-`gridpnt config add [NAME] [OPTIONS]` adds a connection, or replaces one.
+`gridpnt config set [NAME] [OPTIONS]` adds a connection, or changes one.
 
-Without options, it runs the wizard: it asks for `NAME` (unless given),
-the database, then only what that database needs, an environment label,
-write mode and privacy mode. Type the database's name, any name `--type`
-takes, or choose a kind of database by number and then one of its
-databases. The wizard saves the name you type. With options, `NAME` must
-come first, nothing is asked, and an existing connection is replaced only
-with `--force`.
+Without options, at a terminal, it runs the wizard: it asks for `NAME`
+(unless given), the database, then only what that database needs, an
+environment label, write mode and privacy mode. Type the database's name,
+any name `--type` takes, or choose a kind of database by number and then
+one of its databases. The wizard saves the name you type. Away from a
+terminal, it needs options.
+
+With options, `NAME` must come first and nothing is asked. For an existing
+connection, the settings given replace those of the same name and the rest
+stay; `--force` replaces all of them with the ones given.
+
+A change that gives an agent more of a connection (privacy mode off,
+catalog comments on, or the agent's own queries on) asks you to type the
+connection's name, and is refused away from a terminal, so an agent with a
+shell cannot grant itself more.
 
 Either way, it checks the connection as `gridpnt config check` would,
 saves it without touching the rest of the file, and prints the
-new section, how to open it and where its credentials come from. `new`
-and `set` are other names for `add`.
+new section, how to open it and where its credentials come from. `add` is
+its old name and still works.
 
 ### `gridpnt config list`
 
-Lists the connections: name, type, where each points, and its `env`,
-`write` and privacy settings. `ls` is another name for it.
+Lists the connections: name, type, where each points, its `env` and
+`write` settings, and every agent setting (`agent_privacy`,
+`agent_comments` and `agent_queries`), on or off.
 
 ### `gridpnt config show`
 
@@ -91,15 +121,19 @@ commented example.
 
 ### `gridpnt config check`
 
-Checks `connections.ini`: its syntax (stray lines, broken section headers,
-settings outside a section), then every connection. Checks `colors.ini` as
-well when it exists. `validate` is another name for it.
+`gridpnt config check` checks `connections.ini`: its syntax (stray lines,
+broken section headers, settings outside a section), then every
+connection. Checks `colors.ini` as well when it exists.
+`gridpnt config check NAME` checks one connection.
 
 ### `gridpnt config remove`
 
-`gridpnt config remove NAME` removes a connection, keeping the rest of the
-file as it was. `rm` and `delete` are other names for it.
+`gridpnt config remove NAME` asks, then removes a connection, keeping the
+rest of the file as it was. `--yes` removes it without asking, and is
+needed away from a terminal.
 
+The old names `ls`, `rm`, `delete`, `validate` and `new` are refused with
+the name that replaced them.
 ### `gridpnt config path`
 
 Prints the path of `connections.ini`.
@@ -125,14 +159,46 @@ connection, the server starts even if the database cannot be reached, and
 answers from the catalog cache. See
 [Your editor](editor.md#the-language-server).
 
-### `gridpnt run`
+### `gridpnt send`
 
-`gridpnt run [--to TARGET] [FILE]` sends SQL from `FILE`, or from standard
+`gridpnt send [--to TARGET] [FILE]` sends SQL from `FILE`, or from standard
 input when there is no `FILE` or it is `-`, to a gridpnt running on this
 machine. That gridpnt checks it and runs it as if it had been typed at its
-`:` prompt; the results stay on its screen. See
-[Your editor](editor.md#run-sql-from-your-editor).
+`:` prompt; the results stay on its screen. `gridpnt run` is its old name
+and still works. See [Your editor](editor.md#run-sql-from-your-editor).
 
+### Operations
+
+Each operation is also a tool of the MCP server (see
+[AI agents](agents.md)), with the same parameters, defaults, limits and
+result; `gridpnt tools` lists them. On the command line they run for you,
+with everything you can see: cell values, comments and your own queries.
+That is why an agent should be given `gridpnt mcp`, not a shell.
+
+| Command | MCP tool | What it does |
+|---|---|---|
+| `gridpnt catalog list TARGET [PATH] [--refresh] [--limit N] [--cursor CURSOR]` | `list_catalog` | Lists what the catalog holds under `PATH`, one level down. |
+| `gridpnt catalog search TARGET PATTERN [--path PATH] [--limit N] [--cursor CURSOR]` | `search_catalog` | Finds names containing `PATTERN` in the parts of the catalog already read. |
+| `gridpnt table show TARGET PATH [--refresh]` | `show_table` | Shows a table's or view's columns and their types and keys. |
+| `gridpnt table profile TARGET PATH [--columns COLUMNS]` | `profile_table` | Profiles a whole table: row count, and nulls and distinct values per column. |
+| `gridpnt key check TARGET PATH --columns COLUMNS` | `check_key` | Checks whether the columns form a candidate key. |
+| `gridpnt duplicates check TARGET PATH --columns COLUMNS` | `check_duplicates` | Counts the duplicate combinations of the columns. |
+| `gridpnt query run TARGET [SQL]` | `run_query` | Runs one read-only statement, from `SQL` or standard input, and prints its rows. |
+| `gridpnt proposal add TARGET [SQL] [--reason TEXT]` | `add_proposal` | Queues a statement for you to review in the grid. |
+
+`PATH` is written with dots (`main.sales.orders`) and `COLUMNS` with
+commas (`id,email`). `--limit` is 100 unless set and at most 500 for
+`catalog list`, 50 and at most 200 for `catalog search`; a page ends with
+a `next_cursor` to pass back as `--cursor`. `--refresh` reads from the
+database instead of the catalog cache. `--json` prints the result exactly
+as the MCP tool returns it; without it, the result is printed as text.
+`gridpnt NOUN VERB --help` shows one operation's parameters.
+
+### `gridpnt tools`
+
+`gridpnt tools` lists the operations, each with its MCP tool's name.
+`gridpnt tools TARGET --json` prints them exactly as the MCP server's
+`tools/list` does for `TARGET`.
 ### `gridpnt erd`
 
 `gridpnt erd TARGET [--schema NAME] [TABLE...]` prints an
@@ -164,14 +230,16 @@ See [Export an ERD](getting-started.md#export-an-erd).
 | `-V`, `--version` | Print `gridpnt` and its version. |
 
 `gridpnt config --help` (or `-h`, or `help`) shows the commands of
-`gridpnt config`, every option of `gridpnt config add`, and every type
-name.
+`gridpnt config`, every option of `gridpnt config set`, and every type
+name; so does `--help` after any `gridpnt config` command. `--help` after
+`view`, `mcp`, `lsp`, `run` or `erd` shows that command's usage. Help goes
+to standard output and exits with 0.
 
-### Options for gridpnt run
+### Options for gridpnt send
 
 | Option | What it does |
 |---|---|
-| `--to TARGET` | Which running gridpnt to send to: a connection's name (or a file's name), `name:NAME` for a name taken as it is, or `pid:NUMBER` for one process. Without it, the only one running, or the only match in your tmux window. |
+| `--to TARGET` | Which running gridpnt to send to: a connection's name (or a file's name), `name:NAME` for a name taken as it is, or `pid:NUMBER` for one process. Without it, the only one running, or the only match in your tmux window. Also `--to=TARGET`. |
 
 ### Options for gridpnt erd
 
@@ -179,7 +247,7 @@ name.
 |---|---|
 | `--schema NAME` | The schema to draw, or to find each `TABLE` in: `public`, or `main.sales` when a catalog holds the schema. Also `--schema=NAME`. |
 
-### Options for gridpnt config add
+### Options for gridpnt config set
 
 Each option sets the connection setting of the same name, with hyphens for
 underscores, unless the table says otherwise. All but `--force` take a
@@ -345,7 +413,7 @@ read each setting; each database's page in the
 | Function lists, for `gridpnt lsp` | `functions-NAME.json` beside the catalog cache | `%LOCALAPPDATA%\gridpnt\functions-NAME.json` |
 | Audit log | `$XDG_STATE_HOME/gridpnt/audit.jsonl`, by default in `~/.local/state/gridpnt` | `%LOCALAPPDATA%\gridpnt\audit.jsonl` |
 | Agent proposals | `proposals.jsonl` beside the audit log | `%LOCALAPPDATA%\gridpnt\proposals.jsonl` |
-| Running grids, for `gridpnt run` | `$XDG_RUNTIME_DIR/gridpnt/PID.ini`, or `run/PID.ini` in the cache folder when `XDG_RUNTIME_DIR` is not set | `%LOCALAPPDATA%\gridpnt\run\PID.ini` |
+| Running grids, for `gridpnt send` | `$XDG_RUNTIME_DIR/gridpnt/PID.ini`, or `run/PID.ini` in the cache folder when `XDG_RUNTIME_DIR` is not set | `%LOCALAPPDATA%\gridpnt\run\PID.ini` |
 
 In the name of a catalog cache or function list, `NAME` is the
 connection's name with every character other than a letter, a digit, `-`
@@ -365,7 +433,7 @@ running-grid files are readable only by you.
 | `APPDATA`, `LOCALAPPDATA`, `USERPROFILE` | On Windows: the folder for settings; the folder for the cache, audit log, proposals and running-grid files; and the home folder. |
 | `VISUAL`, `EDITOR` | The editor `gridpnt config edit` opens. |
 | `NO_COLOR`, `TERM`, `COLORTERM`, `WT_SESSION` | How many colours to use; see [Colours](colours.md#fewer-colours). |
-| `TMUX`, `TMUX_PANE` | Let `gridpnt run` prefer the gridpnt in your tmux window. |
+| `TMUX`, `TMUX_PANE` | Let `gridpnt send` prefer the gridpnt in your tmux window. |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | The proxy for connections over HTTP; see [Proxies](connections.md#proxies). |
 | `DATABRICKS_CONFIG_FILE`, `SNOWFLAKE_HOME` | Where Databricks and Snowflake profiles are, for those connections and the wizard. |
 | `PATH` | Where gridpnt finds the programs some connections use, such as `duckdb`, the mdbtools programs, `az`, `aws` and `gcloud`. |
@@ -378,10 +446,11 @@ them.
 
 - **0**: success. For the grid, you quit.
 - **1**: an error: the connection could not be opened, `connections.ini`
-  or `colors.ini` is not valid, `gridpnt run` was refused or found no
-  gridpnt, `gridpnt erd` found no such table or schema, or the arguments
-  were wrong. `gridpnt` with no arguments prints its usage and exits
-  with 1.
+  or `colors.ini` is not valid, `gridpnt send` was refused or found no
+  gridpnt, or `gridpnt erd` found no such table or schema.
+- **2**: the arguments were wrong: an unknown command or option, a
+  missing or extra argument. `gridpnt` with no arguments prints its usage
+  on standard error and exits with 2.
 - `gridpnt lsp` exits with 0 when the editor sends `shutdown` before
   `exit`, or closes its input, and with 1 when `exit` comes without
   `shutdown`.
@@ -391,10 +460,10 @@ them.
 ```sh
 gridpnt shop.db                    # a SQLite file
 gridpnt sales.parquet              # a data file, through DuckDB
-gridpnt config add                 # the wizard
-gridpnt config add shop --type postgres --host db.example.com --database shop --user reader --env prod
+gridpnt config set                 # the wizard
+gridpnt config set shop --type postgres --host db.example.com --database shop --user reader --env prod
 gridpnt shop                       # open it
-gridpnt run --to shop query.sql    # send a file of SQL to it
+gridpnt send --to shop query.sql    # send a file of SQL to it
 gridpnt erd shop --schema public   # an ERD of one schema, in Mermaid
 gridpnt erd shop.db > shop.mmd     # every table of a SQLite file
 gridpnt mcp shop                   # serve it to an AI agent

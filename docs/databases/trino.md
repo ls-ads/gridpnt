@@ -11,7 +11,7 @@ reached the same way, with `type = trino`.
 | Default port | 443 over HTTPS, 8080 over plain HTTP |
 | Read-only on the server | No: Trino has no read-only session, so use a user whose access control allows only reads |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `trino`; or `gridpnt config add NAME --type trino --host HOST` |
+| Wizard | `gridpnt config set`, then choose `trino`; or `gridpnt config set NAME --type trino --host HOST` |
 
 ## Quick start
 

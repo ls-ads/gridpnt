@@ -41,27 +41,39 @@ error and status 1.
 
 ## Tools
 
-| Tool | Takes | Gives back |
-|---|---|---|
-| `list_catalog` | `path` (a list of names, empty for the top), `refresh`, `limit` (100 unless set, at most 500), `cursor` | The catalog entries under the path, from the cache unless `refresh` is true. |
-| `search_catalog` | `pattern`, `path`, `limit` (50 unless set, at most 200), `cursor` | Names containing the pattern, ignoring case unless it has capitals, in the parts of the catalog already read. It never crawls the rest. |
-| `describe_table` | `path`, `refresh` | A table's or view's columns and their types. |
-| `profile_table` | `path`, `columns` (up to 100; the first 100 unless set) | The row count and, for each column, the non-null and null counts, the null rate, the distinct count and whether it is unique. |
-| `check_candidate_key` | `path`, `columns` | Whether the columns together identify every row: no nulls and no duplicates. |
-| `check_duplicates` | `path`, `columns` | How many groups of rows share the same values, how many rows they hold and the size of the largest; never the values. |
-| `propose_statement` | `sql`, `reason` | Queues one statement for you to review in the grid. It never runs it. |
-| `run_query` | `sql` | Runs one read-only query. In privacy mode it returns the shape of the result; otherwise up to 200 rows. Not offered when `agent_queries = off`. |
+| Tool | Command line | Takes | Gives back |
+|---|---|---|---|
+| `list_catalog` | `catalog list` | `path` (a list of names, empty for the top), `refresh`, `limit` (100 unless set, at most 500), `cursor` | The catalog entries under the path, from the cache unless `refresh` is true. |
+| `search_catalog` | `catalog search` | `pattern`, `path`, `limit` (50 unless set, at most 200), `cursor` | Names containing the pattern, ignoring case unless it has capitals, in the parts of the catalog already read. It never crawls the rest. |
+| `show_table` | `table show` | `path`, `refresh` | A table's or view's columns and their types. |
+| `profile_table` | `table profile` | `path`, `columns` (up to 100; the first 100 unless set) | The row count and, for each column, the non-null and null counts, the null rate, the distinct count and whether it is unique. |
+| `check_key` | `key check` | `path`, `columns` | Whether the columns together identify every row: no nulls and no duplicates. |
+| `check_duplicates` | `duplicates check` | `path`, `columns` | How many groups of rows share the same values, how many rows they hold and the size of the largest; never the values. |
+| `run_query` | `query run` | `sql` | Runs one read-only query. In privacy mode it returns the shape of the result; otherwise up to 200 rows. Not offered when `agent_queries = off`. |
+| `add_proposal` | `proposal add` | `sql`, `reason` | Queues one statement for you to review in the grid. It never runs it. |
 
-`list_catalog` and `search_catalog` answer a page at a time, with a
-`next_cursor` to pass back as `cursor` for the next page; it is `null` on
-the last one.
+The tools were renamed for the datapnt convention: `describe_table` is now
+`show_table`, `check_candidate_key` is `check_key` and `propose_statement`
+is `add_proposal`. A call by an old name is refused with the new one.
+
+`list_catalog` and `search_catalog` answer a page at a time: the entries
+are under `items`, with a `next_cursor` to pass back as `cursor` for the
+next page; it is `null` on the last one. A result leaves out fields that
+are empty or null.
+
+Each tool is also a command, `gridpnt NOUN VERB TARGET`, with the same
+parameters and, with `--json`, the same result; `gridpnt tools` lists them
+(see [Command line](cli.md#operations)). The command line runs as you, with
+everything you can see: cell values, comments and your own queries, with
+no privacy mode. So give an agent `gridpnt mcp`, not a shell: an agent
+that can run `gridpnt` in a shell can read your data through it.
 
 Each tool tells the client what it does: every tool but
-`propose_statement` is read-only, and on a database reached over the
+`add_proposal` is read-only, and on a database reached over the
 network they are marked as reaching outside the machine. A tool refuses an
 argument it does not take, or a `limit` out of range, and says what it
 accepts; it never ignores or changes a value. The profiling tools
-(`profile_table`, `check_candidate_key`, `check_duplicates`) work where the
+(`profile_table`, `check_key`, `check_duplicates`) work where the
 database can count exactly with SQL; elsewhere they say profiling is not
 available. Queries from agents have the same limits as yours: 10,000 rows
 and 10 minutes.
@@ -88,7 +100,7 @@ stop.
 
 ## Proposals and the review queue
 
-`propose_statement` takes one statement, a read, a write or a change of
+`add_proposal` takes one statement, a read, a write or a change of
 structure, with an optional reason. gridpnt queues it and tells the agent
 its id; it refuses anything the check would refuse even in write mode,
 such as several statements at once or a session command.

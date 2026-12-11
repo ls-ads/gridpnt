@@ -123,7 +123,7 @@ impl Section {
 }
 
 /// In unit tests only: the names of the settings the parser asks a section
-/// for, so that a test can check each one has a `gridpnt config add` flag
+/// for, so that a test can check each one has a `gridpnt config set` flag
 /// (see the tests at the end of `config_cli.rs`).
 #[cfg(test)]
 pub(crate) mod settings_read {
@@ -764,12 +764,54 @@ pub fn type_names() -> &'static [&'static str] {
 }
 
 /// Turn parsed sections into connections.
+/// Words gridpnt's command line keeps for commands, now or as the datapnt
+/// convention plans them. A connection with one of these names could not be
+/// opened as `gridpnt NAME`, so none may have one (IFACE-007); `gridpnt view
+/// TARGET` opens any target explicitly.
+pub const COMMAND_WORDS: [&str; 23] = [
+    "catalog",
+    "check",
+    "config",
+    "duplicates",
+    "erd",
+    "format",
+    "help",
+    "install",
+    "key",
+    "lsp",
+    "mcp",
+    "proposal",
+    "query",
+    "run",
+    "send",
+    "settings",
+    "status",
+    "table",
+    "tools",
+    "version",
+    "view",
+    "-",
+    "--",
+];
+
+/// Refuse a connection name that is a command word, saying what to do.
+pub fn check_not_a_command(name: &str) -> Result<(), String> {
+    if COMMAND_WORDS.contains(&name.to_ascii_lowercase().as_str()) {
+        return Err(format!(
+            "connection name `{name}` is a gridpnt command word; rename the connection (command words: {})",
+            COMMAND_WORDS[..21].join(", ")
+        ));
+    }
+    Ok(())
+}
+
 pub fn connections(sections: &[Section]) -> Result<Vec<Connection>, String> {
     sections.iter().map(connection).collect()
 }
 
 fn connection(section: &Section) -> Result<Connection, String> {
     let name = &section.name;
+    check_not_a_command(name)?;
     let required = |key: &str| {
         section
             .get(key)

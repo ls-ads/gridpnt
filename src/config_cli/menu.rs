@@ -1,4 +1,4 @@
-//! Which database `gridpnt config add` sets up: a name typed at either
+//! Which database `gridpnt config set` sets up: a name typed at either
 //! question, or a kind of database and then one of its products.
 //!
 //! Every name `type =` accepts is offered, and the wizard saves the name

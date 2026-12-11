@@ -11,7 +11,7 @@ server refuses writes as well.
 | Default port | 8443 over HTTPS, 8123 over plain HTTP |
 | Read-only on the server | Yes: every read runs with `readonly = 2` |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `clickhouse`; or `gridpnt config add NAME --type clickhouse --host HOST` |
+| Wizard | `gridpnt config set`, then choose `clickhouse`; or `gridpnt config set NAME --type clickhouse --host HOST` |
 
 ## Quick start
 

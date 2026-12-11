@@ -1,7 +1,7 @@
 //! Commands an editor can run through the server, the Run lens above each
 //! statement, and the code action that offers another dialect.
 //!
-//! The language server never runs a statement itself. `gridpnt.run` hands
+//! The language server never runs a statement itself. `gridpnt.send` hands
 //! the statement to a running gridpnt through the editor hand-off
 //! (EDIT-002, D-018), whose guard checks it again before anything runs and
 //! whose pane shows the result.
@@ -34,14 +34,17 @@ pub const USE_CONNECTION: &str = "gridpnt.useConnection";
 pub const USE_DIALECT: &str = "gridpnt.useDialect";
 /// Send the statement at a position, or the text of a range, to a running
 /// gridpnt: `[uri, position]` or `[uri, range]`.
-pub const RUN: &str = "gridpnt.run";
+pub const SEND: &str = "gridpnt.send";
+/// The old name of `gridpnt.send`, still accepted for editor settings
+/// written before the datapnt convention kept `run` for executing (D-058).
+pub const SEND_OLD_NAME: &str = "gridpnt.run";
 /// Describe a catalog object a workspace symbol found: `[catalog URI]`.
 pub const DESCRIBE: &str = "gridpnt.describe";
 
 /// Every command, as the server advertises them.
-pub const ALL: [&str; 4] = [USE_CONNECTION, USE_DIALECT, RUN, DESCRIBE];
+pub const ALL: [&str; 4] = [USE_CONNECTION, USE_DIALECT, SEND, DESCRIBE];
 
-/// Why `run` sent nothing.
+/// Why `send` sent nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotSent {
     pub reason: String,
@@ -53,7 +56,7 @@ pub struct NotSent {
 /// Hand `statement` to the running gridpnt for `connection` (any single
 /// one when there is no connection). `dir` overrides where running
 /// instances are found, for tests.
-pub fn run(statement: &str, connection: Option<&str>, dir: Option<&Path>) -> Result<(), NotSent> {
+pub fn send(statement: &str, connection: Option<&str>, dir: Option<&Path>) -> Result<(), NotSent> {
     let to = connection.filter(|name| !name.is_empty());
     let sent = match dir {
         Some(dir) => remote::send_in(dir, statement, to),

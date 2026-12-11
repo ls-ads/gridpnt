@@ -12,7 +12,7 @@ OceanBase's Oracle mode is not supported.
 | Default port | 2881 |
 | Read-only on the server | Not checked: gridpnt asks for a read-only session and transaction as on MySQL, but does not check that OceanBase enforces them. Use a user that may only read |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `oceanbase`; or `gridpnt config add NAME --type oceanbase --host HOST` |
+| Wizard | `gridpnt config set`, then choose `oceanbase`; or `gridpnt config set NAME --type oceanbase --host HOST` |
 
 ## Quick start
 

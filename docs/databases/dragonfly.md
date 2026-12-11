@@ -11,7 +11,7 @@ read-only commands as on [Redis](redis.md).
 | Default port | 6379 |
 | Read-only on the server | No: sign in as an ACL user that may only read |
 | Write mode | Not available: gridpnt only reads from Dragonfly |
-| Wizard | `gridpnt config add`, then choose `dragonfly`; or `gridpnt config add NAME --type dragonfly --host HOST` |
+| Wizard | `gridpnt config set`, then choose `dragonfly`; or `gridpnt config set NAME --type dragonfly --host HOST` |
 
 ## Quick start
 

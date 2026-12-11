@@ -10,7 +10,7 @@ runs, a free dry run estimates how much it would scan.
 | Query language | SQL (GoogleSQL) |
 | Read-only on the server | No: give the account read-only roles, and set `max_bytes_billed` to cap cost |
 | Write mode | Supported with `write = on` |
-| Wizard | `gridpnt config add`, then choose `bigquery`; or `gridpnt config add NAME --type bigquery --project PROJECT` |
+| Wizard | `gridpnt config set`, then choose `bigquery`; or `gridpnt config set NAME --type bigquery --project PROJECT` |
 
 ## Quick start
 

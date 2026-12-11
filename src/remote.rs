@@ -1,10 +1,10 @@
 //! Lets another program on this machine hand SQL to a running gridpnt:
-//! `gridpnt run` in an editor keymap sends the statement under the cursor
+//! `gridpnt send` in an editor keymap sends the statement under the cursor
 //! to the gridpnt pane beside it. (EDIT-002)
 //!
 //! How it works: a running gridpnt listens on a port of this machine only
 //! (127.0.0.1) and writes the port and a random secret to a file only the
-//! user can read. `gridpnt run` reads that file, connects, and sends the
+//! user can read. `gridpnt send` reads that file, connects, and sends the
 //! secret followed by the SQL. Another user on the same machine can reach
 //! the port but cannot read the secret, so cannot use it.
 //!
@@ -27,7 +27,7 @@ use crate::guard::{self, QueryLanguage};
 const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A running listener. Dropping it removes its file, so `gridpnt run`
+/// A running listener. Dropping it removes its file, so `gridpnt send`
 /// stops finding this instance.
 pub struct Listener {
     file: PathBuf,

@@ -11,7 +11,7 @@ queries it with LogsQL through its HTTP query API, under
 | Default port | 9428 for a bare host name; a URL keeps its own port |
 | Read-only on the server | Yes: LogsQL cannot write, and gridpnt calls only the read endpoints under `/select/logsql/` |
 | Write mode | Not available: gridpnt only reads from VictoriaLogs |
-| Wizard | `gridpnt config add`, then choose `victorialogs`; or `gridpnt config add NAME --type victorialogs --host HOST` |
+| Wizard | `gridpnt config set`, then choose `victorialogs`; or `gridpnt config set NAME --type victorialogs --host HOST` |
 
 ## Quick start
 
