@@ -239,15 +239,16 @@ fn handle_list_catalog(session: &mut AgentSession, args: &Json) -> Result<String
     let path = optional_string_list(args, "path")?.unwrap_or_default();
     let refresh = optional_bool(args, "refresh")?.unwrap_or(false);
     let limit = optional_usize(args, "limit")?;
-    let offset = optional_usize(args, "offset")?;
-    to_compact_json(session.list_catalog(&path, refresh, limit, offset)?)
+    let cursor = optional_str(args, "cursor")?;
+    to_compact_json(session.list_catalog(&path, refresh, limit, cursor)?)
 }
 
 fn handle_search_catalog(session: &mut AgentSession, args: &Json) -> Result<String, SafeError> {
     let pattern = required_str(args, "pattern")?;
     let scope = optional_string_list(args, "path")?;
     let limit = optional_usize(args, "limit")?;
-    to_compact_json(session.search_catalog(pattern, scope.as_deref(), limit)?)
+    let cursor = optional_str(args, "cursor")?;
+    to_compact_json(session.search_catalog(pattern, scope.as_deref(), limit, cursor)?)
 }
 
 fn handle_describe_table(session: &mut AgentSession, args: &Json) -> Result<String, SafeError> {
@@ -281,12 +282,22 @@ fn handle_check_duplicates(session: &mut AgentSession, args: &Json) -> Result<St
 
 fn handle_propose_statement(session: &mut AgentSession, args: &Json) -> Result<String, SafeError> {
     let sql = required_str(args, "sql")?;
-    let reason = args.get("reason").and_then(Json::as_str);
+    let reason = optional_str(args, "reason")?;
     to_compact_json(session.propose_statement(sql, reason)?)
 }
 
 fn to_compact_json(value: impl Serialize) -> Result<String, SafeError> {
     serde_json::to_string(&value).map_err(|e| SafeError::own(format!("serialization error: {e}")))
+}
+
+fn optional_str<'a>(args: &'a Json, key: &str) -> Result<Option<&'a str>, SafeError> {
+    match args.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| SafeError::own(format!("argument `{key}` must be a string"))),
+    }
 }
 
 fn required_str<'a>(args: &'a Json, key: &str) -> Result<&'a str, SafeError> {
@@ -390,7 +401,7 @@ fn all_tools(session: &AgentSession) -> Vec<Json> {
                     "path": { "type": "array", "items": { "type": "string" }, "description": "Catalog path segments; omit or [] for root." },
                     "refresh": { "type": "boolean", "description": "Re-read from the database instead of the cache." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIST_LIMIT, "description": format!("Maximum items to return (default {DEFAULT_LIST_LIMIT}).") },
-                    "offset": { "type": "integer", "minimum": 0, "description": "Pagination offset." }
+                    "cursor": { "type": "string", "minLength": 1, "description": "The next_cursor of the previous page, to get the next one." }
                 }
             },
             "annotations": reads
@@ -405,7 +416,8 @@ fn all_tools(session: &AgentSession) -> Vec<Json> {
                 "properties": {
                     "pattern": { "type": "string", "minLength": 1, "description": "Substring to match (case-insensitive unless it contains uppercase)." },
                     "path": { "type": "array", "items": { "type": "string" }, "description": "Optional scope prefix to load and restrict matches to." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_SEARCH_LIMIT, "description": format!("Maximum matches to return (default {DEFAULT_SEARCH_LIMIT}).") }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_SEARCH_LIMIT, "description": format!("Maximum matches to return (default {DEFAULT_SEARCH_LIMIT}).") },
+                    "cursor": { "type": "string", "minLength": 1, "description": "The next_cursor of the previous page, to get the next one." }
                 }
             },
             "annotations": reads

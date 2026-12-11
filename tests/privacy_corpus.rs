@@ -3144,7 +3144,7 @@ fn assert_header_cells_stay_hidden(backend: Box<dyn Backend>, name: &str) {
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("column_2") && text(0).contains("\"B\""), "{}", text(0));
     assert!(text(1).contains("column_1"), "{}", text(1));
-    assert!(text(2).contains("\"returned\":0"), "{}", text(2));
+    assert!(text(2).contains("\"matches\":[]"), "{}", text(2));
     assert!(
         text(3).contains("column_2") && text(3).contains("privacy_mode"),
         "{}",
@@ -3277,7 +3277,7 @@ fn firebase_keys_and_field_names_never_reach_an_agent() {
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("vault"), "{}", text(0));
     assert!(text(1).contains("$key") && text(1).contains("column_2"), "{}", text(1));
-    assert!(text(2).contains("\"returned\":0"), "{}", text(2));
+    assert!(text(2).contains("\"matches\":[]"), "{}", text(2));
     assert!(
         text(3).contains("$key") && text(3).contains("column_2") && text(3).contains("privacy_mode"),
         "{}",

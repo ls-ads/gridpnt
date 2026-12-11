@@ -1331,10 +1331,9 @@ pub struct CatalogItem {
 pub struct CatalogPage {
     pub path: Vec<String>,
     pub total: usize,
-    pub offset: usize,
-    pub returned: usize,
-    pub truncated: bool,
     pub items: Vec<CatalogItem>,
+    /// Pass back as `cursor` for the next page; `null` on the last one.
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1348,9 +1347,9 @@ pub struct SearchHit {
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchPage {
     pub pattern: String,
-    pub returned: usize,
-    pub truncated: bool,
     pub matches: Vec<SearchHit>,
+    /// Pass back as `cursor` for the next page; `null` on the last one.
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1493,26 +1492,26 @@ impl AgentSession {
         path: &[String],
         refresh: bool,
         limit: Option<usize>,
-        offset: Option<usize>,
+        cursor: Option<&str>,
     ) -> Result<CatalogPage, SafeError> {
+        let limit = checked_limit(limit, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT)?;
         let nodes = self.load_children(path, refresh)?;
         let nodes = self.agent_view(path, nodes);
-        let limit = checked_limit(limit, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT)?;
-        let offset = offset.unwrap_or(0).min(nodes.len());
         let total = nodes.len();
-        let slice = &nodes[offset..total.min(offset + limit)];
-        let items: Vec<CatalogItem> = slice
+        // The cursor belongs to this listing as it is now: its path and
+        // every name in it.
+        let listing = Fingerprint::of("list_catalog", path.iter().chain(nodes.iter().map(|node| &node.name)));
+        let start = listing.start(cursor, total)?;
+        let end = total.min(start.saturating_add(limit));
+        let items: Vec<CatalogItem> = nodes[start..end]
             .iter()
             .map(|node| catalog_item(node, self.policy.comments))
             .collect();
-        let returned = items.len();
         Ok(CatalogPage {
             path: path.to_vec(),
             total,
-            offset,
-            returned,
-            truncated: offset + returned < total,
             items,
+            next_cursor: (end < total).then(|| listing.cursor(end)),
         })
     }
 
@@ -1524,6 +1523,7 @@ impl AgentSession {
         pattern: &str,
         scope: Option<&[String]>,
         limit: Option<usize>,
+        cursor: Option<&str>,
     ) -> Result<SearchPage, SafeError> {
         if pattern.is_empty() {
             return Err(SafeError::own("pattern must not be empty"));
@@ -1537,11 +1537,12 @@ impl AgentSession {
             let _ = self.load_children(&[], false)?;
         }
 
+        // Every match is found, so a page is cut from the whole list and a
+        // cursor can tell when that list has changed since it was given.
         let mut matches = Vec::new();
-        let mut truncated = false;
         let allow_comments = self.policy.comments;
 
-        'outer: for (parent, nodes) in self.cache.entries() {
+        for (parent, nodes) in self.cache.entries() {
             if let Some(prefix) = scope
                 && !parent.starts_with(prefix)
             {
@@ -1554,10 +1555,6 @@ impl AgentSession {
                 if !smartcase_contains(&node.name, pattern) {
                     continue;
                 }
-                if matches.len() == limit {
-                    truncated = true;
-                    break 'outer;
-                }
                 let mut full_path = parent.clone();
                 full_path.push(node.name.clone());
                 matches.push(SearchHit {
@@ -1568,12 +1565,21 @@ impl AgentSession {
             }
         }
 
-        let returned = matches.len();
+        let total = matches.len();
+        let found = Fingerprint::of(
+            "search_catalog",
+            [pattern.to_string()]
+                .iter()
+                .chain(scope.unwrap_or_default())
+                .chain(matches.iter().flat_map(|hit| hit.path.iter())),
+        );
+        let start = found.start(cursor, total)?;
+        let end = total.min(start.saturating_add(limit));
+        let page: Vec<SearchHit> = matches.drain(start..end).collect();
         Ok(SearchPage {
             pattern: pattern.to_string(),
-            returned,
-            truncated,
-            matches,
+            matches: page,
+            next_cursor: (end < total).then(|| found.cursor(end)),
         })
     }
 
@@ -2020,6 +2026,49 @@ fn checked_limit(limit: Option<usize>, default: usize, max: usize) -> Result<usi
         Some(limit) => Err(SafeError::own(format!(
             "argument `limit` is {limit}; it must be from 1 to {max}"
         ))),
+    }
+}
+
+/// A short digest of what a paged answer was cut from: the tool, its
+/// arguments and every entry in the full list. A cursor carries it, so a
+/// cursor from another query, or from a list that has changed since, is
+/// refused rather than answered with the wrong page (convention §7.9).
+struct Fingerprint(String);
+
+impl Fingerprint {
+    fn of<'a>(tool: &str, parts: impl Iterator<Item = &'a String>) -> Self {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(tool.as_bytes());
+        for part in parts {
+            // A separator that cannot appear in a name keeps `ab`,`c`
+            // apart from `a`,`bc`.
+            hash.update([0]);
+            hash.update(part.as_bytes());
+        }
+        let digest = hash.finalize();
+        Fingerprint(digest[..8].iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    /// The cursor for a page that starts at `start`.
+    fn cursor(&self, start: usize) -> String {
+        format!("{start}.{}", self.0)
+    }
+
+    /// Where the page a cursor asks for starts: 0 without one.
+    fn start(&self, cursor: Option<&str>, total: usize) -> Result<usize, SafeError> {
+        let Some(cursor) = cursor else { return Ok(0) };
+        let start = cursor
+            .split_once('.')
+            .filter(|(_, digest)| *digest == self.0)
+            .and_then(|(start, _)| start.parse::<usize>().ok())
+            .filter(|start| *start > 0 && *start < total);
+        start.ok_or_else(|| {
+            SafeError::own(
+                "argument `cursor` does not belong to this query as it is now; \
+                 ask again without a cursor to start from the first page",
+            )
+        })
     }
 }
 

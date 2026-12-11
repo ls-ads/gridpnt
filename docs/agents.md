@@ -43,14 +43,18 @@ error and status 1.
 
 | Tool | Takes | Gives back |
 |---|---|---|
-| `list_catalog` | `path` (a list of names, empty for the top), `refresh`, `limit` (100 unless set, at most 500), `offset` | The catalog entries under the path, from the cache unless `refresh` is true. |
-| `search_catalog` | `pattern`, `path`, `limit` (50 unless set, at most 200) | Names containing the pattern, ignoring case unless it has capitals, in the parts of the catalog already read. It never crawls the rest. |
+| `list_catalog` | `path` (a list of names, empty for the top), `refresh`, `limit` (100 unless set, at most 500), `cursor` | The catalog entries under the path, from the cache unless `refresh` is true. |
+| `search_catalog` | `pattern`, `path`, `limit` (50 unless set, at most 200), `cursor` | Names containing the pattern, ignoring case unless it has capitals, in the parts of the catalog already read. It never crawls the rest. |
 | `describe_table` | `path`, `refresh` | A table's or view's columns and their types. |
 | `profile_table` | `path`, `columns` (up to 100; the first 100 unless set) | The row count and, for each column, the non-null and null counts, the null rate, the distinct count and whether it is unique. |
 | `check_candidate_key` | `path`, `columns` | Whether the columns together identify every row: no nulls and no duplicates. |
 | `check_duplicates` | `path`, `columns` | How many groups of rows share the same values, how many rows they hold and the size of the largest; never the values. |
 | `propose_statement` | `sql`, `reason` | Queues one statement for you to review in the grid. It never runs it. |
 | `run_query` | `sql` | Runs one read-only query. In privacy mode it returns the shape of the result; otherwise up to 200 rows. Not offered when `agent_queries = off`. |
+
+`list_catalog` and `search_catalog` answer a page at a time, with a
+`next_cursor` to pass back as `cursor` for the next page; it is `null` on
+the last one.
 
 Each tool tells the client what it does: every tool but
 `propose_statement` is read-only, and on a database reached over the

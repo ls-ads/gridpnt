@@ -137,19 +137,53 @@ fn schema_tools_list_search_and_describe() {
     let dir = Dir::new("mcp-schema");
     let (_db, mut session, _) = sqlite_session(0, AgentPolicy::default(), &dir);
 
-    let (page, err) = call(&mut session, "list_catalog", json!({"limit": 2, "offset": 0}));
+    let (page, err) = call(&mut session, "list_catalog", json!({"limit": 2}));
     assert!(!err);
     assert_eq!(page["total"], 3);
-    assert_eq!(page["returned"], 2);
-    assert_eq!(page["truncated"], true);
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
     assert_eq!(page["items"][0]["name"], "adults");
     assert_eq!(page["items"][1]["name"], "numbers");
+    let cursor = page["next_cursor"].as_str().unwrap().to_string();
 
-    let (page2, err) = call(&mut session, "list_catalog", json!({"limit": 2, "offset": 2}));
+    let (page2, err) = call(&mut session, "list_catalog", json!({"limit": 2, "cursor": cursor}));
     assert!(!err);
-    assert_eq!(page2["returned"], 1);
-    assert_eq!(page2["truncated"], false);
+    assert_eq!(page2["items"].as_array().unwrap().len(), 1);
     assert_eq!(page2["items"][0]["name"], "people");
+    assert_eq!(page2["next_cursor"], Json::Null, "the last page says so");
+
+    // The old offset argument and a made-up cursor are refused.
+    let (_, err) = call(&mut session, "list_catalog", json!({"offset": 2}));
+    assert!(err);
+    let (text, err) = call(&mut session, "list_catalog", json!({"cursor": "page-two"}));
+    assert!(err && text.as_str().unwrap().contains("does not belong"), "{text}");
+
+    // A cursor from another listing is refused, not answered with a page.
+    let (other, _) = call(&mut session, "list_catalog", json!({"path": ["people"], "limit": 1}));
+    let foreign = other["next_cursor"].as_str().unwrap().to_string();
+    let (_, err) = call(&mut session, "list_catalog", json!({"limit": 2, "cursor": foreign}));
+    assert!(err, "a cursor from another path must be refused");
+
+    // `reason` must be a string when given.
+    let (_, err) = call(
+        &mut session,
+        "propose_statement",
+        json!({"sql": "SELECT 1", "reason": 5}),
+    );
+    assert!(err);
+
+    // Search pages the same way.
+    let (hits, err) = call(&mut session, "search_catalog", json!({"pattern": "e", "limit": 1}));
+    assert!(!err);
+    assert_eq!(hits["matches"].as_array().unwrap().len(), 1);
+    let first = hits["matches"][0]["path"].clone();
+    let cursor = hits["next_cursor"].as_str().unwrap().to_string();
+    let (more, err) = call(
+        &mut session,
+        "search_catalog",
+        json!({"pattern": "e", "limit": 1, "cursor": cursor}),
+    );
+    assert!(!err);
+    assert_ne!(more["matches"][0]["path"], first, "the next page starts after the first");
 
     let (desc, err) = call(&mut session, "describe_table", json!({"path": ["people"]}));
     assert!(!err);
