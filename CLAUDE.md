@@ -13,7 +13,11 @@ order. If it does not exist, stop and ask — do not guess at requirements.
 - Commits are authored as `andrew@datapnt.com` (set in local git config for
   both this repo and `spec/`). Check `git config user.email` before the first
   commit in a fresh clone.
-- `spec/` is committed separately: `git -C spec ...`.
+- The specpnt MCP is registered for this repo; use it for all spec changes.
+  specpnt writes the files in `spec/` and commits them; never edit or commit
+  them by hand.
+- gridpnt follows the datapnt family interface convention (D-055):
+  `CONVENTION.md` in the private repo `ls-ads/datapnt-convention`.
 - Adding a dependency requires a written justification in the spec first.
 - Code is written to be read by a person: small modules, plain names, comments
   that explain why.

@@ -52,7 +52,11 @@ error and status 1.
 | `propose_statement` | `sql`, `reason` | Queues one statement for you to review in the grid. It never runs it. |
 | `run_query` | `sql` | Runs one read-only query. In privacy mode it returns the shape of the result; otherwise up to 200 rows. Not offered when `agent_queries = off`. |
 
-Every tool is marked read-only to the client. The profiling tools
+Each tool tells the client what it does: every tool but
+`propose_statement` is read-only, and on a database reached over the
+network they are marked as reaching outside the machine. A tool refuses an
+argument it does not take, or a `limit` out of range, and says what it
+accepts; it never ignores or changes a value. The profiling tools
 (`profile_table`, `check_candidate_key`, `check_duplicates`) work where the
 database can count exactly with SQL; elsewhere they say profiling is not
 available. Queries from agents have the same limits as yours: 10,000 rows

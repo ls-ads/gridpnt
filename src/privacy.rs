@@ -1419,6 +1419,9 @@ pub struct AgentSession {
     cache: CatalogCache,
     audit: AuditLog,
     review: ReviewStore,
+    /// Whether the database is reached over a network, so MCP clients can
+    /// be told which tools are open-world (convention §7.4).
+    network: bool,
 }
 
 impl AgentSession {
@@ -1454,12 +1457,23 @@ impl AgentSession {
             cache,
             audit,
             review: ReviewStore::disabled(),
+            network: false,
         }
     }
 
     pub fn with_review(mut self, review: ReviewStore) -> Self {
         self.review = review;
         self
+    }
+
+    /// Mark the database as reached over a network.
+    pub fn with_network(mut self, network: bool) -> Self {
+        self.network = network;
+        self
+    }
+
+    pub fn reaches_network(&self) -> bool {
+        self.network
     }
 
     pub fn connection(&self) -> &str {
@@ -1483,7 +1497,7 @@ impl AgentSession {
     ) -> Result<CatalogPage, SafeError> {
         let nodes = self.load_children(path, refresh)?;
         let nodes = self.agent_view(path, nodes);
-        let limit = limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT);
+        let limit = checked_limit(limit, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT)?;
         let offset = offset.unwrap_or(0).min(nodes.len());
         let total = nodes.len();
         let slice = &nodes[offset..total.min(offset + limit)];
@@ -1514,7 +1528,7 @@ impl AgentSession {
         if pattern.is_empty() {
             return Err(SafeError::own("pattern must not be empty"));
         }
-        let limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, MAX_SEARCH_LIMIT);
+        let limit = checked_limit(limit, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT)?;
 
         // Ensure the requested scope (or root if nothing is cached yet) is loaded.
         if let Some(prefix) = scope {
@@ -1996,6 +2010,19 @@ impl AgentSession {
 
 /// Pre-quote every column name using the backend's own quoting rule, before
 /// borrowing the backend mutably to execute queries.
+/// A page size the caller asked for, or `default`. One out of range is
+/// refused rather than quietly changed, so the caller knows what it got
+/// (convention §7.5).
+fn checked_limit(limit: Option<usize>, default: usize, max: usize) -> Result<usize, SafeError> {
+    match limit {
+        None => Ok(default),
+        Some(limit) if (1..=max).contains(&limit) => Ok(limit),
+        Some(limit) => Err(SafeError::own(format!(
+            "argument `limit` is {limit}; it must be from 1 to {max}"
+        ))),
+    }
+}
+
 fn prequote_columns(backend: &dyn Backend, nodes: &[CatalogNode]) -> BTreeMap<String, String> {
     nodes
         .iter()

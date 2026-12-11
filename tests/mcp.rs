@@ -416,3 +416,78 @@ fn propose_statement_queues_for_human_review_without_executing() {
     assert!(items[0].missing_where);
     assert_eq!(items[0].note.as_deref(), Some("clear staging rows"));
 }
+
+/// Each tool's hints say what it does: reads are read-only and idempotent,
+/// a proposal is neither, and a database on the network makes reads
+/// open-world. Every schema refuses names it does not declare. (IFACE-018)
+#[test]
+fn tool_hints_and_schemas_are_accurate() {
+    let dir = Dir::new("mcp-hints");
+    let list = |session: &mut AgentSession| -> Vec<Json> {
+        let replies = exchange(session, &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
+        replies[0]["result"]["tools"].as_array().unwrap().clone()
+    };
+    let (_db, session, _) = sqlite_session(0, AgentPolicy::default(), &dir);
+    let mut local = session;
+    for tool in list(&mut local) {
+        let name = tool["name"].as_str().unwrap();
+        let hints = &tool["annotations"];
+        let proposes = name == "propose_statement";
+        assert_eq!(hints["readOnlyHint"], !proposes, "{name}");
+        assert_eq!(hints["idempotentHint"], !proposes, "{name}");
+        assert_eq!(hints["destructiveHint"], false, "{name}");
+        assert_eq!(hints["openWorldHint"], false, "{name} on a local file");
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{name}");
+    }
+
+    let (_db2, session, _) = sqlite_session(0, AgentPolicy::default(), &dir);
+    let mut remote = session.with_network(true);
+    for tool in list(&mut remote) {
+        let name = tool["name"].as_str().unwrap();
+        let expected = name != "propose_statement";
+        assert_eq!(tool["annotations"]["openWorldHint"], expected, "{name} over a network");
+    }
+}
+
+/// Arguments the schema does not allow are refused with the reason, never
+/// ignored or clamped. (IFACE-018)
+#[test]
+fn arguments_outside_the_schema_are_refused() {
+    let dir = Dir::new("mcp-strict");
+    let (_db, mut session, _) = sqlite_session(3, AgentPolicy::default(), &dir);
+
+    let (text, is_error) = call(&mut session, "list_catalog", json!({"limit": 501}));
+    assert!(is_error);
+    assert!(text.as_str().unwrap().contains("from 1 to 500"), "{text}");
+
+    let (text, is_error) = call(&mut session, "list_catalog", json!({"limit": 0}));
+    assert!(is_error, "{text}");
+
+    let (text, is_error) = call(&mut session, "search_catalog", json!({"pattern": "p", "limit": 201}));
+    assert!(is_error);
+    assert!(text.as_str().unwrap().contains("from 1 to 200"), "{text}");
+
+    let (text, is_error) = call(&mut session, "run_query", json!({"sql": "SELECT 1", "privacy": false}));
+    assert!(is_error);
+    let text = text.as_str().unwrap();
+    assert!(
+        text.contains("unknown argument `privacy`") && text.contains("sql"),
+        "{text}"
+    );
+
+    let (text, is_error) = call(&mut session, "describe_table", json!({}));
+    assert!(is_error);
+    assert!(text.as_str().unwrap().contains("`path` is required"), "{text}");
+
+    let (text, is_error) = call(
+        &mut session,
+        "check_duplicates",
+        json!({"path": ["people"], "columns": []}),
+    );
+    assert!(is_error);
+    assert!(text.as_str().unwrap().contains("must not be empty"), "{text}");
+
+    // Within range still works.
+    let (_, is_error) = call(&mut session, "list_catalog", json!({"limit": 500}));
+    assert!(!is_error);
+}

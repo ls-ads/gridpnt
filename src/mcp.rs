@@ -75,7 +75,7 @@ fn handle_request(session: &mut AgentSession, request: &Json) -> Option<Json> {
     match method {
         "initialize" => Some(rpc_ok(id, initialize(session, &params))),
         "ping" => Some(rpc_ok(id, json!({}))),
-        "tools/list" => Some(rpc_ok(id, json!({ "tools": tools_manifest(session.policy()) }))),
+        "tools/list" => Some(rpc_ok(id, json!({ "tools": listed_tools(session) }))),
         "tools/call" => Some(call_tool(session, id, &params)),
         _ => Some(rpc_error(id, -32601, &format!("method not found: {method}"))),
     }
@@ -131,17 +131,13 @@ fn call_tool(session: &mut AgentSession, id: Json, params: &Json) -> Json {
     if !args.is_object() {
         return rpc_error(id, -32602, "tool arguments must be a JSON object");
     }
+    let Some(tool) = all_tools(session).into_iter().find(|tool| tool["name"] == name) else {
+        return rpc_error(id, -32602, &format!("unknown tool: {name}"));
+    };
 
-    let outcome: Result<String, SafeError> = match name {
-        "list_catalog" => handle_list_catalog(session, &args),
-        "search_catalog" => handle_search_catalog(session, &args),
-        "describe_table" => handle_describe_table(session, &args),
-        "run_query" => handle_run_query(session, &args),
-        "profile_table" => handle_profile_table(session, &args),
-        "check_candidate_key" => handle_check_candidate_key(session, &args),
-        "check_duplicates" => handle_check_duplicates(session, &args),
-        "propose_statement" => handle_propose_statement(session, &args),
-        _ => return rpc_error(id, -32602, &format!("unknown tool: {name}")),
+    let outcome: Result<String, SafeError> = match check_arguments(&tool["inputSchema"], &args) {
+        Err(error) => Err(error),
+        Ok(()) => run_tool(session, name, &args),
     };
 
     match outcome {
@@ -160,6 +156,83 @@ fn call_tool(session: &mut AgentSession, id: Json, params: &Json) -> Json {
             }),
         ),
     }
+}
+
+fn run_tool(session: &mut AgentSession, name: &str, args: &Json) -> Result<String, SafeError> {
+    match name {
+        "list_catalog" => handle_list_catalog(session, args),
+        "search_catalog" => handle_search_catalog(session, args),
+        "describe_table" => handle_describe_table(session, args),
+        "run_query" => handle_run_query(session, args),
+        "profile_table" => handle_profile_table(session, args),
+        "check_candidate_key" => handle_check_candidate_key(session, args),
+        "check_duplicates" => handle_check_duplicates(session, args),
+        "propose_statement" => handle_propose_statement(session, args),
+        _ => Err(SafeError::own(format!("unknown tool: {name}"))),
+    }
+}
+
+/// Check a call's arguments against the tool's own input schema, so the
+/// schema the client is shown is exactly what is enforced: unknown names,
+/// missing required ones and values out of range are refused, never ignored
+/// or clamped (convention §7.5). Types are checked again by each handler.
+fn check_arguments(schema: &Json, args: &Json) -> Result<(), SafeError> {
+    let properties = schema["properties"].as_object().cloned().unwrap_or_default();
+    let given = args.as_object().cloned().unwrap_or_default();
+
+    for key in given.keys() {
+        if !properties.contains_key(key) {
+            let mut valid: Vec<&str> = properties.keys().map(String::as_str).collect();
+            valid.sort_unstable();
+            return Err(SafeError::own(format!(
+                "unknown argument `{key}`; this tool takes {}",
+                valid.join(", ")
+            )));
+        }
+    }
+    for required in schema["required"].as_array().into_iter().flatten() {
+        let key = required.as_str().unwrap_or_default();
+        if given.get(key).is_none_or(Json::is_null) {
+            return Err(SafeError::own(format!("argument `{key}` is required")));
+        }
+    }
+    for (key, value) in &given {
+        let rules = &properties[key];
+        if let Some(n) = value.as_u64() {
+            let low = rules["minimum"].as_u64();
+            let high = rules["maximum"].as_u64();
+            if low.is_some_and(|low| n < low) || high.is_some_and(|high| n > high) {
+                let range = match (low, high) {
+                    (Some(low), Some(high)) => format!("from {low} to {high}"),
+                    (Some(low), None) => format!("at least {low}"),
+                    (None, Some(high)) => format!("at most {high}"),
+                    (None, None) => unreachable!("a bound was broken"),
+                };
+                return Err(SafeError::own(format!("argument `{key}` is {n}; it must be {range}")));
+            }
+        }
+        if let Some(items) = value.as_array() {
+            if rules["minItems"].as_u64().is_some_and(|min| (items.len() as u64) < min) {
+                return Err(SafeError::own(format!("argument `{key}` must not be empty")));
+            }
+            if let Some(max) = rules["maxItems"].as_u64()
+                && items.len() as u64 > max
+            {
+                return Err(SafeError::own(format!(
+                    "argument `{key}` has {} items; at most {max} are allowed",
+                    items.len()
+                )));
+            }
+        }
+        if let Some(text) = value.as_str()
+            && rules["minLength"]
+                .as_u64()
+                .is_some_and(|min| (text.chars().count() as u64) < min)
+        {
+            return Err(SafeError::own(format!("argument `{key}` must not be empty")));
+        }
+    }
+    Ok(())
 }
 
 fn handle_list_catalog(session: &mut AgentSession, args: &Json) -> Result<String, SafeError> {
@@ -286,13 +359,25 @@ fn rpc_error(id: Json, code: i64, message: &str) -> Json {
     })
 }
 
-fn tools_manifest(policy: AgentPolicy) -> Vec<Json> {
-    let annotations = json!({
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-    });
+/// The tools `tools/list` shows. `run_query` is left out while the
+/// connection turns free-form queries off.
+fn listed_tools(session: &AgentSession) -> Vec<Json> {
+    let queries = session.policy().queries;
+    all_tools(session)
+        .into_iter()
+        .filter(|tool| queries || tool["name"] != "run_query")
+        .collect()
+}
+
+/// Every tool with its input schema and hints. The schemas are the ones
+/// `check_arguments` enforces.
+fn all_tools(session: &AgentSession) -> Vec<Json> {
+    let policy: AgentPolicy = session.policy();
+    // A tool that reaches a database over the network is open-world.
+    let network = session.reaches_network();
+    // Reading the catalog, profiling and queries change nothing and give
+    // the same answer when repeated.
+    let reads = hints(true, true, network);
 
     let mut tools = vec![
         json!({
@@ -300,6 +385,7 @@ fn tools_manifest(policy: AgentPolicy) -> Vec<Json> {
             "description": "List catalog children under a path ([] for top level, [catalog], [catalog, schema], or [catalog, schema, table] for Databricks; [] or [table] for SQLite). Uses the local catalog cache unless refresh=true.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "path": { "type": "array", "items": { "type": "string" }, "description": "Catalog path segments; omit or [] for root." },
                     "refresh": { "type": "boolean", "description": "Re-read from the database instead of the cache." },
@@ -307,13 +393,14 @@ fn tools_manifest(policy: AgentPolicy) -> Vec<Json> {
                     "offset": { "type": "integer", "minimum": 0, "description": "Pagination offset." }
                 }
             },
-            "annotations": annotations
+            "annotations": reads
         }),
         json!({
             "name": "search_catalog",
             "description": "Smartcase substring search over cached catalog names (and optionally one loaded scope path). Never crawls unpinned or unopened scopes.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "required": ["pattern"],
                 "properties": {
                     "pattern": { "type": "string", "minLength": 1, "description": "Substring to match (case-insensitive unless it contains uppercase)." },
@@ -321,76 +408,83 @@ fn tools_manifest(policy: AgentPolicy) -> Vec<Json> {
                     "limit": { "type": "integer", "minimum": 1, "maximum": MAX_SEARCH_LIMIT, "description": format!("Maximum matches to return (default {DEFAULT_SEARCH_LIMIT}).") }
                 }
             },
-            "annotations": annotations
+            "annotations": reads
         }),
         json!({
             "name": "describe_table",
-            "description": "Return the columns (names, types, nullability) of a table or view.",
+            "description": "Return the columns of a table or view: each name, and its type as the catalog shows it, with marks such as pk, not null and fk -> table where the database declares them.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "required": ["path"],
                 "properties": {
                     "path": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Table path, e.g. [\"people\"] or [\"main\", \"sales\", \"orders\"]." },
                     "refresh": { "type": "boolean", "description": "Re-read from the database instead of the cache." }
                 }
             },
-            "annotations": annotations
+            "annotations": reads
         }),
         json!({
             "name": "profile_table",
             "description": "Whole-table structural profile: row count plus per-column non-null count, null count/rate, distinct count, and uniqueness. Returns counts only (never cell values or min/max).",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "required": ["path"],
                 "properties": {
                     "path": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Table or view path." },
                     "columns": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_PROFILE_COLUMNS, "description": format!("Optional subset of column names (default: first {MAX_PROFILE_COLUMNS}).") }
                 }
             },
-            "annotations": annotations
+            "annotations": reads
         }),
         json!({
             "name": "check_candidate_key",
             "description": "Check whether one or more columns form a candidate key (non-empty, zero nulls, zero duplicate tuples). Returns counts only.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "required": ["path", "columns"],
                 "properties": {
                     "path": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Table or view path." },
                     "columns": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Column names forming the candidate key." }
                 }
             },
-            "annotations": annotations
+            "annotations": reads
         }),
         json!({
             "name": "check_duplicates",
             "description": "Count duplicate groups, total rows participating in duplicate groups (duplicate_rows), and largest duplicate group for a column combination. Never returns the duplicate key values.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "required": ["path", "columns"],
                 "properties": {
                     "path": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Table or view path." },
                     "columns": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Column names to group by." }
                 }
             },
-            "annotations": annotations
+            "annotations": reads
         }),
         json!({
             "name": "propose_statement",
             "description": "Queue a single SQL statement (read, write, or DDL) for the human to review, edit, run, or reject inside the gridpnt TUI (`a`). Never executes SQL against the database.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "required": ["sql"],
                 "properties": {
                     "sql": { "type": "string", "minLength": 1, "description": "Single SQL statement to propose for human review." },
                     "reason": { "type": "string", "description": "Optional short note explaining why this statement is proposed." }
                 }
             },
-            "annotations": annotations
+            // A proposal is saved for the person to review: not read-only,
+            // and each call queues another. It never touches the database.
+            "annotations": hints(false, false, false)
         }),
     ];
 
-    if policy.queries {
+    {
         let description = if policy.privacy {
             "Run one read-only SQL statement. Privacy mode is ON: returns result shape only (column names, types, row count, truncation, elapsed time) and never cell values."
         } else {
@@ -401,14 +495,26 @@ fn tools_manifest(policy: AgentPolicy) -> Vec<Json> {
             "description": description,
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "required": ["sql"],
                 "properties": {
                     "sql": { "type": "string", "minLength": 1, "description": "Single read-only SQL statement." }
                 }
             },
-            "annotations": annotations
+            "annotations": reads
         }));
     }
 
     tools
+}
+
+/// MCP tool hints. No gridpnt tool destroys anything: the agent face never
+/// writes to a database.
+fn hints(read_only: bool, idempotent: bool, open_world: bool) -> Json {
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": false,
+        "idempotentHint": idempotent,
+        "openWorldHint": open_world
+    })
 }

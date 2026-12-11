@@ -359,15 +359,31 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     if target.starts_with('-') {
         return Err("usage: gridpnt mcp <connection|file>".into());
     }
-    let opened = open(resolve(target)?, false)?;
+    let connection = resolve(target)?;
+    let network = reaches_network(&connection.kind);
+    let opened = open(connection, false)?;
     let session = AgentSession::new(
         opened.backend,
         opened.name,
         opened.env,
         opened.agent,
         AuditLog::default_location(),
-    );
+    )
+    .with_network(network);
     mcp::run(session).map_err(|e| e.to_string())
+}
+
+/// Whether a connection reaches its database over a network: everything
+/// but a local SQLite, DuckDB or Access file.
+fn reaches_network(kind: &Kind) -> bool {
+    match kind {
+        Kind::Sqlite { .. } | Kind::Access { .. } => false,
+        Kind::DuckDb { path } => {
+            let path = path.to_string_lossy();
+            duckdb::is_remote_url(&path) || duckdb::is_motherduck_uri(&path)
+        }
+        _ => true,
+    }
 }
 
 /// `gridpnt lsp [<target>]`: run the language server on stdio. With a
