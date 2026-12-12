@@ -38,26 +38,55 @@
 //! `Backend::sampling_cost` for the listing that reads that sample, which
 //! an agent then needs the spend power and confirmation for too.
 
-pub const ATHENA: &str = "Athena bills each query by the data it scans";
-pub const BIGQUERY: &str = "BigQuery bills each query by the data it scans, unless the project pays for capacity";
-pub const DYNAMODB: &str = "DynamoDB bills each read of an on-demand table by the data it reads";
-pub const FIRESTORE: &str = "Firestore bills each query by the documents it reads";
-pub const COSMOS: &str = "Cosmos DB bills each query by the request units it uses";
-pub const D1: &str = "Cloudflare D1 bills each query by the rows it reads";
-pub const TURSO: &str = "Turso bills each query by the rows it reads";
-pub const REDSHIFT_SERVERLESS: &str = "Redshift Serverless bills the compute each query runs on";
-pub const PINECONE: &str = "Pinecone bills each read by the read units it uses";
-pub const ZILLIZ: &str = "Zilliz Cloud bills each read on a serverless cluster by the compute it uses";
-pub const CHROMA_CLOUD: &str = "Chroma Cloud bills each query by the data it reads";
-pub const FIREBASE: &str = "the Firebase Realtime Database bills each read by the data it downloads";
-pub const AZURE_TABLE: &str = "Azure Table storage bills each request";
-pub const MOTHERDUCK: &str = "MotherDuck bills the compute each query runs on";
-pub const AURORA_DSQL: &str = "Aurora DSQL bills each statement by the work it does";
-pub const SYNAPSE_SERVERLESS: &str = "Synapse's serverless SQL pool bills each query by the data it processes";
-pub const KEYSPACES: &str = "Amazon Keyspaces bills each read of an on-demand table";
-pub const ASTRA: &str = "Astra DB bills each read";
-pub const ELASTICACHE_SERVERLESS: &str = "ElastiCache Serverless bills each command by the compute and data it uses";
-pub const UPSTASH: &str = "Upstash Redis bills each command";
+/// Each reason below, and `REASONS`, the list of them all, made from the
+/// same lines, so a service added here cannot be left out of the tests
+/// that walk the list.
+macro_rules! reasons {
+    ($($(#[$doc:meta])* $name:ident = $text:expr;)*) => {
+        $($(#[$doc])* pub const $name: &str = $text;)*
+        /// Every reason a type or a host gives, recognised or may-be.
+        pub const REASONS: &[&str] = &[$($name),*];
+    };
+}
+
+reasons! {
+    ATHENA = "Athena bills each query by the data it scans";
+    BIGQUERY = "BigQuery bills each query by the data it scans, unless the project pays for capacity";
+    DYNAMODB = "DynamoDB bills each read of an on-demand table by the data it reads";
+    FIRESTORE = "Firestore bills each query by the documents it reads";
+    COSMOS = "Cosmos DB bills each query by the request units it uses";
+    D1 = "Cloudflare D1 bills each query by the rows it reads";
+    TURSO = "Turso bills each query by the rows it reads";
+    REDSHIFT_SERVERLESS = "Redshift Serverless bills the compute each query runs on";
+    PINECONE = "Pinecone bills each read by the read units it uses";
+    ZILLIZ = "Zilliz Cloud bills each read on a serverless cluster by the compute it uses";
+    CHROMA_CLOUD = "Chroma Cloud bills each query by the data it reads";
+    FIREBASE = "the Firebase Realtime Database bills each read by the data it downloads";
+    AZURE_TABLE = "Azure Table storage bills each request";
+    MOTHERDUCK = "MotherDuck bills the compute each query runs on";
+    AURORA_DSQL = "Aurora DSQL bills each statement by the work it does";
+    SYNAPSE_SERVERLESS = "Synapse's serverless SQL pool bills each query by the data it processes";
+    KEYSPACES = "Amazon Keyspaces bills each read of an on-demand table";
+    ASTRA = "Astra DB bills each read";
+    ELASTICACHE_SERVERLESS = "ElastiCache Serverless bills each command by the compute and data it uses";
+    UPSTASH = "Upstash Redis bills each command";
+    // The kinds of connection a billed service speaks, each with gridpnt's
+    // own reason, given for a host that is neither recognised nor one's own.
+    MAY_BE_POSTGRES = "this PostgreSQL connection may be a service that bills each statement, \
+         such as Aurora DSQL or Redshift Serverless";
+    MAY_BE_MYSQL = "this MySQL connection may be a service that bills each statement, \
+         such as TiDB Cloud Serverless";
+    MAY_BE_MSSQL = "this SQL Server connection may be a service that bills each query, \
+         such as Synapse's serverless SQL pool";
+    MAY_BE_CQL = "this CQL connection may be a service that bills each read, \
+         such as Amazon Keyspaces, Astra DB or Cosmos DB";
+    MAY_BE_MONGODB = "this MongoDB connection may be a service that bills each query, \
+         such as Cosmos DB for MongoDB";
+    MAY_BE_REDIS = "this Redis connection may be a service that bills each command, \
+         such as Upstash or ElastiCache Serverless";
+    MAY_BE_LIBSQL = "this libSQL connection may be a service that bills each query, \
+         such as Turso";
+}
 
 /// A connection the person marked `billed = on`, which no host or type
 /// gives a reason for.
@@ -83,23 +112,6 @@ impl Cost {
         }
     }
 }
-
-/// The kinds of connection a billed service speaks, each with gridpnt's
-/// own reason, given for a host that is neither recognised nor one's own.
-pub const MAY_BE_POSTGRES: &str = "this PostgreSQL connection may be a service that bills each statement, \
-     such as Aurora DSQL or Redshift Serverless";
-pub const MAY_BE_MYSQL: &str = "this MySQL connection may be a service that bills each statement, \
-     such as TiDB Cloud Serverless";
-pub const MAY_BE_MSSQL: &str = "this SQL Server connection may be a service that bills each query, \
-     such as Synapse's serverless SQL pool";
-pub const MAY_BE_CQL: &str = "this CQL connection may be a service that bills each read, \
-     such as Amazon Keyspaces, Astra DB or Cosmos DB";
-pub const MAY_BE_MONGODB: &str = "this MongoDB connection may be a service that bills each query, \
-     such as Cosmos DB for MongoDB";
-pub const MAY_BE_REDIS: &str = "this Redis connection may be a service that bills each command, \
-     such as Upstash or ElastiCache Serverless";
-pub const MAY_BE_LIBSQL: &str = "this libSQL connection may be a service that bills each query, \
-     such as Turso";
 
 /// Why each statement on a connection of a type that a billed service
 /// speaks (`maybe`, one of the `MAY_BE_` reasons) costs money, at `host`:
@@ -357,7 +369,7 @@ mod tests {
     /// server: the PostgreSQL, MySQL and SQL Server backends over a socket
     /// that goes nowhere, the HTTP ones at a loopback port nothing answers.
     fn unconnected(kind: &crate::config::Kind) -> Box<dyn crate::backend::Backend> {
-        use crate::backend::cloud_auth::AwsCredentials;
+        use crate::backend::cloud_auth::{AwsCredentials, GcpTokenSource};
         use crate::backend::{cloudwatchlogs, databricks, snowflake};
         use crate::config::Kind;
         let nowhere = "http://127.0.0.1:9".to_string();
@@ -377,7 +389,7 @@ mod tests {
             Kind::Snowflake(c) => Box::new(snowflake::Snowflake::new(
                 "t".into(),
                 snowflake::auth::Credentials {
-                    host: nowhere,
+                    host: nowhere.clone(),
                     source: snowflake::auth::TokenSource::Pat("test-only".into()),
                     warehouse: c.warehouse.clone(),
                     role: None,
@@ -389,7 +401,7 @@ mod tests {
             Kind::Databricks(c) => Box::new(databricks::Databricks::new(
                 "t".into(),
                 databricks::auth::Credentials {
-                    host: nowhere,
+                    host: stopped_warehouse().0.clone(),
                     source: databricks::auth::TokenSource::Fixed("test-only".into()),
                 },
                 c.warehouse.clone(),
@@ -398,7 +410,7 @@ mod tests {
             Kind::CloudWatchLogs(c) => Box::new(cloudwatchlogs::CloudWatchLogs::new(
                 "t".into(),
                 cloudwatchlogs::Credentials {
-                    base_url: nowhere,
+                    base_url: nowhere.clone(),
                     region: "us-east-1".into(),
                     aws: AwsCredentials {
                         access_key_id: "AKIDEXAMPLE".into(),
@@ -410,7 +422,225 @@ mod tests {
                 &["app".into()],
                 &c.pins,
             )),
-            other => panic!("no backend for {other:?}"),
+            Kind::Athena(_) => Box::new(crate::backend::athena::Athena::new(
+                "t".into(),
+                crate::backend::athena::Credentials {
+                    base_url: nowhere.clone(),
+                    host_header: "127.0.0.1:9".into(),
+                    region: "us-east-1".into(),
+                    aws: aws(),
+                    catalog: None,
+                    database: None,
+                    workgroup: None,
+                    output_location: None,
+                },
+                &[],
+            )),
+            Kind::Redshift(c) => Box::new(crate::backend::redshift::Redshift::new(
+                "t".into(),
+                crate::backend::redshift::Credentials {
+                    base_url: nowhere.clone(),
+                    host_header: "127.0.0.1:9".into(),
+                    region: "us-east-1".into(),
+                    aws: aws(),
+                    database: c.database.clone(),
+                    workgroup: c.workgroup.clone(),
+                    cluster: c.cluster.clone(),
+                    db_user: None,
+                    secret_arn: None,
+                },
+                &[],
+            )),
+            Kind::BigQuery(_) => Box::new(crate::backend::bigquery::BigQuery::new(
+                "t".into(),
+                crate::backend::bigquery::Credentials {
+                    base_url: nowhere,
+                    project: "p".into(),
+                    location: None,
+                    max_bytes_billed: None,
+                    warn_bytes: u64::MAX,
+                    source: GcpTokenSource::Bearer("test-only".into()),
+                },
+                &[],
+            )),
+            Kind::DynamoDb(_) => Box::new(crate::backend::dynamodb::DynamoDb::new(
+                "t".into(),
+                crate::backend::dynamodb::Credentials {
+                    base_url: nowhere,
+                    region: "us-east-1".into(),
+                    aws: aws(),
+                    trust_server_certificate: false,
+                },
+                &[],
+            )),
+            Kind::Firestore(_) => Box::new(
+                crate::backend::firestore::Firestore::new(
+                    "t".into(),
+                    crate::backend::firestore::Access {
+                        base_url: nowhere,
+                        auth: crate::backend::firestore::Auth::Emulator(None),
+                        trust_server_certificate: false,
+                    },
+                    "p",
+                    "(default)",
+                    &[],
+                )
+                .unwrap(),
+            ),
+            Kind::Cosmos(c) => Box::new(crate::backend::cosmos::Cosmos::new(
+                "t".into(),
+                crate::backend::cosmos::Credentials {
+                    base_url: nowhere,
+                    auth: crate::backend::cosmos::Auth::Key(vec![0; 32]),
+                    trust_server_certificate: false,
+                },
+                c,
+            )),
+            Kind::D1(_) => Box::new(crate::backend::d1::D1::new(
+                "t".into(),
+                crate::backend::d1::Credentials {
+                    database_url: nowhere,
+                    authorization: None,
+                    trust_server_certificate: false,
+                },
+                &[],
+            )),
+            Kind::AzureTable(_) => Box::new(crate::backend::azuretable::AzureTable::new(
+                "t".into(),
+                crate::backend::azuretable::Credentials {
+                    base_url: nowhere,
+                    auth: crate::backend::azuretable::Auth::None,
+                    trust_server_certificate: false,
+                },
+                None,
+                &[],
+            )),
+            Kind::Firebase(_) => Box::new(crate::backend::firebase::Firebase::new(
+                "t".into(),
+                crate::backend::firebase::Credentials {
+                    base_url: nowhere,
+                    namespace: None,
+                    auth: crate::backend::firebase::Auth::Emulator(None),
+                    trust_server_certificate: false,
+                },
+                &[],
+            )),
+            Kind::DuckDb { path } => Box::new(crate::backend::duckdb::DuckDb::unconnected(path)),
+            other => panic!(
+                "no backend for {other:?}: a type that may bill needs one here, built without \
+                 reaching any server, so its gate is tested"
+            ),
+        }
+    }
+
+    /// A Databricks workspace on this machine whose warehouse is stopped:
+    /// it answers every request so, and counts the statements sent to it.
+    /// Unreachable, the Databricks backend would refuse with the error of
+    /// its state check, which says nothing of the gate.
+    fn stopped_warehouse() -> &'static (String, std::sync::atomic::AtomicUsize) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        static SERVER: std::sync::OnceLock<(String, std::sync::atomic::AtomicUsize)> = std::sync::OnceLock::new();
+        SERVER.get_or_init(|| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let mut reader = BufReader::new(&stream);
+                    let mut first = String::new();
+                    let mut length = 0;
+                    let _ = reader.read_line(&mut first);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':')
+                            && name.eq_ignore_ascii_case("content-length")
+                        {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let _ = reader.take(length).read_to_end(&mut Vec::new());
+                    if first.starts_with("POST") && first.contains("/sql/statements") {
+                        SERVER
+                            .get()
+                            .unwrap()
+                            .1
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    let body = r#"{"name":"wh","state":"STOPPED"}"#;
+                    let _ = write!(
+                        &stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            (url, std::sync::atomic::AtomicUsize::new(0))
+        })
+    }
+
+    fn aws() -> crate::backend::cloud_auth::AwsCredentials {
+        crate::backend::cloud_auth::AwsCredentials {
+            access_key_id: "AKIDEXAMPLE".into(),
+            secret_access_key: "test-only".into(),
+            session_token: None,
+        }
+    }
+
+    /// What `Stand::query` answers: the statement reached the database.
+    const SENT: &str = "the statement reached the database";
+
+    /// A backend as `unconnected` makes it, whose own word on cost, on
+    /// warnings and on its language is the session's, but which sends
+    /// nothing: a statement that passes the gate is counted and answered
+    /// with `SENT`. Snowflake, Databricks and CloudWatch Logs Insights
+    /// warn from inside their own query, so theirs runs, against a port
+    /// nothing answers at.
+    struct Stand {
+        inner: Box<dyn crate::backend::Backend>,
+        sent: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::backend::Backend for Stand {
+        fn label(&self) -> String {
+            self.inner.label()
+        }
+        fn children(&mut self, _path: &[String]) -> crate::backend::Result<Vec<crate::backend::CatalogNode>> {
+            Err(SENT.into())
+        }
+        fn relation_sql(&self, path: &[String]) -> Option<String> {
+            self.inner.relation_sql(path)
+        }
+        fn query(
+            &mut self,
+            sql: &str,
+            limits: &crate::backend::Limits,
+        ) -> crate::backend::Result<crate::backend::ResultSet> {
+            if self.inner.warns_of_cost().is_some() {
+                return self.inner.query(sql, limits);
+            }
+            self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(SENT.into())
+        }
+        fn statement_cost(&self) -> Option<Cost> {
+            self.inner.statement_cost()
+        }
+        fn warns_of_cost(&self) -> Option<Warns> {
+            self.inner.warns_of_cost()
+        }
+        fn sampling_cost(&self, path: &[String]) -> Option<&'static str> {
+            self.inner.sampling_cost(path)
+        }
+        fn take_warning(&mut self) -> Option<crate::backend::Warning> {
+            self.inner.take_warning()
+        }
+        fn query_language(&self) -> crate::backend::QueryLanguage {
+            self.inner.query_language()
+        }
+        fn canceller(&self) -> crate::backend::Cancel {
+            self.inner.canceller()
         }
     }
 
@@ -429,99 +659,218 @@ mod tests {
         .with_billed(billed)
     }
 
-    /// What `gridpnt status` says of a connection, from its definition
-    /// alone, and what the session the gate runs in says of the backend
-    /// built from the same definition, must agree: for every type that
-    /// may bill, on a recognised, an unrecognised and a private host, with
-    /// `billed` unset, on and off. Snowflake and Databricks warn before
-    /// starting a warehouse, and CloudWatch Logs Insights before every
-    /// query, whatever `billed` says. (SAFE-008)
-    #[test]
-    fn status_and_the_gate_agree_on_every_billable_type_and_host() {
-        use crate::config::{connection, parse_ini};
-        let cases: &[(&str, &[&str])] = &[
-            (
-                "type = postgres\ndatabase = d",
-                &[
-                    "abc.dsql.us-east-1.on.aws",
-                    "wg.123.us-east-1.redshift-serverless.amazonaws.com",
-                    "db.example.com",
-                    "10.0.0.5",
-                    "localhost",
-                ],
-            ),
-            (
-                "type = mysql\ndatabase = d",
-                &["x.upstash.io", "db.example.com", "192.168.1.9", "localhost"],
-            ),
-            (
-                "type = mssql\ndatabase = d",
-                &[
-                    "ws-ondemand.sql.azuresynapse.net",
-                    "db.example.com",
-                    "172.16.0.2",
-                    "localhost",
-                ],
-            ),
-            (
-                "type = cassandra",
-                &[
-                    "cassandra.us-east-1.amazonaws.com",
-                    "acct.cassandra.cosmos.azure.com",
-                    "db.example.com",
-                    "10.1.2.3",
-                    "localhost",
-                ],
-            ),
-            (
-                "type = mongodb",
-                &["acct.mongo.cosmos.azure.com", "db.example.com", "10.1.2.3", "localhost"],
-            ),
-            (
-                "type = redis",
-                &[
-                    "x.upstash.io",
-                    "c-1.serverless.use1.cache.amazonaws.com",
-                    "cache.example.com",
-                    "10.1.2.3",
-                    "localhost",
-                ],
-            ),
-            (
-                "type = libsql",
-                &["mydb-org.turso.io", "db.example.com", "10.1.2.3", "localhost"],
-            ),
-            (
-                "type = chroma",
-                &["api.trychroma.com", "db.example.com", "10.1.2.3", "localhost"],
-            ),
-            (
-                "type = snowflake\nwarehouse = WH",
-                &["acct.snowflakecomputing.com", "10.1.2.3"],
-            ),
-            (
-                "type = databricks\nwarehouse = wh1",
-                &["adb-1.azuredatabricks.net", "10.1.2.3"],
-            ),
-            (
-                "type = cloudwatchlogs\nregion = us-east-1",
-                &["https://logs.us-east-1.amazonaws.com", "http://127.0.0.1:4566"],
-            ),
-        ];
-        for (settings, hosts) in cases {
-            for host in *hosts {
-                for billed in ["", "billed = on\n", "billed = off\n"] {
-                    let text = format!("[t]\n{settings}\nhost = {host}\n{billed}");
-                    let section = parse_ini(&text).remove(0);
-                    let conn = connection(&section).unwrap_or_else(|e| panic!("{text}: {e}"));
-                    let at_the_gate = gate(&conn.kind, conn.billed).status()["billed"].clone();
-                    assert_eq!(
-                        serde_json::json!(status_word(conn.billed, &conn.kind)),
-                        at_the_gate,
-                        "status and the gate differ for\n{text}"
-                    );
+    /// The session the gate runs in, over `Stand`, which counts what passes.
+    fn standing_gate(
+        kind: &crate::config::Kind,
+        billed: crate::config::Billed,
+    ) -> (
+        crate::privacy::AgentSession,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let sent = std::sync::Arc::default();
+        let stand = Stand {
+            inner: unconnected(kind),
+            sent: std::sync::Arc::clone(&sent),
+        };
+        let session = crate::privacy::AgentSession::with_cache(
+            Box::new(stand),
+            "t".into(),
+            None,
+            crate::config::AgentPolicy::default(),
+            crate::cache::CatalogCache::default(),
+            crate::audit::AuditLog::disabled(),
+        )
+        .with_billed(billed);
+        (session, sent)
+    }
+
+    /// Hosts to try every type at: one each that `by_host` recognises, one
+    /// it does not, a private address and this machine.
+    const HOSTS: &[&str] = &[
+        "mydb-org.turso.io",
+        "abc.dsql.us-east-1.on.aws",
+        "ws-ondemand.sql.azuresynapse.net",
+        "cassandra.us-east-1.amazonaws.com",
+        "acct.cassandra.cosmos.azure.com",
+        "acct.mongo.cosmos.azure.com",
+        "wg.123.us-east-1.redshift-serverless.amazonaws.com",
+        "x.db.astra.datastax.com",
+        "api.trychroma.com",
+        "c-1.serverless.use1.cache.amazonaws.com",
+        "x.upstash.io",
+        "db.example.com",
+        "10.1.2.3",
+        "localhost",
+        // A Dataverse environment's name, which it needs as its host.
+        "x.crm.dynamics.com",
+    ];
+
+    /// Settings that make a type a billed service apart from its host.
+    const VARIANTS: &[&str] = &[
+        "",
+        "workgroup = wg\n",
+        "serverless = on\n",
+        "auth = dsql\n",
+        "path = md:my_db\n",
+        // Redis takes a database number, and Azure Table storage a host or
+        // an account, not both.
+        "database = 0\n",
+        "account = \n",
+    ];
+
+    /// Settings any type may need to parse; types ignore the ones that
+    /// are not theirs.
+    const COMMON: &str = "database = d\nproject = p\nregion = us-east-1\nwarehouse = wh\n\
+        account = a\npath = nowhere.db\ncontainer = c\naccount_id = a\ndatabase_id = d\n\
+        uri = https://catalog.example.com\nendpoint = https://example.com/sparql\nsystem = s\n\
+        instance = i\nnamespace = n\nworkspace = w\nspreadsheet = s\norg = o\nshare = s\n";
+
+    /// A read every query language's guard lets through, so the statement
+    /// reaches the gate.
+    fn a_read(language: crate::backend::QueryLanguage) -> &'static str {
+        [
+            "SELECT 1",
+            "SELECT * FROM ks.t",
+            "GET k",
+            r#"{"collection": "people"}"#,
+            r#"{"path": "people"}"#,
+            "{}",
+            "db.people.find({})",
+            "fields @message",
+            "-- container: shop/people\nSELECT * FROM c",
+        ]
+        .into_iter()
+        .find(|read| crate::guard::classify_in(language, read).allowed_read_only())
+        .unwrap_or_else(|| panic!("no read here passes the guard for {language:?}"))
+    }
+
+    /// Every connection definition the test walks: each name `type =`
+    /// accepts, with each variant, at each host, that parses. Each name
+    /// must parse with at least one, so no type is left out.
+    fn every_definition() -> Vec<(String, crate::config::Connection)> {
+        use crate::config::{connection, parse_ini, type_names};
+        let mut all = Vec::new();
+        let mut unparsed = Vec::new();
+        for ty in type_names() {
+            let before = all.len();
+            let mut refusal = String::new();
+            for variant in VARIANTS {
+                for host in HOSTS {
+                    // A variant's setting takes the place of a common one.
+                    let common: String = COMMON
+                        .lines()
+                        .filter(|line| {
+                            let key = line.split(" = ").next().unwrap_or_default();
+                            !variant.starts_with(&format!("{key} ="))
+                        })
+                        .map(|line| format!("{line}\n"))
+                        .collect();
+                    let text = format!("[t]\ntype = {ty}\n{variant}{common}host = {host}\n");
+                    match connection(&parse_ini(&text).remove(0)) {
+                        Ok(conn) => all.push((text, conn)),
+                        Err(error) => refusal = error,
+                    }
                 }
             }
+            if all.len() == before {
+                unparsed.push(format!("{ty}: {refusal}"));
+            }
+        }
+        assert!(
+            unparsed.is_empty(),
+            "these types parse with no settings here: give COMMON what they need:\n{}",
+            unparsed.join("\n")
+        );
+        all
+    }
+
+    /// What `gridpnt status` says of a connection, from its definition
+    /// alone, and what the session the gate runs in says of the backend
+    /// built from the same definition, must agree, and the gate must do
+    /// what both say: for every type that may bill, which the test finds
+    /// by asking `status_word` of every type `type =` accepts, at
+    /// recognised, unrecognised and private hosts, with `billed` unset, on
+    /// and off. Every reason in `REASONS`, and both kinds of warning, must
+    /// be met on the way, so a new billed service cannot be left out.
+    /// An agent without the spend power is refused, before anything is
+    /// sent, wherever status says `yes`, `unknown` or `when a warehouse
+    /// starts` (which the unreachable warehouse here cannot rule out), and
+    /// its statement is sent wherever status says `no`. (SAFE-008,
+    /// IFACE-024)
+    #[test]
+    fn status_and_the_gate_agree_on_every_billable_type_and_host() {
+        use crate::config::Billed;
+        let mut reasons_met = std::collections::BTreeSet::new();
+        let mut warnings_met = std::collections::BTreeSet::new();
+        let mut gated = std::collections::BTreeSet::new();
+        for (text, conn) in every_definition() {
+            let unset = status_word(Billed::Unset, &conn.kind);
+            if unset == "no" {
+                continue;
+            }
+            if let Some(cost) = of_kind(&conn.kind) {
+                reasons_met.insert(cost.reason());
+            }
+            if let Some(warns) = warns_of_kind(&conn.kind) {
+                warnings_met.insert(format!("{warns:?}"));
+            }
+            for billed in [Billed::Unset, Billed::On, Billed::Off] {
+                let word = status_word(billed, &conn.kind);
+                let (mut session, sent) = standing_gate(&conn.kind, billed);
+                assert_eq!(
+                    serde_json::json!(word),
+                    session.status()["billed"],
+                    "status and the gate differ for {billed:?}:\n{text}"
+                );
+                // The gate is run once for each kind of backend, word and
+                // reason: a warehouse waits on a port nothing answers at.
+                let key = (
+                    format!("{:?}", std::mem::discriminant(&conn.kind)),
+                    word,
+                    as_set(billed, of_kind(&conn.kind)).map(Cost::reason),
+                );
+                if !gated.insert(key) {
+                    continue;
+                }
+                let read = a_read(session.query_language());
+                let outcome = session.run_query(read);
+                let error = outcome
+                    .as_ref()
+                    .err()
+                    .map(|e| e.as_str().to_string())
+                    .unwrap_or_default();
+                match word {
+                    "yes" | "unknown" | WHEN_A_WAREHOUSE_STARTS => {
+                        assert!(
+                            error.contains("--allow-spend"),
+                            "an agent without spend was not refused where status says {word} \
+                             ({billed:?}): {error}\n{text}"
+                        );
+                        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "sent:\n{text}");
+                    }
+                    "no" => assert_eq!(
+                        sent.load(std::sync::atomic::Ordering::SeqCst),
+                        1,
+                        "the statement did not reach the database where status says no \
+                         ({billed:?}): {outcome:?}\n{text}"
+                    ),
+                    other => panic!("status says {other}"),
+                }
+            }
+        }
+        for reason in REASONS {
+            assert!(
+                reasons_met.contains(reason),
+                "no type or host here gives \"{reason}\": add the setting or host that does"
+            );
+        }
+        assert_eq!(
+            stopped_warehouse().1.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a statement reached the stopped warehouse"
+        );
+        for warns in [Warns::EveryQuery, Warns::WarehouseStart] {
+            assert!(warnings_met.contains(&format!("{warns:?}")), "{warns:?} is never met");
         }
     }
 

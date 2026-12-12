@@ -100,7 +100,7 @@ const REFRESH: Param = Param {
     required: false,
     non_empty: false,
     positional: false,
-    description: "Read again from the database instead of the catalog cache. On a connection that is billed, or may be, a refresh of what the cache holds also needs the spend power and confirm.",
+    description: "Read again from the database instead of the catalog cache. On a connection that is billed, or may be, any listing the cache does not hold, a refresh included, needs the spend power and confirm.",
 };
 
 /// Going ahead with something the database warned about: what costs money
@@ -115,16 +115,18 @@ const CONFIRM: Param = Param {
     description: "Go ahead with a statement the database warned about: one that costs money, such as starting a stopped warehouse or a large scan (which also needs the spend power), or one that loads the server. Without it such a statement is refused and nothing runs.",
 };
 
-/// Letting the catalog read a few documents to learn a table's fields,
-/// on a service that bills each read (with the spend power). `--yes` on
-/// the command line, as `CONFIRM` is (SAFE-008, IFACE-015).
+/// Going ahead with a listing the cache does not hold on a connection
+/// that is billed, or may be, and letting the catalog read a few documents
+/// to learn a table's fields on a service that bills each read (both with
+/// the spend power). `--yes` on the command line, as `CONFIRM` is
+/// (SAFE-008, IFACE-015).
 const SAMPLE: Param = Param {
     name: "confirm",
     shape: Shape::Flag,
     required: false,
     non_empty: false,
     positional: false,
-    description: "Where a service bills each document read (Firestore, Cosmos DB, DynamoDB, Azure Table storage, the Firebase Realtime Database), read a few documents to learn a table's fields; also needs the spend power. Without it the fields are not sampled and the answer says so.",
+    description: "On a connection that is billed, or may be, go ahead with a listing the catalog cache does not hold, which sends commands to the database; also needs the spend power. Where a service bills each document read (Firestore, Cosmos DB, DynamoDB, Azure Table storage, the Firebase Realtime Database), read a few documents to learn a table's fields, with the spend power; without it the fields are not sampled and the answer says so.",
 };
 
 const fn cursor() -> Param {

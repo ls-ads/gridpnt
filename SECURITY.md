@@ -58,19 +58,19 @@ replacement for database access controls:
   Redis, libSQL) is taken to be billed, for an agent, unless its host is
   plainly the person's own (this machine, a private address, a local name),
   since the services' host names change; the person says otherwise with
-  `billed = off`. On an allowed connection any change that lowers the
-  gate (`on` to unset, `on` to `off`, unset to `off`, by `config set` or
-  `config edit`) needs the name typed at a terminal. At the command line only a recognised billed service asks for
+  `billed = off`, which always needs the name typed at a terminal,
+  whatever the connection allows, so a script cannot set it ahead of a
+  grant; the grant's own question shows the `billed` setting. On an
+  allowed connection `on` to unset needs the name typed too. At the command line only a recognised billed service asks for
   `--yes`. A billed service reached by a private address or an internal
   name is not recognised, and counts as the person's own: mark it
   `billed = on`, and it is gated as a recognised one is. A Snowflake warehouse whose state cannot be told is warned
-  about as a suspended one is. Listing the names in the catalog (tables,
-  collections, keys) the first time, or from the cache, is not confirmed:
-  those are metadata calls, which these services bill at metadata rates,
-  and a Redis listing sends at most 1,100 commands in all. Refreshing a
-  listing on a billed or may-be-billed connection, which an agent could
-  repeat at will, needs the `spend` power and `confirm: true` as a
-  statement does. `gridpnt status` says what the gate will do for each
+  about as a suspended one is. A listing the catalog cache holds is
+  free. Any other listing on a billed or may-be-billed connection (the
+  first of a path, or a refresh), which an agent could otherwise repeat
+  over path after path, needs the `spend` power and `confirm: true` as a
+  statement does, and `--yes` at the command line for a recognised billed
+  service. `gridpnt status` says what the gate will do for each
   connection. See [AI agents](docs/agents.md).
 - **An allowance is bound to the database its definition names.** A
   project's MCP configuration can set the environment of the `gridpnt mcp`

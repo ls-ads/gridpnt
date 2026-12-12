@@ -93,10 +93,12 @@ with no dot (a container's), or a name under `.localhost`, `.local`,
 is told, in one sentence, the command that marks it. When such a
 connection bills nothing by the statement (a server of your own on a
 public name, a provisioned cluster), say so once with `billed = off`
-(`gridpnt config set NAME --billed off`); on a connection where an agent
-is allowed anything, any change that lowers the gate (`on` to unset, `on`
-to `off`, unset to `off`, through `config set` or `config edit`) asks you
-to type the connection's name at a terminal, as a grant does. `billed = off` is read only from your own
+(`gridpnt config set NAME --billed off`). Setting `billed = off`, through
+`config set` or `config edit`, always asks you to type the connection's
+name at a terminal, whatever the connection allows, so a script cannot set
+it ahead of a grant; on a connection where an agent is allowed anything,
+`on` to unset asks the same. When you allow an agent more, the question
+shows the connection's `billed` setting. `billed = off` is read only from your own
 `connections.ini`, and a warehouse about to start is still warned about.
 
 This holds for agents only. At the command line (`gridpnt query`, `run`
@@ -124,11 +126,16 @@ no billed read (DynamoDB's keys and index keys, Azure Table storage's
 in the grid or by a confirmed call, come from the catalog cache and cost
 nothing.
 
-Listing the catalog the first time, or from the cache, needs nothing.
-Asking `list_catalog` or `show_table` to `refresh` on a connection that
-is billed, or may be (`billed: yes` or `unknown` in `gridpnt status`),
-sends its listing commands again, so it needs the `spend` power and
-`confirm: true`, as a billed statement does.
+A listing the catalog cache holds costs nothing. On a connection that is
+billed, or may be (`billed: yes` or `unknown` in `gridpnt status`), any
+other listing sends commands to the database: the first listing of a
+path, by any tool that lists (`list_catalog`, `search_catalog`,
+`show_table`, `show_erd` and the profiling tools), and a `refresh`. It
+needs the `spend` power and `confirm: true`, as a billed statement does,
+and nothing is sent without both. At the command line a recognised billed
+service asks for `--yes`. Where a document store's sample of fields is
+the billed part of a listing, the sample's own gate above applies
+instead.
 
 Where the database can say what a statement would bill before it runs
 (BigQuery), the `--budget` you start `gridpnt mcp` with is a ceiling: a
