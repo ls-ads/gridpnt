@@ -2990,6 +2990,71 @@ fn billed_off_on_an_allowed_connection_needs_the_name_typed() {
     assert!(call_away(cfg.clone(), &["set", "cache", "--billed", "maybe"]).is_err());
 }
 
+/// Any change that lowers the spend gate on an allowed connection needs
+/// its name typed at a terminal: `on` to unset (which leaves an unrecognised
+/// host gated for an agent alone and a private one not at all), `on` to
+/// `off`, and unset to `off`; through `config set` and through `config
+/// edit` alike. Raising it needs nothing. (SAFE-008, IFACE-009, IFACE-015)
+#[test]
+fn lowering_the_spend_gate_on_an_allowed_connection_needs_the_name_typed() {
+    let dir = Dir::new("cfg-cli-billed-lower");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let set = [
+        "set", "cache", "--type", "redis", "--host", "10.0.0.6", "--billed", "on",
+    ];
+    call_away(cfg.clone(), &set).unwrap();
+    call(cfg.clone(), &["set", "cache", "--allow", "queries"], "cache\n").unwrap();
+
+    // on -> unset, away from a terminal and with the wrong name.
+    let err = call_away(cfg.clone(), &["set", "cache", "--billed="]).unwrap_err();
+    assert!(
+        err.contains("at a terminal") && err.contains("type the connection's name"),
+        "{err}"
+    );
+    assert!(fs::read_to_string(&cfg).unwrap().contains("billed = on"));
+    let err = call(cfg.clone(), &["set", "cache", "--billed="], "nope\n").unwrap_err();
+    assert!(err.contains("did not match"), "{err}");
+    assert!(fs::read_to_string(&cfg).unwrap().contains("billed = on"));
+    let out = call(cfg.clone(), &["set", "cache", "--billed="], "cache\n").unwrap();
+    assert!(out.contains("Type the connection's name"), "{out}");
+    assert!(!fs::read_to_string(&cfg).unwrap().contains("billed = on"));
+
+    // unset -> on needs nothing; on -> off needs the name.
+    call_away(cfg.clone(), &["set", "cache", "--billed", "on"]).unwrap();
+    assert!(call_away(cfg.clone(), &["set", "cache", "--billed", "off"]).is_err());
+    call(cfg.clone(), &["set", "cache", "--billed", "off"], "cache\n").unwrap();
+    // off -> unset and off -> on raise it: nothing typed.
+    call_away(cfg.clone(), &["set", "cache", "--billed="]).unwrap();
+    call_away(cfg.clone(), &["set", "cache", "--billed", "on"]).unwrap();
+
+    // Through `config edit`: an "editor" that takes `billed = on` away.
+    let config_dir = dir.0.join("gridpnt");
+    fs::create_dir_all(&config_dir).unwrap();
+    let path = config_dir.join("connections.ini");
+    let gated = "[cache]\ntype = redis\nhost = 10.0.0.6\nallow = queries\nbilled = on\n";
+    fs::write(&path, gated).unwrap();
+    let edited = dir.0.join("edited.ini");
+    fs::write(&edited, gated.replace("billed = on\n", "")).unwrap();
+    let editor = if cfg!(windows) {
+        format!("cmd /c copy /y {}", edited.display())
+    } else {
+        format!("cp {}", edited.display())
+    };
+    let result = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        .args(["config", "edit"])
+        .env("VISUAL", &editor)
+        .env("APPDATA", &dir.0)
+        .env("XDG_CONFIG_HOME", &dir.0)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!result.status.success(), "the gate was lowered unasked");
+    let refused = String::from_utf8_lossy(&result.stderr);
+    assert!(refused.contains("type the connection's name"), "{refused}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), gated);
+}
+
 /// `billed = on` only adds a gate, so it needs no name typed even on an
 /// allowed connection, and `config list` shows `billed=on` or `billed=off`
 /// where either is set, and nothing where neither is. (SAFE-008)

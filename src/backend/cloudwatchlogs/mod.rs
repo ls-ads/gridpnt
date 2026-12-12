@@ -380,6 +380,11 @@ impl Backend for CloudWatchLogs {
         QueryLanguage::LogsInsights
     }
 
+    /// Every query is billed, and refused once with a warning first.
+    fn warns_of_cost(&self) -> Option<crate::backend::billing::Warns> {
+        Some(crate::backend::billing::Warns::EveryQuery)
+    }
+
     fn canceller(&self) -> Cancel {
         let epoch = Arc::clone(&self.epoch);
         Box::new(move || {

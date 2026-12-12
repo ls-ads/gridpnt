@@ -15,6 +15,10 @@
 //!   backends warn whenever a statement would start a stopped one.
 //! - CloudWatch Logs Insights, whose backend warns before every query itself.
 //!
+//! Those last warn of their own accord, whatever the person's `billed`
+//! says (`Warns`), and `status` says so too: what it reports is what the
+//! gate does (`status_word`).
+//!
 //! Some services speak a protocol of their own kind's: Amazon Keyspaces,
 //! Astra DB and Cosmos DB speak CQL, Upstash and ElastiCache Serverless
 //! speak Redis, Turso speaks libSQL, and so on. Their host names change
@@ -196,17 +200,59 @@ pub fn as_set(billed: crate::config::Billed, cost: Option<Cost>) -> Option<Cost>
     }
 }
 
-/// What `status` says of a connection's billing: `yes` for a service
-/// known to bill each statement or one marked `billed = on`, `no` for one
-/// that bills nothing by the statement or is marked `billed = off`, and
-/// `unknown` for a type a billed service speaks on a host gridpnt does not
-/// recognise. (SAFE-008)
-pub fn word(cost: Option<Cost>) -> &'static str {
-    match cost {
-        Some(Cost::Billed(_)) => "yes",
-        Some(Cost::MayBe(_)) => "unknown",
-        None => "no",
+/// A warning a backend gives of its own accord before a statement that
+/// costs money, whatever the person's `billed` setting says: the
+/// statement is refused with `Warning::Money`, and an agent needs the
+/// spend power and confirmation to go ahead (SAFE-008, IFACE-015).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Warns {
+    /// Before every query: CloudWatch Logs Insights bills each one by the
+    /// data it scans.
+    EveryQuery,
+    /// Before a statement that would start a stopped warehouse, or one
+    /// whose state cannot be told: Snowflake and Databricks, whose
+    /// warehouses bill while they run.
+    WarehouseStart,
+}
+
+/// What `status` says when only a warehouse starting costs money.
+pub const WHEN_A_WAREHOUSE_STARTS: &str = "when a warehouse starts";
+
+/// The warning a connection's backend gives of its own accord, from its
+/// type, without opening it: what its `Backend::warns_of_cost` says once
+/// opened.
+pub fn warns_of_kind(kind: &crate::config::Kind) -> Option<Warns> {
+    use crate::config::Kind;
+    match kind {
+        Kind::CloudWatchLogs(_) => Some(Warns::EveryQuery),
+        Kind::Snowflake(_) | Kind::Databricks(_) => Some(Warns::WarehouseStart),
+        _ => None,
     }
+}
+
+/// What `status` says of a connection's billing, as the gate will act on
+/// it: `yes` where every statement is asked for as costing money (a
+/// service known to bill each one, one marked `billed = on`, or a backend
+/// that warns before every query), `when a warehouse starts` where only a
+/// statement that would start one is, `unknown` for a type a billed
+/// service speaks on a host gridpnt does not recognise, which only an
+/// agent is stopped for, and `no` where nothing is. `cost` is as the
+/// person's `billed` setting leaves it (`as_set`); a backend's own warning
+/// stands whatever that setting says. (SAFE-008)
+pub fn word(cost: Option<Cost>, warns: Option<Warns>) -> &'static str {
+    match (cost, warns) {
+        (Some(Cost::Billed(_)), _) | (_, Some(Warns::EveryQuery)) => "yes",
+        (_, Some(Warns::WarehouseStart)) => WHEN_A_WAREHOUSE_STARTS,
+        (Some(Cost::MayBe(_)), None) => "unknown",
+        (None, None) => "no",
+    }
+}
+
+/// What `gridpnt status` says of a connection as configured, without
+/// opening it; `AgentSession::status` says the same from the opened
+/// backend, and a test holds the two together.
+pub fn status_word(billed: crate::config::Billed, kind: &crate::config::Kind) -> &'static str {
+    word(as_set(billed, of_kind(kind)), warns_of_kind(kind))
 }
 
 /// Whether `url` (a URL, a bare host or a socket path) plainly reaches no
@@ -307,38 +353,92 @@ fn host_of(url: &str) -> String {
 mod tests {
     use super::*;
 
-    /// What `status` says of a connection (`of_kind`, from its definition)
-    /// and what its backend's gate says once built from the same
-    /// definition must agree, for every type a billed service speaks, on a
-    /// recognised, an unrecognised and a private host. (SAFE-008)
+    /// The backend a connection's definition makes, without reaching any
+    /// server: the PostgreSQL, MySQL and SQL Server backends over a socket
+    /// that goes nowhere, the HTTP ones at a loopback port nothing answers.
+    fn unconnected(kind: &crate::config::Kind) -> Box<dyn crate::backend::Backend> {
+        use crate::backend::cloud_auth::AwsCredentials;
+        use crate::backend::{cloudwatchlogs, databricks, snowflake};
+        use crate::config::Kind;
+        let nowhere = "http://127.0.0.1:9".to_string();
+        match kind {
+            Kind::Postgres(c) => Box::new(crate::backend::postgres::Postgres::unconnected("t".into(), c)),
+            Kind::Mysql(c) => Box::new(crate::backend::mysql::Mysql::unconnected("t".into(), c)),
+            Kind::Mssql(c) => Box::new(crate::backend::mssql::Mssql::unconnected("t".into(), c)),
+            Kind::Cassandra(c) => Box::new(crate::backend::cassandra::Cassandra::from_config("t".into(), c).unwrap()),
+            Kind::MongoDb(c) => Box::new(crate::backend::mongodb::MongoDb::from_config("t".into(), c).unwrap()),
+            Kind::Redis(c) => Box::new(crate::backend::redis::Redis::from_config("t".into(), c)),
+            Kind::LibSql(c) => Box::new(crate::backend::libsql::LibSql::new(
+                "t".into(),
+                crate::backend::libsql::Credentials::from_config(c).unwrap(),
+                &[],
+            )),
+            Kind::Vector(c) => Box::new(crate::backend::vector::VectorStore::from_config("t".into(), c).unwrap()),
+            Kind::Snowflake(c) => Box::new(snowflake::Snowflake::new(
+                "t".into(),
+                snowflake::auth::Credentials {
+                    host: nowhere,
+                    source: snowflake::auth::TokenSource::Pat("test-only".into()),
+                    warehouse: c.warehouse.clone(),
+                    role: None,
+                    database: None,
+                    schema: None,
+                },
+                &c.pins,
+            )),
+            Kind::Databricks(c) => Box::new(databricks::Databricks::new(
+                "t".into(),
+                databricks::auth::Credentials {
+                    host: nowhere,
+                    source: databricks::auth::TokenSource::Fixed("test-only".into()),
+                },
+                c.warehouse.clone(),
+                &c.pins,
+            )),
+            Kind::CloudWatchLogs(c) => Box::new(cloudwatchlogs::CloudWatchLogs::new(
+                "t".into(),
+                cloudwatchlogs::Credentials {
+                    base_url: nowhere,
+                    region: "us-east-1".into(),
+                    aws: AwsCredentials {
+                        access_key_id: "AKIDEXAMPLE".into(),
+                        secret_access_key: "test-only".into(),
+                        session_token: None,
+                    },
+                    trust_server_certificate: false,
+                },
+                &["app".into()],
+                &c.pins,
+            )),
+            other => panic!("no backend for {other:?}"),
+        }
+    }
+
+    /// The session the gate runs in, over the backend `kind` makes, with
+    /// the connection's `billed` setting: every MCP tool and command goes
+    /// through it.
+    fn gate(kind: &crate::config::Kind, billed: crate::config::Billed) -> crate::privacy::AgentSession {
+        crate::privacy::AgentSession::with_cache(
+            unconnected(kind),
+            "t".into(),
+            None,
+            crate::config::AgentPolicy::default(),
+            crate::cache::CatalogCache::default(),
+            crate::audit::AuditLog::disabled(),
+        )
+        .with_billed(billed)
+    }
+
+    /// What `gridpnt status` says of a connection, from its definition
+    /// alone, and what the session the gate runs in says of the backend
+    /// built from the same definition, must agree: for every type that
+    /// may bill, on a recognised, an unrecognised and a private host, with
+    /// `billed` unset, on and off. Snowflake and Databricks warn before
+    /// starting a warehouse, and CloudWatch Logs Insights before every
+    /// query, whatever `billed` says. (SAFE-008)
     #[test]
     fn status_and_the_gate_agree_on_every_billable_type_and_host() {
-        use crate::backend::Backend;
-        use crate::config::{Kind, connection, parse_ini};
-        let gate = |kind: &Kind| -> Option<Cost> {
-            match kind {
-                Kind::Postgres(c) => of_postgres(c),
-                Kind::Mysql(c) => of_mysql(c),
-                Kind::Mssql(c) => of_mssql(c),
-                Kind::Cassandra(c) => crate::backend::cassandra::Cassandra::from_config("t".into(), c)
-                    .unwrap()
-                    .statement_cost(),
-                Kind::MongoDb(c) => crate::backend::mongodb::MongoDb::from_config("t".into(), c)
-                    .unwrap()
-                    .statement_cost(),
-                Kind::Redis(c) => crate::backend::redis::Redis::from_config("t".into(), c).statement_cost(),
-                Kind::LibSql(c) => crate::backend::libsql::LibSql::new(
-                    "t".into(),
-                    crate::backend::libsql::Credentials::from_config(c).unwrap(),
-                    &[],
-                )
-                .statement_cost(),
-                Kind::Vector(c) => crate::backend::vector::VectorStore::from_config("t".into(), c)
-                    .unwrap()
-                    .statement_cost(),
-                other => panic!("no gate for {other:?}"),
-            }
-        };
+        use crate::config::{connection, parse_ini};
         let cases: &[(&str, &[&str])] = &[
             (
                 "type = postgres\ndatabase = d",
@@ -395,14 +495,48 @@ mod tests {
                 "type = chroma",
                 &["api.trychroma.com", "db.example.com", "10.1.2.3", "localhost"],
             ),
+            (
+                "type = snowflake\nwarehouse = WH",
+                &["acct.snowflakecomputing.com", "10.1.2.3"],
+            ),
+            (
+                "type = databricks\nwarehouse = wh1",
+                &["adb-1.azuredatabricks.net", "10.1.2.3"],
+            ),
+            (
+                "type = cloudwatchlogs\nregion = us-east-1",
+                &["https://logs.us-east-1.amazonaws.com", "http://127.0.0.1:4566"],
+            ),
         ];
         for (settings, hosts) in cases {
             for host in *hosts {
-                let text = format!("[t]\n{settings}\nhost = {host}\n");
-                let section = parse_ini(&text).remove(0);
-                let kind = connection(&section).unwrap_or_else(|e| panic!("{text}: {e}")).kind;
-                assert_eq!(of_kind(&kind), gate(&kind), "status and the gate differ for\n{text}");
+                for billed in ["", "billed = on\n", "billed = off\n"] {
+                    let text = format!("[t]\n{settings}\nhost = {host}\n{billed}");
+                    let section = parse_ini(&text).remove(0);
+                    let conn = connection(&section).unwrap_or_else(|e| panic!("{text}: {e}"));
+                    let at_the_gate = gate(&conn.kind, conn.billed).status()["billed"].clone();
+                    assert_eq!(
+                        serde_json::json!(status_word(conn.billed, &conn.kind)),
+                        at_the_gate,
+                        "status and the gate differ for\n{text}"
+                    );
+                }
             }
+        }
+    }
+
+    /// CloudWatch Logs Insights bills every query, `billed = off` or not:
+    /// the gate refuses an agent without the spend power before anything
+    /// is sent, which is why `status` says `yes` for it.
+    #[test]
+    fn cloudwatch_logs_is_gated_whatever_billed_says() {
+        use crate::config::{connection, parse_ini};
+        for billed in ["", "billed = off\n"] {
+            let text = format!("[t]\ntype = cloudwatchlogs\nregion = us-east-1\n{billed}");
+            let conn = connection(&parse_ini(&text).remove(0)).unwrap();
+            assert_eq!(status_word(conn.billed, &conn.kind), "yes", "{text}");
+            let refused = gate(&conn.kind, conn.billed).run_query("fields @message").unwrap_err();
+            assert!(refused.as_str().contains("--allow-spend"), "{text}: {refused}");
         }
     }
 

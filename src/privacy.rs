@@ -2255,7 +2255,7 @@ impl AgentSession {
                 .server_read_only_off()
                 .or_else(|| self.cache.server_read_only_off()),
             tls: crate::status::tls(self.tls, self.backend.negotiated_tls(), &self.cache),
-            billed: billing::word(self.statement_cost()),
+            billed: billing::word(self.statement_cost(), self.backend.warns_of_cost()),
             cache: &self.cache,
             review: &self.review,
         })
@@ -2289,6 +2289,7 @@ impl AgentSession {
         cursor: Option<&str>,
     ) -> Result<CatalogPage, SafeError> {
         let limit = checked_limit(limit, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT)?;
+        self.refresh_may_go_ahead("list_catalog", path, refresh)?;
         let (nodes, unsampled) = self.load_listing(path, refresh)?;
         let nodes = self.agent_view(path, nodes);
         let total = nodes.len();
@@ -2401,6 +2402,7 @@ impl AgentSession {
         if self.backend.relation_sql(path).is_none() {
             return Err(SafeError::own("path does not name a table or view for this backend"));
         }
+        self.refresh_may_go_ahead("show_table", path, refresh)?;
         let (nodes, unsampled) = self.load_listing(path, refresh)?;
         let allow_comments = self.policy.comments;
         let columns: Vec<ColumnDescription> = self
@@ -2965,6 +2967,32 @@ impl AgentSession {
                 Err(error)
             }
         }
+    }
+
+    /// Whether `tool` may read `path` again from the database rather than
+    /// the cache. The first listing, and the cached one, cost nothing to
+    /// ask for; a refresh, which an agent could repeat at will, sends the
+    /// listing's commands again, so on a connection that is billed, or may
+    /// be, it is asked for as a billed statement is: the spend power and
+    /// confirmation from an agent, `--yes` from the person for a known
+    /// cost. (SAFE-008, IFACE-015)
+    fn refresh_may_go_ahead(&self, tool: &str, path: &[String], refresh: bool) -> Result<(), SafeError> {
+        if !refresh || self.cache.get(path).is_none() {
+            return Ok(());
+        }
+        let asked = match self.statement_cost() {
+            Some(Cost::Billed(reason)) => self.go_ahead(
+                tool,
+                Warning::Money,
+                Some(format!("a refresh sends the listing's commands again, and {reason}")),
+            ),
+            Some(Cost::MayBe(reason)) if !self.person => self.go_ahead_unrecognised(tool, reason),
+            Some(Cost::MayBe(_)) | None => Ok(()),
+        };
+        asked.map_err(|refused| match refused {
+            Refusal::Own(error) => error,
+            Refusal::Backend(raw) => SafeError::from_backend_at(&raw, self.policy.privacy, &self.addresses),
+        })
     }
 
     fn load_children(&mut self, path: &[String], refresh: bool) -> Result<Vec<CatalogNode>, SafeError> {

@@ -88,14 +88,19 @@ impl Postgres {
             tls: settings.tls.clone(),
             spn: settings.spn.clone(),
         })?;
+        Ok(Self::opened(name, client, settings))
+    }
 
+    /// The backend over `client`, made as `settings` say: the one place
+    /// its settings become its state, its statement cost among them.
+    fn opened(name: String, client: Client, settings: &PostgresConfig) -> Self {
         let tls = crate::backend::tls_word(client.encrypted(), settings.trust_server_certificate);
         let cancel_target = Arc::new(Mutex::new(Some((
             client.cancel_addr.clone(),
             client.backend_pid,
             client.backend_secret,
         ))));
-        Ok(Postgres {
+        Postgres {
             name,
             client,
             write_enabled: false,
@@ -107,7 +112,14 @@ impl Postgres {
             // service that bills too (see `billing`).
             tls,
             statement_cost: billing::of_postgres(settings),
-        })
+        }
+    }
+
+    /// The backend as `settings` make it, over a socket that reaches no
+    /// server: for tests of what it decides before anything is sent.
+    #[cfg(test)]
+    pub(crate) fn unconnected(name: String, settings: &PostgresConfig) -> Self {
+        Self::opened(name, Client::unconnected(), settings)
     }
 
     pub fn with_write_enabled(mut self, enabled: bool) -> Self {
