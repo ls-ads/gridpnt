@@ -31,6 +31,10 @@ pub struct Options {
     pub message_limit: Option<i32>,
     /// Answer like FerretDB, which does not know `authorizedDatabases`.
     pub ferretdb: bool,
+    /// Answer like Azure Cosmos DB for MongoDB (RU): wire version 8 (4.2),
+    /// the `globaldb` replica set name, no views, and collection entries
+    /// without a `type` field.
+    pub cosmos: bool,
 }
 #[derive(Default)]
 struct State {
@@ -158,10 +162,14 @@ fn serve(stream: TcpStream, state: &State, opts: Options) -> io::Result<()> {
         let body = match name.as_str() {
             "hello" if opts.legacy => json!({"ok":0,"code":59,"errmsg":"no such command"}),
             "hello" | "isMaster" => {
-                let mut hi = json!({"ok":1,"maxWireVersion":17,"maxMessageSizeBytes":opts.message_limit.unwrap_or(48_000_000),"secondary":opts.secondary});
+                let wire = if opts.cosmos { 8 } else { 17 };
+                let mut hi = json!({"ok":1,"maxWireVersion":wire,"maxMessageSizeBytes":opts.message_limit.unwrap_or(48_000_000),"secondary":opts.secondary});
                 hi[if opts.legacy { "ismaster" } else { "isWritablePrimary" }] = json!(!opts.secondary);
                 if let Some(set) = opts.replica {
                     hi["setName"] = json!(set);
+                }
+                if opts.cosmos {
+                    hi["setName"] = json!("globaldb");
                 }
                 if !opts.mechanism.is_empty() && !opts.legacy {
                     hi["saslSupportedMechs"] = json!([opts.mechanism]);
@@ -192,6 +200,9 @@ fn serve(stream: TcpStream, state: &State, opts: Options) -> io::Result<()> {
                 stream.write_all(&i32::MAX.to_le_bytes())?;
                 stream.write_all(&[0; 12])?;
                 return Ok(());
+            }
+            "listCollections" if opts.cosmos => {
+                json!({"ok":1,"cursor":{"id":{"$long":0},"ns":format!("{}.$cmd.listCollections", cmd["$db"].as_str().unwrap_or("")),"firstBatch":[{"name":"people","options":{},"info":{"readOnly":false}}]}})
             }
             _ => cursor.answer(&name, &cmd),
         };

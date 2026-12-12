@@ -677,3 +677,64 @@ fn memorystore_mints_a_google_token_and_logs_in_with_it_over_tls() {
         "the minted token is the login password"
     );
 }
+
+/// A RESP3 `HELLO` reply naming `version`, as Redis-compatible servers send.
+fn hello(version: &str) -> Vec<u8> {
+    format!("%3\r\n+server\r\n+redis\r\n+version\r\n+{version}\r\n+proto\r\n:3\r\n").into_bytes()
+}
+
+// DB-040: Dragonfly, Garnet and Kvrocks through the Redis backend, against
+// replies shaped like each: their HELLO versions, Garnet's and Dragonfly's
+// refusal of CLIENT NO-TOUCH, Kvrocks's legacy-free HELLO and the extra
+// scan lines it puts in INFO's keyspace section. Each browses and reads.
+#[test]
+fn dragonfly_garnet_and_kvrocks_browse_and_read_over_resp() {
+    type Handler = fn(u32, &[Vec<u8>]) -> Option<Vec<u8>>;
+    let engines: [(&str, Handler); 3] = [
+        ("dragonfly", |_, a| match a[0].as_slice() {
+            b"HELLO" => Some(hello("7.4.0")),
+            b"CLIENT" if a[1] == b"NO-TOUCH" => {
+                Some(b"-ERR Unknown subcommand or wrong number of arguments for 'NO-TOUCH'\r\n".to_vec())
+            }
+            b"INFO" => Some(bulk(b"# Keyspace\r\ndb0:keys=5,expires=0,avg_ttl=0\r\n")),
+            _ => None,
+        }),
+        ("garnet", |_, a| match a[0].as_slice() {
+            b"HELLO" => Some(hello("7.2.5")),
+            b"CLIENT" if a[1] == b"NO-TOUCH" => Some(b"-ERR unknown subcommand 'NO-TOUCH'.\r\n".to_vec()),
+            b"INFO" => Some(bulk(b"# Keyspace\r\ndb0:keys=5,expires=0,avg_ttl=0\r\n")),
+            _ => None,
+        }),
+        ("kvrocks", |_, a| {
+            match a[0].as_slice() {
+            b"HELLO" => Some(hello("6.2.0")),
+            b"INFO" => Some(bulk(
+                b"# Keyspace\r\n# Last scan db time: Thu Jan  1 00:00:00 1970\r\ndb0:keys=5,expires=0,avg_ttl=0,expired=0\r\nsequence:42\r\nused_db_size:1024\r\n",
+            )),
+            _ => None,
+        }
+        }),
+    ];
+    for (ty, handler) in engines {
+        let server = FakeRedis::with(handler);
+        let parsed = config::connections(&config::parse_ini(&format!(
+            "[r]\ntype = {ty}\nhost = 127.0.0.1\nport = {}\n",
+            server.port
+        )))
+        .unwrap();
+        let Kind::Redis(cfg) = &parsed[0].kind else {
+            panic!("{ty} is not a RESP connection")
+        };
+        let mut r = Redis::from_config(ty.into(), cfg);
+        let databases: Vec<String> = r.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
+        assert_eq!(databases, ["0"], "{ty}");
+        let keys = r.children(&["0".into()]).unwrap();
+        assert!(keys.iter().any(|k| k.name == "people"), "{ty}: {keys:?}");
+        let rs = exec::run(&mut r, "GET greeting").unwrap();
+        assert_eq!(rs.rows, [[Value::Text("greeting".into())]], "{ty}");
+        assert!(
+            exec::run(&mut r, "SET greeting hi").unwrap_err().starts_with("refused"),
+            "{ty}"
+        );
+    }
+}

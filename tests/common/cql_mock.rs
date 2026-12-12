@@ -31,7 +31,15 @@ struct State {
     connections: AtomicUsize,
     /// Answer like YugabyteDB's YCQL: see `FakeCql::as_yugabyte`.
     yugabyte: AtomicBool,
+    /// Amazon Keyspaces' SigV4 login: the key id, secret and region it
+    /// checks signatures against.
+    sigv4: Mutex<Option<(String, String, String)>>,
+    /// Whether each signed login it checked was right.
+    sigv4_checks: Mutex<Vec<bool>>,
 }
+
+/// The nonce the mock's SigV4 challenge carries.
+pub const NONCE: &str = "0123456789abcdef0123456789abcdef";
 
 pub struct FakeCql {
     pub port: u16,
@@ -82,6 +90,17 @@ impl FakeCql {
         self.state.yugabyte.store(true, Ordering::SeqCst);
     }
 
+    /// Ask for Amazon Keyspaces' SigV4 login, and check each signed answer
+    /// against these credentials with the mock's own SigV4 arithmetic.
+    pub fn require_sigv4(&self, access_key: &str, secret: &str, region: &str) {
+        *self.state.sigv4.lock().unwrap() = Some((access_key.into(), secret.into(), region.into()));
+    }
+
+    /// Whether each SigV4 answer the mock checked was correctly signed.
+    pub fn sigv4_checks(&self) -> Vec<bool> {
+        self.state.sigv4_checks.lock().unwrap().clone()
+    }
+
     pub fn queries(&self) -> Vec<Query> {
         self.state.queries.lock().unwrap().clone()
     }
@@ -120,7 +139,28 @@ fn serve(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
         if read_all(&mut stream, &mut body).is_err() {
             return Ok(());
         }
+        let sigv4 = state.sigv4.lock().unwrap().clone();
         let reply = match opcode {
+            // Keyspaces names Cassandra's password authenticator, and the
+            // client answers it with SigV4 instead.
+            0x01 if sigv4.is_some() => (0x03, string("org.apache.cassandra.auth.PasswordAuthenticator")),
+            0x0F if let Some((key, secret, region)) = &sigv4 => {
+                let token = body.get(4..).unwrap_or_default();
+                if token == b"SigV4\0\0" {
+                    let challenge = format!("nonce={NONCE}");
+                    let mut out = (challenge.len() as i32).to_be_bytes().to_vec();
+                    out.extend_from_slice(challenge.as_bytes());
+                    (0x0E, out)
+                } else {
+                    let right = check_sigv4(&String::from_utf8_lossy(token), key, secret, region);
+                    state.sigv4_checks.lock().unwrap().push(right);
+                    if right {
+                        (0x10, (-1i32).to_be_bytes().to_vec())
+                    } else {
+                        (0x00, error(0x0100, "Authentication failure: SigV4 signature mismatch"))
+                    }
+                }
+            }
             0x01 if state.password.lock().unwrap().is_some() => {
                 (0x03, string("org.apache.cassandra.auth.PasswordAuthenticator"))
             }
@@ -198,6 +238,55 @@ fn parse_query(body: &[u8]) -> Query {
         page_size,
         paging_state,
     }
+}
+
+/// Check a Keyspaces SigV4 answer (`signature=…,access_key=…,amzdate=…`)
+/// for the mock's nonce, written apart from gridpnt's signer so the two
+/// check each other.
+fn check_sigv4(answer: &str, key: &str, secret: &str, region: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let field = |name: &str| {
+        answer
+            .split(',')
+            .find_map(|part| part.strip_prefix(&format!("{name}=")))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let (signature, amzdate) = (field("signature"), field("amzdate"));
+    if field("access_key") != key || amzdate.len() != 24 {
+        return false;
+    }
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let hmac = |k: &[u8], data: &[u8]| -> Vec<u8> {
+        let mut block = [0u8; 64];
+        if k.len() > 64 {
+            block[..32].copy_from_slice(&Sha256::digest(k));
+        } else {
+            block[..k.len()].copy_from_slice(k);
+        }
+        let inner: Vec<u8> = block.iter().map(|b| b ^ 0x36).chain(data.iter().copied()).collect();
+        let inner = Sha256::digest(&inner);
+        let outer: Vec<u8> = block.iter().map(|b| b ^ 0x5c).chain(inner.iter().copied()).collect();
+        Sha256::digest(&outer).to_vec()
+    };
+    // 2020-06-09T22:41:51.226Z -> 20200609
+    let day: String = amzdate[..10].chars().filter(|c| *c != '-').collect();
+    let scope = format!("{day}/{region}/cassandra/aws4_request");
+    let canonical = format!(
+        "PUT\n/authenticate\nX-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={key}%2F{}&X-Amz-Date={}&X-Amz-Expires=900\nhost:cassandra\n\nhost\n{}",
+        scope.replace('/', "%2F"),
+        amzdate.replace(':', "%3A"),
+        hex(&Sha256::digest(NONCE.as_bytes()))
+    );
+    let to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amzdate}\n{scope}\n{}",
+        hex(&Sha256::digest(canonical.as_bytes()))
+    );
+    let mut k = hmac(format!("AWS4{secret}").as_bytes(), day.as_bytes());
+    for part in [region, "cassandra", "aws4_request"] {
+        k = hmac(&k, part.as_bytes());
+    }
+    hex(&hmac(&k, to_sign.as_bytes())) == signature
 }
 
 fn string(text: &str) -> Vec<u8> {

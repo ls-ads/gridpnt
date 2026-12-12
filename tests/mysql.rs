@@ -511,3 +511,42 @@ fn tidb_starrocks_and_doris_log_in_and_answer_through_the_mysql_backend() {
         );
     }
 }
+
+// DB-040: Dolt and OceanBase through the MySQL backend, against replies
+// shaped like each: their version strings, Dolt's per-branch databases and
+// OceanBase's own system databases, which browsing hides.
+#[test]
+fn dolt_and_oceanbase_browse_and_query_through_the_mysql_backend() {
+    use mysql_mock::Flavor;
+    // The handshake carries each engine's version string (see the mock).
+    for (ty, flavor, schemas) in [
+        ("dolt", Flavor::Dolt, &["app", "app/feature-x", "billing"][..]),
+        ("oceanbase", Flavor::OceanBase, &["app", "billing"][..]),
+    ] {
+        let server = FakeMysql::start_as(flavor, "pw");
+        let parsed = gridpnt::config::connections(&gridpnt::config::parse_ini(&format!(
+            "[w]\ntype = {ty}\nhost = 127.0.0.1\nport = {}\ndatabase = app\nuser = readonly\nsslmode = disable\n",
+            server.port
+        )))
+        .unwrap();
+        let gridpnt::config::Kind::Mysql(cfg) = &parsed[0].kind else {
+            panic!("{ty} is not a MySQL connection")
+        };
+        let mut db = Mysql::connect_with_password(ty.into(), cfg, Some("pw".into())).unwrap();
+        let names: Vec<String> = db.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
+        assert_eq!(names, schemas, "{ty}");
+        let tables = db.children(&["app".into()]).unwrap();
+        assert!(!tables.is_empty(), "{ty}");
+        assert_eq!(
+            exec::run(&mut db, "SELECT 1").unwrap().rows,
+            [[Value::Integer(1)]],
+            "{ty}"
+        );
+        assert!(
+            exec::run(&mut db, "DELETE FROM people")
+                .unwrap_err()
+                .starts_with("refused"),
+            "{ty}"
+        );
+    }
+}

@@ -80,6 +80,12 @@ struct SharedState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Flavor {
     Mysql,
+    /// Dolt: a MySQL 8 version string, and a `<db>/<branch>` database per
+    /// branch beside the database itself in `SCHEMATA`.
+    Dolt,
+    /// OceanBase in MySQL mode: its own version suffix, and its `oceanbase`,
+    /// `LBACSYS`, `ORAAUDITOR` and `__recyclebin` databases in `SCHEMATA`.
+    OceanBase,
     /// See `FakeMysql::start_mariadb`.
     MariaDb,
     /// TiDB: `transaction_read_only` and READ ONLY transactions are
@@ -528,11 +534,24 @@ fn handle_client<S: Read + Write>(mut stream: S, state: Arc<SharedState>) -> std
         }
 
         if upper.contains("FROM INFORMATION_SCHEMA.SCHEMATA") {
+            let names: &[&[u8]] = match state.flavor {
+                Flavor::Dolt => &[b"app", b"app/feature-x", b"billing"],
+                Flavor::OceanBase => &[
+                    b"LBACSYS",
+                    b"ORAAUDITOR",
+                    b"__recyclebin",
+                    b"app",
+                    b"billing",
+                    b"oceanbase",
+                ],
+                _ => &[b"app", b"billing"],
+            };
+            let rows: Vec<Vec<Option<&[u8]>>> = names.iter().map(|n| vec![Some(*n)]).collect();
             write_resultset(
                 &mut stream,
                 cmd_seq + 1,
                 &[col_def("SCHEMA_NAME", types::TYPE_VAR_STRING, 45, 0)],
-                &[vec![Some(b"app".as_slice())], vec![Some(b"billing".as_slice())]],
+                &rows,
             )?;
             continue;
         }
@@ -741,6 +760,8 @@ fn build_handshake_v10(conn_id: u32, plugin: &str, vitess: bool, flavor: Flavor)
         Flavor::StarRocks => b"5.1.0\0",
         Flavor::Doris => b"5.7.99\0",
         Flavor::Mysql => b"8.4.0-mock\0",
+        Flavor::Dolt => b"8.0.33\0",
+        Flavor::OceanBase => b"5.7.25-OceanBase_CE-v4.2.1.0\0",
     };
     buf.extend_from_slice(version);
     buf.extend_from_slice(&conn_id.to_le_bytes());

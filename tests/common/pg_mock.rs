@@ -61,6 +61,11 @@ impl FakePg {
         Self::start_as(auth_mode, password, Shape::Redshift)
     }
 
+    /// A server shaped like another PostgreSQL-protocol engine.
+    pub fn start_shaped(auth_mode: AuthMode, password: &'static str, shape: Shape) -> Self {
+        Self::start_as(auth_mode, password, shape)
+    }
+
     fn start_as(auth_mode: AuthMode, password: &'static str, shape: Shape) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -115,13 +120,25 @@ impl Drop for FakePg {
 pub const YUGABYTE_VERSION: &str = "11.2-YB-2.20.1.0-b0";
 
 /// Which server the mock answers like.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Shape {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shape {
     Postgres,
     Yugabyte,
     QuestDb,
     Cockroach,
     Redshift,
+    /// Materialize: its `mz_` catalog schemas beside `public`.
+    Materialize,
+    /// RisingWave: its `rw_catalog` schema beside `public`.
+    RisingWave,
+    /// CrateDB: tables live in `doc`, with its `sys` and `blob` schemas.
+    CrateDb,
+    /// ParadeDB: PostgreSQL with pg_search's `paradedb` schema and the
+    /// `@@@` search operator.
+    ParadeDb,
+    /// Apache AGE: its `ag_catalog` schema, and a schema per graph whose
+    /// tables are the graph's labels.
+    Age,
 }
 
 impl Shape {
@@ -133,7 +150,39 @@ impl Shape {
             Shape::QuestDb => Some("11.3"),
             Shape::Cockroach => Some("13.0.0"),
             Shape::Redshift => Some("8.0.2"),
+            Shape::Materialize => Some("9.5.0"),
+            Shape::RisingWave => Some("13.14.0"),
+            Shape::CrateDb => Some("14.0"),
+            Shape::ParadeDb | Shape::Age => Some("16.4"),
         }
+    }
+
+    /// What `version()` answers.
+    fn banner(self, version: &str) -> String {
+        match self {
+            Shape::Materialize => {
+                "PostgreSQL 9.5 on x86_64-unknown-linux-gnu, compiled by: rustc 1.82.0 (Materialize v0.120.0)".into()
+            }
+            Shape::RisingWave => {
+                "PostgreSQL 13.14.0-RisingWave-2.0.1 (6ba4b1e6c5d0fd6d4b7c2c9b2f0d0f0e0c6e8a10)".into()
+            }
+            Shape::CrateDb => "CrateDB 5.8.1".into(),
+            _ => format!("PostgreSQL {version} on x86_64-pc-linux-gnu, compiled by clang version 16.0.6, 64-bit"),
+        }
+    }
+
+    /// The schemas `pg_namespace` lists (after the usual exclusions), when
+    /// they differ from plain PostgreSQL's.
+    fn namespaces(self) -> Option<&'static [&'static str]> {
+        Some(match self {
+            Shape::Cockroach => &["crdb_internal", "pg_extension", "public"],
+            Shape::Materialize => &["mz_catalog", "mz_internal", "mz_introspection", "mz_unsafe", "public"],
+            Shape::RisingWave => &["public", "rw_catalog"],
+            Shape::CrateDb => &["blob", "doc", "sys"],
+            Shape::ParadeDb => &["paradedb", "public"],
+            Shape::Age => &["ag_catalog", "public", "social"],
+            _ => return None,
+        })
     }
 }
 
@@ -368,9 +417,7 @@ fn handle_conn(
                 if let Some(version) = shape.version()
                     && parsed_sql.to_ascii_lowercase().contains("version()")
                 {
-                    let banner = format!(
-                        "PostgreSQL {version} on x86_64-pc-linux-gnu, compiled by clang version 16.0.6, 64-bit"
-                    );
+                    let banner = shape.banner(version);
                     send_result(&mut s, &[("version", 25)], &[vec![Some(banner.as_str())]], max_rows)?;
                     continue;
                 }
@@ -403,15 +450,40 @@ fn answer_shape(
 ) -> std::io::Result<bool> {
     match shape {
         Shape::QuestDb => answer_questdb(s, sql, params, max_rows, tx_status),
-        Shape::Cockroach if sql.contains("pg_catalog.pg_namespace") && !sql.contains("pg_class") => {
+        _ if sql.contains("pg_catalog.pg_namespace") && !sql.contains("pg_class") && shape.namespaces().is_some() => {
+            let rows: Vec<Vec<Option<&str>>> = shape
+                .namespaces()
+                .unwrap_or_default()
+                .iter()
+                .map(|name| vec![Some(*name), Some("")])
+                .collect();
+            send_result(s, &[("nspname", 25), ("comment", 25)], &rows, max_rows)?;
+            Ok(true)
+        }
+        // CrateDB's tables are in `doc`; an AGE graph's labels are tables in
+        // the graph's own schema.
+        Shape::CrateDb | Shape::Age
+            if sql.contains("pg_catalog.pg_class")
+                && !sql.contains("pg_attribute")
+                && matches!(params.first().map(String::as_str), Some("doc" | "social")) =>
+        {
+            let rows: &[Vec<Option<&str>>] = if shape == Shape::CrateDb {
+                &[vec![Some("people"), Some("r"), Some("")]]
+            } else {
+                &[
+                    vec![Some("_ag_label_edge"), Some("r"), Some("")],
+                    vec![Some("_ag_label_vertex"), Some("r"), Some("")],
+                    vec![Some("Person"), Some("r"), Some("")],
+                ]
+            };
+            send_result(s, &[("relname", 25), ("relkind", 25), ("comment", 25)], rows, max_rows)?;
+            Ok(true)
+        }
+        Shape::ParadeDb if sql.contains("@@@") => {
             send_result(
                 s,
-                &[("nspname", 25), ("comment", 25)],
-                &[
-                    vec![Some("crdb_internal"), None],
-                    vec![Some("pg_extension"), None],
-                    vec![Some("public"), Some("Default schema")],
-                ],
+                &[("id", 23), ("name", 25)],
+                &[vec![Some("1"), Some("Ada")]],
                 max_rows,
             )?;
             Ok(true)

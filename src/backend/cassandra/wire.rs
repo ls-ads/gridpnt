@@ -12,10 +12,12 @@
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::frame::{self, Reader};
+use super::sigv4;
 use super::types::CqlType;
+use crate::backend::cloud_auth::AwsCredentials;
 use crate::backend::tls;
 use crate::config::TlsTrust;
 
@@ -30,6 +32,7 @@ const READY: u8 = 0x02;
 const AUTHENTICATE: u8 = 0x03;
 const QUERY: u8 = 0x07;
 const RESULT: u8 = 0x08;
+const AUTH_CHALLENGE: u8 = 0x0E;
 const AUTH_RESPONSE: u8 = 0x0F;
 const AUTH_SUCCESS: u8 = 0x10;
 
@@ -51,6 +54,14 @@ pub(super) struct Target {
     /// The environment variable that holds the password, for messages.
     pub password_var: String,
     pub keyspace: Option<String>,
+    /// Amazon Keyspaces' SigV4 login, in place of a password. (DB-041)
+    pub aws: Option<AwsLogin>,
+}
+
+/// The AWS credentials and region a Keyspaces login signs with.
+pub(super) struct AwsLogin {
+    pub creds: AwsCredentials,
+    pub region: String,
 }
 
 /// Why a request failed.
@@ -167,6 +178,9 @@ impl Connection {
         let (opcode, reply) = self.request(STARTUP, &body, deadline)?;
         match opcode {
             READY => {}
+            AUTHENTICATE if target.aws.is_some() => {
+                self.sigv4_login(target.aws.as_ref().expect("checked above"), deadline)?;
+            }
             AUTHENTICATE => {
                 let password = target.password.as_deref().ok_or_else(|| {
                     Failure::Broken(format!(
@@ -193,6 +207,36 @@ impl Connection {
         }
         if let Some(keyspace) = &target.keyspace {
             self.query(&format!("USE {}", quote(keyspace)), 1, None, deadline)?;
+        }
+        Ok(())
+    }
+
+    /// Keyspaces' SigV4 exchange: ask for a nonce, then answer it signed.
+    fn sigv4_login(&mut self, aws: &AwsLogin, deadline: Instant) -> Outcome<()> {
+        let mut body = Vec::new();
+        frame::put_bytes(&mut body, sigv4::INITIAL_RESPONSE).map_err(Failure::Broken)?;
+        let (opcode, reply) = self.request(AUTH_RESPONSE, &body, deadline)?;
+        if opcode != AUTH_CHALLENGE {
+            return Err(Failure::Broken(format!(
+                "{} did not answer a SigV4 login with a nonce",
+                self.name
+            )));
+        }
+        let challenge = Reader::new(&reply)
+            .bytes()
+            .map_err(Failure::Broken)?
+            .unwrap_or_default();
+        let nonce = sigv4::nonce(challenge).map_err(Failure::Broken)?;
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Failure::Broken("the system clock is before 1970".into()))?
+            .as_millis() as u64;
+        let answer = sigv4::response(&aws.creds, &aws.region, nonce, millis);
+        let mut body = Vec::new();
+        frame::put_bytes(&mut body, answer.as_bytes()).map_err(Failure::Broken)?;
+        let (opcode, _) = self.request(AUTH_RESPONSE, &body, deadline)?;
+        if opcode != AUTH_SUCCESS {
+            return Err(Failure::Broken(format!("{} did not accept the SigV4 login", self.name)));
         }
         Ok(())
     }

@@ -64,7 +64,7 @@ pub use azuremonitor::{AzureMonitor, MonitorTarget};
 pub use azuretable::AzureTable;
 pub use bound::{Unbound, allowed, anchor_paths, refuse_unbound_target, targets_from_environment};
 mod victorialogs;
-pub use cassandra::{Cassandra, CqlFlavor};
+pub use cassandra::{Cassandra, CqlAws, CqlFlavor};
 pub use cloudwatchlogs::CloudWatchLogs;
 pub use cosmos::{Cosmos, check_name as check_cosmos_name};
 pub use couchbase::Couchbase;

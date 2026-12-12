@@ -462,3 +462,100 @@ fn redshift_runs_over_the_postgresql_wire() {
             .starts_with("refused")
     );
 }
+
+/// Open `ty` against a server shaped like `shape`, through the config.
+fn open_shaped(ty: &str, shape: pg_mock::Shape) -> (FakePg, Postgres) {
+    let server = FakePg::start_shaped(AuthMode::Trust, "", shape);
+    let parsed = gridpnt::config::connections(&gridpnt::config::parse_ini(&format!(
+        "[e]\ntype = {ty}\nhost = 127.0.0.1\nport = {}\ndatabase = app\nuser = reader\nsslmode = disable\n",
+        server.port
+    )))
+    .unwrap();
+    let gridpnt::config::Kind::Postgres(cfg) = &parsed[0].kind else {
+        panic!("{ty} is not a PostgreSQL connection")
+    };
+    let pg = Postgres::connect(ty.into(), cfg).unwrap();
+    (server, pg)
+}
+
+fn schema_names(pg: &mut Postgres) -> Vec<String> {
+    pg.children(&[]).unwrap().into_iter().map(|n| n.name).collect()
+}
+
+// DB-040: Materialize, RisingWave, CrateDB, ParadeDB and Apache AGE through
+// the PostgreSQL backend, each against replies shaped like that engine: its
+// version banner and its own catalog schemas, which browsing hides.
+#[test]
+fn postgresql_protocol_engines_browse_and_query_with_their_own_catalogs() {
+    use pg_mock::Shape;
+    for (ty, shape, banner, schemas, parent) in [
+        (
+            "materialize",
+            Shape::Materialize,
+            "Materialize v",
+            &["public"][..],
+            "public",
+        ),
+        ("risingwave", Shape::RisingWave, "RisingWave", &["public"][..], "public"),
+        ("cratedb", Shape::CrateDb, "CrateDB", &["blob", "doc", "sys"][..], "doc"),
+        (
+            "paradedb",
+            Shape::ParadeDb,
+            "PostgreSQL 16.4",
+            &["paradedb", "public"][..],
+            "public",
+        ),
+        (
+            "postgres",
+            Shape::Age,
+            "PostgreSQL 16.4",
+            &["public", "social"][..],
+            "public",
+        ),
+    ] {
+        let (_server, mut pg) = open_shaped(ty, shape);
+        let version = exec::run(&mut pg, "SELECT version()").unwrap();
+        let Value::Text(text) = &version.rows[0][0] else {
+            panic!("{ty}: version() is text")
+        };
+        assert!(text.contains(banner), "{ty}: {text}");
+        assert_eq!(schema_names(&mut pg), schemas, "{shape:?}");
+        let relations = pg.children(&[parent.into()]).unwrap();
+        assert!(relations.iter().any(|n| n.name == "people"), "{shape:?}: {relations:?}");
+        assert_eq!(exec::run(&mut pg, "SELECT 1").unwrap().rows.len(), 1, "{shape:?}");
+        assert!(
+            exec::run(&mut pg, "DELETE FROM people")
+                .unwrap_err()
+                .starts_with("refused"),
+            "{shape:?}"
+        );
+    }
+}
+
+// DB-040: ParadeDB's `@@@` search is a read, and AGE's graph schema lists
+// its label tables. AGE takes Cypher only as a dollar-quoted string, which
+// the guard refuses (dollar quotes read differently across databases), so
+// Cypher through `cypher()` is refused before it reaches the server.
+#[test]
+fn paradedb_search_and_age_cypher_are_reads() {
+    let (_server, mut parade) = open_shaped("paradedb", pg_mock::Shape::ParadeDb);
+    let rs = exec::run(&mut parade, "SELECT id, name FROM people WHERE name @@@ 'ada'").unwrap();
+    assert_eq!(rs.rows[0][1], Value::Text("Ada".into()));
+
+    let (_server, mut age) = open_shaped("postgres", pg_mock::Shape::Age);
+    let labels: Vec<String> = age
+        .children(&["social".into()])
+        .unwrap()
+        .into_iter()
+        .map(|n| n.name)
+        .collect();
+    assert!(labels.contains(&"Person".to_string()), "{labels:?}");
+    let error = exec::run(
+        &mut age,
+        "SELECT * FROM cypher('social', $$ MATCH (n:Person) RETURN n $$) AS (n agtype)",
+    )
+    .unwrap_err();
+    assert!(error.contains("dollar-quoted"), "{error}");
+    // A label's rows still read as plain SQL.
+    assert_eq!(exec::run(&mut age, "SELECT 1").unwrap().rows.len(), 1);
+}

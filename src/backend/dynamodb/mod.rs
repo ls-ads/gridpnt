@@ -381,13 +381,16 @@ impl Backend for DynamoDb {
         if !verdict.allowed_read_only() {
             return Err(format!("refused (read-only): {}", verdict.reason));
         }
+        // Start the clock (and the cancel watch) before planning: planning
+        // may ask DynamoDB for the key schema, and a cancel that lands
+        // during that request must still stop the statement. (SAFE-005)
+        let op = Operation::new(&self.epoch, limits.timeout);
         let (keys, scans) = self.plan(text);
         if scans {
             self.warned.check(text, SCAN_WARNING, Warning::Money)?;
         } else {
             self.warned.forget();
         }
-        let op = Operation::new(&self.epoch, limits.timeout);
         self.execute(text.to_string(), keys, limits.row_cap, &op, false)
     }
 

@@ -207,6 +207,7 @@ fn cassandra(port: u16, tls: TlsTrust) -> config::Cassandra {
         trust_server_certificate: false,
         tls,
         pins: Vec::new(),
+        aws: None,
     }
 }
 
