@@ -1019,3 +1019,29 @@ fn ctrl_e_edits_the_statement_in_the_persons_editor() {
     s.press(KeyCode::Esc, KeyModifiers::NONE);
     assert!(s.status().contains("the editor vi would not"), "{}", s.status());
 }
+
+/// `v` selects a block of cells, `y` copies it as tab-separated lines and
+/// ends the selection, `c` copies the column's name, and `Esc` drops a
+/// selection without copying (NAV-006).
+#[test]
+fn v_selects_a_block_and_c_copies_the_column_name() {
+    let mut s = Session::new(0);
+    s.keys(":select id, name, age from people order by id\n");
+    s.keys("lc");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some("name"));
+
+    s.keys("vjly");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some("Ada\t36\nGrace\t85"));
+    s.keys("y");
+    assert_eq!(
+        s.app.take_clipboard().as_deref(),
+        Some("85"),
+        "the selection ended with the copy"
+    );
+
+    s.keys("vk");
+    s.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(s.status().contains("selection ended"));
+    s.keys("y");
+    assert_eq!(s.app.take_clipboard().as_deref(), Some("36"));
+}

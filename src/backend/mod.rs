@@ -255,6 +255,16 @@ pub trait Backend: Send {
         Err("refused (read-only): writes are not enabled on this connection".into())
     }
 
+    /// What a statement would cost, in bytes billed, where the database can
+    /// say in advance and for nothing; `None` where it cannot (IFACE-015).
+    fn estimate_bytes(&mut self, _sql: &str) -> Option<u64> {
+        None
+    }
+
+    /// The most the person allows one statement to bill, in bytes, for a
+    /// database that can hold to it itself (IFACE-015).
+    fn set_budget(&mut self, _bytes: Option<u64>) {}
+
     /// Whether this connection has warned that a statement would start
     /// something that costs money, such as a stopped warehouse. The warning
     /// refuses one statement, and whatever is sent next runs and starts it

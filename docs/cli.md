@@ -143,13 +143,17 @@ Prints the path of `connections.ini`.
 
 ### `gridpnt mcp`
 
-`gridpnt mcp TARGET [--allow-content] [--allow-queries] [--allow-spend]`
+`gridpnt mcp TARGET [--allow-content] [--allow-queries] [--allow-spend] [--budget SIZE]`
 runs a Model Context Protocol server for one connection or file on
 standard input and output, for an AI agent. It is read-only even on a
 connection in write mode. The agent holds no power unless a flag grants
 it, and a flag works only for a power the connection's `allow` setting
 allows; otherwise the server refuses to start, naming the flag and the
-file it read. See [Privacy mode](connections.md#privacy-mode). Every statement an agent runs, proposes
+file it read. `--budget SIZE` (`10GB`, `2GiB`, or bytes) is the most one
+statement may bill where the database can say so in advance, which today
+is BigQuery: a statement over it never runs, confirmed or not, and
+BigQuery is given it as its own cap. Every operation takes `--budget` on
+the command line too. See [Privacy mode](connections.md#privacy-mode). Every statement an agent runs, proposes
 or has refused goes to the audit log. See [AI agents](agents.md).
 
 ### `gridpnt lsp`

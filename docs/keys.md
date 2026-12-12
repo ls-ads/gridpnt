@@ -78,8 +78,10 @@ the tree appears at once. `R` brings a part of it up to date.
 | `s` | Sort by this column: ascending, then descending, then not at all. `NULL` sorts last either way. |
 | `f` | Filter: keep the rows with a cell that contains what you type |
 | `F` | Clear the filter |
-| `y` | Copy the cell |
+| `y` | Copy the cell, or the selection |
 | `Y` | Copy the row, its cells separated by tabs |
+| `v` | Select from here: move to grow the block, `y` copies it (a line per row, tabs between cells), `v` or `Esc` stops |
+| `c` | Copy the column's name |
 | `Enter` | Show the whole cell |
 
 Sorting and filtering work on the rows already loaded and never query the
@@ -138,6 +140,7 @@ you to type the connection's name (or the name followed by `ALL ROWS`).
 ## Copying
 
 Copying goes through your terminal (the OSC 52 escape sequence), so it
-works over SSH too. Inside tmux, add `set -g set-clipboard on` to your tmux
-configuration. A terminal takes only so much at once, so gridpnt refuses
+works over SSH too. Inside tmux, gridpnt sends it both plain and wrapped
+for passthrough, so either `set -g set-clipboard on` or `set -g
+allow-passthrough on` in your tmux configuration lets it through. A terminal takes only so much at once, so gridpnt refuses
 to copy more than about 70,000 bytes and says so.

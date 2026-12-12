@@ -77,7 +77,7 @@ usage:
   gridpnt <file>         open a SQLite, DuckDB or Access database, or a data file
   gridpnt view <target>  open a connection or file in the grid, whatever its name
   gridpnt config [...]   path, list, show, set, edit, check or remove connections
-  gridpnt mcp <target> [--allow-content] [--allow-queries] [--allow-spend]
+  gridpnt mcp <target> [--allow-content] [--allow-queries] [--allow-spend] [--budget SIZE]
                          run an MCP server on stdio for a connection or file;
                          an agent holds only the powers granted (see mcp --help)
   gridpnt lsp [target]   run the language server on stdio
@@ -143,7 +143,7 @@ Open a connection or a file in the grid. Use it for a connection whose name
 is also a command word.";
 
 const MCP_USAGE: &str = "\
-usage: gridpnt mcp <connection|file> [--allow-content] [--allow-queries] [--allow-spend]
+usage: gridpnt mcp <connection|file> [--allow-content] [--allow-queries] [--allow-spend] [--budget SIZE]
 
 Run a Model Context Protocol server on standard input and output for one
 connection or file. It is read-only, and the agent holds no power unless a
@@ -152,6 +152,8 @@ flag grants it:
   --allow-content    cell values, catalog comments and database errors
   --allow-queries    its own read-only queries (run_query)
   --allow-spend      operations that cost money
+  --budget SIZE      the most one statement may bill (10GB, 2GiB), where the
+                     database can say in advance; over it nothing runs
 
 Each flag needs the same power allowed for the connection first, with
 `gridpnt config set NAME --allow LIST`, in the connections.ini of the folder
@@ -513,7 +515,8 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     let Some((target, words)) = rest.split_first().filter(|(target, _)| !target.starts_with('-')) else {
         return Err(usage());
     };
-    let (mut args, json_out) = operations::parse_command_line(op, words).map_err(Failure::Usage)?;
+    let (budget, words) = take_budget(words).map_err(Failure::Usage)?;
+    let (mut args, json_out) = operations::parse_command_line(op, &words).map_err(Failure::Usage)?;
     // A statement can come on standard input, as `gridpnt send` takes it.
     if op.params.iter().any(|p| p.name == "sql") && args.get("sql").is_none() {
         use std::io::{IsTerminal, Read};
@@ -541,7 +544,8 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     .with_network(network)
     .with_dialect(dialect, writes)
     .with_actor(command_line_actor())
-    .as_the_person();
+    .as_the_person()
+    .with_budget(budget);
     let id = args.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
     let value = match op.tool {
         "apply_proposal" => {
@@ -785,11 +789,12 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
 /// `gridpnt mcp <target> [--allow-content] [--allow-queries] [--allow-spend]`:
 /// run an MCP server on stdio for one connection or file.
 fn serve_mcp(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: gridpnt mcp <connection|file> [--allow-content] [--allow-queries] [--allow-spend]; \
-                         see gridpnt mcp --help";
+    const USAGE: &str = "usage: gridpnt mcp <connection|file> [--allow-content] [--allow-queries] [--allow-spend] \
+                         [--budget SIZE]; see gridpnt mcp --help";
     let mut target = None;
     let mut asked = config::Powers::default();
-    for arg in args {
+    let (budget, args) = take_budget(args)?;
+    for arg in &args {
         match arg.as_str() {
             "--allow-content" => asked.content = true,
             "--allow-queries" => asked.queries = true,
@@ -837,7 +842,8 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     )
     .with_network(network)
     .with_dialect(dialect, writes)
-    .with_spend(granted.spend);
+    .with_spend(granted.spend)
+    .with_budget(budget);
     mcp::run(session).map_err(|e| e.to_string())
 }
 
@@ -1008,4 +1014,26 @@ fn print_connections(out: &mut dyn std::io::Write) {
         }
         Err(error) => writeln!(out, "\n{error}"),
     };
+}
+
+/// Take `--budget SIZE` (or `--budget=SIZE`) out of the arguments: the most
+/// one statement may bill, where the database can say in advance. It is the
+/// person's alone, given at launch or per command, never by an agent
+/// (IFACE-015).
+fn take_budget(args: &[String]) -> Result<(Option<u64>, Vec<String>), String> {
+    let mut budget = None;
+    let mut rest = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let value = if word == "--budget" {
+            Some(words.next().ok_or("--budget needs a size, such as 10GB")?.clone())
+        } else {
+            word.strip_prefix("--budget=").map(str::to_string)
+        };
+        match value {
+            Some(value) => budget = Some(gridpnt::privacy::parse_size(&value)?),
+            None => rest.push(word.clone()),
+        }
+    }
+    Ok((budget, rest))
 }

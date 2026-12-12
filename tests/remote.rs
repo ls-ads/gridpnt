@@ -211,3 +211,40 @@ fn write_enabled_listener_forwards_single_writes_but_refuses_multi_statement() {
     assert!(err.starts_with("refused:"), "{err}");
     assert!(inbox.try_recv().is_err());
 }
+
+/// The whole hand-off as an editor keymap uses it: the `gridpnt send`
+/// program, in another process, delivers a file and then standard input to
+/// a running gridpnt by its connection's name (EDIT-002).
+#[test]
+fn the_send_command_reaches_a_running_gridpnt() {
+    let home = Dir::new("send-command");
+    let run = home.0.join("cache").join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let (delivered, inbox) = mpsc::channel();
+    let _listener = listen_in(&run, "work", move |sql| delivered.send(sql).unwrap()).unwrap();
+    let send = |args: &[&str], input: &str| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+            .arg("send")
+            .args(args)
+            .env("GRIDPNT_HOME", &home.0)
+            .env("XDG_RUNTIME_DIR", "")
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    let file = home.0.join("report.sql");
+    std::fs::write(&file, "SELECT name\nFROM people;\n").unwrap();
+    send(&["--to", "work", file.to_str().unwrap()], "");
+    assert_eq!(
+        inbox.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "SELECT name\nFROM people;\n"
+    );
+
+    send(&["--to", "work"], "SELECT 2");
+    assert_eq!(inbox.recv_timeout(Duration::from_secs(5)).unwrap(), "SELECT 2");
+}

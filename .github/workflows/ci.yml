@@ -9,6 +9,33 @@ permissions:
   contents: read
 
 jobs:
+  identity:
+    # Every commit gridpnt takes in is authored as andrew@datapnt.com
+    # (ENG-004): the commits a push adds, or a pull request's own.
+    name: commit identity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Every new commit is authored as andrew@datapnt.com
+        env:
+          FROM: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TO: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if git cat-file -e "$FROM^{commit}" 2>/dev/null; then
+            range="$FROM..$TO"
+          else
+            # A new branch or a force push: check the commit itself.
+            range="-1 $TO"
+          fi
+          bad=$(git log --format='%h %ae' $range | grep -v ' andrew@datapnt\.com$' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::commits not authored as andrew@datapnt.com:"
+            echo "$bad"
+            exit 1
+          fi
+
   test:
     name: test (${{ matrix.os }})
     strategy:

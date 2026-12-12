@@ -43,10 +43,13 @@ pub struct Grid {
     left: usize,
     /// Rows that fit on screen, remembered from the last draw for paging.
     page: usize,
+    /// Where a selection started (`v`); it runs to the cursor.
+    anchor: Option<(usize, usize)>,
 }
 
 impl Grid {
     pub fn set_result(&mut self, result: ResultSet, elapsed: Duration) {
+        self.anchor = None;
         let default_theme = Theme::default();
         let widths = result
             .columns
@@ -214,6 +217,56 @@ impl Grid {
         Some(plain(row.get(self.col)?))
     }
 
+    /// Start a selection at the cursor, or end the one there is. Returns
+    /// whether one is now open.
+    pub fn toggle_selection(&mut self) -> bool {
+        self.anchor = match self.anchor {
+            Some(_) => None,
+            None if self.has_result() => Some((self.row, self.col)),
+            None => None,
+        };
+        self.anchor.is_some()
+    }
+
+    /// End the selection, if there is one. Returns whether there was.
+    pub fn clear_selection(&mut self) -> bool {
+        self.anchor.take().is_some()
+    }
+
+    /// The selected rows and columns, first and last of each.
+    fn selection(&self) -> Option<(usize, usize, usize, usize)> {
+        let (row, col) = self.anchor?;
+        Some((
+            row.min(self.row),
+            row.max(self.row),
+            col.min(self.col),
+            col.max(self.col),
+        ))
+    }
+
+    /// The selected cells as text: tabs between cells, a line per row.
+    pub fn selected_block(&self) -> Option<String> {
+        let (top, bottom, first, last) = self.selection()?;
+        let result = self.result.as_ref()?;
+        let lines: Vec<String> = (top..=bottom)
+            .filter_map(|index| self.view.get(index))
+            .map(|&real_row| {
+                let row = &result.rows[real_row];
+                (first..=last)
+                    .filter_map(|col| row.get(col))
+                    .map(plain)
+                    .collect::<Vec<_>>()
+                    .join("\t")
+            })
+            .collect();
+        Some(lines.join("\n"))
+    }
+
+    /// The name of the column under the cursor.
+    pub fn current_column_name(&self) -> Option<String> {
+        self.result.as_ref()?.columns.get(self.col).cloned()
+    }
+
     /// The row under the cursor as tab-separated text.
     pub fn current_row(&self) -> Option<String> {
         let result = self.result.as_ref()?;
@@ -350,8 +403,14 @@ impl Grid {
                 let (content, align_right, mut style) = cell(&result.rows[real_row][col], theme);
                 let content = text::fit(&content, width);
 
+                let selected = self.selection().is_some_and(|(top, bottom, first, last)| {
+                    (top..=bottom).contains(&view_index) && (first..=last).contains(&col)
+                });
                 if view_index == self.row && col == self.col {
                     style = style.patch(theme.cursor_style(focused)).add_modifier(Modifier::BOLD);
+                    buf.set_style(Rect::new(x, y, width as u16, 1), style);
+                } else if selected {
+                    style = style.patch(theme.cursor_style(false));
                     buf.set_style(Rect::new(x, y, width as u16, 1), style);
                 }
                 let pad = if align_right {

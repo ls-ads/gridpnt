@@ -81,9 +81,33 @@ pub fn base64(bytes: &[u8]) -> String {
     encoded
 }
 
+/// The terminal sequence that puts `content` on the system clipboard (OSC
+/// 52), which also travels over SSH. Inside tmux it is sent twice: plain,
+/// which tmux takes with `set-clipboard on`, and wrapped for passthrough,
+/// which tmux hands on to the outer terminal with `allow-passthrough on`.
+/// (NAV-006)
+pub fn osc52(content: &str, in_tmux: bool) -> String {
+    let plain = format!("\x1b]52;c;{}\x07", base64(content.as_bytes()));
+    if !in_tmux {
+        return plain;
+    }
+    // Passthrough doubles every escape inside the wrapper.
+    let wrapped = format!("\x1bPtmux;{}\x1b\\", plain.replace('\x1b', "\x1b\x1b"));
+    plain + &wrapped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clipboard_sequence_is_osc_52_and_passes_through_tmux() {
+        assert_eq!(osc52("hi", false), "\x1b]52;c;aGk=\x07");
+        assert_eq!(
+            osc52("hi", true),
+            "\x1b]52;c;aGk=\x07\x1bPtmux;\x1b\x1b]52;c;aGk=\x07\x1b\\"
+        );
+    }
 
     #[test]
     fn base64_matches_the_standard() {

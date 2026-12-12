@@ -25,6 +25,8 @@ gridpnt \- one safe, fast door to every database
 .RB [ \-\-allow\-content ]
 .RB [ \-\-allow\-queries ]
 .RB [ \-\-allow\-spend ]
+.RB [ \-\-budget
+.IR size ]
 .br
 .B gridpnt lsp
 .RI [ target ]
@@ -253,13 +255,20 @@ are refused with the name that replaced them.
 Print the path of
 .IR connections.ini .
 .TP
-\fBgridpnt mcp\fR \fItarget\fR [\fB\-\-allow\-content\fR] [\fB\-\-allow\-queries\fR] [\fB\-\-allow\-spend\fR]
+\fBgridpnt mcp\fR \fItarget\fR [\fB\-\-allow\-content\fR] [\fB\-\-allow\-queries\fR] [\fB\-\-allow\-spend\fR] [\fB\-\-budget\fR \fIsize\fR]
 Run a Model Context Protocol server for one connection or file on standard
 input and output, for an AI agent.
 It is read-only even on a connection in write mode.
 The agent holds no power unless a flag grants it: content (cell values,
 comments and database errors), queries (its own read-only queries) or
 spend (operations that cost money).
+.B \-\-budget
+.I size
+(10GB, 2GiB, or bytes) is the most one statement may bill where the
+database can say so in advance (BigQuery); over it nothing runs, confirmed
+or not. Every operation takes
+.B \-\-budget
+too.
 A flag works only for a power the connection's
 .B allow
 setting allows, in the

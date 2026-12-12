@@ -7,6 +7,18 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Selecting and copying in the result** (NAV-006): `v` selects a block of
+  cells and `y` copies it, a line per row with tabs between cells; `c`
+  copies the column's name. Inside tmux the clipboard sequence is also sent
+  wrapped for passthrough, so `allow-passthrough on` works as well as
+  `set-clipboard on`.
+- CI checks that every new commit's author is the project's (ENG-004), and
+  tests hold the dependency list to its record (ENG-002) and keep telemetry,
+  model clients and behaviour settings out (ENG-008, AGENT-009, ENG-003).
+- **`--budget SIZE`** (IFACE-015) on `gridpnt mcp` and every operation: the
+  most one statement may bill, where the database can say in advance
+  (BigQuery's free dry run). Over it nothing runs, even confirmed with the
+  spend power, and BigQuery is given it as `maximumBytesBilled`.
 - **The grid's views are numbered** (IFACE-021, IFACE-036): the header shows
   the gridpnt badge and 1 data (with the pane you are in), 2 review; `gt`,
   `gT`, `1gt` and `2gt` move between them, and `Shift-Tab` joins `Tab`. `Ctrl-c` quits when

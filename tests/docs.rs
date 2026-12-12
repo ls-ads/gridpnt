@@ -520,7 +520,8 @@ fn documented_flags_are_ones_gridpnt_accepts() {
     // `gridpnt` itself reads `--help`, `--version`, `send --to` and
     // `erd --schema` and `install --run` (main.rs), `config set` reads
     // `--force` before its table, and `config remove` reads `--yes`.
-    let mut accepted: BTreeSet<String> = ["help", "version", "to", "schema", "run", "force", "yes"]
+    // `--budget` is read by main.rs for `mcp` and every operation.
+    let mut accepted: BTreeSet<String> = ["help", "version", "to", "schema", "run", "force", "yes", "budget"]
         .map(String::from)
         .into();
     accepted.extend(add_flags().iter().map(|(name, _)| name.to_string()));

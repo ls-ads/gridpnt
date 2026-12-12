@@ -415,6 +415,8 @@ pub struct BigQuery {
     project: String,
     location: Option<String>,
     max_bytes_billed: Option<u64>,
+    /// The person's `--budget`, which BigQuery enforces too (IFACE-015).
+    budget: Option<u64>,
     warn_bytes: u64,
     /// SQL text whose bytes-scanned cost warning was already shown to the user.
     warned_sql: Option<String>,
@@ -444,6 +446,7 @@ impl BigQuery {
             project: creds.project,
             location: creds.location,
             max_bytes_billed: creds.max_bytes_billed,
+            budget: None,
             warn_bytes: creds.warn_bytes,
             warned_sql: None,
             pins,
@@ -473,7 +476,12 @@ impl BigQuery {
         let mut query_cfg = Map::new();
         query_cfg.insert("query".into(), Json::String(sql.to_string()));
         query_cfg.insert("useLegacySql".into(), Json::Bool(false));
-        if let Some(max_b) = self.max_bytes_billed {
+        // The lower of the connection's cap and the person's budget.
+        let cap = match (self.max_bytes_billed, self.budget) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(max_b) = cap {
             query_cfg.insert("maximumBytesBilled".into(), Json::String(max_b.to_string()));
         }
         let mut config_obj = Map::new();
@@ -489,23 +497,30 @@ impl BigQuery {
         Json::Object(root)
     }
 
+    /// The bytes a free `dryRun` says the statement would process, or `None`
+    /// when the dry run fails (the real job then reports why).
+    fn dry_run_bytes(&mut self, sql: &str) -> Option<u64> {
+        let body = self.build_job_body(sql, true);
+        let job = self.client.post::<JobResource>(&self.jobs_path(), &[], &body).ok()?;
+        Some(
+            job.statistics
+                .and_then(|s| s.total_bytes_processed)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+        )
+    }
+
     /// Run a zero-cost `dryRun` before executing a user query and warn once if
     /// estimated bytes processed exceeds `self.warn_bytes`. (SAFE-008)
     fn check_dry_run_cost(&mut self, sql: &str) -> Result<()> {
         if self.warn_bytes == 0 || self.warned_sql.as_deref() == Some(sql) {
             return Ok(());
         }
-        let body = self.build_job_body(sql, true);
-        let Ok(job) = self.client.post::<JobResource>(&self.jobs_path(), &[], &body) else {
-            // If dryRun fails (syntax error or unsupported statement), let the
-            // real job submission report the exact BigQuery error.
+        // If dryRun fails (syntax error or unsupported statement), let the
+        // real job submission report the exact BigQuery error.
+        let Some(bytes) = self.dry_run_bytes(sql) else {
             return Ok(());
         };
-        let bytes: u64 = job
-            .statistics
-            .and_then(|s| s.total_bytes_processed)
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
         if bytes >= self.warn_bytes {
             self.warned_sql = Some(sql.to_string());
             return Err(format!(
@@ -834,6 +849,14 @@ impl BigQuery {
 }
 
 impl Backend for BigQuery {
+    fn estimate_bytes(&mut self, sql: &str) -> Option<u64> {
+        self.dry_run_bytes(sql)
+    }
+
+    fn set_budget(&mut self, bytes: Option<u64>) {
+        self.budget = bytes;
+    }
+
     fn label(&self) -> String {
         self.label.clone()
     }

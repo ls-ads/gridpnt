@@ -1,0 +1,201 @@
+//! Rules that hold for all of gridpnt rather than for one feature: what it
+//! depends on, what it never contains, and what it never lets be set.
+//! Each test fails the moment a change breaks its rule.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// Every crate gridpnt depends on directly, in any `[dependencies]` table of
+/// Cargo.toml. Each has a written record of what it does and why it is not
+/// written in-house (ENG-002); adding a crate means writing that record
+/// first, then adding its name here.
+const RECORDED: [&str; 13] = [
+    "cross-krb5",
+    "getrandom",
+    "ratatui",
+    "ring",
+    "rusqlite",
+    "rustls",
+    "rustls-pki-types",
+    "rustls-platform-verifier",
+    "serde",
+    "serde_json",
+    "sha2",
+    "unicode-width",
+    "ureq",
+];
+
+/// The crate names in every dependency table of Cargo.toml.
+fn direct_dependencies() -> BTreeSet<String> {
+    let manifest = std::fs::read_to_string("Cargo.toml").unwrap();
+    let mut names = BTreeSet::new();
+    let mut in_dependencies = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_dependencies = line.trim_end_matches(']').ends_with("dependencies");
+            continue;
+        }
+        if in_dependencies && let Some((name, _)) = line.split_once('=') {
+            let name = name.trim();
+            if !name.is_empty() && !name.starts_with('#') {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    names
+}
+
+/// A crate added to Cargo.toml without its record fails here (ENG-002).
+#[test]
+fn every_dependency_is_recorded() {
+    let recorded: BTreeSet<String> = RECORDED.iter().map(|s| s.to_string()).collect();
+    let used = direct_dependencies();
+    let unrecorded: Vec<_> = used.difference(&recorded).collect();
+    let gone: Vec<_> = recorded.difference(&used).collect();
+    assert!(
+        unrecorded.is_empty() && gone.is_empty(),
+        "Cargo.toml adds {unrecorded:?} without a written record, or no longer uses {gone:?}; \
+         record a dependency (what it does, why not in-house) before adding it here"
+    );
+}
+
+/// Where the private requirements sit beside the code, every dependency has
+/// its row in their dependency record too (ENG-002). In CI they are absent,
+/// and the list above stands in for them.
+#[test]
+fn every_dependency_has_its_row_in_the_record() {
+    let record = Path::new("spec/dependencies.md");
+    let Ok(text) = std::fs::read_to_string(record) else {
+        return;
+    };
+    let missing: Vec<_> = direct_dependencies()
+        .into_iter()
+        .filter(|name| !text.contains(&format!("`{name}`")))
+        .collect();
+    assert!(missing.is_empty(), "{} has no row for {missing:?}", record.display());
+}
+
+/// Every package in the build, from Cargo.lock.
+fn locked_packages() -> Vec<String> {
+    let lock = std::fs::read_to_string("Cargo.lock").unwrap();
+    lock.lines()
+        .filter_map(|line| line.strip_prefix("name = \""))
+        .map(|name| name.trim_end_matches('"').to_string())
+        .collect()
+}
+
+/// Nothing in the build reports usage anywhere (ENG-008), and nothing in it
+/// talks to a language model (AGENT-009): no such crate among all of
+/// Cargo.lock's packages, and no such service's address in the source.
+#[test]
+fn no_telemetry_and_no_model_client_in_the_build() {
+    const TELEMETRY: [&str; 12] = [
+        "sentry",
+        "opentelemetry",
+        "tracing-opentelemetry",
+        "posthog",
+        "segment",
+        "mixpanel",
+        "amplitude",
+        "datadog",
+        "newrelic",
+        "honeycomb",
+        "rudderanalytics",
+        "metrics-exporter",
+    ];
+    const MODEL: [&str; 12] = [
+        "openai",
+        "async-openai",
+        "anthropic",
+        "ollama",
+        "genai",
+        "rig-core",
+        "langchain",
+        "llm",
+        "mistralai",
+        "gemini",
+        "candle",
+        "llama",
+    ];
+    let found: Vec<_> = locked_packages()
+        .into_iter()
+        .filter(|package| {
+            TELEMETRY.iter().chain(MODEL.iter()).any(|word| {
+                package == word || package.starts_with(&format!("{word}-")) || package.starts_with(&format!("{word}_"))
+            })
+        })
+        .collect();
+    assert!(found.is_empty(), "the build holds {found:?}");
+
+    const ADDRESSES: [&str; 10] = [
+        "api.openai.com",
+        "api.anthropic.com",
+        "generativelanguage.googleapis.com",
+        "api.mistral.ai",
+        "localhost:11434",
+        "sentry.io",
+        "api.segment.io",
+        "app.posthog.com",
+        "api.mixpanel.com",
+        "api2.amplitude.com",
+    ];
+    let mut hits = Vec::new();
+    let mut pending = vec![Path::new("src").to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for address in ADDRESSES {
+                    if text.contains(address) {
+                        hits.push(format!("{} names {address}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{}", hits.join("\n"));
+}
+
+/// connections.ini says where a database is, how to reach it and how far
+/// to trust an agent with it; colors.ini says only colours. Neither has a
+/// setting for plugins or for changing how gridpnt behaves (ENG-003).
+#[test]
+fn no_setting_loads_plugins_or_changes_behaviour() {
+    const BEHAVIOUR: [&str; 16] = [
+        "plugin",
+        "extension",
+        "script",
+        "hook",
+        "keymap",
+        "keybind",
+        "bind",
+        "macro",
+        "alias",
+        "command",
+        "startup",
+        "on_",
+        "init",
+        "row_limit",
+        "page_size",
+        "editor",
+    ];
+    let settings: Vec<&str> = gridpnt::config_cli::add_flags().iter().map(|(_, key)| *key).collect();
+    let colours = ["theme"];
+    let behaving: Vec<_> = settings
+        .iter()
+        .chain(colours.iter())
+        .filter(|key| BEHAVIOUR.iter().any(|word| key.contains(word)))
+        .collect();
+    assert!(behaving.is_empty(), "settings that change behaviour: {behaving:?}");
+
+    // A setting gridpnt does not know loads nothing: the connection holds
+    // no trace of it.
+    let ini = gridpnt::config::parse_ini("[shop]\ntype = sqlite\npath = shop.db\nplugin = ./evil.so\n");
+    let connections = gridpnt::config::connections(&ini).unwrap();
+    let shop = format!("{:?}", connections[0]);
+    assert!(!shop.contains("evil"), "{shop}");
+}

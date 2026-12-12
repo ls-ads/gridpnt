@@ -165,7 +165,8 @@ fn main_loop(
 /// OSC 52 escape sequence. It travels through SSH, which a local clipboard
 /// tool could not. Inside tmux it needs `set -g set-clipboard on`.
 fn copy_to_clipboard(content: &str) -> io::Result<()> {
+    let in_tmux = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty());
     let mut out = io::stdout();
-    write!(out, "\x1b]52;c;{}\x07", text::base64(content.as_bytes()))?;
+    out.write_all(text::osc52(content, in_tmux).as_bytes())?;
     out.flush()
 }

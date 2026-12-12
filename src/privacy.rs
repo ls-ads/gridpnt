@@ -1673,6 +1673,8 @@ pub struct AgentSession {
     network: bool,
     /// Whether the person granted operations that cost money (IFACE-015).
     spend: bool,
+    /// The person's `--budget` in bytes (IFACE-015).
+    budget: Option<u64>,
     /// Whether this call goes ahead with what the database warns about.
     confirm: bool,
     /// The most rows a result returns: an agent's cap, or the person's on
@@ -1725,6 +1727,7 @@ impl AgentSession {
             review: ReviewStore::disabled(),
             network: false,
             spend: false,
+            budget: None,
             confirm: false,
             warned: None,
             dialect: None,
@@ -1798,6 +1801,18 @@ impl AgentSession {
     /// server needs confirmation, and nothing reaches a database that has
     /// warned until the caller confirms.
     fn run_statement(&mut self, tool: &str, sql: &str) -> Result<ResultSet, Refusal> {
+        // Over the person's budget, where the cost can be known in advance,
+        // nothing runs, confirmed or not (IFACE-015).
+        if let Some(budget) = self.budget
+            && let Some(bytes) = self.backend.estimate_bytes(sql)
+            && bytes > budget
+        {
+            return Err(Refusal::Own(SafeError::own(format!(
+                "this statement would bill {}, over the budget of {} set with --budget; nothing ran",
+                format_size(bytes),
+                format_size(budget)
+            ))));
+        }
         if let Some(warned) = self.warned {
             self.go_ahead(tool, warned, None)?;
         }
@@ -1856,6 +1871,14 @@ impl AgentSession {
     /// Grant, or not, operations that cost money.
     pub fn with_spend(mut self, spend: bool) -> Self {
         self.spend = spend;
+        self
+    }
+
+    /// The most one statement may bill, in bytes, where the database can
+    /// say in advance; the database is told too, where it can hold to it.
+    pub fn with_budget(mut self, budget: Option<u64>) -> Self {
+        self.budget = budget;
+        self.backend.set_budget(budget);
         self
     }
 
@@ -2814,6 +2837,52 @@ pub fn contains_pivot(sql: &str) -> bool {
         }
     }
     false
+}
+
+/// A size in bytes, written to be read: `5.00 GiB`.
+fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} bytes")
+    } else {
+        format!("{value:.2} {}", UNITS[unit])
+    }
+}
+
+/// A `--budget`: bytes, or a number with KB, MB, GB or TB (powers of 1000)
+/// or KiB, MiB, GiB or TiB (powers of 1024).
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let scale: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "kb" => 1000,
+        "mb" => 1000_u64.pow(2),
+        "gb" => 1000_u64.pow(3),
+        "tb" => 1000_u64.pow(4),
+        "kib" => 1 << 10,
+        "mib" => 1 << 20,
+        "gib" => 1 << 30,
+        "tib" => 1 << 40,
+        _ => {
+            return Err(format!(
+                "`{text}` is not a size; give bytes, or a number with KB, MB, GB, TB, KiB, MiB, GiB or TiB"
+            ));
+        }
+    };
+    let value: f64 = number.parse().map_err(|_| {
+        format!("`{text}` is not a size; give bytes, or a number with KB, MB, GB, TB, KiB, MiB, GiB or TiB")
+    })?;
+    Ok((value * scale as f64) as u64)
 }
 
 #[cfg(test)]

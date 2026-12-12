@@ -142,3 +142,136 @@ fn mcp_privacy_scrubs_bigquery_errors_profiles_safely_and_lsp_completes() {
         .collect();
     assert!(labels.contains(&"id") && labels.contains(&"org_id"), "{labels:?}");
 }
+
+/// A statement whose dry run bills more than the person's `--budget` does
+/// not run, even confirmed and with the spend power; within the budget it
+/// runs once confirmed, and BigQuery is told the budget as its own cap
+/// (IFACE-015).
+#[test]
+fn a_statement_over_the_budget_never_runs() {
+    let server = FakeBigQuery::start();
+    server.expensive_dry_run.store(true, Ordering::SeqCst);
+    let session = |budget: u64| {
+        let bq = BigQuery::new("bq-budget".into(), creds(&server.url), &[]);
+        AgentSession::with_cache(
+            Box::new(bq),
+            "bq-budget".into(),
+            None,
+            AgentPolicy::default(),
+            CatalogCache::default(),
+            AuditLog::disabled(),
+        )
+        .as_the_person()
+        .with_budget(Some(budget))
+    };
+
+    let mut tight = session(gridpnt::privacy::parse_size("1GiB").unwrap());
+    tight.set_confirm(true);
+    let refused = tight.run_query("SELECT big_scan").unwrap_err();
+    assert!(
+        refused
+            .as_str()
+            .contains("would bill 5.00 GiB, over the budget of 1.00 GiB"),
+        "{refused}"
+    );
+    let jobs = |server: &FakeBigQuery| {
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.path.ends_with("/jobs"))
+            .filter_map(|r| r.body.clone())
+            .filter(|b| b["configuration"]["dryRun"] != json!(true))
+            .count()
+    };
+    assert_eq!(jobs(&server), 0, "nothing but dry runs reached BigQuery");
+
+    let mut roomy = session(gridpnt::privacy::parse_size("6GiB").unwrap());
+    roomy.set_confirm(true);
+    roomy.run_query("SELECT big_scan").unwrap();
+    let sent = server.requests.lock().unwrap().clone();
+    let job = sent
+        .iter()
+        .filter_map(|r| r.body.as_ref())
+        .find(|b| b["configuration"]["dryRun"] != json!(true) && b["configuration"]["query"].is_object())
+        .expect("the job ran");
+    assert_eq!(
+        job["configuration"]["query"]["maximumBytesBilled"],
+        json!((6u64 << 30).to_string()),
+        "the lower of max_bytes_billed and the budget"
+    );
+}
+
+#[test]
+fn budgets_are_read_in_bytes_and_both_unit_families() {
+    use gridpnt::privacy::parse_size;
+    assert_eq!(parse_size("1500").unwrap(), 1500);
+    assert_eq!(parse_size("10GB").unwrap(), 10_000_000_000);
+    assert_eq!(parse_size("2 GiB").unwrap(), 2 << 30);
+    assert_eq!(parse_size("0.5tb").unwrap(), 500_000_000_000);
+    assert!(parse_size("ten").unwrap_err().contains("not a size"));
+    assert!(parse_size("5 parsecs").is_err());
+}
+
+/// What gridpnt writes to disk while it works (the catalog cache, the audit
+/// log and the review queue) never holds the credential it was given
+/// (SAFE-009).
+#[test]
+fn no_file_gridpnt_writes_holds_the_credential() {
+    let server = FakeBigQuery::start();
+    let dir = std::env::temp_dir().join(format!("gridpnt-no-secret-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bq = BigQuery::new("bq-files".into(), creds(&server.url), &[]);
+    let mut session = AgentSession::with_cache(
+        Box::new(bq),
+        "bq-files".into(),
+        Some("prod".into()),
+        AgentPolicy::default(),
+        CatalogCache::at(dir.join("catalog.json")),
+        AuditLog::at(dir.join("audit.jsonl")),
+    )
+    .with_review(gridpnt::review::ReviewStore::in_dir(dir.join("state")))
+    .as_the_person();
+    let calls = [
+        ("list_catalog", json!({})),
+        ("list_catalog", json!({ "path": ["analytics"] })),
+        ("show_table", json!({ "path": ["analytics", "people"] })),
+        ("run_query", json!({ "sql": "SELECT 1" })),
+        ("add_proposal", json!({ "sql": "SELECT 2", "reason": "check" })),
+    ];
+    let mut input = String::new();
+    for (i, (name, args)) in calls.iter().enumerate() {
+        let request = json!({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                             "params": { "name": name, "arguments": args }});
+        input.push_str(&request.to_string());
+        input.push('\n');
+    }
+    mcp::serve(&mut session, Cursor::new(input), &mut Vec::new()).unwrap();
+
+    let mut written = Vec::new();
+    let mut pending = vec![dir.clone()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                written.push(path);
+            }
+        }
+    }
+    assert!(
+        written.len() >= 3,
+        "the cache, the log and the queue were written: {written:?}"
+    );
+    for file in &written {
+        let text = String::from_utf8_lossy(&std::fs::read(file).unwrap()).to_string();
+        assert!(
+            !text.contains("bq-test-token"),
+            "{} holds the credential",
+            file.display()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

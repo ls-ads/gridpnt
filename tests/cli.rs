@@ -415,3 +415,34 @@ fn json_goes_before_or_after_the_command() {
         );
     }
 }
+
+/// `--budget` takes a size, and a bad one is a usage error (IFACE-015).
+#[test]
+fn a_budget_must_be_a_size() {
+    let db = common::TempDb::new(1);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        .args([
+            "query",
+            "run",
+            db.path.to_str().unwrap(),
+            "select 1",
+            "--budget",
+            "lots",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("`lots` is not a size"));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        .args([
+            "query",
+            "run",
+            db.path.to_str().unwrap(),
+            "select 1",
+            "--budget=1GB",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}

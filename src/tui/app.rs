@@ -608,9 +608,27 @@ impl App {
                     self.message = Some(("filter cleared".into(), false));
                 }
             }
+            KeyCode::Char('v') => {
+                self.message = Some(if self.grid.toggle_selection() {
+                    ("selecting: move to grow it, y copies it, v or Esc stops".into(), false)
+                } else {
+                    ("selection ended".into(), false)
+                });
+            }
+            KeyCode::Esc if self.grid.clear_selection() => {
+                self.message = Some(("selection ended".into(), false));
+            }
             KeyCode::Char('y') => {
-                if let Some(cell) = self.grid.current_cell() {
+                if let Some(block) = self.grid.selected_block() {
+                    self.grid.clear_selection();
+                    self.yank(block);
+                } else if let Some(cell) = self.grid.current_cell() {
                     self.yank(cell);
+                }
+            }
+            KeyCode::Char('c') => {
+                if let Some(name) = self.grid.current_column_name() {
+                    self.yank(name);
                 }
             }
             KeyCode::Char('Y') => {

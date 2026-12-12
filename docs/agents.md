@@ -68,7 +68,10 @@ Insights query, a DynamoDB scan, or Cassandra's `ALLOW FILTERING`. The
 database warns before these, and an agent's statement then does not run.
 It runs only when the call says `confirm: true`, and one that costs money
 also needs the `spend` power; sending it again is not enough. On the
-command line, `--yes` confirms.
+command line, `--yes` confirms. Where the database can say what a statement
+would bill before it runs (BigQuery), the `--budget` you start `gridpnt
+mcp` with is a ceiling: a statement over it never runs, whatever the agent
+confirms.
 
 The tools were renamed for the datapnt convention: `describe_table` is now
 `show_table`, `check_candidate_key` is `check_key` and `propose_statement`

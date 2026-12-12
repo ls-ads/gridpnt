@@ -147,7 +147,10 @@ esac
 
 /// Two connections of one kind, each with its own password: each child is
 /// handed only its own connection's credential, on its standard input,
-/// never the other's and never in its arguments (IFACE-023).
+/// never the other's and never in its arguments (IFACE-023). Its settings
+/// are Oracle's, so only oracle.rs calls it; db2.rs and hana.rs include
+/// this file for `check`.
+#[allow(dead_code)]
 pub fn each_child_gets_only_its_own_credential(kind: &str) {
     let dir = Dir::new(&format!("{kind}-two-connections"));
     fs::create_dir_all(&dir.0).unwrap();
