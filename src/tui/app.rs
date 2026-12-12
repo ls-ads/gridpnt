@@ -7,7 +7,7 @@
 //! Keys are fixed and not configurable. (NAV-004)
 
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -15,6 +15,8 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use super::catalog::Catalog;
 use super::grid::Grid;
+use super::keys::{self, Command, Lookup, Pane, Stroke};
+use super::nested;
 use super::text;
 use super::theme::Theme;
 use crate::audit::{self, AuditEntry, AuditLog};
@@ -24,37 +26,6 @@ use crate::export::{self, Format};
 use crate::guard::{self, QueryLanguage};
 use crate::review::{ProposalStatus, ReviewItem, ReviewSource, ReviewStore};
 use crate::worker::{Request, Response};
-
-/// Shown by `?`. Kept in step with `on_key` by hand.
-const HELP: &str = "\
-Everywhere
-  j k            down / up              gg G     first / last row
-  Ctrl-d Ctrl-u  half page down / up    5j 12G   counts work
-  /              search                 n N      next / previous match
-  gt gT 2gt      next, previous, 2nd view (1 data, 2 review)
-  Tab Shift-Tab  other pane             Ctrl-w h/l   catalog / result
-  : :w FILE      run a query (Ctrl-e: in $EDITOR); export .csv .json .md
-  a  g<          agent review queue; show cut-off message   ?  this help
-  Ctrl-c Ctrl-l  cancel, else quit; redraw and re-read colours   q  quit
-
-Catalog
-  l  h           open / close           Enter    preview table
-  y  Y           copy name / SELECT     R        re-read from the database
-  E              copy an ERD (Mermaid) of the table, or of a schema's tables
-
-Result
-  h l  w b       left / right           0 $      first / last column
-  s              sort column (▲/▼/off)  f  F     filter rows / clear
-  Enter          show the whole cell    y  Y     copy cell / row
-
-Agent review (a, or 2gt)
-  j k / gg G     move                   Enter/r  run (writes ask confirm)
-  e              edit in : prompt       x        reject proposal
-  y              copy SQL               R        reload    q/Esc  close
-
-Whole cell or message view
-  j k            scroll                 y        copy
-  q Esc Enter    close";
 
 /// The terminal's clipboard takes a limited amount of text.
 const MAX_YANK_BYTES: usize = 70_000;
@@ -76,16 +47,6 @@ pub type ThemeSource = fn() -> (Theme, Option<String>);
 enum Focus {
     Catalog,
     Grid,
-}
-
-/// A key that is waiting for the key after it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Pending {
-    /// `g` was pressed; `gg` jumps to the top and `g<` shows the status
-    /// line in full.
-    G,
-    /// `Ctrl-w` was pressed; `h`, `l`, or `w` chooses a pane.
-    Window,
 }
 
 /// The line being typed at the bottom of the screen.
@@ -110,7 +71,13 @@ enum PromptKind {
 
 /// Something drawn over the panes until dismissed.
 enum Overlay {
-    Help,
+    /// The keys of the pane `?` was pressed in, over what was open then.
+    Help {
+        pane: Pane,
+        content: String,
+        scroll: u16,
+        under: Option<Box<Overlay>>,
+    },
     /// A whole cell or message, scrolled down by `scroll` lines.
     Text {
         title: &'static str,
@@ -128,10 +95,7 @@ enum Overlay {
         proposal_id: Option<String>,
     },
     /// Agent-proposed and agent-run statements for this connection. (AGENT-007)
-    Review {
-        items: Vec<ReviewItem>,
-        cursor: usize,
-    },
+    Review { items: Vec<ReviewItem>, cursor: usize },
 }
 
 pub struct App {
@@ -182,7 +146,11 @@ pub struct App {
     focus_result: bool,
     /// Digits typed before a motion, as in `5j`.
     count: String,
-    pending: Option<Pending>,
+    /// Keys typed so far of a longer binding, such as the `g` of `gg`.
+    pending: Vec<Stroke>,
+    /// Width and height of the text in the open overlay, or of the review
+    /// queue's list, from the last draw.
+    overlay_size: (u16, u16),
     requests: Vec<Request>,
     /// The count typed before `g`, for `12gg` and `3gt`.
     g_count: Option<usize>,
@@ -225,7 +193,8 @@ impl App {
             running_write: false,
             focus_result: false,
             count: String::new(),
-            pending: None,
+            pending: Vec::new(),
+            overlay_size: (0, 0),
             // Ask for the top level of the catalog straight away.
             requests: vec![Request::Children {
                 path: Vec::new(),
@@ -340,7 +309,12 @@ impl App {
 
     /// The view on screen: 0 the data, 1 the review queue.
     pub fn view(&self) -> usize {
-        usize::from(matches!(self.overlay, Some(Overlay::Review { .. })))
+        let review = match &self.overlay {
+            Some(Overlay::Review { .. }) => true,
+            Some(Overlay::Help { under: Some(under), .. }) => matches!(**under, Overlay::Review { .. }),
+            _ => false,
+        };
+        usize::from(review)
     }
 
     /// The pane that has focus in the data view, which it keeps while the
@@ -350,6 +324,12 @@ impl App {
             Focus::Catalog => "catalog",
             Focus::Grid => "result",
         }
+    }
+
+    /// The cursor of the focused pane as (row, column), counted from 0.
+    /// The status line says the same, but a prompt hides it.
+    pub fn cursor(&self) -> (usize, usize) {
+        self.position()
     }
 
     fn switch_view(&mut self, view: usize) {
@@ -488,79 +468,38 @@ impl App {
         self.submit_sql(sql, None);
     }
 
-    pub fn on_key(&mut self, key: KeyEvent) {
+    /// Where the next key goes: the pane with focus, or what is open over it.
+    pub fn focused_pane(&self) -> Pane {
         if self.prompt.is_some() {
-            self.on_prompt_key(key);
-            return;
+            return Pane::Prompt;
         }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        // A write waiting for its typed confirmation keeps every key.
-        let confirming = matches!(self.overlay, Some(Overlay::ConfirmWrite { .. }));
+        match &self.overlay {
+            Some(Overlay::Help { .. }) => Pane::Help,
+            Some(Overlay::Text { .. }) => Pane::Cell,
+            Some(Overlay::ConfirmWrite { .. }) => Pane::Confirm,
+            Some(Overlay::Review { .. }) => Pane::Review,
+            None => match self.focus {
+                Focus::Catalog => Pane::Catalog,
+                Focus::Grid => Pane::Result,
+            },
+        }
+    }
 
-        // Ctrl-c stops what is running, and otherwise quits (IFACE-031).
-        if ctrl && key.code == KeyCode::Char('c') && !confirming {
-            if self.running {
-                self.cancel_requested = true;
-            } else {
-                self.quit = true;
-            }
-            return;
+    /// Every key is looked up in the one key table, which the `?`
+    /// overlay is written from. (NAV-001, NAV-005)
+    pub fn on_key(&mut self, key: KeyEvent) {
+        let stroke = Stroke::of(key);
+        let pane = self.focused_pane();
+        match pane {
+            Pane::Prompt => return self.on_prompt_key(stroke),
+            Pane::Confirm => return self.on_confirm_key(stroke),
+            _ => {}
         }
-        if ctrl && key.code == KeyCode::Char('l') && !confirming {
-            self.refresh_local();
-            return;
-        }
-        // `gt`, `gT` and `3gt` move between the views from any of them.
-        if self.pending == Some(Pending::G)
-            && !confirming
-            && matches!(key.code, KeyCode::Char('t') | KeyCode::Char('T'))
-        {
-            self.pending = None;
-            let count = self.g_count.take();
-            let view = match (key.code, count) {
-                (KeyCode::Char('t'), Some(n)) if (1..=VIEWS.len()).contains(&n) => n - 1,
-                (KeyCode::Char('t'), Some(_)) => {
-                    self.message = Some((format!("there are {} views", VIEWS.len()), true));
-                    return;
-                }
-                (KeyCode::Char('t'), None) => (self.view() + 1) % VIEWS.len(),
-                _ => (self.view() + VIEWS.len() - 1) % VIEWS.len(),
-            };
-            self.switch_view(view);
-            return;
-        }
-        // Counts work in the review queue too, for `1gt`.
-        if self.view() == 1
-            && let KeyCode::Char(digit @ '0'..='9') = key.code
-            && !ctrl
-            && (digit != '0' || !self.count.is_empty())
-        {
-            if self.count.len() < 20 {
-                self.count.push(digit);
-            }
-            return;
-        }
-        if self.overlay.is_some() {
-            self.on_overlay_key(key);
-            return;
-        }
-
-        let pending = self.pending.take();
-
-        if pending == Some(Pending::Window) {
-            match key.code {
-                KeyCode::Char('h') => self.focus = Focus::Catalog,
-                KeyCode::Char('l') => self.focus = Focus::Grid,
-                KeyCode::Char('w') => self.toggle_focus(),
-                _ => {}
-            }
-            return;
-        }
-
         // Digits build up a count. A leading 0 is not a count; in the grid
         // it means "first column".
-        if let KeyCode::Char(digit @ '0'..='9') = key.code
-            && !ctrl
+        if self.pending.is_empty()
+            && !stroke.ctrl
+            && let KeyCode::Char(digit @ '0'..='9') = stroke.code
             && (digit != '0' || !self.count.is_empty())
         {
             if self.count.len() < 20 {
@@ -568,81 +507,165 @@ impl App {
             }
             return;
         }
-        let raw_count = std::mem::take(&mut self.count);
-        let count: Option<usize> = if raw_count.is_empty() {
-            None
-        } else {
-            Some(raw_count.parse::<usize>().unwrap_or(usize::MAX))
+        self.pending.push(stroke);
+        let command = match keys::lookup(pane, &self.pending) {
+            Lookup::Prefix => {
+                // The count typed before `g`, for `12gg` and `2gt`.
+                if self.pending.len() == 1 {
+                    self.g_count = self.take_count();
+                }
+                return;
+            }
+            Lookup::Nothing => {
+                self.pending.clear();
+                self.count.clear();
+                self.g_count = None;
+                // Any key the keys overlay does not take closes it.
+                if pane == Pane::Help {
+                    self.close_overlay();
+                }
+                return;
+            }
+            Lookup::Command(command) => command,
         };
+        let count = if self.pending.len() > 1 {
+            self.g_count.take()
+        } else {
+            self.take_count()
+        };
+        self.pending.clear();
+        self.perform(pane, command, count);
+    }
+
+    /// The count typed so far, if any, and start afresh.
+    fn take_count(&mut self) -> Option<usize> {
+        let raw = std::mem::take(&mut self.count);
+        (!raw.is_empty()).then(|| raw.parse::<usize>().unwrap_or(usize::MAX))
+    }
+
+    /// Do what `command` does in `pane`, `count` times where that means
+    /// something.
+    fn perform(&mut self, pane: Pane, command: Command, count: Option<usize>) {
         let times = count.unwrap_or(1).min(isize::MAX as usize) as isize;
-
-        match (key.code, ctrl) {
-            (KeyCode::Char('q'), false) => self.quit = true,
-            (KeyCode::Char('?'), false) => self.overlay = Some(Overlay::Help),
-            (KeyCode::Char('a'), false) => self.open_review(),
-            (KeyCode::Char(':'), false) => self.open_prompt(PromptKind::Query),
-            (KeyCode::Char('/'), false) => self.open_prompt(PromptKind::Search),
-            (KeyCode::Char('n'), false) => self.repeat_search(true),
-            (KeyCode::Char('N'), false) => self.repeat_search(false),
-            (KeyCode::Tab | KeyCode::BackTab, _) => self.toggle_focus(),
-            (KeyCode::Char('w'), true) => self.pending = Some(Pending::Window),
-
-            (KeyCode::Char('j') | KeyCode::Down, false) => self.move_rows(times),
-            (KeyCode::Char('k') | KeyCode::Up, false) => self.move_rows(times.saturating_neg()),
-            (KeyCode::Char('d'), true) => self.move_rows(times.saturating_mul(self.half_page())),
-            (KeyCode::Char('u'), true) => self.move_rows(times.saturating_mul(self.half_page()).saturating_neg()),
-            (KeyCode::Char('g'), false) if pending == Some(Pending::G) => {
-                // `12gg` goes to row 12, as `12G` does.
-                let row = self.g_count.take().map_or(0, |n| n.saturating_sub(1));
-                self.move_to_row(row);
+        match command {
+            Command::Down => self.move_rows(pane, times),
+            Command::Up => self.move_rows(pane, times.saturating_neg()),
+            Command::HalfDown => self.move_rows(pane, times.saturating_mul(self.half_page(pane))),
+            Command::HalfUp => self.move_rows(pane, times.saturating_mul(self.half_page(pane)).saturating_neg()),
+            // `12gg` goes to line 12, as `12G` does.
+            Command::Top => self.move_to_row(pane, count.map_or(0, |n| n.saturating_sub(1))),
+            Command::Bottom => self.move_to_row(pane, count.map_or(usize::MAX, |n| n.saturating_sub(1))),
+            Command::Quit => self.quit = true,
+            // Ctrl-c stops what is running, and otherwise quits (IFACE-031).
+            Command::CancelOrQuit if self.running => self.cancel_requested = true,
+            Command::CancelOrQuit => self.quit = true,
+            Command::Refresh => self.refresh_local(),
+            Command::Help => self.open_help(pane),
+            Command::QueryPrompt => self.open_prompt(PromptKind::Query),
+            Command::SearchPrompt => self.open_prompt(PromptKind::Search),
+            Command::NextMatch => self.repeat_search(true),
+            Command::PrevMatch => self.repeat_search(false),
+            Command::OtherPane => self.toggle_focus(),
+            Command::CatalogPane => self.focus = Focus::Catalog,
+            Command::ResultPane => self.focus = Focus::Grid,
+            Command::NextView => self.change_view(true, count),
+            Command::PrevView => self.change_view(false, count),
+            Command::OpenReview => self.open_review(),
+            Command::StatusNote => self.show_status_note(),
+            Command::Close => self.close_overlay(),
+            Command::Copy => self.copy(pane),
+            Command::Reload if pane == Pane::Review => {
+                self.open_review();
+                self.message = Some(("agent review queue reloaded".into(), false));
             }
-            (KeyCode::Char('<'), false) if pending == Some(Pending::G) => self.show_status_note(),
-            (KeyCode::Char('g'), false) => {
-                self.pending = Some(Pending::G);
-                self.g_count = count;
-            }
-            // `G` goes to the last row; `12G` goes to row 12.
-            (KeyCode::Char('G'), false) => self.move_to_row(count.map_or(usize::MAX, |n| n.saturating_sub(1))),
-
-            (code, false) => match self.focus {
-                Focus::Catalog => self.on_catalog_key(code),
-                Focus::Grid => self.on_grid_key(code, times),
-            },
+            Command::Run | Command::Edit | Command::Reject => self.on_review_command(command),
+            _ if pane == Pane::Catalog => self.on_catalog_command(command),
+            _ if pane == Pane::Result => self.on_grid_command(command, times),
             _ => {}
         }
     }
 
-    fn on_catalog_key(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Char('l') | KeyCode::Right => {
+    /// `gt`, `gT` and `2gt` move between the views from any of them.
+    fn change_view(&mut self, forward: bool, count: Option<usize>) {
+        let view = match (forward, count) {
+            (true, Some(n)) if (1..=VIEWS.len()).contains(&n) => n - 1,
+            (true, Some(_)) => {
+                self.message = Some((format!("there are {} views", VIEWS.len()), true));
+                return;
+            }
+            (true, None) => (self.view() + 1) % VIEWS.len(),
+            (false, _) => (self.view() + VIEWS.len() - 1) % VIEWS.len(),
+        };
+        self.switch_view(view);
+    }
+
+    /// Show the keys of `pane` over whatever is open, which comes back when
+    /// they are closed.
+    fn open_help(&mut self, pane: Pane) {
+        let under = self.overlay.take().map(Box::new);
+        self.overlay = Some(Overlay::Help {
+            pane,
+            content: keys::help(pane),
+            scroll: 0,
+            under,
+        });
+    }
+
+    fn close_overlay(&mut self) {
+        self.overlay = match self.overlay.take() {
+            Some(Overlay::Help { under, .. }) => under.map(|under| *under),
+            _ => None,
+        };
+    }
+
+    /// `y`: copy what the cursor is on.
+    fn copy(&mut self, pane: Pane) {
+        let copied = match (pane, &self.overlay) {
+            (Pane::Catalog, _) => self.catalog.current_name(),
+            (Pane::Result, _) => match self.grid.selected_block() {
+                Some(block) => {
+                    self.grid.clear_selection();
+                    Some(block)
+                }
+                None => self.grid.current_cell(),
+            },
+            (Pane::Review, Some(Overlay::Review { items, cursor })) => {
+                items.get(*cursor).map(|item| item.statement.clone())
+            }
+            (Pane::Cell, Some(Overlay::Text { content, .. })) => Some(content.clone()),
+            _ => None,
+        };
+        if let Some(copied) = copied {
+            self.yank(copied);
+        }
+    }
+
+    fn on_catalog_command(&mut self, command: Command) {
+        match command {
+            Command::Open => {
                 if let Some(path) = self.catalog.open() {
                     self.requests.push(Request::Children { path, refresh: false });
                 }
             }
-            KeyCode::Char('h') | KeyCode::Left => self.catalog.close(),
-            KeyCode::Char('R') => {
+            Command::Shut => self.catalog.close(),
+            Command::Reload => {
                 if let Some(path) = self.catalog.refresh_target() {
                     self.requests.push(Request::Children { path, refresh: true });
                 }
             }
-            KeyCode::Char('y') => {
-                if let Some(name) = self.catalog.current_name() {
-                    self.yank(name);
-                }
-            }
-            KeyCode::Char('Y') => {
+            Command::CopyMore => {
                 if let Some(path) = self.catalog.current_relation() {
                     self.requests.push(Request::Skeleton { path });
                 }
             }
             // A schema's diagram describes each of its tables, so it runs
             // like a query: one at a time, and Ctrl-c stops it.
-            KeyCode::Char('E') => {
+            Command::Erd => {
                 if let Some(scope) = self.catalog.erd_scope() {
                     self.start_query(Request::Erd { scope }, false);
                 }
             }
-            KeyCode::Enter => {
+            Command::Preview => {
                 if let Some(path) = self.catalog.current_relation() {
                     // Focus stays here so several tables can be previewed
                     // one after another.
@@ -653,60 +676,56 @@ impl App {
         }
     }
 
-    fn on_grid_key(&mut self, code: KeyCode, times: isize) {
-        match code {
-            KeyCode::Char('l' | 'w') | KeyCode::Right => self.grid.move_cols(times),
-            KeyCode::Char('h' | 'b') | KeyCode::Left => self.grid.move_cols(times.saturating_neg()),
-            KeyCode::Char('0') => self.grid.move_to_col(0),
-            KeyCode::Char('$') => self.grid.move_to_col(usize::MAX),
-            KeyCode::Char('s') => {
+    fn on_grid_command(&mut self, command: Command, times: isize) {
+        match command {
+            Command::ColRight => self.grid.move_cols(times),
+            Command::ColLeft => self.grid.move_cols(times.saturating_neg()),
+            Command::FirstCol => self.grid.move_to_col(0),
+            Command::LastCol => self.grid.move_to_col(usize::MAX),
+            Command::Sort => {
                 if let Some(msg) = self.grid.toggle_sort() {
                     self.message = Some((msg, false));
                 }
             }
-            KeyCode::Char('f') => {
+            Command::Filter => {
                 if self.grid.has_result() {
                     self.open_prompt(PromptKind::Filter);
                 } else {
                     self.message = Some(("nothing to filter yet; run a query first".into(), true));
                 }
             }
-            KeyCode::Char('F') => {
+            Command::ClearFilter => {
                 if self.grid.clear_filter() {
                     self.message = Some(("filter cleared".into(), false));
                 }
             }
-            KeyCode::Char('v') => {
+            Command::Select => {
                 self.message = Some(if self.grid.toggle_selection() {
                     ("selecting: move to grow it, y copies it, v or Esc stops".into(), false)
                 } else {
                     ("selection ended".into(), false)
                 });
             }
-            KeyCode::Esc if self.grid.clear_selection() => {
-                self.message = Some(("selection ended".into(), false));
-            }
-            KeyCode::Char('y') => {
-                if let Some(block) = self.grid.selected_block() {
-                    self.grid.clear_selection();
-                    self.yank(block);
-                } else if let Some(cell) = self.grid.current_cell() {
-                    self.yank(cell);
+            Command::EndSelection => {
+                if self.grid.clear_selection() {
+                    self.message = Some(("selection ended".into(), false));
                 }
             }
-            KeyCode::Char('c') => {
+            Command::CopyColumnName => {
                 if let Some(name) = self.grid.current_column_name() {
                     self.yank(name);
                 }
             }
-            KeyCode::Char('Y') => {
+            Command::CopyMore => {
                 if let Some(row) = self.grid.current_row() {
                     self.yank(row);
                 }
             }
-            KeyCode::Enter => {
+            // Nested values are laid out one element to a line. (GRID-002)
+            Command::Inspect => {
                 if let Some(cell) = self.grid.current_cell() {
-                    let content = text::clean_lines(&cell, MAX_INSPECT_CHARS);
+                    let laid_out = nested::lay_out(&cell);
+                    let content = text::clean_lines(laid_out.as_deref().unwrap_or(&cell), MAX_INSPECT_CHARS);
                     self.overlay = Some(Overlay::Text {
                         title: "cell",
                         content,
@@ -718,152 +737,20 @@ impl App {
         }
     }
 
-    fn on_overlay_key(&mut self, key: KeyEvent) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        enum Action {
-            None,
-            Close,
-            Yank(String),
-            RunConfirmed { sql: String, proposal_id: Option<String> },
-            SubmitReview { sql: String, proposal_id: Option<String> },
-            EditReview(String),
-            RejectProposal(String),
-            ReloadReview,
-            SetMessage(String, bool),
-        }
-
-        let action = match &mut self.overlay {
-            Some(Overlay::Help) => Action::Close,
-            Some(Overlay::Text { content, scroll, .. }) => match (key.code, ctrl) {
-                (KeyCode::Char('j') | KeyCode::Down, false) => {
-                    *scroll = scroll.saturating_add(1);
-                    Action::None
-                }
-                (KeyCode::Char('k') | KeyCode::Up, false) => {
-                    *scroll = scroll.saturating_sub(1);
-                    Action::None
-                }
-                (KeyCode::Char('d'), true) => {
-                    *scroll = scroll.saturating_add(10);
-                    Action::None
-                }
-                (KeyCode::Char('u'), true) => {
-                    *scroll = scroll.saturating_sub(10);
-                    Action::None
-                }
-                (KeyCode::Char('g'), false) => {
-                    *scroll = 0;
-                    Action::None
-                }
-                (KeyCode::Char('y'), false) => Action::Yank(content.clone()),
-                (KeyCode::Char('q') | KeyCode::Esc | KeyCode::Enter, _) => Action::Close,
-                _ => Action::None,
-            },
-            Some(Overlay::ConfirmWrite {
-                sql,
-                expected,
-                typed,
-                proposal_id,
-                ..
-            }) => match (key.code, ctrl) {
-                (KeyCode::Esc, _) | (KeyCode::Char('c'), true) => Action::SetMessage("write cancelled".into(), false),
-                (KeyCode::Backspace, _) => {
-                    typed.pop();
-                    Action::None
-                }
-                (KeyCode::Char('u'), true) => {
-                    typed.clear();
-                    Action::None
-                }
-                (KeyCode::Enter, _) => {
-                    if typed.trim() == expected.as_str() {
-                        Action::RunConfirmed {
-                            sql: sql.clone(),
-                            proposal_id: proposal_id.clone(),
-                        }
-                    } else {
-                        Action::SetMessage(format!("type \"{expected}\" to confirm, or press Esc to cancel"), true)
-                    }
-                }
-                (KeyCode::Char(c), false) => {
-                    typed.push(c);
-                    Action::None
-                }
-                _ => Action::None,
-            },
-            Some(Overlay::Review { items, cursor }) => match (key.code, ctrl) {
-                (KeyCode::Char('q') | KeyCode::Esc, _) => Action::Close,
-                (KeyCode::Char('j') | KeyCode::Down, false) => {
-                    if !items.is_empty() {
-                        *cursor = (*cursor + 1).min(items.len() - 1);
-                    }
-                    Action::None
-                }
-                (KeyCode::Char('k') | KeyCode::Up, false) => {
-                    *cursor = cursor.saturating_sub(1);
-                    Action::None
-                }
-                // `gg` goes to the top; `g` waits, since `gt` and `gT`
-                // move to another view.
-                (KeyCode::Char('g'), false) if self.pending.take() == Some(Pending::G) => {
-                    *cursor = 0;
-                    Action::None
-                }
-                (KeyCode::Char('g'), false) => {
-                    self.pending = Some(Pending::G);
-                    self.g_count = std::mem::take(&mut self.count).parse().ok();
-                    Action::None
-                }
-                (KeyCode::Char('G'), false) => {
-                    if !items.is_empty() {
-                        *cursor = items.len() - 1;
-                    }
-                    Action::None
-                }
-                (KeyCode::Enter | KeyCode::Char('r'), false) => match items.get(*cursor) {
-                    Some(item) => Action::SubmitReview {
-                        sql: item.statement.clone(),
-                        proposal_id: item.pending_proposal_id().map(str::to_string),
-                    },
-                    None => Action::None,
-                },
-                (KeyCode::Char('e'), false) => match items.get(*cursor) {
-                    Some(item) => Action::EditReview(item.statement.clone()),
-                    None => Action::None,
-                },
-                (KeyCode::Char('x') | KeyCode::Char('d'), false) => match items.get(*cursor) {
-                    Some(item) => match item.pending_proposal_id() {
-                        Some(id) => Action::RejectProposal(id.to_string()),
-                        None => Action::SetMessage("only pending proposals can be rejected".into(), false),
-                    },
-                    None => Action::None,
-                },
-                (KeyCode::Char('y'), false) => match items.get(*cursor) {
-                    Some(item) => Action::Yank(item.statement.clone()),
-                    None => Action::None,
-                },
-                (KeyCode::Char('R'), false) => Action::ReloadReview,
-                _ => Action::None,
-            },
-            None => Action::None,
+    /// Run, edit or reject the review queue's item under the cursor.
+    fn on_review_command(&mut self, command: Command) {
+        let Some(Overlay::Review { items, cursor }) = &self.overlay else {
+            return;
         };
-
-        match action {
-            Action::None => {}
-            Action::Close => self.overlay = None,
-            Action::Yank(copy) => self.yank(copy),
-            Action::RunConfirmed { sql, proposal_id } => {
-                self.overlay = None;
-                if let Some(id) = proposal_id {
-                    let _ = self.review_store.set_status(&id, ProposalStatus::Executed);
-                }
-                self.start_query(Request::RunWrite { sql }, true);
-            }
-            Action::SubmitReview { sql, proposal_id } => {
+        let Some(item) = items.get(*cursor) else { return };
+        let sql = item.statement.clone();
+        let proposal_id = item.pending_proposal_id().map(str::to_string);
+        match command {
+            Command::Run => {
                 self.overlay = None;
                 self.submit_sql(sql, proposal_id);
             }
-            Action::EditReview(sql) => match flatten_for_prompt(&sql) {
+            Command::Edit => match flatten_for_prompt(&sql) {
                 Ok(line) => {
                     self.overlay = None;
                     self.prompt = Some(Prompt {
@@ -873,28 +760,65 @@ impl App {
                         prev_filter: self.grid.filter().to_string(),
                     });
                 }
-                Err(reason) => {
-                    self.message = Some((reason.into(), true));
-                }
+                Err(reason) => self.message = Some((reason.into(), true)),
             },
-            Action::RejectProposal(id) => {
-                let _ = self.review_store.set_status(&id, ProposalStatus::Rejected);
-                self.open_review();
-                self.message = Some(("proposal rejected".into(), false));
-            }
-            Action::ReloadReview => {
-                self.open_review();
-                self.message = Some(("agent review queue reloaded".into(), false));
-            }
-            Action::SetMessage(msg, is_err) => {
-                if !is_err && matches!(self.overlay, Some(Overlay::ConfirmWrite { .. })) {
-                    self.overlay = None;
+            Command::Reject => match proposal_id {
+                Some(id) => {
+                    let _ = self.review_store.set_status(&id, ProposalStatus::Rejected);
+                    self.open_review();
+                    self.message = Some(("proposal rejected".into(), false));
                 }
-                self.message = Some((msg, is_err));
-            }
+                None => self.message = Some(("only pending proposals can be rejected".into(), false)),
+            },
+            _ => {}
         }
     }
 
+    /// A write waiting for its typed confirmation keeps every key.
+    fn on_confirm_key(&mut self, stroke: Stroke) {
+        let Some(Overlay::ConfirmWrite {
+            sql,
+            expected,
+            typed,
+            proposal_id,
+            ..
+        }) = &mut self.overlay
+        else {
+            return;
+        };
+        match keys::lookup(Pane::Confirm, &[stroke]) {
+            Lookup::Command(Command::Leave) => {
+                self.overlay = None;
+                self.message = Some(("write cancelled".into(), false));
+            }
+            Lookup::Command(Command::Backspace) => {
+                typed.pop();
+            }
+            Lookup::Command(Command::Clear) => typed.clear(),
+            Lookup::Command(Command::Submit) if typed.trim() == expected.as_str() => {
+                let (sql, proposal_id) = (sql.clone(), proposal_id.take());
+                self.overlay = None;
+                if let Some(id) = proposal_id {
+                    let _ = self.review_store.set_status(&id, ProposalStatus::Executed);
+                }
+                self.start_query(Request::RunWrite { sql }, true);
+            }
+            Lookup::Command(Command::Submit) => {
+                let why = format!("type \"{expected}\" to confirm, or press Esc to cancel");
+                self.message = Some((why, true));
+            }
+            Lookup::Command(_) | Lookup::Prefix => {}
+            Lookup::Nothing => {
+                if let Stroke {
+                    code: KeyCode::Char(c),
+                    ctrl: false,
+                } = stroke
+                {
+                    typed.push(c);
+                }
+            }
+        }
+    }
     fn open_review(&mut self) {
         let items = self.review_store.load_for_connection(&self.label, 100);
         self.overlay = Some(Overlay::Review { items, cursor: 0 });
@@ -915,30 +839,29 @@ impl App {
         });
     }
 
-    fn on_prompt_key(&mut self, key: KeyEvent) {
+    fn on_prompt_key(&mut self, stroke: Stroke) {
         let Some(prompt) = &mut self.prompt else { return };
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let line = &mut prompt.line;
         let mut leaving = false;
 
-        match (key.code, ctrl) {
-            (KeyCode::Enter, _) => {
+        match keys::lookup(Pane::Prompt, &[stroke]) {
+            Lookup::Command(Command::Submit) => {
                 self.finish_prompt();
                 return;
             }
-            (KeyCode::Esc, _) | (KeyCode::Char('c'), true) => leaving = true,
+            Lookup::Command(Command::Leave) => leaving = true,
             // Backspace on an empty line leaves the prompt, as in vim.
-            (KeyCode::Backspace, _) if line.is_empty() => leaving = true,
-            (KeyCode::Backspace, _) => {
+            Lookup::Command(Command::Backspace) if line.is_empty() => leaving = true,
+            Lookup::Command(Command::Backspace) => {
                 line.pop();
             }
-            (KeyCode::Char('u'), true) => line.clear(),
+            Lookup::Command(Command::Clear) => line.clear(),
             // A long statement is edited in the person's own editor.
-            (KeyCode::Char('e'), true) if prompt.kind == PromptKind::Query => {
+            Lookup::Command(Command::Editor) if prompt.kind == PromptKind::Query => {
                 self.edit_request = Some(line.clone());
                 return;
             }
-            (KeyCode::Char('w'), true) => {
+            Lookup::Command(Command::DeleteWord) => {
                 // Delete back to the start of the previous word. Use the
                 // whitespace character's UTF-8 length so multi-byte spaces
                 // (e.g. NBSP, ideographic space) never split a codepoint.
@@ -950,8 +873,14 @@ impl App {
                     .map_or(0, |(i, c)| i + c.len_utf8());
                 line.truncate(kept);
             }
-            (KeyCode::Char(c), false) => line.push(c),
-            _ => return,
+            Lookup::Nothing => match stroke {
+                Stroke {
+                    code: KeyCode::Char(c),
+                    ctrl: false,
+                } => line.push(c),
+                _ => return,
+            },
+            Lookup::Command(_) | Lookup::Prefix => return,
         }
         let (kind, origin, prev_filter, pattern) = (
             prompt.kind,
@@ -1205,28 +1134,59 @@ impl App {
         };
     }
 
-    fn half_page(&self) -> isize {
-        (match self.focus {
-            Focus::Catalog => self.catalog.half_page(),
-            Focus::Grid => self.grid.half_page(),
+    /// Half the height of what `pane` shows, from the last draw.
+    fn half_page(&self, pane: Pane) -> isize {
+        (match pane {
+            Pane::Catalog => self.catalog.half_page(),
+            Pane::Result => self.grid.half_page(),
+            _ => (self.overlay_size.1 as usize / 2).max(1),
         }) as isize
     }
 
-    fn move_rows(&mut self, delta: isize) {
-        match self.focus {
-            Focus::Catalog => self.catalog.move_by(delta),
-            Focus::Grid => self.grid.move_rows(delta),
+    fn move_rows(&mut self, pane: Pane, delta: isize) {
+        match pane {
+            Pane::Catalog => self.catalog.move_by(delta),
+            Pane::Result => self.grid.move_rows(delta),
+            _ => {
+                if let Some(line) = self.overlay_line() {
+                    self.overlay_move_to(line.saturating_add_signed(delta));
+                }
+            }
         }
     }
 
-    fn move_to_row(&mut self, index: usize) {
-        match self.focus {
-            Focus::Catalog if index == usize::MAX => self.catalog.move_to_end(),
-            Focus::Catalog => self.catalog.move_to(index),
-            Focus::Grid => self.grid.move_to_row(index),
+    /// Move to line `index` of `pane`; `usize::MAX` is the last.
+    fn move_to_row(&mut self, pane: Pane, index: usize) {
+        match pane {
+            Pane::Catalog if index == usize::MAX => self.catalog.move_to_end(),
+            Pane::Catalog => self.catalog.move_to(index),
+            Pane::Result => self.grid.move_to_row(index),
+            _ => self.overlay_move_to(index),
         }
     }
 
+    /// The line the open overlay is at: the review queue's cursor, or the
+    /// first line of text shown.
+    fn overlay_line(&self) -> Option<usize> {
+        match &self.overlay {
+            Some(Overlay::Review { cursor, .. }) => Some(*cursor),
+            Some(Overlay::Text { scroll, .. } | Overlay::Help { scroll, .. }) => Some(*scroll as usize),
+            _ => None,
+        }
+    }
+
+    fn overlay_move_to(&mut self, index: usize) {
+        let (width, height) = self.overlay_size;
+        match &mut self.overlay {
+            Some(Overlay::Review { items, cursor }) => *cursor = index.min(items.len().saturating_sub(1)),
+            Some(Overlay::Text { content, scroll, .. } | Overlay::Help { content, scroll, .. }) => {
+                // Text scrolls until its last line is at the bottom.
+                let last = text::wrapped_lines(content, width as usize).saturating_sub(height as usize);
+                *scroll = index.min(last).min(u16::MAX as usize) as u16;
+            }
+            _ => {}
+        }
+    }
     pub fn draw(&mut self, frame: &mut Frame) {
         let [header, panes, status_line] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(frame.area());
@@ -1253,10 +1213,16 @@ impl App {
         self.grid
             .draw(grid_inner, frame.buffer_mut(), self.focus == Focus::Grid, &self.theme);
 
+        let mut overlay_size = None;
         match &self.overlay {
-            Some(Overlay::Help) => draw_overlay(frame, panes, &self.help_title, HELP, 0, &self.theme),
+            Some(Overlay::Help {
+                pane, content, scroll, ..
+            }) => {
+                let title = format!("{}: {} · j k scroll, other keys close", self.help_title, pane.name());
+                overlay_size = Some(draw_overlay(frame, panes, &title, content, *scroll, &self.theme));
+            }
             Some(Overlay::Text { title, content, scroll }) => {
-                draw_overlay(frame, panes, title, content, *scroll, &self.theme)
+                overlay_size = Some(draw_overlay(frame, panes, title, content, *scroll, &self.theme));
             }
             Some(Overlay::ConfirmWrite {
                 sql,
@@ -1278,9 +1244,12 @@ impl App {
                 &self.theme,
             ),
             Some(Overlay::Review { items, cursor }) => {
-                draw_review(frame, panes, &self.label, items, *cursor, &self.theme)
+                overlay_size = Some(draw_review(frame, panes, &self.label, items, *cursor, &self.theme));
             }
             None => {}
+        }
+        if let Some(size) = overlay_size {
+            self.overlay_size = size;
         }
 
         match &self.prompt {
@@ -1313,6 +1282,28 @@ impl App {
             spans.push(Span::raw("   "));
         }
         frame.render_widget(Line::from(spans), area);
+
+        // The environment sits at the header's right end, drawn last so
+        // nothing covers it: the footer may be full of badges or hidden by
+        // a prompt, and overlays cover only the panes. (SAFE-007)
+        if let Some(env) = &self.env
+            && area.height > 0
+        {
+            let badge = format!(" {} ", text::clean(env, 20).to_uppercase());
+            let width = (text::width(&badge) as u16).min(area.width);
+            let x = area.right().saturating_sub(width);
+            let style = self.theme.badge(self.env_colour(env));
+            frame.buffer_mut().set_stringn(x, area.y, badge, width as usize, style);
+        }
+    }
+
+    /// Production is red so it cannot be mistaken for anything else.
+    fn env_colour(&self, env: &str) -> ratatui::style::Color {
+        if matches!(env.to_lowercase().as_str(), "prod" | "production") {
+            self.theme.red
+        } else {
+            self.theme.blue
+        }
     }
 
     fn draw_status(&self, frame: &mut Frame, area: Rect) {
@@ -1351,10 +1342,7 @@ impl App {
         if let Some(env) = &self.env {
             let room = area.right().saturating_sub(x) as usize;
             if room > 0 {
-                // Production is red so it cannot be mistaken for anything else.
-                let is_prod = matches!(env.to_lowercase().as_str(), "prod" | "production");
-                let colour = if is_prod { self.theme.red } else { self.theme.blue };
-                let style = self.theme.badge(colour);
+                let style = self.theme.badge(self.env_colour(env));
                 let badge = format!(" {} ", text::clean(env, 20).to_uppercase());
                 (x, _) = buf.set_stringn(x, area.y, badge, room, style);
             }
@@ -1453,7 +1441,8 @@ fn draw_frame(frame: &mut Frame, area: Rect, title: &str, focused: bool, theme: 
 }
 
 /// Draw a box of text over the middle of `area`.
-fn draw_overlay(frame: &mut Frame, area: Rect, title: &str, content: &str, scroll: u16, theme: &Theme) {
+/// Returns the width and height of the text inside the box.
+fn draw_overlay(frame: &mut Frame, area: Rect, title: &str, content: &str, scroll: u16, theme: &Theme) -> (u16, u16) {
     let margin_x = area.width / 10;
     let margin_y = area.height / 10;
     let boxed = Rect::new(
@@ -1463,11 +1452,12 @@ fn draw_overlay(frame: &mut Frame, area: Rect, title: &str, content: &str, scrol
         area.height - 2 * margin_y,
     );
     if boxed.width == 0 || boxed.height == 0 {
-        return;
+        return (0, 0);
     }
     let block = Block::bordered()
         .title(format!(" {title} "))
         .border_style(Style::new().fg(theme.mauve));
+    let inner = block.inner(boxed);
     let paragraph = Paragraph::new(content)
         .style(Style::new().fg(theme.text))
         .wrap(Wrap { trim: false })
@@ -1475,6 +1465,7 @@ fn draw_overlay(frame: &mut Frame, area: Rect, title: &str, content: &str, scrol
         .block(block);
     frame.render_widget(Clear, boxed);
     frame.render_widget(paragraph, boxed);
+    (inner.width, inner.height)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1564,7 +1555,15 @@ fn draw_confirm_write(
     frame.render_widget(paragraph, boxed);
 }
 
-fn draw_review(frame: &mut Frame, area: Rect, connection: &str, items: &[ReviewItem], cursor: usize, theme: &Theme) {
+/// Returns the width and height of the list.
+fn draw_review(
+    frame: &mut Frame,
+    area: Rect,
+    connection: &str,
+    items: &[ReviewItem],
+    cursor: usize,
+    theme: &Theme,
+) -> (u16, u16) {
     let margin_x = area.width / 12;
     let margin_y = area.height / 12;
     let boxed = Rect::new(
@@ -1574,7 +1573,7 @@ fn draw_review(frame: &mut Frame, area: Rect, connection: &str, items: &[ReviewI
         area.height - 2 * margin_y,
     );
     if boxed.width < 4 || boxed.height < 4 {
-        return;
+        return (0, 0);
     }
 
     let block = Block::bordered()
@@ -1584,7 +1583,7 @@ fn draw_review(frame: &mut Frame, area: Rect, connection: &str, items: &[ReviewI
     frame.render_widget(Clear, boxed);
     frame.render_widget(block, boxed);
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return (0, 0);
     }
 
     let [hint_area, body_area] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
@@ -1599,7 +1598,7 @@ fn draw_review(frame: &mut Frame, area: Rect, connection: &str, items: &[ReviewI
             .style(Style::new().fg(theme.subtext))
             .wrap(Wrap { trim: false });
         frame.render_widget(empty, body_area);
-        return;
+        return (body_area.width, body_area.height);
     }
 
     let preview_height = (body_area.height / 3).clamp(3, 8).min(body_area.height);
@@ -1679,6 +1678,7 @@ fn draw_review(frame: &mut Frame, area: Rect, connection: &str, items: &[ReviewI
         }
         frame.render_widget(Paragraph::new(detail).wrap(Wrap { trim: false }), preview_area);
     }
+    (list_area.width, list_area.height)
 }
 
 fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt, theme: &Theme) {

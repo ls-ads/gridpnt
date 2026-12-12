@@ -351,3 +351,35 @@ fn every_http_reply_is_read_with_a_size_limit() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+/// Every file under `dir` whose name ends in `.rs`, with its text.
+fn rust_sources(dir: &Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(rust_sources(&path));
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            found.push((path, text));
+        }
+    }
+    found
+}
+
+/// The mouse is never required: the interface never asks the terminal for
+/// mouse events and handles none, so every function has to be on a key
+/// (NAV-001).
+#[test]
+fn the_interface_never_takes_the_mouse() {
+    let forbidden = ["EnableMouseCapture", "MouseEvent", "Event::Mouse", "mouse_capture"];
+    for (path, text) in rust_sources(Path::new("src")) {
+        for word in forbidden {
+            assert!(
+                !text.contains(word),
+                "{} mentions {word}; gridpnt is driven by keys alone",
+                path.display()
+            );
+        }
+    }
+}

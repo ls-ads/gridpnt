@@ -9,6 +9,8 @@ mod app;
 mod catalog;
 mod editor;
 mod grid;
+pub mod keys;
+mod nested;
 mod text;
 pub mod theme;
 

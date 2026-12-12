@@ -11,6 +11,7 @@ use gridpnt::backend::sqlite::Sqlite;
 use gridpnt::backend::{Backend, CatalogNode, NodeKind};
 use gridpnt::erd::{Diagram, Scope};
 use gridpnt::tui::App;
+use gridpnt::tui::keys::{self, BINDINGS, Command, Lookup, Pane};
 use gridpnt::tui::theme::{ColorDepth, Theme};
 use gridpnt::worker::{self, Request, Response};
 use gridpnt::{exec, export};
@@ -360,13 +361,17 @@ fn search_in_the_grid_finds_cells_and_n_repeats() {
     assert!(s.status().contains("row 2/3")); // and the cursor stayed put
 }
 
+/// `?` shows the keys until a key it does not take for scrolling.
 #[test]
-fn question_mark_shows_the_keys_until_any_key() {
+fn question_mark_shows_the_keys_until_another_key() {
     let mut s = Session::new(0);
     s.keys("?");
     assert!(s.shows("re-read from the database"));
     s.keys("j");
+    assert!(s.shows("re-read from the database"), "j scrolls the keys");
+    s.keys("x");
     assert!(!s.shows("re-read from the database"));
+    assert!(!s.app.quit);
 }
 
 #[test]
@@ -1122,4 +1127,614 @@ fn v_selects_a_block_and_c_copies_the_column_name() {
     assert!(s.status().contains("selection ended"));
     s.keys("y");
     assert_eq!(s.app.take_clipboard().as_deref(), Some("36"));
+}
+
+/// A session on `db` drawn `width` by `height`, with `app` in place of the
+/// plain read-only one.
+fn session_with(db: TempDb, app: impl FnOnce(String) -> App, width: u16, height: u16) -> Session {
+    let sqlite = Sqlite::open(&db.path).unwrap();
+    let mut session = Session {
+        app: app(sqlite.label()),
+        sqlite,
+        terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),
+        _db: db,
+    };
+    session.settle();
+    session
+}
+
+/// Show `rows` under `columns` in the result pane, as if a query returned
+/// them, and move focus there.
+fn show_result(s: &mut Session, columns: &[&str], rows: Vec<Vec<gridpnt::backend::Value>>) {
+    s.app.on_response(Response::Ran {
+        result: Ok(gridpnt::backend::ResultSet {
+            columns: columns.iter().map(|c| c.to_string()).collect(),
+            column_types: vec![String::new(); columns.len()],
+            rows,
+            truncated: false,
+        }),
+        server_read_only_off: None,
+        elapsed: Duration::from_millis(1),
+    });
+    if s.app.pane() != "result" {
+        s.keys("\t");
+    }
+}
+
+/// The screen as rows of characters, so a column can be read by its index.
+fn grid_of(screen: &[String]) -> Vec<Vec<char>> {
+    screen.iter().map(|line| line.chars().collect()).collect()
+}
+
+/// The results grid keeps its header row on screen while the rows scroll
+/// under it; numbers sit at the right of their column and text at the
+/// left; a NULL is written out; and when the columns are wider than the
+/// pane, moving sideways scrolls a whole column at a time, so the first
+/// column drawn always starts at the pane's left edge (GRID-001).
+#[test]
+fn the_grid_has_a_fixed_header_typed_alignment_visible_nulls_and_scrolls_by_column() {
+    // Fixed header: at the last of 500 rows, the header is still the top line.
+    let mut s = Session::new(500);
+    s.keys(":select n from numbers\n");
+    let header_row = |s: &mut Session| -> (usize, usize) {
+        let screen = s.screen();
+        let row = screen.iter().position(|l| l.contains("│n  ")).expect("header row");
+        let col = grid_of(&screen)[row].iter().position(|&c| c == 'n').unwrap();
+        (row, col)
+    };
+    let top = header_row(&mut s);
+    s.keys("G");
+    assert!(s.shows("500"));
+    assert_eq!(header_row(&mut s), top, "the header did not stay put");
+    // The line under the header is a late row, not row 1.
+    let screen = s.screen();
+    let under: String = grid_of(&screen)[top.0 + 1][top.1..top.1 + 3].iter().collect();
+    assert!(under.trim().parse::<u32>().unwrap() > 400, "{under}");
+
+    // Typed alignment and visible NULLs.
+    use gridpnt::backend::Value;
+    show_result(
+        &mut s,
+        &["amount", "label", "missing"],
+        vec![
+            vec![Value::Integer(7), Value::Text("ab".into()), Value::Null],
+            vec![Value::Integer(1234567), Value::Text("abcdefg".into()), Value::Null],
+            vec![Value::Real(2.5), Value::Text("x".into()), Value::Null],
+        ],
+    );
+    let screen = s.screen();
+    let cells = grid_of(&screen);
+    let header = screen.iter().position(|l| l.contains("amount")).unwrap();
+    let at = |name: &str| cells[header].iter().collect::<String>().find(name).unwrap();
+    // `find` gives a byte offset; the borders before it are 3 bytes each.
+    let col = |name: &str| {
+        let byte = at(name);
+        screen[header][..byte].chars().count()
+    };
+    let (amount, label) = (col("amount"), col("label"));
+    // `amount` is 7 wide (1234567): 7 is drawn in its last place, 2.5 ends there too.
+    assert_eq!(cells[header + 1][amount + 6], '7', "{}", screen[header + 1]);
+    assert_eq!(cells[header + 1][amount], ' ');
+    assert_eq!(cells[header + 3][amount + 6], '5', "{}", screen[header + 3]);
+    assert_eq!(cells[header + 3][amount + 4], '2');
+    // Text starts at the left of its column.
+    assert_eq!(cells[header + 1][label], 'a');
+    assert_eq!(cells[header + 3][label], 'x');
+    assert_eq!(cells[header + 3][label + 1], ' ');
+    // NULL is shown, not left blank.
+    let missing = col("missing");
+    for row in 1..=3 {
+        let shown: String = cells[header + row][missing..missing + 4].iter().collect();
+        assert_eq!(shown, "NULL");
+    }
+
+    // Horizontal scrolling by whole column: six columns 30 wide, a pane 73 wide.
+    let names = ["c_one", "c_two", "c_three", "c_four", "c_five", "c_six"];
+    let row = names
+        .iter()
+        .enumerate()
+        .map(|(i, _)| Value::Text(((b'a' + i as u8) as char).to_string().repeat(30)))
+        .collect();
+    show_result(&mut s, &names, vec![row]);
+    let first_drawn = |s: &mut Session| -> String {
+        let screen = s.screen();
+        let header = screen.iter().position(|l| l.contains("c_")).unwrap();
+        // The grid's left border is the third `│` on the line, after the
+        // catalog's two.
+        let line: Vec<char> = screen[header].chars().collect();
+        let left = line.iter().enumerate().filter(|(_, c)| **c == '│').nth(2).unwrap().0;
+        line[left + 1..]
+            .iter()
+            .collect::<String>()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(first_drawn(&mut s), "c_one");
+    s.keys("l");
+    assert_eq!(first_drawn(&mut s), "c_one", "the second column still fits");
+    s.keys("l");
+    assert_eq!(first_drawn(&mut s), "c_two", "scrolled by exactly one column");
+    assert!(!s.shows(&"a".repeat(30)), "the first column is gone entirely");
+    assert!(s.shows(&"b".repeat(30)), "the second column is whole");
+    s.keys("$");
+    assert_eq!(first_drawn(&mut s), "c_five");
+    assert!(s.shows(&"f".repeat(30)));
+    s.keys("0");
+    assert_eq!(first_drawn(&mut s), "c_one");
+}
+
+/// Enter on a cell holding nested data lays it out, one element to a line
+/// and indented by depth: JSON objects and arrays, and the struct and list
+/// text DuckDB, ClickHouse and Spark write; text that only looks bracketed
+/// is left alone (GRID-002).
+#[test]
+fn the_cell_inspector_lays_out_nested_values() {
+    use gridpnt::backend::Value;
+    let mut s = Session::new(0);
+    let cases = [
+        (
+            r#"{"a":1,"b":[1,2],"c":{"d":"x, y"},"e":[]}"#,
+            "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ],\n  \"c\": {\n    \"d\": \"x, y\"\n  },\n  \"e\": []\n}",
+        ),
+        ("[1, 2, 3]", "[\n  1,\n  2,\n  3\n]"),
+        (
+            "{'name': Ada, 'tags': [x, y], 'home': {'city': 'Lon, don'}}",
+            "{\n  'name': Ada,\n  'tags': [\n    x,\n    y\n  ],\n  'home': {\n    'city': 'Lon, don'\n  }\n}",
+        ),
+        // Already laid out JSON is laid out the same way, not doubled up.
+        ("{\n    \"a\": [ 1 ]\n}", "{\n  \"a\": [\n    1\n  ]\n}"),
+        // Not nested values: shown as they are.
+        ("[WIP] fix it, later", "[WIP] fix it, later"),
+        ("[a] and [b]", "[a] and [b]"),
+        ("{unclosed, 'quote}", "{unclosed, 'quote}"),
+        ("plain, text", "plain, text"),
+    ];
+    for (value, shown) in cases {
+        show_result(&mut s, &["v"], vec![vec![Value::Text(value.into())]]);
+        s.keys("\n");
+        // The whole cell view holds the laid-out text, and `y` copies it.
+        s.keys("y");
+        assert_eq!(s.app.take_clipboard().as_deref(), Some(shown), "for {value}");
+        if shown.contains('\n') {
+            let first_inner = shown.lines().nth(1).unwrap();
+            assert!(
+                s.shows(first_inner),
+                "{first_inner} not on screen:\n{}",
+                s.screen().join("\n")
+            );
+        }
+        s.keys("q");
+        // In the grid itself the value stays on one line.
+        s.keys("y");
+        assert_eq!(s.app.take_clipboard().as_deref(), Some(value));
+    }
+}
+
+/// A catalog with many tables, to page through.
+fn many_tables() -> TempDb {
+    let db = TempDb::new(0);
+    let conn = rusqlite::Connection::open(&db.path).unwrap();
+    for i in 0..40 {
+        conn.execute_batch(&format!("CREATE TABLE t{i:02} (id INTEGER);"))
+            .unwrap();
+    }
+    db
+}
+
+/// The vim motions work in every pane: counts, `gg` and `G`, `Ctrl-d` and
+/// `Ctrl-u` move the catalog's cursor as they do the grid's, `w` and `b`
+/// move across the grid's columns, and the review queue and the whole-cell
+/// view take the same motions (NAV-002).
+#[test]
+fn vim_motions_work_in_every_pane() {
+    let mut s = Session::open(many_tables());
+    s.screen(); // paging uses the height from the last draw
+    assert_eq!(s.app.pane(), "catalog");
+    // 43 rows: adults, numbers, people, t00..t39.
+    s.keys("5j");
+    assert_eq!(s.app.cursor().0, 5);
+    s.keys("2k");
+    assert_eq!(s.app.cursor().0, 3);
+    s.ctrl('d');
+    let half = s.app.cursor().0 - 3;
+    assert!(half > 1, "Ctrl-d moved {half}");
+    s.ctrl('u');
+    assert_eq!(s.app.cursor().0, 3);
+    s.keys("2");
+    s.ctrl('d');
+    assert_eq!(s.app.cursor().0, 3 + 2 * half);
+    s.keys("2");
+    s.ctrl('u');
+    assert_eq!(s.app.cursor().0, 3);
+    s.keys("G");
+    assert_eq!(s.app.cursor().0, 42);
+    s.keys("gg");
+    assert_eq!(s.app.cursor().0, 0);
+    s.keys("12G");
+    assert_eq!(s.app.cursor().0, 11);
+    s.keys("7gg");
+    assert_eq!(s.app.cursor().0, 6);
+    s.keys("l"); // opens t03
+    assert!(s.shows("▾ t03"));
+    s.keys("h");
+    assert!(s.shows("▸ t03"));
+
+    // w and b across the grid's columns, with counts.
+    s.keys(":select 1 as a, 2 as b, 3 as c, 4 as d\n");
+    assert_eq!(s.app.pane(), "result");
+    s.keys("w");
+    assert_eq!(s.app.cursor(), (0, 1));
+    s.keys("2w");
+    assert_eq!(s.app.cursor(), (0, 3));
+    s.keys("w");
+    assert_eq!(s.app.cursor(), (0, 3), "w stops at the last column");
+    s.keys("b");
+    assert_eq!(s.app.cursor(), (0, 2));
+    s.keys("5b");
+    assert_eq!(s.app.cursor(), (0, 0));
+    s.keys("3l");
+    assert_eq!(s.app.cursor(), (0, 3));
+    s.keys("2h");
+    assert_eq!(s.app.cursor(), (0, 1));
+
+    // The whole-cell view: counts, Ctrl-d/u, gg and G scroll it.
+    let mut s2 = Session::new(100);
+    s2.keys(":select group_concat(printf('line %03d', n), char(10)) as v from (select n from numbers order by n)\n");
+    s2.keys("\n");
+    let s = &mut s2;
+    assert!(s.shows("line 001"));
+    s.keys("5j");
+    assert!(s.shows("line 006") && !s.shows("line 005"), "{}", s.screen().join("\n"));
+    s.keys("2k");
+    assert!(s.shows("line 004") && !s.shows("line 003"));
+    s.ctrl('d');
+    assert!(!s.shows("line 004"), "Ctrl-d scrolled down");
+    s.ctrl('u');
+    assert!(s.shows("line 004") && !s.shows("line 003"));
+    s.keys("G");
+    assert!(s.shows("line 100"), "{}", s.screen().join("\n"));
+    s.keys("gg");
+    assert!(s.shows("line 001"));
+    s.keys("q");
+}
+
+/// The review queue (view 2) takes counts, `Ctrl-d`/`Ctrl-u`, `gg` and
+/// `G` like the other panes (NAV-002).
+#[test]
+fn vim_motions_work_in_the_review_queue() {
+    use gridpnt::review::ReviewStore;
+    let dir = std::env::temp_dir().join(format!("gridpnt-app-review-motions-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = ReviewStore::in_dir(dir.clone());
+    let db = TempDb::new(0);
+    let label = Sqlite::open(&db.path).unwrap().label();
+    for i in 0..30 {
+        store
+            .propose(&label, &format!("SELECT {i} AS n"), "read", false, None)
+            .unwrap();
+    }
+    let mut s = session_with(db, |label| App::new(label, None).with_review_store(store), 100, 30);
+    s.keys("a");
+    s.screen();
+    // The statements in the order the queue lists them.
+    let mut order = Vec::new();
+    for _ in 0..30 {
+        s.keys("y");
+        order.push(s.app.take_clipboard().unwrap());
+        s.keys("j");
+    }
+    let here = |s: &mut Session| {
+        s.keys("y");
+        s.app.take_clipboard().unwrap()
+    };
+    s.keys("gg");
+    assert_eq!(here(&mut s), order[0]);
+    s.keys("5j");
+    assert_eq!(here(&mut s), order[5]);
+    s.keys("2k");
+    assert_eq!(here(&mut s), order[3]);
+    s.ctrl('d');
+    let moved = order.iter().position(|o| *o == here(&mut s)).unwrap();
+    assert!(moved > 4, "Ctrl-d moved to {moved}");
+    s.ctrl('u');
+    assert_eq!(here(&mut s), order[3]);
+    s.keys("G");
+    assert_eq!(here(&mut s), order[29]);
+    s.keys("10gg");
+    assert_eq!(here(&mut s), order[9]);
+    s.keys("20G");
+    assert_eq!(here(&mut s), order[19]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/` searches whichever pane has focus as each character is typed, the
+/// grid included, and `n`/`N` repeat the search in the catalog as they do
+/// in the grid (NAV-003).
+#[test]
+fn slash_searches_the_focused_pane_as_you_type_and_n_repeats_in_both() {
+    let mut s = Session::new(0);
+    // Catalog: adults, numbers, people. `e` is in numbers and people.
+    s.keys("/e");
+    assert_eq!(s.app.cursor().0, 1, "moved before Enter");
+    s.keys("o");
+    assert_eq!(s.app.cursor().0, 2, "people, the first with `eo`");
+    s.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(s.app.cursor().0, 0, "Esc returns to where the search began");
+    s.keys("/e\n");
+    assert_eq!(s.app.cursor().0, 1);
+    s.keys("n");
+    assert_eq!(s.app.cursor().0, 2);
+    s.keys("n");
+    assert_eq!(s.app.cursor().0, 1, "wraps round");
+    s.keys("N");
+    assert_eq!(s.app.cursor().0, 2);
+    s.keys("N");
+    assert_eq!(s.app.cursor().0, 1);
+
+    // Grid: the cell cursor follows each character typed.
+    s.keys(":select name, age from people order by id\n");
+    assert_eq!(s.app.pane(), "result");
+    s.keys("/8");
+    assert_eq!(s.app.cursor(), (1, 1), "85, before Enter");
+    s.press(KeyCode::Backspace, KeyModifiers::NONE);
+    s.keys("gr");
+    assert_eq!(s.app.cursor(), (1, 0), "Grace, before Enter");
+    s.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(s.app.cursor(), (0, 0));
+    s.keys("/a\n");
+    assert_eq!(s.app.cursor(), (0, 0));
+    s.keys("n");
+    assert_eq!(s.app.cursor(), (1, 0));
+    s.keys("N");
+    assert_eq!(s.app.cursor(), (0, 0));
+}
+
+/// In a catalog of more than one level, `y` on a table copies its
+/// qualified name and `Y` asks for a SELECT of it by its whole path, which
+/// is what is copied (EDIT-004).
+#[test]
+fn the_catalog_copies_a_qualified_name_or_a_select_skeleton() {
+    let node = |name: &str, kind: NodeKind, has_children: bool| CatalogNode {
+        name: name.into(),
+        kind,
+        detail: String::new(),
+        has_children,
+    };
+    let mut app = App::new("warehouse".into(), None);
+    let _ = app.take_requests();
+    app.on_response(Response::Children {
+        path: Vec::new(),
+        result: Ok(vec![node("analytics", NodeKind::Catalog, true)]),
+        billed: None,
+    });
+    let key = |app: &mut App, c: char| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    let open = |app: &mut App, children: Vec<CatalogNode>| {
+        key(app, 'l');
+        let Some(Request::Children { path, .. }) = app.take_requests().pop() else {
+            panic!("no listing asked for")
+        };
+        app.on_response(Response::Children {
+            path,
+            result: Ok(children),
+            billed: None,
+        });
+        key(app, 'j');
+    };
+    open(&mut app, vec![node("sales", NodeKind::Schema, true)]);
+    open(&mut app, vec![node("orders", NodeKind::Table, true)]);
+    key(&mut app, 'y');
+    assert_eq!(app.take_clipboard().as_deref(), Some("analytics.sales.orders"));
+
+    key(&mut app, 'Y');
+    assert_eq!(
+        app.take_requests(),
+        [Request::Skeleton {
+            path: vec!["analytics".into(), "sales".into(), "orders".into()]
+        }]
+    );
+    let skeleton = "SELECT\n    id\nFROM analytics.sales.orders\nLIMIT 100";
+    app.on_response(Response::Skeleton {
+        result: Ok(skeleton.into()),
+    });
+    assert_eq!(app.take_clipboard().as_deref(), Some(skeleton));
+
+    // A column's name is qualified by its table's.
+    open(&mut app, vec![node("id", NodeKind::Column, false)]);
+    key(&mut app, 'y');
+    assert_eq!(app.take_clipboard().as_deref(), Some("analytics.sales.orders.id"));
+}
+
+/// The connection's environment label is on screen in read-only and in
+/// write mode, under every overlay, while a prompt is open, and on a
+/// terminal 40 columns wide even when the footer is full of other badges
+/// (SAFE-007).
+#[test]
+fn the_environment_label_is_always_visible() {
+    use gridpnt::review::ReviewStore;
+    // Outside the panes: the header row or the footer, never only inside
+    // an overlay.
+    fn env_shown(s: &mut Session) -> bool {
+        let screen = s.screen();
+        screen[0].contains("PROD") || screen.last().unwrap().contains("PROD")
+    }
+    fn every_state(s: &mut Session, write: bool) {
+        assert!(env_shown(s), "at rest:\n{}", s.screen().join("\n"));
+        s.keys("?");
+        assert!(env_shown(s), "with ? open:\n{}", s.screen().join("\n"));
+        s.press(KeyCode::Esc, KeyModifiers::NONE);
+        s.keys(":select 'a long value' as v\n");
+        s.keys("\n");
+        assert!(env_shown(s), "with the cell open:\n{}", s.screen().join("\n"));
+        s.keys("q");
+        s.keys("a");
+        assert!(env_shown(s), "with the review open:\n{}", s.screen().join("\n"));
+        s.press(KeyCode::Esc, KeyModifiers::NONE);
+        s.keys(":select");
+        assert!(env_shown(s), "while typing a query:\n{}", s.screen().join("\n"));
+        s.press(KeyCode::Esc, KeyModifiers::NONE);
+        s.keys("/x");
+        assert!(env_shown(s), "while searching:\n{}", s.screen().join("\n"));
+        s.press(KeyCode::Esc, KeyModifiers::NONE);
+        if write {
+            s.keys(":update people set age = 1 where id = 1\n");
+            assert!(s.shows("CONFIRM"));
+            assert!(env_shown(s), "while confirming a write:\n{}", s.screen().join("\n"));
+            s.press(KeyCode::Esc, KeyModifiers::NONE);
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("gridpnt-app-env-{}", std::process::id()));
+    for width in [100, 40] {
+        let read_only =
+            |label| App::new(label, Some("prod".into())).with_review_store(ReviewStore::in_dir(dir.clone()));
+        let mut s = session_with(TempDb::new(0), read_only, width, 20);
+        every_state(&mut s, false);
+
+        // Every other footer badge at once.
+        let crowded = |label| {
+            App::new(label, Some("prod".into()))
+                .with_tls_unverified(true)
+                .with_server_read_only_off(Some("refused".into()))
+        };
+        let mut s = session_with(TempDb::new(0), crowded, width, 20);
+        every_state(&mut s, false);
+
+        let db = TempDb::new(0);
+        let sqlite = Sqlite::open_writable(&db.path).unwrap();
+        let mut s = Session {
+            app: App::new(sqlite.label(), Some("prod".into())).with_write_enabled(true),
+            sqlite,
+            terminal: Terminal::new(TestBackend::new(width, 20)).unwrap(),
+            _db: db,
+        };
+        s.settle();
+        every_state(&mut s, true);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Put a fresh session's focus in `pane`, one of those `?` works in.
+fn session_in(pane: Pane) -> Session {
+    let mut s = session_with(TempDb::new(0), |label| App::new(label, None), 110, 80);
+    match pane {
+        Pane::Catalog => {}
+        Pane::Result => s.keys(":select 1 as v\n"),
+        Pane::Cell => s.keys(":select 1 as v\n\n"),
+        Pane::Review => s.keys("a"),
+        other => panic!("? is not pressed in {other:?}"),
+    }
+    assert_eq!(s.app.focused_pane(), pane);
+    s
+}
+
+/// The panes `?` can be pressed in.
+const LISTED: [Pane; 4] = [Pane::Catalog, Pane::Result, Pane::Review, Pane::Cell];
+
+/// `?` lists every binding of the pane it is pressed in, and none of any
+/// other pane's. The bindings come from the key table the handlers look
+/// keys up in, so a key that works cannot be missing (NAV-005).
+#[test]
+fn question_mark_lists_every_binding_of_the_focused_pane_and_only_those() {
+    // Each line of the list says something different.
+    let mut lines: Vec<String> = BINDINGS.iter().map(keys::help_line).collect();
+    lines.sort();
+    let count = lines.len();
+    lines.dedup();
+    assert_eq!(lines.len(), count, "two bindings read the same in the list");
+
+    for pane in LISTED {
+        let mut s = session_in(pane);
+        s.keys("?");
+        assert_eq!(s.app.focused_pane(), Pane::Help);
+        let screen = s.screen().join("\n");
+        assert!(screen.contains(pane.name()), "the title names the pane:\n{screen}");
+        for binding in BINDINGS {
+            // A pane's own keys and the ones it shares; in the data view,
+            // also the prompt's, which `:`, `/` and `f` open from there.
+            let in_pane = binding.panes.contains(&pane)
+                || (binding.panes == [Pane::Prompt] && matches!(pane, Pane::Catalog | Pane::Result));
+            let line = keys::help_line(binding);
+            assert_eq!(
+                screen.contains(&line),
+                in_pane,
+                "{pane:?}: {line:?} should {}be listed:\n{screen}",
+                if in_pane { "" } else { "not " }
+            );
+        }
+        // Closing it brings back what was open.
+        s.press(KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(s.app.focused_pane(), pane);
+    }
+}
+
+/// Every command in the key table has a key, every key in it reaches its
+/// command in each pane it is listed for (none is hidden behind another),
+/// and every pane is reached by keys alone (NAV-001).
+#[test]
+fn every_command_is_reachable_by_a_key() {
+    for command in Command::ALL {
+        assert!(
+            BINDINGS
+                .iter()
+                .any(|b| b.command == command && b.keys.iter().any(|k| !k.is_empty())),
+            "{command:?} has no key"
+        );
+    }
+    for binding in BINDINGS {
+        assert!(!binding.panes.is_empty(), "{} works nowhere", binding.what);
+        for pane in binding.panes {
+            for strokes in binding.keys {
+                assert_eq!(
+                    keys::lookup(*pane, strokes),
+                    Lookup::Command(binding.command),
+                    "{pane:?}: {}",
+                    keys::label(binding)
+                );
+                for typed in 1..strokes.len() {
+                    assert_eq!(keys::lookup(*pane, &strokes[..typed]), Lookup::Prefix);
+                }
+            }
+        }
+    }
+
+    // Every pane is reached from the start by keys.
+    let mut s = session_in(Pane::Catalog);
+    let reach = |s: &mut Session, typed: &str, pane: Pane| {
+        s.keys(typed);
+        assert_eq!(s.app.focused_pane(), pane, "after {typed:?}");
+    };
+    reach(&mut s, "?", Pane::Help);
+    reach(&mut s, "x", Pane::Catalog);
+    reach(&mut s, ":", Pane::Prompt);
+    reach(&mut s, "select 1 as v\n", Pane::Result);
+    reach(&mut s, "\n", Pane::Cell);
+    reach(&mut s, "q", Pane::Result);
+    reach(&mut s, "a", Pane::Review);
+    reach(&mut s, "q\t", Pane::Catalog);
+    let db = TempDb::new(0);
+    let sqlite = Sqlite::open_writable(&db.path).unwrap();
+    let mut s = Session {
+        app: App::new(sqlite.label(), None).with_write_enabled(true),
+        sqlite,
+        terminal: Terminal::new(TestBackend::new(100, 20)).unwrap(),
+        _db: db,
+    };
+    s.settle();
+    reach(&mut s, ":delete from people where id = 1\n", Pane::Confirm);
+
+    // Pressing any listed key in its pane is handled without harm.
+    for pane in LISTED {
+        for binding in BINDINGS.iter().filter(|b| b.panes.contains(&pane)) {
+            for strokes in binding.keys {
+                let mut s = session_in(pane);
+                s.screen();
+                for stroke in *strokes {
+                    s.app.on_key(stroke.event());
+                    s.settle();
+                }
+                s.screen();
+            }
+        }
+    }
 }
