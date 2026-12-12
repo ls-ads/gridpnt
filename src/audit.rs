@@ -57,7 +57,17 @@ pub use literals::MASKED_SQL;
 /// `audit_statements = full`, which only they can turn on at a terminal.
 /// (AGENT-006, IFACE-020)
 pub fn without_literals(dialect: &Dialect, text: &str) -> String {
-    literals::shape(dialect, text)
+    literals::shape(dialect, text, &|_| Vec::new())
+}
+
+/// The same, where the catalog already knows some fields: `fields` gives
+/// the names cached for a collection (table, index ...), or for every
+/// cached one when the statement names none, and a JSON key
+/// that is one of the fields of the collection the statement reads is
+/// kept, as a key the language itself defines is. Any other key may be a
+/// value, such as a map keyed by e-mail address, and is `?`. (AGENT-006)
+pub fn without_literals_knowing(dialect: &Dialect, text: &str, fields: &dyn Fn(Option<&str>) -> Vec<String>) -> String {
+    literals::shape(dialect, text, fields)
 }
 
 /// How large the log grows before it is moved aside.
@@ -233,8 +243,8 @@ mod tests {
             "SELECT ?   FROM x1"
         );
         assert_eq!(
-            log("mango", r#"{"selector": {"email": "a@b.c", "n": 5}}"#),
-            r#"{"selector":{"email":"?","n":?}}"#
+            log("mango", r#"{"selector": {"email": "a@b.c", "n": 5, "$or": []}}"#),
+            r#"{"selector":{"?":"?","?":?,"$or":[]}}"#
         );
         assert_eq!(log("redis", "GET user:42:ssn"), "GET ?");
         assert_eq!(

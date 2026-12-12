@@ -838,6 +838,7 @@ fn an_agent_is_told_the_command_that_marks_a_connection_unbilled() {
         let refused = agent.run_query("GET k").unwrap_err();
         let text = refused.as_str();
         assert!(text.contains("`gridpnt config set cache --billed off`"), "{text}");
+        assert!(!text.contains("  "), "no run of spaces: {text}");
         assert!(!text.trim_end_matches('.').contains(". "), "one sentence: {text}");
     }
     assert!(server.commands().iter().all(|a| a[0] != b"GET"));
