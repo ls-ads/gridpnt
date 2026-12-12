@@ -482,9 +482,10 @@ fn cmd_edit(path: &Path, input: &mut dyn BufRead, out: &mut dyn Write, terminal:
     // asks what `config set --allow` asks (convention 4).
     let before = config::connections(&config::parse_ini(&original)).unwrap_or_default();
     for conn in &after {
+        // An allowed connection pointed somewhere else is granted afresh.
         let was = before
             .iter()
-            .find(|c| c.name == conn.name)
+            .find(|c| c.name == conn.name && c.kind == conn.kind)
             .map(|c| c.allow)
             .unwrap_or_default();
         let added = conn.allow.more_than(&was);
@@ -575,11 +576,16 @@ fn cmd_set(
     // A change that gives an agent more needs the person, at a terminal,
     // to type the connection's name: never a flag, so an agent with a
     // shell cannot grant itself more (IFACE-009, convention §8).
-    let before = config::connections(&existing_sections)
+    let previous = config::connections(&existing_sections)
         .ok()
-        .and_then(|conns| conns.into_iter().find(|c| c.name == name))
-        .map(|c| c.allow)
-        .unwrap_or_default();
+        .and_then(|conns| conns.into_iter().find(|c| c.name == name));
+    // The allowance belongs to what the connection points at: pointing an
+    // allowed connection somewhere else grants its powers there afresh.
+    let moved = previous.as_ref().is_some_and(|before| before.kind != saved.kind);
+    let before = match &previous {
+        Some(before) if !moved => before.allow,
+        _ => config::Powers::default(),
+    };
     let granted = saved.allow.more_than(&before);
     if !granted.is_empty() {
         confirm_grant(&name, &granted, input, out, terminal)?;

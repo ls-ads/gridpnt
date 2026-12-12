@@ -371,7 +371,24 @@ fn editing_the_file_cannot_allow_an_agent_more_unasked() {
         refused.contains("allows an agent more of [shop] (queries)"),
         "{refused}"
     );
-    assert_eq!(fs::read_to_string(path).unwrap(), clean);
+    assert_eq!(fs::read_to_string(&path).unwrap(), clean);
+
+    // An allowed connection pointed at another file is granted afresh.
+    let allowed = format!("{clean}allow = queries\n");
+    fs::write(&path, &allowed).unwrap();
+    fs::write(&edited, allowed.replace("shop.db", "other.db")).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        .args(["config", "edit"])
+        .env("VISUAL", &editor)
+        .env("APPDATA", &dir.0)
+        .env("XDG_CONFIG_HOME", &dir.0)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let refused = String::from_utf8_lossy(&result.stderr);
+    assert!(refused.contains("allows an agent more of [shop]"), "{refused}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), allowed);
 }
 /// `config edit` saves nothing when connections.ini changed while the
 /// editor was open, rather than overwrite the other change (IFACE-009).
@@ -2817,8 +2834,19 @@ fn set_merges_and_agent_grants_need_the_name_typed() {
     assert!(listed.contains("allow=queries"), "{listed}");
     let err = call_away(cfg.clone(), &["set", "shop", "--allow", "queries,spend"]).unwrap_err();
     assert!(err.contains("spend"), "{err}");
+    // The allowance belongs to what the connection points at: pointing an
+    // allowed connection elsewhere needs the name typed, as a grant does.
+    let err = call_away(cfg.clone(), &["set", "shop", "--path", "other.db"]).unwrap_err();
+    assert!(err.contains("type the connection's name"), "{err}");
+    assert!(fs::read_to_string(&cfg).unwrap().contains("path = shop.db"));
+    call(cfg.clone(), &["set", "shop", "--path", "other.db"], "shop\n").unwrap();
+    assert!(fs::read_to_string(&cfg).unwrap().contains("path = other.db"));
+    // A change that keeps where it points needs nothing.
+    call_away(cfg.clone(), &["set", "shop", "--env", "dev"]).unwrap();
     call_away(cfg.clone(), &["set", "shop", "--allow", "none"]).unwrap();
     assert!(call(cfg.clone(), &["list"], "").unwrap().contains("allow=none"));
+    // With nothing allowed, moving it needs nothing either.
+    call_away(cfg.clone(), &["set", "shop", "--path", "shop.db"]).unwrap();
     let err = call_away(cfg.clone(), &["set", "shop", "--allow", "everything"]).unwrap_err();
     assert!(err.contains("not a power"), "{err}");
 
