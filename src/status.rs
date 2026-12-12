@@ -26,11 +26,23 @@ pub struct Inputs<'a> {
     /// Why the server's own read-only mode is not in force, when a query
     /// found that it is not. (SAFE-004)
     pub server_read_only_off: Option<String>,
-    /// Whether certificates are checked; false only where the person set
-    /// `trust_server_certificate = on`. Not content: an agent may see it.
+    /// How the connection is protected on the wire: `off`, `unverified`,
+    /// `verified`, or `may be off` until a connection has said (see
+    /// `tls`). Not content: an agent may see it.
     pub tls: &'static str,
     pub cache: &'a CatalogCache,
     pub review: &'a ReviewStore,
+}
+
+/// What `status` says of TLS: the definition's own word, except where it
+/// is `may be off`, which a connection made since settles: `live` from an
+/// open one, else the note the last one left beside the catalog.
+/// (DIST-003)
+pub fn tls(configured: &'static str, live: Option<&'static str>, cache: &CatalogCache) -> &'static str {
+    if configured != crate::config::TLS_MAY_BE_OFF {
+        return configured;
+    }
+    live.or_else(|| cache.negotiated_tls()).unwrap_or(configured)
 }
 
 pub fn overview(inputs: Inputs) -> Json {

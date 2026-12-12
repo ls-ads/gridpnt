@@ -201,6 +201,28 @@ impl CatalogCache {
         Some(self.file.as_ref()?.with_extension("read-only-off"))
     }
 
+    /// How the last connection made was protected on the wire, as
+    /// negotiated: `verified`, `unverified` or `off`, kept beside the
+    /// catalog so `status` can say so without connecting. (DIST-003)
+    pub fn negotiated_tls(&self) -> Option<&'static str> {
+        let text = std::fs::read_to_string(self.tls_note()?).ok()?;
+        ["verified", "unverified", "off"]
+            .into_iter()
+            .find(|word| *word == text.trim())
+    }
+
+    /// Remember how the connection just made is protected.
+    pub fn record_negotiated_tls(&self, tls: &str) {
+        let Some(note) = self.tls_note() else { return };
+        if self.negotiated_tls() != Some(tls) {
+            let _ = write_private(&note, tls);
+        }
+    }
+
+    fn tls_note(&self) -> Option<PathBuf> {
+        Some(self.file.as_ref()?.with_extension("tls"))
+    }
+
     fn save(&mut self) {
         let Some(file) = &self.file else { return };
         let stored = Stored {

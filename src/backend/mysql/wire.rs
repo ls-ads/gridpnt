@@ -157,6 +157,13 @@ pub struct Client {
 }
 
 impl Client {
+    /// Whether the connection made runs over TLS, whatever was asked.
+    pub fn encrypted(&self) -> bool {
+        matches!(self.stream.get_ref(), Transport::Tls(_))
+    }
+}
+
+impl Client {
     pub fn connect(cfg: &ConnectConfig) -> Result<Self, String> {
         let mut client = Self::connect_raw(cfg, CONNECT_TIMEOUT)?;
         // Enforce engine-level read-only default at rest for every session. (SAFE-004)

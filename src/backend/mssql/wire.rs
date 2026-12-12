@@ -160,6 +160,12 @@ pub struct Client {
 }
 
 impl Client {
+    /// Whether the session runs over TLS. Login-only encryption, which
+    /// `sslmode = prefer` asks for, sends the rest in plain text.
+    pub fn encrypted(&self) -> bool {
+        matches!(self.transport, Transport::Tls(_))
+    }
+
     pub fn connect(cfg: &ConnectConfig) -> Result<Self, String> {
         let (mut host, mut port) = resolve_named_instance(&cfg.host, cfg.port)?;
         let mut login_server = cfg.host.clone();

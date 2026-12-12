@@ -2921,3 +2921,37 @@ fn set_merges_and_agent_grants_need_the_name_typed() {
     call_away(cfg.clone(), &["remove", "shop", "--yes"]).unwrap();
     assert!(!fs::read_to_string(&cfg).unwrap().contains("[shop]"));
 }
+
+/// `billed = off` says a connection bills nothing by the statement, which
+/// lifts the spend gate for an agent. On a connection with an allowance
+/// that is a change that gives an agent more, so it needs the name typed at
+/// a terminal, as a grant does; turning it back on needs nothing.
+/// (SAFE-008, IFACE-009, IFACE-015)
+#[test]
+fn billed_off_on_an_allowed_connection_needs_the_name_typed() {
+    let dir = Dir::new("cfg-cli-billed");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let set = ["set", "cache", "--type", "redis", "--host", "cache.example.com"];
+    call_away(cfg.clone(), &set).unwrap();
+    // Nothing allowed: nothing to ask.
+    call_away(cfg.clone(), &["set", "cache", "--billed", "off"]).unwrap();
+    assert!(fs::read_to_string(&cfg).unwrap().contains("billed = off"));
+    call_away(cfg.clone(), &["set", "cache", "--billed", "on"]).unwrap();
+    call(cfg.clone(), &["set", "cache", "--allow", "queries"], "cache\n").unwrap();
+
+    let err = call_away(cfg.clone(), &["set", "cache", "--billed", "off"]).unwrap_err();
+    assert!(
+        err.contains("at a terminal") && err.contains("type the connection's name"),
+        "{err}"
+    );
+    assert!(fs::read_to_string(&cfg).unwrap().contains("billed = on"));
+    let err = call(cfg.clone(), &["set", "cache", "--billed", "off"], "nope\n").unwrap_err();
+    assert!(err.contains("did not match"), "{err}");
+    let out = call(cfg.clone(), &["set", "cache", "--billed", "off"], "cache\n").unwrap();
+    assert!(out.contains("Type the connection's name"), "{out}");
+    assert!(fs::read_to_string(&cfg).unwrap().contains("billed = off"));
+    // Back on needs nothing; a bad value is refused.
+    call_away(cfg.clone(), &["set", "cache", "--billed", "on"]).unwrap();
+    assert!(call_away(cfg.clone(), &["set", "cache", "--billed", "maybe"]).is_err());
+}

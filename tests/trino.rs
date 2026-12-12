@@ -379,3 +379,92 @@ fn refusal_after_read_only_worked_refuses_the_statement() {
     assert_eq!(tr.server_read_only_off(), None);
     assert_eq!(posts_since(&server, before), ["START TRANSACTION READ ONLY"]);
 }
+
+/// Only the server saying START itself is not supported turns read-only
+/// off. A coordinator that is busy (HTTP 429, or a 200 carrying a
+/// queue-full or out-of-resources error) is transient: retried, then the
+/// statement is refused; any other answer refuses it. Neither falls back to
+/// autocommit. (SAFE-004)
+#[test]
+fn only_a_not_supported_start_turns_read_only_off() {
+    let busy = [
+        (429, json!({})),
+        (
+            429,
+            json!({ "error": { "errorName": "NOT_SUPPORTED", "message": "slow down" } }),
+        ),
+        (
+            200,
+            json!({ "error": { "errorName": "QUERY_QUEUE_FULL", "message": "Too many queued queries" } }),
+        ),
+        (
+            200,
+            json!({ "error": { "errorName": "CLUSTER_OUT_OF_MEMORY", "errorType": "INSUFFICIENT_RESOURCES",
+                               "message": "out of memory" } }),
+        ),
+        (
+            200,
+            json!({ "error": { "errorName": "SOME_NEW_LIMIT", "errorType": "INSUFFICIENT_RESOURCES",
+                               "message": "busy" } }),
+        ),
+    ];
+    for (status, body) in busy {
+        // Once, it is retried and the read stays read-only.
+        let server = FakeTrino::start();
+        server.answer_starts(1, status, body.clone());
+        let mut tr = Trino::new("tr".into(), creds(&server.url, HeaderDialect::Trino), &[]);
+        tr.query("SELECT exact_five", &exec::LIMITS)
+            .unwrap_or_else(|e| panic!("{status} {body}: {e}"));
+        assert_eq!(tr.server_read_only_off(), None, "{status} {body}");
+        assert_eq!(
+            posts_since(&server, 0),
+            [
+                "START TRANSACTION READ ONLY",
+                "START TRANSACTION READ ONLY",
+                "SELECT exact_five",
+                "ROLLBACK"
+            ],
+            "{status} {body}"
+        );
+
+        // Lasting, the statement is refused and never sent.
+        let server = FakeTrino::start();
+        server.answer_starts(usize::MAX, status, body.clone());
+        let mut tr = Trino::new("tr".into(), creds(&server.url, HeaderDialect::Trino), &[]);
+        tr.query("SELECT exact_five", &exec::LIMITS).unwrap_err();
+        assert_eq!(tr.server_read_only_off(), None, "{status} {body}");
+        let posts = posts_since(&server, 0);
+        assert!(posts.len() > 1, "retried: {posts:?}");
+        assert!(
+            posts.iter().all(|sql| sql == "START TRANSACTION READ ONLY"),
+            "{posts:?}"
+        );
+    }
+
+    // Any other answer to START refuses the statement and decides nothing.
+    for (status, body) in [
+        (
+            400,
+            json!({ "error": { "errorName": "SYNTAX_ERROR", "message": "nope" } }),
+        ),
+        (401, json!({})),
+        (
+            200,
+            json!({ "error": { "errorName": "GENERIC_INTERNAL_ERROR", "message": "odd" } }),
+        ),
+    ] {
+        let server = FakeTrino::start();
+        server.answer_starts(1, status, body.clone());
+        let mut tr = Trino::new("tr".into(), creds(&server.url, HeaderDialect::Trino), &[]);
+        tr.query("SELECT exact_five", &exec::LIMITS).unwrap_err();
+        assert_eq!(tr.server_read_only_off(), None, "{status} {body}");
+        assert_eq!(
+            posts_since(&server, 0),
+            ["START TRANSACTION READ ONLY"],
+            "{status} {body}"
+        );
+        // The next read tries again, and runs read-only.
+        tr.query("SELECT exact_five", &exec::LIMITS).unwrap();
+        assert_eq!(tr.server_read_only_off(), None);
+    }
+}

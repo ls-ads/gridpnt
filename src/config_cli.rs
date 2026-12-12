@@ -30,7 +30,8 @@ usage:
   gridpnt config check [NAME]       validate connections.ini and colors.ini, or one connection
 
 `gridpnt config add` is the old name of `set`. A change that lets an agent be granted more
-(`--allow`) asks for the connection's name, typed at a terminal.
+(`--allow`, or `--billed off` on an allowed connection) asks for the connection's name, typed
+at a terminal.
 
 Flags for `gridpnt config set NAME` (`--host=x` works as `--host x`, and `_` as `-`).
 Each database's page says which settings it reads.
@@ -45,6 +46,8 @@ Every connection:
   --audit-statements placeholders|full
                      keep statements in the audit log with values as ? (default) or
                      whole; full is asked at a terminal with the name typed
+  --billed on|off    off: this connection bills nothing by the statement, so an agent's
+                     statements need no spend power (default on); see docs/agents.md
   -f, --force        replace an existing connection's settings rather than change them
   --type TYPE        the kind of database, one of:";
 
@@ -360,6 +363,9 @@ fn cmd_list(path: &Path, out: &mut dyn Write) -> Result<(), String> {
         }
         // What an agent may be granted, even when it is nothing (IFACE-009).
         tags.push(format!("allow={}", conn.allow.to_setting()));
+        if !conn.billed {
+            tags.push("billed=off".into());
+        }
         let suffix = format!(" [{}]", tags.join(", "));
         writeln!(
             out,
@@ -499,6 +505,12 @@ fn cmd_edit(path: &Path, input: &mut dyn BufRead, out: &mut dyn Write, terminal:
         if conn.audit_full_statements && !was_full {
             confirm_full_statements(&conn.name, input, out, terminal)?;
         }
+        let was_unbilled = before
+            .iter()
+            .any(|c| c.name == conn.name && c.kind == conn.kind && !c.billed);
+        if lifts_spend_gate(conn, was_unbilled) {
+            confirm_unbilled(&conn.name, input, out, terminal)?;
+        }
     }
     write_config_file(path, &edited)?;
     cmd_check(path, None, out)
@@ -601,6 +613,10 @@ fn cmd_set(
     if saved.audit_full_statements && !was_full {
         confirm_full_statements(&name, input, out, terminal)?;
     }
+    let was_unbilled = previous.as_ref().is_some_and(|before| !moved && !before.billed);
+    if lifts_spend_gate(saved, was_unbilled) {
+        confirm_unbilled(&name, input, out, terminal)?;
+    }
 
     write_config_file(path, &updated)?;
     writeln!(out, "\nSaved [{name}] to {}:\n", path.display()).map_err(|e| e.to_string())?;
@@ -630,6 +646,33 @@ fn confirm_grant(
     let question = format!(
         "This allows an agent more of [{name}]: {}. Type the connection's name to confirm",
         powers.join(", ")
+    );
+    if prompt_optional(input, out, &question)?.as_deref() != Some(name) {
+        return Err("cancelled: the name typed did not match".into());
+    }
+    Ok(())
+}
+
+/// Whether saving `conn` newly says, on a connection where an agent is
+/// allowed anything, that it bills nothing by the statement: `billed =
+/// off` then lets an agent's statements run without the spend power, so
+/// it is asked as a grant is. (SAFE-008, IFACE-015)
+fn lifts_spend_gate(conn: &config::Connection, was_unbilled: bool) -> bool {
+    !conn.billed && !was_unbilled && config::allowed(conn)
+}
+
+/// `billed = off` on an allowed connection needs its name typed at a
+/// terminal: never a flag, never away from one (convention 8.7).
+fn confirm_unbilled(name: &str, input: &mut dyn BufRead, out: &mut dyn Write, terminal: bool) -> Result<(), String> {
+    if !terminal {
+        return Err(format!(
+            "billed = off lets an agent run [{name}]'s statements without the spend power; \
+             run it at a terminal and type the connection's name"
+        ));
+    }
+    let question = format!(
+        "This says [{name}] bills nothing by the statement, so an agent's statements there need no \
+         spend power. Type the connection's name to confirm"
     );
     if prompt_optional(input, out, &question)?.as_deref() != Some(name) {
         return Err("cancelled: the name typed did not match".into());
@@ -767,7 +810,7 @@ pub fn add_flags() -> &'static [(&'static str, &'static str)] {
         ("workspace", "workspace"), ("app", "app"), ("timespan", "timespan"),
         ("oauth2-server-uri", "oauth2_server_uri"), ("oauth2-scope", "oauth2_scope"), ("name", "name"),
         ("protocol", "protocol"), ("version", "version"), ("language", "language"), ("dialect", "dialect"),
-        ("serverless", "serverless"), ("mdbtools", "mdbtools"),
+        ("serverless", "serverless"), ("mdbtools", "mdbtools"), ("billed", "billed"),
     ]
 }
 

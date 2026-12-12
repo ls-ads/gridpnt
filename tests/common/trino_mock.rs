@@ -37,7 +37,7 @@ pub struct FakeTrino {
     pub requests: Arc<Mutex<Vec<RecordedRequest>>>,
     pub cancelled: Arc<Mutex<Vec<String>>>,
     refuse_transactions: Arc<AtomicBool>,
-    start_failures: Arc<Mutex<usize>>,
+    start_failures: Arc<Mutex<StartFailure>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -51,7 +51,7 @@ impl FakeTrino {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let cancelled = Arc::new(Mutex::new(Vec::new()));
         let refuse_transactions = Arc::new(AtomicBool::new(false));
-        let start_failures = Arc::new(Mutex::new(0));
+        let start_failures = Arc::new(Mutex::new(StartFailure::default()));
 
         let s_refuse = Arc::clone(&refuse_transactions);
         let s_failures = Arc::clone(&start_failures);
@@ -105,14 +105,32 @@ impl FakeTrino {
 
     /// Answer the next `count` `START TRANSACTION` posts with HTTP 503.
     pub fn fail_starts(&self, count: usize) {
-        *self.start_failures.lock().unwrap() = count;
+        self.answer_starts(count, 503, json!({}));
+    }
+
+    /// Answer the next `count` `START TRANSACTION` posts with `status` and
+    /// `body`, such as a 429 or a 200 carrying a queue-full error.
+    pub fn answer_starts(&self, count: usize, status: u16, body: Json) {
+        *self.start_failures.lock().unwrap() = StartFailure {
+            left: count,
+            status,
+            body,
+        };
     }
 }
 
 /// Failures a test asked for, shared with every connection.
 struct Faults {
     refuse_transactions: Arc<AtomicBool>,
-    start_failures: Arc<Mutex<usize>>,
+    start_failures: Arc<Mutex<StartFailure>>,
+}
+
+/// How many `START TRANSACTION` posts still fail, and with what.
+#[derive(Default)]
+struct StartFailure {
+    left: usize,
+    status: u16,
+    body: Json,
 }
 
 impl Drop for FakeTrino {
@@ -207,8 +225,13 @@ fn handle_conn(
         let id = format!("q{}", next_id.fetch_add(1, Ordering::SeqCst));
         queries.lock().unwrap().insert(id.clone(), sql.clone());
 
-        if sql.starts_with("START TRANSACTION") && take_start_failure(&faults.start_failures) {
-            return write_json(&mut stream, 503, &json!({}));
+        if sql.starts_with("START TRANSACTION")
+            && let Some((status, mut body)) = take_start_failure(&faults.start_failures)
+        {
+            if status == 200 {
+                body["id"] = json!(id);
+            }
+            return write_json(&mut stream, status, &body);
         }
 
         if sql.starts_with("START TRANSACTION") && faults.refuse_transactions.load(Ordering::SeqCst) {
@@ -451,13 +474,13 @@ fn handle_conn(
 }
 
 /// Use up one of the `START` failures a test asked for, if any are left.
-fn take_start_failure(failures: &Mutex<usize>) -> bool {
-    let mut left = failures.lock().unwrap();
-    if *left == 0 {
-        return false;
+fn take_start_failure(failures: &Mutex<StartFailure>) -> Option<(u16, Json)> {
+    let mut failure = failures.lock().unwrap();
+    if failure.left == 0 {
+        return None;
     }
-    *left -= 1;
-    true
+    failure.left -= 1;
+    Some((failure.status, failure.body.clone()))
 }
 
 fn write_json(stream: &mut TcpStream, status: u16, body: &Json) -> std::io::Result<()> {

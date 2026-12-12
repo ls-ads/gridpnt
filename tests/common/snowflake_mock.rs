@@ -4,6 +4,11 @@
 //! `Content-Encoding: gzip` partition responses, server-side `/cancel`,
 //! `MULTI_STATEMENT_COUNT = 1`, `SHOW WAREHOUSES` suspended detection, and
 //! structured `[Snowflake <code>]` error payloads.
+//!
+//! The session's default warehouse, which `SELECT CURRENT_WAREHOUSE()`
+//! names, is `COMPUTE_WH` unless `current_warehouse` says otherwise;
+//! `warehouses_fail` makes `SHOW WAREHOUSES` fail and `warehouses_hidden`
+//! makes it list nothing, as for a role that may not see the warehouse.
 
 #![allow(dead_code)]
 
@@ -32,9 +37,18 @@ pub struct FakeSnowflake {
     pub requests: Arc<Mutex<Vec<RecordedRequest>>>,
     pub cancelled: Arc<Mutex<Vec<String>>>,
     pub suspended_warehouse: Arc<AtomicBool>,
+    pub warehouse: Arc<WarehouseFaults>,
     pub fail_first_auth: Arc<AtomicBool>,
     pub always_401: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+}
+
+/// What the warehouse checks see.
+pub struct WarehouseFaults {
+    /// What `SELECT CURRENT_WAREHOUSE()` answers; `None` is SQL NULL.
+    pub current_warehouse: Mutex<Option<String>>,
+    pub warehouses_fail: AtomicBool,
+    pub warehouses_hidden: AtomicBool,
 }
 
 impl FakeSnowflake {
@@ -48,6 +62,12 @@ impl FakeSnowflake {
         let suspended_warehouse = Arc::new(AtomicBool::new(false));
         let fail_first_auth = Arc::new(AtomicBool::new(false));
         let always_401 = Arc::new(AtomicBool::new(false));
+        let warehouse = Arc::new(WarehouseFaults {
+            current_warehouse: Mutex::new(Some("COMPUTE_WH".into())),
+            warehouses_fail: AtomicBool::new(false),
+            warehouses_hidden: AtomicBool::new(false),
+        });
+        let s_warehouse = Arc::clone(&warehouse);
 
         let s_stop = Arc::clone(&stop);
         let s_reqs = Arc::clone(&requests);
@@ -67,10 +87,11 @@ impl FakeSnowflake {
                         let susp = Arc::clone(&s_susp);
                         let f401 = Arc::clone(&s_401);
                         let a401 = Arc::clone(&s_always_401);
+                        let wh = Arc::clone(&s_warehouse);
                         let polls = Arc::clone(&poll_counts);
                         let ids = Arc::clone(&next_id);
                         thread::spawn(move || {
-                            let _ = handle_conn(stream, &reqs, &canc, &susp, &f401, &a401, &polls, &ids);
+                            let _ = handle_conn(stream, &reqs, &canc, &susp, &wh, &f401, &a401, &polls, &ids);
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -87,6 +108,7 @@ impl FakeSnowflake {
             requests,
             cancelled,
             suspended_warehouse,
+            warehouse,
             fail_first_auth,
             always_401,
             handle: Some(handle),
@@ -109,6 +131,7 @@ fn handle_conn(
     requests: &Mutex<Vec<RecordedRequest>>,
     cancelled: &Mutex<Vec<String>>,
     suspended_warehouse: &AtomicBool,
+    warehouse: &WarehouseFaults,
     fail_first_auth: &AtomicBool,
     always_401: &AtomicBool,
     poll_counts: &Mutex<HashMap<String, usize>>,
@@ -347,7 +370,33 @@ fn handle_conn(
             );
         }
 
+        if sql == "SELECT CURRENT_WAREHOUSE()" {
+            let current = warehouse.current_warehouse.lock().unwrap().clone();
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "statementHandle": format!("cw-{id}"),
+                    "resultSetMetaData": {
+                        "rowType": [{ "name": "CURRENT_WAREHOUSE()", "type": "text" }]
+                    },
+                    "data": [[current]]
+                }),
+                false,
+            );
+        }
+
+        if sql.starts_with("SHOW WAREHOUSES") && warehouse.warehouses_fail.load(Ordering::SeqCst) {
+            return write_json(
+                &mut stream,
+                422,
+                &json!({ "code": "002003", "sqlState": "02000", "message": "SHOW WAREHOUSES failed" }),
+                false,
+            );
+        }
+
         if sql.starts_with("SHOW WAREHOUSES") {
+            let hidden = warehouse.warehouses_hidden.load(Ordering::SeqCst);
             let state = if suspended_warehouse.load(Ordering::SeqCst) {
                 "SUSPENDED"
             } else {
@@ -364,15 +413,17 @@ fn handle_conn(
                             { "name": "state", "type": "text" }
                         ]
                     },
-                    "data": [["COMPUTE_WH", state]]
+                    "data": if hidden { json!([]) } else { json!([["COMPUTE_WH", state]]) }
                 }),
                 false,
             );
         }
 
         // A statement sent with the warehouse resumes it, as Snowflake's
-        // auto-resume does; only metadata leaves it suspended.
-        if body_json.as_ref().is_some_and(|b| b.get("warehouse").is_some()) {
+        // auto-resume does, and so does one sent without, on the session's
+        // default warehouse; only metadata leaves it suspended.
+        let metadata = sql.starts_with("SHOW") || sql.starts_with("DESCRIBE");
+        if body_json.as_ref().is_some_and(|b| b.get("warehouse").is_some()) || !metadata {
             suspended_warehouse.store(false, Ordering::SeqCst);
         }
 

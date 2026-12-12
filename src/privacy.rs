@@ -1794,6 +1794,9 @@ pub struct AgentSession {
     addresses: Vec<String>,
     /// Whether the person granted operations that cost money (IFACE-015).
     spend: bool,
+    /// Whether the backend's word that its statements and samples are
+    /// billed is taken; off only where the person set `billed = off`.
+    billed: bool,
     /// The person's `--budget` in bytes (IFACE-015).
     budget: Option<u64>,
     /// Whether this call goes ahead with what the database warns about.
@@ -1854,6 +1857,7 @@ impl AgentSession {
             full_statements: false,
             addresses: Vec::new(),
             spend: false,
+            billed: true,
             budget: None,
             confirm: false,
             warned: None,
@@ -1922,8 +1926,9 @@ impl AgentSession {
         self
     }
 
-    /// How the connection is protected on the wire: `off`, `unverified`
-    /// or `verified`, shown in `status`.
+    /// How the connection is protected on the wire, as defined: `off`,
+    /// `unverified`, `verified` or `may be off`, shown in `status`, where
+    /// what the connection negotiated settles `may be off`.
     pub fn with_tls(mut self, tls: &'static str) -> Self {
         self.tls = tls;
         self
@@ -1971,7 +1976,7 @@ impl AgentSession {
                 format_size(budget)
             ))));
         }
-        if let Some(cost) = self.backend.statement_cost() {
+        if let Some(cost) = self.backend.statement_cost().filter(|_| self.billed) {
             self.go_ahead(tool, Warning::Money, Some(cost.to_string()))?;
         }
         if let Some(warned) = self.warned {
@@ -2040,6 +2045,16 @@ impl AgentSession {
         self
     }
 
+    /// The person's `billed = off`: this connection bills nothing by the
+    /// statement, whatever its type or host suggests, so its statements and
+    /// samples need neither the spend power nor confirmation. A warning the
+    /// database itself gives, such as a warehouse about to start, still
+    /// does. (SAFE-008, IFACE-015)
+    pub fn with_billed(mut self, billed: bool) -> Self {
+        self.billed = billed;
+        self
+    }
+
     /// The most one statement may bill, in bytes, where the database can
     /// say in advance; the database is told too, where it can hold to it.
     pub fn with_budget(mut self, budget: Option<u64>) -> Self {
@@ -2061,7 +2076,7 @@ impl AgentSession {
                 .backend
                 .server_read_only_off()
                 .or_else(|| self.cache.server_read_only_off()),
-            tls: self.tls,
+            tls: crate::status::tls(self.tls, self.backend.negotiated_tls(), &self.cache),
             cache: &self.cache,
             review: &self.review,
         })
@@ -2785,7 +2800,7 @@ impl AgentSession {
     /// still samples. Fields sampled before cost nothing to read again.
     /// (SAFE-008, IFACE-015)
     fn load_listing(&mut self, path: &[String], refresh: bool) -> Result<(Vec<CatalogNode>, bool), SafeError> {
-        let gated = self.backend.sampling_cost(path).is_some() && !(self.spend && self.confirm);
+        let gated = self.billed && self.backend.sampling_cost(path).is_some() && !(self.spend && self.confirm);
         let listed = if !gated {
             worker::children(self.backend.as_mut(), Some(&mut self.cache), path, refresh).map(|nodes| (nodes, false))
         } else if let Some(remembered) = self.cache.get(path).filter(|_| !refresh) {

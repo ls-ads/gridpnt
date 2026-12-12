@@ -34,8 +34,11 @@ pub struct Mssql {
     pins: BTreeMap<String, Vec<String>>,
     cancel_requested: Arc<AtomicBool>,
     /// Why each statement costs money, on a service that bills them
-    /// (Synapse's serverless SQL pool).
+    /// (Synapse's serverless SQL pool), or may (see `billing`).
     statement_cost: Option<&'static str>,
+    /// How the session is protected: `sslmode = prefer` encrypts only the
+    /// login unless the server asks for more (DIST-003).
+    tls: &'static str,
 }
 
 impl Mssql {
@@ -101,13 +104,15 @@ impl Mssql {
             tls: cfg.tls.clone(),
             read_only_intent: !write_enabled,
         })?;
+        let tls = crate::backend::tls_word(client.encrypted(), cfg.trust_server_certificate);
         Ok(Mssql {
             name,
             client,
             write_enabled,
             pins: parse_pins(&cfg.pins),
             cancel_requested: Arc::new(AtomicBool::new(false)),
-            statement_cost: crate::backend::billing::by_host(&cfg.host),
+            statement_cost: crate::backend::billing::may_bill(&cfg.host, crate::backend::billing::MAY_BE_MSSQL),
+            tls,
         })
     }
 
@@ -386,6 +391,10 @@ impl Backend for Mssql {
 
     fn statement_cost(&self) -> Option<&'static str> {
         self.statement_cost
+    }
+
+    fn negotiated_tls(&self) -> Option<&'static str> {
+        Some(self.tls)
     }
 
     fn cache_name(&self) -> Option<String> {

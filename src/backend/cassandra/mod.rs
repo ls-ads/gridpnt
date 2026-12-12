@@ -414,10 +414,10 @@ impl Backend for Cassandra {
         self.label.clone()
     }
 
-    /// Amazon Keyspaces and Astra DB bill each read; a cluster of one's
-    /// own does not.
+    /// Amazon Keyspaces, Astra DB and Cosmos DB bill each read; a cluster
+    /// of one's own does not, but only a host plainly one's own says so.
     fn statement_cost(&self) -> Option<&'static str> {
-        billing::by_host(&self.target.host)
+        billing::may_bill(&self.target.host, billing::MAY_BE_CQL)
     }
 
     fn take_warning(&mut self) -> Option<Warning> {

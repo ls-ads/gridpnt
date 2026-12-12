@@ -421,7 +421,7 @@ fn print_status(args: &[String]) -> Result<ExitCode, Failure> {
                 spend: true,
             },
             server_read_only_off: cache.server_read_only_off(),
-            tls: connection.tls,
+            tls: gridpnt::status::tls(connection.tls, None, &cache),
             cache: &cache,
             review: &review,
         }));
@@ -540,6 +540,7 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     let tls = opened.tls;
     let full_statements = opened.full_statements;
     let addresses = opened.addresses.clone();
+    let billed = opened.billed;
     refuse_unheld_budget(budget, opened.backend.as_ref(), &opened.name, kind).map_err(Failure::Usage)?;
     let mut session = AgentSession::new(
         opened.backend,
@@ -555,6 +556,7 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     .with_dialect(dialect, writes)
     .with_actor(command_line_actor())
     .as_the_person()
+    .with_billed(billed)
     .with_budget(budget);
     let id = args.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
     let value = match op.tool {
@@ -652,6 +654,8 @@ struct Opened {
     full_statements: bool,
     /// Its host, port, database, path and the like.
     addresses: Vec<String>,
+    /// Not `billed = off`.
+    billed: bool,
 }
 
 /// All three interfaces give a named connection priority over a file path.
@@ -671,6 +675,7 @@ fn resolve(target: &str) -> Result<Connection, String> {
         tls_unverified: false,
         tls: "off",
         audit_full_statements: false,
+        billed: true,
         addresses: vec![target.to_string()],
         kind: if gridpnt::backend::access::recognizes(path) {
             Kind::Access {
@@ -697,6 +702,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         tls,
         audit_full_statements,
         addresses,
+        billed,
         ..
     } = connection;
     let write_enabled = allow_write && write;
@@ -815,6 +821,11 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
             Box::new(my)
         }
     };
+    // Note how the connection just made is protected, where `status`,
+    // which never connects, looks (DIST-003).
+    if let (Some(negotiated), Some(file)) = (backend.negotiated_tls(), CatalogCache::file_for(&name)) {
+        CatalogCache::unread(file).record_negotiated_tls(negotiated);
+    }
     Ok(Opened {
         backend,
         name,
@@ -824,6 +835,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         tls,
         full_statements: audit_full_statements,
         addresses,
+        billed,
     })
 }
 
@@ -893,6 +905,10 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     let tls = opened.tls;
     let full_statements = opened.full_statements;
     let addresses = opened.addresses.clone();
+    // `billed = off` is taken only from the person's own connections.ini,
+    // which is where a connection comes from once any power is asked;
+    // without one, the definition may be any file the environment names.
+    let billed = opened.billed || granted.names().is_empty();
     refuse_unheld_budget(budget, opened.backend.as_ref(), &opened.name, kind)?;
     let session = AgentSession::new(
         opened.backend,
@@ -907,6 +923,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     .with_addresses(addresses)
     .with_dialect(dialect, writes)
     .with_spend(granted.spend)
+    .with_billed(billed)
     .with_budget(budget);
     mcp::run(session).map_err(|e| e.to_string())
 }

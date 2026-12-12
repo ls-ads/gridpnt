@@ -505,3 +505,62 @@ fn trickled_bytes_cannot_extend_the_query_deadline() {
     exec::run(&mut r, "PING").unwrap();
     assert_eq!(server.connections(), 2);
 }
+
+/// The commands a catalog listing sends to browse keys.
+fn listing_commands(server: &FakeRedis) -> usize {
+    server
+        .commands()
+        .iter()
+        .filter(|a| matches!(a[0].as_slice(), b"SCAN" | b"TYPE" | b"TTL"))
+        .count()
+}
+
+/// One listing sends a fixed number of commands in all, SCAN, TYPE and TTL
+/// together, however many keys there are and however many primaries a
+/// cluster has: on a service that bills each command nobody confirmed
+/// them. Keys past the ones typed are listed without a type, and the list
+/// says it is incomplete. A refresh soon after reuses the listing rather
+/// than sending them all again. (SAFE-008)
+#[test]
+fn a_listing_sends_a_fixed_number_of_commands_across_a_cluster() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+    let port = Arc::new(AtomicU16::new(0));
+    let next_key = Arc::new(AtomicUsize::new(0));
+    let (p, n) = (Arc::clone(&port), Arc::clone(&next_key));
+    let server = FakeRedis::with(move |_, args| match args[0].as_slice() {
+        b"CLUSTER" => {
+            let port = p.load(Ordering::SeqCst);
+            Some(bulk(
+                format!(
+                    "a 127.0.0.1:{port}@1 myself,master - 0 0 1 connected 0-5460\n\
+                     b 127.0.0.1:{port}@1 master - 0 0 2 connected 5461-10922\n\
+                     c 127.0.0.1:{port}@1 master - 0 0 3 connected 10923-16383\n"
+                )
+                .as_bytes(),
+            ))
+        }
+        b"SCAN" => {
+            let keys: Vec<_> = (0..1000)
+                .map(|_| bulk(format!("k{}", n.fetch_add(1, Ordering::SeqCst)).as_bytes()))
+                .collect();
+            Some(array(&[bulk(b"7"), array(&keys)]))
+        }
+        _ => None,
+    });
+    port.store(server.port, Ordering::SeqCst);
+    let mut redis = server.open();
+    let keys = redis.children(&["0".into()]).unwrap();
+    let sent = listing_commands(&server);
+    assert!(sent <= 1_100, "{sent} commands for one listing");
+    let notice = keys.last().unwrap();
+    assert!(notice.name.contains("incomplete") && !notice.has_children);
+    let listed: Vec<_> = keys.iter().filter(|k| k.kind == NodeKind::Table).collect();
+    assert!(listed.len() > 1_000, "keys past the typed ones are listed too");
+    assert!(listed.iter().any(|k| k.detail.contains("type not asked")));
+    assert!(listed.iter().any(|k| k.detail == "string"));
+
+    // A refresh straight after reuses it.
+    redis.children(&["0".into()]).unwrap();
+    assert_eq!(listing_commands(&server), sent);
+}

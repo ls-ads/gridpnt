@@ -5,6 +5,8 @@ mod common;
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/pg_mock.rs"]
+mod pg_mock;
 
 use std::fs;
 use std::io::Cursor;
@@ -162,4 +164,80 @@ fn status_says_whether_certificates_are_checked() {
     assert_eq!(status("plain")["tls"], json!("off"));
     assert_eq!(status("local")["tls"], json!("off"));
     assert_eq!(status("ch")["tls"], json!("off"));
+}
+
+/// `sslmode = prefer` lets PostgreSQL, MySQL and SQL Server carry on in
+/// plain text when the server offers no TLS, so until a connection has been
+/// made status cannot say TLS is on: it says `may be off`. Where `prefer`
+/// still requires TLS away from this machine (Cassandra), it is verified.
+/// (DIST-003)
+#[test]
+fn status_says_tls_may_be_off_where_prefer_can_fall_back() {
+    let dir = Dir::new("status-tls-prefer");
+    let config = dir.0.join("gridpnt");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("connections.ini"),
+        "[pg]\ntype = postgres\nhost = 192.0.2.1\ndatabase = app\nsslmode = prefer\n\
+         [my]\ntype = mysql\nhost = 192.0.2.1\nsslmode = prefer\n\
+         [ms]\ntype = mssql\nhost = 192.0.2.1\ndatabase = app\nsslmode = prefer\n\
+         [cql]\ntype = cassandra\nhost = 192.0.2.1\nsslmode = prefer\n",
+    )
+    .unwrap();
+    let status =
+        |name: &str| -> Json { serde_json::from_slice(&gridpnt(&dir, &["status", name, "--json"]).stdout).unwrap() };
+    for name in ["pg", "my", "ms"] {
+        assert_eq!(status(name)["tls"], json!("may be off"), "{name}");
+    }
+    assert_eq!(status("cql")["tls"], json!("verified"));
+
+    // A connection made since says what was negotiated, in a note beside
+    // the catalog, which status reads without connecting.
+    let note = |name: &str, tls: &str| {
+        CatalogCache::unread(config.join(format!("catalog-{name}.json"))).record_negotiated_tls(tls);
+    };
+    note("pg", "off");
+    note("my", "verified");
+    assert_eq!(status("pg")["tls"], json!("off"));
+    assert_eq!(status("my")["tls"], json!("verified"));
+    note("pg", "verified");
+    assert_eq!(status("pg")["tls"], json!("verified"));
+    // Where the definition settles it, a note says nothing.
+    note("cql", "off");
+    assert_eq!(status("cql")["tls"], json!("verified"));
+}
+
+/// An agent's status reports what its open connection negotiated: with
+/// `sslmode = prefer`, a server offering no TLS means plain text. (DIST-003)
+#[test]
+fn an_agents_status_reports_the_tls_its_connection_negotiated() {
+    use gridpnt::backend::postgres::Postgres;
+    use gridpnt::config::SslMode;
+    let server = pg_mock::FakePg::start(pg_mock::AuthMode::Trust, "");
+    let settings = gridpnt::config::Postgres {
+        host: "127.0.0.1".into(),
+        port: server.port,
+        database: "app".into(),
+        user: Some("alice".into()),
+        sslmode: Some(SslMode::Prefer),
+        sslcert: None,
+        sslkey: None,
+        trust_server_certificate: false,
+        tls: Default::default(),
+        auth: gridpnt::config::PostgresAuth::Standard,
+        spn: None,
+        pins: Vec::new(),
+    };
+    let pg = Postgres::connect("pg".into(), &settings).unwrap();
+    let session = AgentSession::with_cache(
+        Box::new(pg),
+        "pg".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::disabled(),
+    )
+    .with_network(true)
+    .with_tls(gridpnt::config::TLS_MAY_BE_OFF);
+    assert_eq!(session.status()["tls"], json!("off"));
 }

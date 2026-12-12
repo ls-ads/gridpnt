@@ -569,3 +569,107 @@ fn firebase_samples_fields_only_with_spend_and_confirm() {
     // `$key` is every child's own.
     assert_sampling_is_gated(open, &["people"], 1, samples);
 }
+
+/// Refused for want of the spend power before anything is sent: the gate
+/// is asked first, so a host nothing answers at is never reached.
+fn assert_refused_unsent(backend: Box<dyn Backend>, statement: &str) {
+    assert!(backend.statement_cost().is_some(), "may be billed");
+    let refused = session(backend, false).run_query(statement).unwrap_err();
+    assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+}
+
+/// A connection whose type a billed service speaks, at a host that is not
+/// recognised as one of one's own, may be that service under another name
+/// (a FIPS or VPC endpoint, a custom domain), so its statements are gated
+/// until the person marks it `billed = off`. A host on this machine or a
+/// private network bills nothing. (SAFE-008, IFACE-015)
+#[test]
+fn a_type_a_billed_service_speaks_is_gated_unless_its_host_is_ones_own() {
+    use gridpnt::backend::cassandra::Cassandra;
+    use gridpnt::backend::libsql::{Credentials, LibSql};
+    use gridpnt::backend::redis::Redis;
+    use gridpnt::config::{Cassandra as CqlSettings, CqlFlavor};
+
+    let server = redis_mock::FakeRedis::start();
+    for host in ["cache.example.com", "redis.internal.example.net"] {
+        let mut settings = server.settings();
+        settings.host = host.into();
+        assert_refused_unsent(Box::new(Redis::from_config("cache".into(), &settings)), "GET k");
+    }
+    for host in ["127.0.0.1", "localhost", "10.0.0.5", "192.168.1.20", "redis"] {
+        let mut settings = server.settings();
+        settings.host = host.into();
+        assert_eq!(
+            Redis::from_config("cache".into(), &settings).statement_cost(),
+            None,
+            "{host}"
+        );
+    }
+
+    let cql = |host: &str| CqlSettings {
+        flavor: CqlFlavor::Cassandra,
+        host: host.into(),
+        port: 9142,
+        user: None,
+        keyspace: None,
+        sslmode: None,
+        trust_server_certificate: false,
+        tls: Default::default(),
+        pins: Vec::new(),
+    };
+    for host in [
+        "cassandra-fips.us-east-1.amazonaws.com",
+        "vpce-0abc.cassandra.us-east-1.vpce.amazonaws.com",
+        "acct.cassandra.cosmos.azure.com",
+        "cql.example.com",
+    ] {
+        let backend = Cassandra::from_config("cql".into(), &cql(host)).unwrap();
+        assert_refused_unsent(Box::new(backend), "SELECT * FROM ks.t");
+    }
+    assert_eq!(
+        Cassandra::from_config("cql".into(), &cql("10.1.2.3"))
+            .unwrap()
+            .statement_cost(),
+        None
+    );
+
+    let libsql = |url: &str| {
+        let creds = Credentials {
+            base_url: url.into(),
+            auth_token: None,
+            trust_server_certificate: false,
+        };
+        LibSql::new("db".into(), creds, &[])
+    };
+    assert_refused_unsent(Box::new(libsql("https://db.example.com")), "SELECT 1");
+    assert_eq!(libsql("http://127.0.0.1:8080").statement_cost(), None);
+}
+
+/// `billed = off`, the person's word that a connection bills nothing by
+/// the statement, lifts the spend gate: statements and samples run without
+/// the spend power or confirmation. (SAFE-008, IFACE-015)
+#[test]
+fn billed_off_lifts_the_gate() {
+    use gridpnt::backend::redis::Redis;
+    let server = redis_mock::FakeRedis::start();
+    let mut settings = server.settings();
+    settings.serverless = true;
+    let backend = Redis::from_config("cache".into(), &settings);
+    assert!(backend.statement_cost().is_some());
+    let mut unbilled = session(Box::new(backend), false).with_billed(false);
+    unbilled.run_query("GET greeting").unwrap();
+    assert_eq!(server.commands().iter().filter(|a| a[0] == b"GET").count(), 1);
+
+    // Samples too: Firestore learns fields from its documents unasked.
+    use gridpnt::backend::firestore::{Access, Auth, Firestore};
+    let server = gcp_mock::FakeGcp::start();
+    let access = Access {
+        base_url: server.url.clone(),
+        auth: Auth::Emulator(Some("Bearer owner")),
+        trust_server_certificate: false,
+    };
+    let firestore = Firestore::new("app".into(), access, "p", "(default)", &[]).unwrap();
+    let mut unbilled = session(Box::new(firestore), false).with_billed(false);
+    let (columns, note) = shown_columns(&mut unbilled, &["people"], json!({}));
+    assert!(columns > 0 && note.is_none(), "sampled without spend or confirm");
+}

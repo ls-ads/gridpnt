@@ -18,6 +18,29 @@ const BATCH_SIZE: usize = 64;
 /// is an unbounded sweep nobody confirmed. 100 calls of COUNT 1000 look at
 /// about 100,000 keys; past that the list says it is incomplete. (SAFE-008)
 const SCAN_CALLS: usize = 100;
+/// The most keys one listing asks the type and TTL of, two commands each.
+/// The keys found past them are listed without a type, and the list says
+/// it is incomplete; opening one asks its type then. (SAFE-008)
+const TYPED_KEYS: usize = 500;
+/// What a key listed without its type says.
+const UNTYPED: &str = "type not asked";
+
+/// The commands one listing may still send, SCAN, TYPE and TTL together,
+/// shared by every primary of a cluster: at most `SCAN_CALLS` scans and
+/// `TYPED_KEYS` keys typed, 1,100 commands in all. (SAFE-008)
+pub(super) struct Budget {
+    scans: usize,
+    typed: usize,
+}
+
+impl Budget {
+    pub fn new() -> Self {
+        Budget {
+            scans: SCAN_CALLS,
+            typed: TYPED_KEYS,
+        }
+    }
+}
 
 pub(super) fn databases(conn: &mut Connection, configured: u32) -> Result<Vec<CatalogNode>> {
     let mut dbs = BTreeSet::from([configured]);
@@ -58,19 +81,18 @@ pub(super) struct Keys {
     incomplete: bool,
 }
 
-pub(super) fn scan(conn: &mut Connection, pins: &[String]) -> Result<Keys> {
+pub(super) fn scan(conn: &mut Connection, pins: &[String], budget: &mut Budget) -> Result<Keys> {
     let mut keys = Keys::default();
     let mut bytes = BYTE_LIMIT;
     let default_pattern = ["*".to_string()];
-    let mut calls = 0;
     for pattern in if pins.is_empty() { &default_pattern } else { pins } {
         let mut cursor = "0".to_string();
         loop {
-            if calls == SCAN_CALLS {
+            if budget.scans == 0 {
                 keys.incomplete = true;
                 return Ok(keys);
             }
-            calls += 1;
+            budget.scans -= 1;
             conn.send(&["SCAN", &cursor, "MATCH", pattern, "COUNT", "1000"])?;
             let r = conn.reader();
             let first = resp::head(r, BYTE_LIMIT)?;
@@ -147,10 +169,32 @@ impl KeyType {
 
 pub(super) type Types = BTreeMap<String, KeyType>;
 
-pub(super) fn details(conn: &mut Connection, keys: Keys) -> Result<(Vec<CatalogNode>, Types)> {
+/// The keys found, each with its type and TTL while the budget lasts, and
+/// whether the list is incomplete: keys left unfound, or listed untyped.
+/// The caller sorts them and adds `incomplete_notice` once.
+pub(super) fn details(
+    conn: &mut Connection,
+    keys: Keys,
+    budget: &mut Budget,
+) -> Result<(Vec<CatalogNode>, Types, bool)> {
     let mut nodes = Vec::new();
     let mut types = Types::new();
-    let keys_vec: Vec<_> = keys.names.into_iter().collect();
+    let mut keys_vec: Vec<_> = keys.names.into_iter().collect();
+    let mut incomplete = keys.incomplete;
+    // Past the budget, keys are listed by name alone.
+    let untyped = keys_vec.split_off(budget.typed.min(keys_vec.len()));
+    budget.typed -= keys_vec.len();
+    if !untyped.is_empty() {
+        incomplete = true;
+    }
+    for key in &untyped {
+        nodes.push(CatalogNode {
+            name: name(key),
+            detail: UNTYPED.into(),
+            kind: NodeKind::Table,
+            has_children: false,
+        });
+    }
     for batch in keys_vec.chunks(BATCH_SIZE) {
         let mut commands = Vec::new();
         for key in batch {
@@ -181,16 +225,17 @@ pub(super) fn details(conn: &mut Connection, keys: Keys) -> Result<(Vec<CatalogN
         }
         conn.discard = false;
     }
-    nodes.sort_by(|a, b| a.name.cmp(&b.name));
-    if keys.incomplete {
-        nodes.push(CatalogNode {
-            name: INCOMPLETE.into(),
-            kind: NodeKind::Schema,
-            has_children: false,
-            detail: String::new(),
-        });
+    Ok((nodes, types, incomplete))
+}
+
+/// The entry that ends a listing that is incomplete.
+pub(super) fn incomplete_notice() -> CatalogNode {
+    CatalogNode {
+        name: INCOMPLETE.into(),
+        kind: NodeKind::Schema,
+        has_children: false,
+        detail: String::new(),
     }
-    Ok((nodes, types))
 }
 
 pub(super) fn type_name(reply: Reply) -> Result<String> {

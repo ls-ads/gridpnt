@@ -16,6 +16,15 @@ use crate::{config, guard};
 use catalog::{KeyType, Types};
 
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a key listing is reused rather than sent again. (SAFE-008)
+const LISTING_REUSE: Duration = Duration::from_secs(30);
+
+/// The last key listing, kept for `LISTING_REUSE`.
+struct Listed {
+    db: u32,
+    at: Instant,
+    nodes: Vec<CatalogNode>,
+}
 
 pub struct Redis {
     label: String,
@@ -29,6 +38,7 @@ pub struct Redis {
     /// Why each command costs money, on a service that bills per command:
     /// ElastiCache Serverless or Upstash (SAFE-008, IFACE-015).
     statement_cost: Option<&'static str>,
+    listed: Option<Listed>,
 }
 
 /// Vector-set commands (Redis 8), named without a module prefix.
@@ -83,6 +93,7 @@ impl Redis {
             types: Types::new(),
             read_only_commands: HashSet::new(),
             statement_cost: statement_cost(cfg),
+            listed: None,
         }
     }
 
@@ -119,12 +130,13 @@ impl Redis {
 
 /// Why each command on `cfg` costs money: a cache the person marked
 /// `serverless = on` is ElastiCache Serverless, whatever its host; any
-/// other is known by its host, if at all.
+/// other is known by its host, or may bill unless its host is plainly
+/// one's own.
 fn statement_cost(cfg: &config::Redis) -> Option<&'static str> {
     if cfg.serverless {
         Some(billing::ELASTICACHE_SERVERLESS)
     } else {
-        billing::by_host(&cfg.host)
+        billing::may_bill(&cfg.host, billing::MAY_BE_REDIS)
     }
 }
 
@@ -155,34 +167,62 @@ impl Backend for Redis {
             }
             [db] => {
                 let db = database(db)?;
+                // A refresh soon after a listing reuses it: on a service that
+                // bills each command, refreshing in a loop would otherwise
+                // send a listing's commands again and again. (SAFE-008)
+                if let Some(listed) = self
+                    .listed
+                    .as_ref()
+                    .filter(|l| l.db == db && l.at.elapsed() < LISTING_REUSE)
+                {
+                    return Ok(listed.nodes.clone());
+                }
                 let start = Instant::now();
                 let pins = self.session.cfg.pins.clone();
+                // One budget of commands for the whole listing. (SAFE-008)
+                let mut budget = catalog::Budget::new();
+                let mut nodes = Vec::new();
+                let mut types = Types::new();
+                let mut incomplete = false;
                 // A cluster spreads keys over its primaries: browse each one,
                 // asking every key's type of the node that holds it. (DB-042)
                 if let Some(primaries) = self.session.primaries(CATALOG_TIMEOUT)? {
-                    let mut nodes = Vec::new();
-                    let mut types = Types::new();
                     for primary in primaries {
+                        let mut node = wire::Session::new(&primary);
                         let remaining = CATALOG_TIMEOUT.saturating_sub(start.elapsed());
-                        let (found, found_types) = wire::Session::new(&primary).run(0, remaining, |conn| {
-                            let keys = catalog::scan(conn, &pins)?;
-                            catalog::details(conn, keys)
-                        })?;
+                        let keys = node.run(0, remaining, |conn| catalog::scan(conn, &pins, &mut budget))?;
+                        // A separate run: one cut short leaves the rest of
+                        // its SCAN reply unread, and the next connects anew.
+                        let remaining = CATALOG_TIMEOUT.saturating_sub(start.elapsed());
+                        let (found, found_types, cut) =
+                            node.run(0, remaining, |conn| catalog::details(conn, keys, &mut budget))?;
                         nodes.extend(found);
                         types.extend(found_types);
+                        incomplete |= cut;
                     }
-                    nodes.sort_by(|a, b| a.name.cmp(&b.name));
-                    self.types_db = db;
-                    self.types = types;
-                    return Ok(nodes);
+                } else {
+                    let keys = self
+                        .session
+                        .run(db, CATALOG_TIMEOUT, |conn| catalog::scan(conn, &pins, &mut budget))?;
+                    let remaining = CATALOG_TIMEOUT.saturating_sub(start.elapsed());
+                    let (found, found_types, cut) = self
+                        .session
+                        .run(db, remaining, |conn| catalog::details(conn, keys, &mut budget))?;
+                    nodes = found;
+                    types = found_types;
+                    incomplete = cut;
                 }
-                let keys = self
-                    .session
-                    .run(db, CATALOG_TIMEOUT, |conn| catalog::scan(conn, &pins))?;
-                let remaining = CATALOG_TIMEOUT.saturating_sub(start.elapsed());
-                let (nodes, types) = self.session.run(db, remaining, |conn| catalog::details(conn, keys))?;
+                nodes.sort_by(|a, b| a.name.cmp(&b.name));
+                if incomplete {
+                    nodes.push(catalog::incomplete_notice());
+                }
                 self.types_db = db;
                 self.types = types;
+                self.listed = Some(Listed {
+                    db,
+                    at: Instant::now(),
+                    nodes: nodes.clone(),
+                });
                 Ok(nodes)
             }
             _ => Ok(Vec::new()),

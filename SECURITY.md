@@ -44,10 +44,16 @@ replacement for database access controls:
   agents.
 - **Billed services.** On a service that bills each statement or read, an
   agent's statements, and the document samples some stores learn fields
-  from, need the `spend` power and `confirm: true`. Listing the names in the
-  catalog (tables, collections, keys) is not confirmed: those are metadata
-  calls, which these services bill at metadata rates, and a Redis listing
-  sends a fixed number of `SCAN` calls at most. See
-  [AI agents](docs/agents.md).
+  from, need the `spend` power and `confirm: true`. A connection of a type
+  such a service speaks (PostgreSQL, MySQL, SQL Server, CQL, MongoDB,
+  Redis, libSQL) is taken to be billed unless its host is plainly the
+  person's own (this machine, a private address, a local name), since the
+  services' host names change; the person says otherwise with
+  `billed = off`, which on an allowed connection needs the name typed at a
+  terminal. A Snowflake warehouse whose state cannot be told is warned
+  about as a suspended one is. Listing the names in the catalog (tables,
+  collections, keys) is not confirmed: those are metadata calls, which
+  these services bill at metadata rates, and a Redis listing sends at most
+  1,100 commands in all. See [AI agents](docs/agents.md).
 - **Hardening.** No `unsafe` code (`#![forbid(unsafe_code)]`), OS trust-store
   TLS verification (`rustls-platform-verifier`), and zero telemetry.
