@@ -31,10 +31,13 @@
 //! which setting names a key is not something a list of words can know,
 //! so none is kept. Any other statement that carries a credential (a
 //! password, a secret, a key, a token) and data loaded inline rather than
-//! as a `VALUES` list keep only their kind.
+//! as a `VALUES` list keep only their kind. None of these keeps its
+//! length: how long a statement holding a key is gives away a little of
+//! the key.
 //!
 //! Everything else keeps only its kind: the first keyword or command word
-//! and its length, such as `SELECT (63 characters)`.
+//! and its length, such as `SELECT (63 characters)`; the length too is
+//! left out where the text may hold a credential or inline data.
 
 use crate::guard::{self, QueryLanguage as L};
 use std::collections::BTreeSet;
@@ -79,7 +82,8 @@ pub fn shape(dialect: &Dialect, text: &str, fields: &dyn Fn(Option<&str>) -> Vec
     let masked = match dialect.language {
         L::Sql if MASKED_SQL.contains(&dialect.id) => sql_shape(dialect.id, text).map(|shape| match shape {
             SqlShape::Masked(masked) => masked,
-            SqlShape::Named(named) => format!("{named} {}", characters(text)),
+            SqlShape::Named(named) => named,
+            SqlShape::Kind => first_word(dialect.language, text).unwrap_or_default(),
         }),
         L::Firestore | L::Mango | L::Vector | L::Etcd | L::AzureTable | L::Meilisearch | L::Rtdb | L::Mql => {
             json_shape(dialect.language, text, fields)
@@ -93,19 +97,43 @@ pub fn shape(dialect: &Dialect, text: &str, fields: &dyn Fn(Option<&str>) -> Vec
 }
 
 /// The statement's first keyword or command word, if it names no value,
-/// and its length in characters.
+/// and its length in characters. The length is left out where the text
+/// may hold a password or a key (see [`may_hold_secret`]): how long it is
+/// gives away a little of it.
 fn kind_only(language: L, text: &str) -> String {
-    let length = characters(text);
-    match first_word(language, text) {
+    let word = first_word(language, text);
+    if may_hold_secret(language, text) {
+        return word.unwrap_or_default();
+    }
+    let count = text.chars().count();
+    let length = format!("({count} character{})", if count == 1 { "" } else { "s" });
+    match word {
         Some(word) => format!("{word} {length}"),
         None => length,
     }
 }
 
-/// `text`'s length, as `(N characters)`.
-fn characters(text: &str) -> String {
-    let count = text.chars().count();
-    format!("({count} character{})", if count == 1 { "" } else { "s" })
+/// Words that start a statement which, read or not, may set or carry a
+/// credential or load data inline: a setting, an attach, a connection, a
+/// `CREATE` or `ALTER` (of a user, a secret ...), a `GRANT ... IDENTIFIED
+/// BY`, a `COPY` with keys, a replication source, an `INSERT`; and other
+/// languages' ways to make a user with a password, SurrealQL's `DEFINE
+/// USER` and Neo4j's `CALL dbms.security.createUser`.
+const SECRET_STARTS: &[&str] = &[
+    "SET", "PRAGMA", "ATTACH", "CONNECT", "CREATE", "ALTER", "GRANT", "COPY", "CHANGE", "INSERT", "REPLACE", "UPSERT",
+    "DEFINE", "CALL",
+];
+
+/// Whether text that is logged by its kind alone may hold a password, a
+/// key or inline data, judged by the first word of each part between
+/// `;`s. Text gridpnt could not read is split crudely: a `;` inside a
+/// string only makes more parts to judge.
+fn may_hold_secret(language: L, text: &str) -> bool {
+    text.split(';').any(|part| match first_word(language, part) {
+        Some(word) if language == L::Redis => REDIS_CREDENTIAL_COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(&word)),
+        Some(word) => SECRET_STARTS.iter().any(|w| w.eq_ignore_ascii_case(&word)),
+        None => false,
+    })
 }
 
 /// The word that says what a statement does. In SPL a search starts with
@@ -128,9 +156,13 @@ fn first_word(language: L, text: &str) -> Option<String> {
         | L::Rtdb
         | L::Mql => return None,
         // A word Redis does not know may be a key or a value.
+        // A credential command is named by gridpnt's own list.
         L::Redis => {
             let word = rest.split_whitespace().next()?;
-            return redis_command(word).map(str::to_string);
+            let credential = REDIS_CREDENTIAL_COMMANDS.iter().find(|c| c.eq_ignore_ascii_case(word));
+            return credential
+                .map(|c| c.to_string())
+                .or_else(|| redis_command(word).map(str::to_string));
         }
         _ => skip_comments(rest),
     };
@@ -181,6 +213,9 @@ enum SqlShape {
     Masked(String),
     /// One statement's kind and target name alone, as `SET a.b`.
     Named(String),
+    /// Only the text's kind, with no length: a statement in it carries a
+    /// credential or loads data inline.
+    Kind,
 }
 
 /// A SQL statement with every string and number replaced by `?` and its
@@ -219,14 +254,14 @@ fn sql_shape(id: &str, text: &str) -> Option<SqlShape> {
     match named.as_slice() {
         [Some(named)] => return Some(SqlShape::Named(named.clone())),
         // Among other statements, the text keeps only its kind.
-        named if named.iter().any(Option::is_some) => return None,
+        named if named.iter().any(Option::is_some) => return Some(SqlShape::Kind),
         _ => {}
     }
     if statements.iter().any(|tokens| {
         let words = upper_words(tokens);
         carries_credential(&words) || loads_inline(&words)
     }) {
-        return None;
+        return Some(SqlShape::Kind);
     }
     Some(SqlShape::Masked(render(&parts)))
 }

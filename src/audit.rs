@@ -52,7 +52,10 @@ pub use literals::MASKED_SQL;
 /// its shape, with every literal value replaced by `?`, where gridpnt can
 /// read that dialect's literals for certain; otherwise only its kind, the
 /// first keyword or command word and its length, such as
-/// `SELECT (63 characters)`. So a value written in a filter is not stored
+/// `SELECT (63 characters)`. A statement that sets, attaches, connects,
+/// carries a credential or loads data inline keeps its kind, and the name
+/// of what it sets or makes where that is kept, with no length, such as
+/// `SET fs.s3a.access.key`. So a value written in a filter is not stored
 /// beside the database. The person may keep full statements instead, with
 /// `audit_statements = full`, which only they can turn on at a terminal.
 /// (AGENT-006, IFACE-020)

@@ -405,15 +405,10 @@ const CREDENTIAL_STATEMENTS: &[&str] = &[
 ];
 
 /// Whether `kept` is a statement's kind, and perhaps the name of what it
-/// sets or makes, and its length: `CREATE STAGE s (N characters)`.
-fn is_kind_and_name(text: &str, kept: &str) -> bool {
-    let count = text.chars().count();
-    let tail = format!(" ({count} characters)");
-    kept.strip_suffix(&tail).is_some_and(|words| {
-        words
-            .split(' ')
-            .all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "_.@".contains(c)))
-    })
+/// sets or makes, with no length: `CREATE STAGE s`.
+fn is_kind_and_name(kept: &str) -> bool {
+    kept.split(' ')
+        .all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "_.@".contains(c)))
 }
 
 #[test]
@@ -422,7 +417,7 @@ fn a_statement_that_carries_a_credential_keeps_only_its_kind() {
         for text in CREDENTIAL_STATEMENTS {
             let kept = logged(id, text);
             assert_no_canary(id, text, &kept);
-            assert!(is_kind_and_name(text, &kept), "{id}: {text} -> {kept}");
+            assert!(is_kind_and_name(&kept), "{id}: {text} -> {kept}");
         }
     }
     for text in [
@@ -435,7 +430,7 @@ fn a_statement_that_carries_a_credential_keeps_only_its_kind() {
     ] {
         let kept = logged("redis", text);
         assert_no_canary("redis", text, &kept);
-        assert!(is_kind_only(text, &kept), "redis: {text} -> {kept}");
+        assert_eq!(kept, text.split(' ').next().unwrap(), "redis: {text}");
     }
 }
 
@@ -455,7 +450,7 @@ fn inline_data_keeps_only_its_kind() {
         for text in INLINE_DATA {
             let kept = logged(id, text);
             assert_no_canary(id, text, &kept);
-            assert!(is_kind_only(text, &kept), "{id}: {text} -> {kept}");
+            assert!(is_kind_and_name(&kept) && !kept.contains(' '), "{id}: {text} -> {kept}");
         }
     }
     // A load written as `VALUES` or from a query keeps its shape.
@@ -561,12 +556,11 @@ const NAMED_ONLY: &[(&str, &str, &str)] = &[
     ("ALTER SERVER", "fs", "ALTER SERVER fs OPTIONS (SET host kanar246)"),
 ];
 
-/// `kind` and `target` as the log writes them for `text`.
-fn named(kind: &str, target: &str, text: &str) -> String {
-    let count = text.chars().count();
+/// `kind` and `target` as the log writes them, with no length.
+fn named(kind: &str, target: &str) -> String {
     match target {
-        "" => format!("{kind} ({count} characters)"),
-        target => format!("{kind} {target} ({count} characters)"),
+        "" => kind.to_string(),
+        target => format!("{kind} {target}"),
     }
 }
 
@@ -576,7 +570,7 @@ fn settings_connections_and_credential_holders_keep_their_kind_and_name_only() {
         for (kind, target, text) in NAMED_ONLY {
             let kept = logged(id, text);
             assert_no_canary(id, text, &kept);
-            assert_eq!(kept, named(kind, target, text), "{id}: {text}");
+            assert_eq!(kept, named(kind, target), "{id}: {text}");
         }
     }
     for id in KIND_ONLY_SQL {
@@ -587,9 +581,7 @@ fn settings_connections_and_credential_holders_keep_their_kind_and_name_only() {
     // Among other statements, the text keeps only its first kind.
     let text = "SELECT a FROM t; SET fs.s3a.access.key = kanar247";
     for id in MASKED_SQL {
-        let kept = logged(id, text);
-        assert_no_canary(id, text, &kept);
-        assert!(is_kind_only(text, &kept), "{id}: {kept}");
+        assert_eq!(logged(id, text), "SELECT", "{id}");
     }
 }
 
@@ -609,4 +601,68 @@ fn a_dollar_key_is_kept_only_when_the_language_defines_it() {
         kept,
         r#"{"aggregate":"?","pipeline":[{"$match":{"?":?,"age":{"$gt":?}}}]}"#
     );
+}
+
+/// A statement that holds a password or a key, or data loaded inline,
+/// is logged by its kind (and target name where one is kept) with no
+/// length: how long it is gives away a little of what it holds.
+#[test]
+fn a_statement_that_may_hold_a_secret_is_logged_without_its_length() {
+    for (id, text, kept) in [
+        ("postgres", "SET fs.s3a.access.key = kanar260", "SET fs.s3a.access.key"),
+        ("spark", "SET fs.s3a.access.key = kanar261", "SET fs.s3a.access.key"),
+        ("mysql", "CREATE USER kanar262 IDENTIFIED BY 'kanar263'", "CREATE USER"),
+        ("sqlite", "PRAGMA key = 'kanar264'", "PRAGMA key"),
+        ("oracle", "CONNECT kanar265/kanar266@kanar267", "CONNECT"),
+        ("mysql", "GRANT ALL ON db.* TO u IDENTIFIED BY kanar268", "GRANT"),
+        ("redshift", "COPY t FROM 's3://b' ACCESS_KEY_ID kanar269", "COPY"),
+        ("clickhouse", "INSERT INTO t FORMAT CSV kanar270,kanar271", "INSERT"),
+        (
+            "postgres",
+            "SELECT 1; ALTER USER kanar272 PASSWORD 'kanar273'",
+            "SELECT",
+        ),
+        // Text the lexers cannot read, and dialects without a corpus.
+        ("postgres", "SET x = $$kanar274$$", "SET"),
+        ("db2", "SET x = kanar275", "SET"),
+        ("redis", "AUTH kanar276", "AUTH"),
+        ("redis", "CONFIG SET requirepass kanar277", "CONFIG"),
+        // Other languages' own ways to make a user with a password.
+        (
+            "surrealql",
+            "DEFINE USER kanar278 ON ROOT PASSWORD 'kanar279'",
+            "DEFINE",
+        ),
+        (
+            "cypher",
+            "CALL dbms.security.createUser('kanar286', 'kanar287')",
+            "CALL",
+        ),
+    ] {
+        assert_eq!(logged(id, text), kept, "{id}: {text}");
+    }
+}
+
+/// Decided, not overlooked: a secret's, a stage's and a server's own name
+/// is kept, so the log says which one was made or changed. Only what
+/// follows the name may be a value, and none of that is kept. A user's,
+/// role's or login's name is not kept: it is half of a login.
+#[test]
+fn a_secrets_stages_and_servers_name_is_kept_by_design() {
+    for id in MASKED_SQL {
+        for (text, kept) in [
+            ("CREATE SECRET s (TYPE s3, SECRET kanar280)", "CREATE SECRET s"),
+            (
+                "CREATE STAGE st URL = 's3://kanar281' CREDENTIALS = (AWS_KEY_ID = kanar282)",
+                "CREATE STAGE st",
+            ),
+            (
+                "CREATE SERVER fs FOREIGN DATA WRAPPER w OPTIONS (password 'kanar283')",
+                "CREATE SERVER fs",
+            ),
+            ("CREATE USER kanar284 PASSWORD 'kanar285'", "CREATE USER"),
+        ] {
+            assert_eq!(logged(id, text), kept, "{id}: {text}");
+        }
+    }
 }
