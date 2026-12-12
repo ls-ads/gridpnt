@@ -4,6 +4,9 @@
 //! have it.
 #![cfg(unix)]
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::path::{Path, PathBuf};
 
 use gridpnt::backend::{CatalogNode, NodeKind};
@@ -15,6 +18,10 @@ use std::time::{Duration, Instant};
 /// touched.
 struct Tmux {
     socket: String,
+    /// The home folders the server, and all it runs, gets: the test's own.
+    /// PATH stays the test's, since the windows run tmux, sleep and ssh
+    /// (the exception for tests that need the real tmux).
+    isolated: isolated::Isolated,
 }
 
 impl Tmux {
@@ -26,6 +33,7 @@ impl Tmux {
             .filter(|o| o.status.success())?;
         let tmux = Tmux {
             socket: format!("gridpnt-{name}-{}", std::process::id()),
+            isolated: isolated::Isolated::new(name),
         };
         // The server and a first window, started before anything is timed.
         let out = tmux.run(&["new-session", "-d", "-x", "120", "-y", "30", "-s", "t", "sleep 600"]);
@@ -37,6 +45,7 @@ impl Tmux {
         Command::new("tmux")
             .args(["-L", &self.socket, "-f", "/dev/null"])
             .args(args)
+            .envs(self.isolated.homes())
             .env_remove("TMUX")
             .output()
             .unwrap()
@@ -263,9 +272,12 @@ fn the_grid_works_in_nested_tmux() {
 
 /// Over SSH inside tmux: the grid runs on the far side of `ssh -tt`, which
 /// gives it a pseudo-terminal of its own, and draws, takes keys and quits
-/// (DIST-004). It needs an SSH server on localhost that takes the person's
-/// key without a prompt; CI starts one and sets GRIDPNT_SSH_TEST, and
-/// elsewhere the test says so and passes.
+/// (DIST-004). It needs an SSH server on localhost that takes a key made
+/// for the test, named by GRIDPNT_SSH_TEST_KEY, without a prompt; CI starts
+/// one and sets GRIDPNT_SSH_TEST, and elsewhere the test says so and
+/// passes. The client reads nothing of the person's: an empty config file,
+/// only that key, no agent, and known hosts in the test's own folder. On
+/// the far side the grid gets a home of the test's own as well.
 #[test]
 fn the_grid_works_over_ssh_in_tmux() {
     if std::env::var_os("GRIDPNT_SSH_TEST").is_none() {
@@ -280,9 +292,20 @@ fn the_grid_works_over_ssh_in_tmux() {
     let Some(tmux) = tmux_or_skip("ssh") else { return };
     let home = home("ssh");
     let db = database(&home, 3);
+    let key = std::env::var("GRIDPNT_SSH_TEST_KEY").expect("GRIDPNT_SSH_TEST_KEY names the test's own key");
+    let config = home.join("ssh_config");
+    std::fs::write(&config, "").unwrap();
+    let far_home = home.join("far-home");
+    std::fs::create_dir_all(&far_home).unwrap();
     let remote = format!(
-        "ssh -tt -o BatchMode=yes -o StrictHostKeyChecking=accept-new localhost '{}'",
-        command(&db, &home)
+        "ssh -tt -F '{config}' -o BatchMode=yes -o IdentitiesOnly=yes -i '{key}' -o IdentityAgent=none \
+         -o UserKnownHostsFile='{known}' -o GlobalKnownHostsFile=/dev/null \
+         -o StrictHostKeyChecking=accept-new localhost 'HOME={far} XDG_CONFIG_HOME={far} \
+         XDG_CACHE_HOME={far} XDG_STATE_HOME={far} XDG_DATA_HOME={far} {}'",
+        command(&db, &home),
+        config = config.display(),
+        known = home.join("known_hosts").display(),
+        far = far_home.display(),
     );
     tmux.new_window("ssh", &remote);
     tmux.wait_for("t:ssh", "t00000");
@@ -336,7 +359,9 @@ fn a_proposal_is_applied_at_a_terminal_with_errors_sent_to_a_file() {
     let home = home("apply");
     let db = database(&home, 1);
     let gridpnt = env!("CARGO_BIN_EXE_gridpnt");
-    let added = Command::new(gridpnt)
+    let added = tmux
+        .isolated
+        .gridpnt()
         .args(["proposal", "add", db.to_str().unwrap(), "SELECT 6 * 7", "--json"])
         .env("GRIDPNT_HOME", &home)
         .output()

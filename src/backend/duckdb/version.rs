@@ -20,7 +20,8 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) fn check() -> Result<Version> {
     // `-init` keeps a ~/.duckdbrc from running; every release accepts it.
-    let mut cmd = crate::backend::proxy::command("duckdb");
+    let mut cmd =
+        crate::backend::proxy::command("duckdb").map_err(|e| format!("cannot run duckdb -version: {e}. {INSTALL}"))?;
     cmd.args(["-init", NULL_DEVICE, "-version"]);
     let (status, stdout, stderr) =
         process::run_bounded(cmd, CHECK_TIMEOUT).map_err(|e| format!("cannot run duckdb -version: {e}. {INSTALL}"))?;

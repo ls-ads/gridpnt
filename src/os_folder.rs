@@ -268,23 +268,31 @@ fn absolute(folder: String) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
 
+    // These ask the system itself: every test run sets GRIDPNT_TEST_OWN_FOLDER
+    // and GRIDPNT_TEST_OWN_HOME (.cargo/config.toml), which the public
+    // functions would answer with instead.
+
     #[test]
     fn the_folder_is_absolute_and_ends_in_gridpnt() {
-        let dir = config_dir().expect("the test machine reports a config folder");
+        let dir = home_config()
+            .map(|base| base.join("gridpnt"))
+            .expect("the test machine reports a config folder");
         assert!(dir.is_absolute(), "{}", dir.display());
         assert!(dir.ends_with("gridpnt"), "{}", dir.display());
     }
 
     #[test]
     fn the_home_is_absolute() {
-        let own = home().expect("the test machine reports a home folder");
+        let own = own_home().expect("the test machine reports a home folder");
         assert!(own.home.is_absolute(), "{}", own.home.display());
         assert_eq!(own.app_data.is_some(), cfg!(windows));
     }
 
     #[test]
     fn the_cache_folder_is_absolute_and_ends_in_gridpnt() {
-        let dir = cache_dir().expect("the test machine reports a cache folder");
+        let dir = home_cache()
+            .map(|base| base.join("gridpnt"))
+            .expect("the test machine reports a cache folder");
         assert!(dir.is_absolute(), "{}", dir.display());
         assert!(dir.ends_with("gridpnt"), "{}", dir.display());
     }

@@ -8,7 +8,6 @@
 //! and even then the allowance stays the person's to give.
 
 use std::path::Path;
-use std::process::Command;
 
 use serde_json::{Value as Json, json};
 
@@ -129,10 +128,8 @@ pub fn run(snippet: &Json, folder: &Path) -> Result<Json, String> {
     let register = &snippet["register"];
     if let Some(words) = register["command"].as_array() {
         let words: Vec<&str> = words.iter().filter_map(Json::as_str).collect();
-        let status = Command::new(words[0])
-            .args(&words[1..])
-            .current_dir(folder)
-            .status()
+        let status = crate::host_program::command(words[0])
+            .and_then(|mut command| command.args(&words[1..]).current_dir(folder).status())
             .map_err(|e| format!("cannot run {}: {e}; is it installed and on PATH?", words[0]))?;
         if !status.success() {
             return Err(format!("{} exited with {status}", words.join(" ")));

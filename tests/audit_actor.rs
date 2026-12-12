@@ -8,9 +8,11 @@ mod common;
 #[path = "common/dir.rs"]
 mod dir;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::fs;
 use std::io::Cursor;
-use std::process::Command;
 use std::time::Duration;
 
 use common::TempDb;
@@ -120,7 +122,9 @@ fn the_command_line_is_named_cli_script_when_not_at_a_terminal() {
     let dir = Dir::new("cli");
     let db = TempDb::new(0);
     fs::create_dir_all(&dir.0).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("audit-actor");
+    let out = isolated
+        .gridpnt()
         .args(["catalog", "list", db.path.to_str().unwrap()])
         .env("XDG_CONFIG_HOME", &dir.0)
         .env("XDG_CACHE_HOME", &dir.0)
@@ -296,7 +300,9 @@ fn the_language_server_records_nothing() {
     for message in &messages {
         gridpnt::lsp::write_message(&mut input, message).unwrap();
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("audit-actor");
+    let mut child = isolated
+        .gridpnt()
         .args(["lsp", db.path.to_str().unwrap()])
         .env("GRIDPNT_HOME", &home)
         .stdin(Stdio::piped())

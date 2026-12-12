@@ -265,8 +265,7 @@ fn cli_token(host: &str, profile: Option<&str>) -> Result<String> {
     };
     let login = format!("databricks auth login {flag} {target}");
     match crate::backend::proxy::command("databricks")
-        .args(["auth", "token", flag, target, "--output", "json"])
-        .output()
+        .and_then(|mut cmd| cmd.args(["auth", "token", flag, target, "--output", "json"]).output())
     {
         Ok(output) if output.status.success() => serde_json::from_slice::<OAuthTokenReply>(&output.stdout)
             .map(|parsed| parsed.access_token)
@@ -282,11 +281,16 @@ fn cli_token(host: &str, profile: Option<&str>) -> Result<String> {
             let said = said.trim().trim_start_matches("Error: ");
             Err(format!("the Databricks CLI gave no token ({said}). Try: {login}"))
         }
-        Err(_) => {
+        Err(error) => {
             if is_azure_databricks_host(host)
                 && let Ok(token) = auth_ext::az_access_token(&["--resource", AZURE_DATABRICKS_RESOURCE])
             {
                 return Ok(token);
+            }
+            // Missing is the usual case, answered below; any other reason
+            // (one a test build gives included) is said as it is.
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("could not run the Databricks CLI: {error}"));
             }
             let az_hint = if is_azure_databricks_host(host) {
                 ", or sign in with Azure CLI (`az login`)"

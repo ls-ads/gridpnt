@@ -47,6 +47,13 @@ fn native_client_stdin_results_and_process_tree() {
 #[test]
 fn missing_client_has_an_install_hint() {
     let ini = "[test]\ntype=db2\nuser=reader\ncli=db2\ndatabase=SAMPLE\ncli_path=gridpnt-missing-vendor-client";
+    // A test build may start only this, which is nowhere: the client is
+    // missing, as on a machine without it (src/host_program.rs).
+    gridpnt::host_program::allow_for_tests(
+        std::env::temp_dir()
+            .join("gridpnt-nowhere")
+            .join("gridpnt-missing-vendor-client"),
+    );
     let mut db = backend(
         ini,
         Credentials {

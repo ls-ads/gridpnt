@@ -8,9 +8,11 @@ mod dir;
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::fs;
 use std::io::Cursor;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::TempDb;
@@ -24,7 +26,9 @@ use gridpnt::privacy::AgentSession;
 use serde_json::{Value as Json, json};
 
 fn gridpnt(dir: &Dir, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("status");
+    isolated
+        .gridpnt()
         .args(args)
         .env("XDG_CONFIG_HOME", &dir.0)
         .env("XDG_CACHE_HOME", &dir.0)
@@ -309,9 +313,7 @@ fn status_billed_is_only_ever_a_listed_value() {
     use gridpnt::backend::billing::BilledStatus;
     let dir = Dir::new("status-billed-values");
     let config = dir.0.join("gridpnt");
-    let empty_path = dir.0.join("bin");
     fs::create_dir_all(&config).unwrap();
-    fs::create_dir_all(&empty_path).unwrap();
     let kinds = [
         "type = postgres\nhost = 10.0.0.5\ndatabase = app",
         "type = postgres\nhost = db.example.com\ndatabase = app",
@@ -338,25 +340,9 @@ fn status_billed_is_only_ever_a_listed_value() {
         }
     }
     fs::write(config.join("connections.ini"), ini).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
-    command.env_clear();
-    // Windows needs its own folder named to start a program at all.
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        command.env("SystemRoot", root);
-    }
-    let out = command
-        .args(["status", "--json"])
-        .env("PATH", &empty_path)
-        .env("HOME", &dir.0)
-        .env("USERPROFILE", &dir.0)
-        .env("APPDATA", &dir.0)
-        .env("LOCALAPPDATA", &dir.0)
-        .env("XDG_CONFIG_HOME", &dir.0)
-        .env("XDG_CACHE_HOME", &dir.0)
-        .env("XDG_STATE_HOME", &dir.0)
-        .env("XDG_DATA_HOME", &dir.0)
-        .output()
-        .unwrap();
+    // The file's own helper: PATH holds only stand-ins, and every home
+    // and settings folder is the test's own.
+    let out = gridpnt(&dir, &["status", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let all: Json = serde_json::from_slice(&out.stdout).unwrap();
     let listed: Vec<&str> = BilledStatus::ALL.iter().map(|s| s.as_str()).collect();

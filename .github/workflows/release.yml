@@ -57,14 +57,15 @@ jobs:
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --release --locked
-      - name: Release binary takes no test folder (IFACE-011)
-        # Test builds read GRIDPNT_TEST_OWN_FOLDER and GRIDPNT_TEST_OWN_HOME
-        # in place of the person's own folder and home; a release build must
-        # not, so their names must be absent (tests/standing_rules.rs checks
-        # this list against the source).
+      - name: Release binary takes no test folder and no stand-ins (IFACE-011)
+        # Test builds read GRIDPNT_TEST_OWN_FOLDER and GRIDPNT_TEST_OWN_HOME in
+        # place of the person's own folders, and start only the programs
+        # GRIDPNT_TEST_STANDINS allows (src/host_program.rs); a release build
+        # must do none of it, so none of the names may be in it
+        # (tests/standing_rules.rs checks this list against the source).
         shell: bash
         run: |
-          for name in GRIDPNT_TEST_OWN_FOLDER GRIDPNT_TEST_OWN_HOME; do
+          for name in GRIDPNT_TEST_OWN_FOLDER GRIDPNT_TEST_OWN_HOME GRIDPNT_TEST_STANDINS; do
             if grep -q -a "$name" "./${{ matrix.binary }}"; then
               echo "the release binary reads $name"
               exit 1

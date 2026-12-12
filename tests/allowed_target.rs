@@ -7,13 +7,16 @@ mod pg_mock;
 #[path = "common/snowflake_mock.rs"]
 mod snowflake_mock;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use pg_mock::{AuthMode, FakePg};
 use serde_json::{Value as Json, json};
 use snowflake_mock::FakeSnowflake;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 struct Dir(PathBuf);
 
@@ -68,7 +71,8 @@ const TARGET_VARIABLES: &[&str] = &[
 /// home (and every other config folder), and `env` set on top of a cleared
 /// target environment.
 fn gridpnt(own: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)], input: &str) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    let isolated = isolated::Isolated::new("allowed-target");
+    let mut cmd = isolated.gridpnt();
     for key in [
         "APPDATA",
         "LOCALAPPDATA",

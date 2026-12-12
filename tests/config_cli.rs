@@ -4,6 +4,9 @@
 #[path = "common/dir.rs"]
 mod dir;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -196,7 +199,9 @@ fn binary_subcommand_honours_xdg_config_home_and_appdata() {
     fs::create_dir_all(&dir.0).unwrap();
 
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        let isolated = isolated::Isolated::new("config-cli");
+        isolated
+            .gridpnt()
             .args(args)
             .env("XDG_CONFIG_HOME", &dir.0)
             .env("APPDATA", &dir.0)
@@ -329,9 +334,13 @@ fn editor_refuses_secrets_before_replacing_the_saved_file() {
     fs::write(&editor, "#!/bin/sh\nprintf 'password=private_fixture\\n' >> \"$1\"\n").unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("config-cli");
+    let result = isolated
+        .gridpnt()
         .args(["config", "edit"])
         .env("VISUAL", &editor)
+        // The editor is the one program gridpnt may start.
+        .env("GRIDPNT_TEST_STANDINS", &editor)
         .env("XDG_CONFIG_HOME", &dir.0)
         .output()
         .unwrap();
@@ -353,13 +362,30 @@ fn editing_the_file_cannot_allow_an_agent_more_unasked() {
     let edited = dir.0.join("edited.ini");
     fs::write(&edited, format!("{clean}allow = queries\n")).unwrap();
     let editor = if cfg!(windows) {
-        format!("cmd /c copy /y {}", edited.display())
+        let script = dir.0.join("copier.cmd");
+        fs::write(&script, format!("@copy /y \"{}\" %1 >nul\r\n", edited.display())).unwrap();
+        script
     } else {
-        format!("cp {}", edited.display())
+        let script = dir.0.join("copier.sh");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\nexec /bin/cp '{}' \"$1\"\n", edited.display()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        script
     };
-    let result = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    // The editor is the one program gridpnt may start.
+    let isolated = isolated::Isolated::new("config-cli");
+    let result = isolated
+        .gridpnt()
         .args(["config", "edit"])
         .env("VISUAL", &editor)
+        .env("GRIDPNT_TEST_STANDINS", &editor)
         .env("APPDATA", &dir.0)
         .env("XDG_CONFIG_HOME", &dir.0)
         .stdin(std::process::Stdio::null())
@@ -377,9 +403,11 @@ fn editing_the_file_cannot_allow_an_agent_more_unasked() {
     let allowed = format!("{clean}allow = queries\n");
     fs::write(&path, &allowed).unwrap();
     fs::write(&edited, allowed.replace("shop.db", "other.db")).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let result = isolated
+        .gridpnt()
         .args(["config", "edit"])
         .env("VISUAL", &editor)
+        .env("GRIDPNT_TEST_STANDINS", &editor)
         .env("APPDATA", &dir.0)
         .env("XDG_CONFIG_HOME", &dir.0)
         .stdin(std::process::Stdio::null())
@@ -412,10 +440,15 @@ fn editing_refuses_when_the_file_changed_meanwhile() {
         .unwrap();
         script.display().to_string()
     } else {
+        // Only the system's own cp, by its full path: PATH holds nothing.
         let script = dir.0.join("changer.sh");
         fs::write(
             &script,
-            "#!/bin/sh\ncp \"$(dirname \"$0\")/other.ini\" \"$(dirname \"$0\")/gridpnt/connections.ini\"\n",
+            format!(
+                "#!/bin/sh\nexec /bin/cp '{}' '{}'\n",
+                dir.0.join("other.ini").display(),
+                path.display()
+            ),
         )
         .unwrap();
         #[cfg(unix)]
@@ -425,9 +458,13 @@ fn editing_refuses_when_the_file_changed_meanwhile() {
         }
         script.display().to_string()
     };
-    let result = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    // The editor is the one program gridpnt may start.
+    let isolated = isolated::Isolated::new("config-cli");
+    let result = isolated
+        .gridpnt()
         .args(["config", "edit"])
         .env("VISUAL", &editor)
+        .env("GRIDPNT_TEST_STANDINS", &editor)
         .env("APPDATA", &dir.0)
         .env("XDG_CONFIG_HOME", &dir.0)
         .stdin(std::process::Stdio::null())
@@ -3036,16 +3073,12 @@ fn lowering_the_spend_gate_on_an_allowed_connection_needs_the_name_typed() {
     fs::write(&path, gated).unwrap();
     let edited = dir.0.join("edited.ini");
     fs::write(&edited, gated.replace("billed = on\n", "")).unwrap();
-    let editor = if cfg!(windows) {
-        format!("cmd /c copy /y {}", edited.display())
-    } else {
-        format!("cp {}", edited.display())
-    };
-    let result = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let editor = stand_in_editor(&dir.0, &edited);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    isolated(&mut command, &dir.0);
+    let result = command
         .args(["config", "edit"])
         .env("VISUAL", &editor)
-        .env("APPDATA", &dir.0)
-        .env("XDG_CONFIG_HOME", &dir.0)
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
@@ -3111,10 +3144,14 @@ fn stand_in_editor(dir: &Path, edited: &Path) -> PathBuf {
     }
 }
 
-/// `command` with PATH holding only `dir`'s `bin` folder and every folder a
-/// program reads settings from inside `dir`.
+/// `command` with PATH holding only `dir`'s `bin` folder, which is also
+/// all a test build of gridpnt may start (src/host_program.rs), and every
+/// folder a program reads settings from inside `dir`.
 fn isolated(command: &mut Command, dir: &Path) {
-    command.env("PATH", dir.join("bin"));
+    command
+        .env("PATH", dir.join("bin"))
+        .env("GRIDPNT_TEST_STANDINS", dir.join("bin"))
+        .env("GRIDPNT_TEST_OWN_HOME", dir);
     for key in [
         "HOME",
         "USERPROFILE",

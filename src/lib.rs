@@ -7,6 +7,8 @@
 //! - `cache`   — the catalog remembered on disk between runs.
 //! - `config`  — the user's connections.
 //! - `os_folder` — the person's own config folder, as the system reports it.
+//! - `host_program` — the one door for starting a program of the person's
+//!   (a cloud CLI, DuckDB, an editor); a test build starts only stand-ins.
 //! - `guard`   — classifies SQL so read-only mode can refuse non-reads.
 //! - `exec`    — the single path by which SQL reaches a backend.
 //! - `export`  — formats query results as CSV, JSON, or Markdown.
@@ -34,6 +36,7 @@ pub mod erd;
 pub mod exec;
 pub mod export;
 pub mod guard;
+pub mod host_program;
 pub mod install;
 pub mod lsp;
 pub mod mcp;

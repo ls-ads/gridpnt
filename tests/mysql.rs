@@ -6,9 +6,11 @@ mod dir;
 #[path = "common/mysql_mock.rs"]
 mod mysql_mock;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::fs;
 use std::io::Cursor;
-use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
@@ -402,7 +404,9 @@ fn an_rds_login_without_the_aws_program_names_mysql_pwd() {
     // A PATH with nothing on it, so no `aws` program is found.
     let nothing = dir.0.join("empty");
     fs::create_dir_all(&nothing).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("mysql");
+    let output = isolated
+        .gridpnt()
         .args(["mcp", "rds"])
         .env("XDG_CONFIG_HOME", &dir.0)
         .env("APPDATA", &dir.0)

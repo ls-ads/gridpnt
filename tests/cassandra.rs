@@ -5,6 +5,9 @@ mod cql_mock;
 #[path = "common/dir.rs"]
 mod dir;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::thread;
 use std::time::Duration;
 
@@ -254,7 +257,9 @@ fn the_command_line_confirms_with_yes() {
     )
     .unwrap();
     let run = |extra: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        let isolated = isolated::Isolated::new("cassandra");
+        isolated
+            .gridpnt()
             .args(["query", "run", "cql", "SELECT * FROM t WHERE v > 1 ALLOW FILTERING"])
             .args(extra)
             .env("GRIDPNT_HOME", &home)
@@ -301,7 +306,7 @@ fn yugabytedb_ycql_runs_through_the_cql_backend() {
 /// the whole AWS environment, and return its reply.
 fn mcp_query(port: u16, label: &str, settings: &str, vars: &[(&str, &str)], cql: &str) -> String {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let dir = dir::Dir::new(label);
     let cfg_dir = dir.0.join("gridpnt");
     std::fs::create_dir_all(&cfg_dir).unwrap();
@@ -310,7 +315,8 @@ fn mcp_query(port: u16, label: &str, settings: &str, vars: &[(&str, &str)], cql:
         format!("[ks]\ntype=cassandra\nhost=127.0.0.1\nport={port}\nallow=queries\n{settings}\n"),
     )
     .unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    let isolated = isolated::Isolated::new("cassandra");
+    let mut cmd = isolated.gridpnt();
     for var in [
         "APPDATA",
         "LOCALAPPDATA",

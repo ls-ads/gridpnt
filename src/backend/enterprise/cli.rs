@@ -146,7 +146,8 @@ impl Cli {
 impl Sql for Cli {
     fn run(&mut self, sql: &str, cap: usize, read_only: bool, op: &Operation) -> Result<ResultSet> {
         let sql = statement(sql)?;
-        let mut cmd = crate::backend::proxy::command(&self.program);
+        let mut cmd = crate::backend::proxy::command(&self.program)
+            .map_err(|e| format!("cannot start {}: {e}", self.program.display()))?;
         let mut batch = None;
         let end = if read_only { "ROLLBACK" } else { "COMMIT" };
         let (name, input) = match &self.client {

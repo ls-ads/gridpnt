@@ -9,9 +9,12 @@ mod redis_mock;
 #[path = "common/tls_front.rs"]
 mod tls_front;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::fs;
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use gridpnt::backend::redis::Redis;
@@ -386,8 +389,8 @@ fn mcp_query_on(host: &str, port: u16, label: &str, settings: &str, vars: &[(&st
         ),
     )
     .unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
-    cmd.env("PATH", &bin);
+    let isolated = isolated::Isolated::new("redis");
+    let mut cmd = isolated.gridpnt();
     for var in [
         "HOME",
         "USERPROFILE",

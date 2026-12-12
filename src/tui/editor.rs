@@ -47,7 +47,10 @@ pub fn edit_with(editor: &str, text: &str) -> Result<String, String> {
     )
     .map_err(|error| format!("cannot make a file for the editor: {error}"))?;
     let path = file.path();
-    let status = shell(editor, path)
+    // The shell is the system's own; the editor it runs is the person's,
+    // so a test build lets it be only a stand-in (`host_program`).
+    let line = crate::host_program::editor_line(editor).map_err(|error| error.to_string())?;
+    let status = shell(&line, path)
         .status()
         .map_err(|error| format!("cannot start a shell to run the editor: {error}"))?;
     if !status.success() {
@@ -84,9 +87,46 @@ fn shell(editor: &str, path: &Path) -> Command {
 mod tests {
     use super::*;
 
-    /// An editor that changes nothing, and one that fails, on this system.
-    const KEEPS: &str = if cfg!(windows) { "rem" } else { "true" };
-    const FAILS: &str = if cfg!(windows) { "exit 1" } else { "false" };
+    /// Stand-in editors in a folder of their own, the only programs a
+    /// test build lets these tests start (src/host_program.rs): `keeps`
+    /// changes nothing, `fails` fails, `shows` writes the file's own path
+    /// into it, and (on Unix) `mode` writes the file's permissions into it.
+    fn stand_in_editors(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("gridpnt-editor-stand-ins-{tag}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        #[cfg(windows)]
+        for (name, body) in [
+            ("keeps", "@exit /b 0"),
+            ("fails", "@exit /b 1"),
+            ("shows", "@echo %~1> \"%~1\""),
+        ] {
+            fs::write(dir.join(format!("{name}.cmd")), format!("{body}\r\n")).unwrap();
+        }
+        // A child writes the scripts: one this process held open for
+        // writing could be inherited by a program another test starts,
+        // and then could not run ("Text file busy").
+        #[cfg(unix)]
+        for (name, body) in [
+            ("keeps", "exit 0"),
+            ("fails", "exit 1"),
+            ("shows", "echo \"$1\" > \"$1\""),
+            ("mode", "ls -l \"$1\" | cut -c1-10 > \"$1\""),
+        ] {
+            let status = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
+                    "sh",
+                ])
+                .arg(dir.join(name))
+                .arg(body)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        crate::host_program::allow_for_tests(&dir);
+        dir
+    }
 
     /// Held by each test here while it has a file open, so one test's
     /// file is not taken for another's leftover.
@@ -99,13 +139,15 @@ mod tests {
     #[test]
     fn what_the_editor_saved_comes_back_and_the_file_goes() {
         let _turn = one_at_a_time();
+        let stand_ins = stand_in_editors("keeps");
         let before = std::fs::read_dir(std::env::temp_dir()).unwrap().count();
         assert_eq!(
-            edit_with(KEEPS, "select 1\n-- a note\n").unwrap(),
+            edit_with("keeps", "select 1\n-- a note\n").unwrap(),
             "select 1\n-- a note\n"
         );
-        let error = edit_with(FAILS, "select 1").unwrap_err();
+        let error = edit_with("fails", "select 1").unwrap_err();
         assert!(error.contains("nothing was changed"), "{error}");
+        let _ = fs::remove_dir_all(stand_ins);
         let left: Vec<_> = std::fs::read_dir(std::env::temp_dir())
             .unwrap()
             .filter_map(|entry| entry.ok())
@@ -126,7 +168,9 @@ mod tests {
     #[test]
     fn the_editor_is_given_a_private_file() {
         let _turn = one_at_a_time();
-        let seen = edit_with("sh -c 'ls -l \"$1\" | cut -c1-10 > \"$1\"' editor", "select 1").unwrap();
+        let stand_ins = stand_in_editors("mode");
+        let seen = edit_with("mode", "select 1").unwrap();
+        let _ = fs::remove_dir_all(stand_ins);
         assert_eq!(seen.trim(), "-rw-------");
     }
 
@@ -136,16 +180,10 @@ mod tests {
     fn the_file_has_a_name_no_one_can_guess() {
         let _turn = one_at_a_time();
         // An editor that writes the file's own path into it.
-        let script = std::env::temp_dir().join(format!("gridpnt-editor-test-{}.cmd", std::process::id()));
-        let shows_path = if cfg!(windows) {
-            std::fs::write(&script, "@echo %~1> \"%~1\"\r\n").unwrap();
-            format!("\"{}\"", script.display())
-        } else {
-            "sh -c 'echo \"$1\" > \"$1\"' editor".to_string()
-        };
-        let first = edit_with(&shows_path, "").unwrap();
-        let second = edit_with(&shows_path, "").unwrap();
-        let _ = std::fs::remove_file(&script);
+        let stand_ins = stand_in_editors("shows");
+        let first = edit_with("shows", "").unwrap();
+        let second = edit_with("shows", "").unwrap();
+        let _ = fs::remove_dir_all(stand_ins);
         let (first, second) = (first.trim(), second.trim());
         assert_ne!(first, second);
         let name = std::path::Path::new(first)

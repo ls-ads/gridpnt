@@ -12,6 +12,9 @@ mod dir;
 #[path = "common/clickhouse_mock.rs"]
 mod clickhouse_mock;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::io::Cursor;
 
 use common::TempDb;
@@ -182,7 +185,7 @@ fn serve_every_power(session: &mut gridpnt::privacy::AgentSession, calls: &[(&st
 #[test]
 fn a_credential_from_the_databases_own_variable_never_comes_back_out() {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     const CANARY: &str = "canary-password-7f3a9c";
     let server = clickhouse_mock::FakeClickHouse::start();
     let dir = Dir::new("credentials-canary");
@@ -197,7 +200,9 @@ fn a_credential_from_the_databases_own_variable_never_comes_back_out() {
     )
     .unwrap();
     let gridpnt = |args: &[&str], input: &str| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        let isolated = isolated::Isolated::new("credentials");
+        let mut child = isolated
+            .gridpnt()
             .args(args)
             .env("CLICKHOUSE_PASSWORD", CANARY)
             .env("GRIDPNT_HOME", &home)

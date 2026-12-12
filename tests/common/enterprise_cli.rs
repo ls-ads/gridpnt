@@ -52,6 +52,8 @@ esac
     )
     .unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    // The one vendor client gridpnt may start here (src/host_program.rs).
+    gridpnt::host_program::allow_for_tests(&fake);
     fake
 }
 

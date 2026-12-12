@@ -6,6 +6,9 @@ mod common;
 #[path = "common/dir.rs"]
 mod dir;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::io::Cursor;
 
 use common::TempDb;
@@ -625,7 +628,9 @@ fn a_bad_argument_says_what_the_command_line_says() {
         let (text, is_error) = call(&mut session, "list_catalog", args);
         assert!(is_error);
         let sentence = text.as_str().unwrap().to_string();
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        let isolated = isolated::Isolated::new("mcp");
+        let out = isolated
+            .gridpnt()
             .args(["catalog", "list", db.path.to_str().unwrap()])
             .args(words)
             .env("XDG_STATE_HOME", &dir.0)
@@ -687,7 +692,9 @@ fn the_command_line_prints_what_the_tool_returns() {
         argv.push(target);
         argv.extend(words.iter().skip(3));
         argv.push("--json");
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        let isolated = isolated::Isolated::new("mcp");
+        let out = isolated
+            .gridpnt()
             .args(&argv)
             .env("GRIDPNT_HOME", dir.0.join("home"))
             .output()
@@ -732,7 +739,7 @@ fn holds_an_empty_field(value: &Json, top: bool) -> Option<String> {
 /// power (IFACE-020).
 #[test]
 fn every_operation_answers_alike_on_both_faces_and_is_recorded() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let dir = Dir::new("mcp-every-operation");
     // gridpnt's files, and the person's own folder, are both `home`.
@@ -751,7 +758,9 @@ fn every_operation_answers_alike_on_both_faces_and_is_recorded() {
     .unwrap();
     let gridpnt = |args: &[&str], input: &str| {
         use std::io::Write;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        let isolated = isolated::Isolated::new("mcp");
+        let mut child = isolated
+            .gridpnt()
             .args(args)
             .env("GRIDPNT_HOME", &home)
             .env("GRIDPNT_TEST_OWN_FOLDER", &home)

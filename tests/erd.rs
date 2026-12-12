@@ -5,14 +5,18 @@
 mod cli;
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use cli::Dir;
 
 /// Run `gridpnt erd ARGS` with an empty configuration in `dir`, so that
 /// your own connections stay out of it.
 fn erd(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    // The real DuckDB, if installed, is the only program gridpnt may start.
+    let isolated = cli::isolated::Isolated::new("erd");
+    isolated.real("duckdb");
+    isolated
+        .gridpnt()
         .arg("erd")
         .args(args)
         .env("XDG_CONFIG_HOME", dir)

@@ -8,9 +8,12 @@ mod common;
 #[path = "common/dir.rs"]
 mod dir;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::fs;
 use std::io::Cursor;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use common::TempDb;
 use dir::Dir;
@@ -239,7 +242,9 @@ fn a_proposed_write_needs_the_connections_name_typed() {
 /// Run gridpnt with its config, cache and state folders in `dir`.
 fn gridpnt(dir: &Dir, args: &[&str]) -> Output {
     fs::create_dir_all(&dir.0).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("proposals");
+    isolated
+        .gridpnt()
         .args(args)
         .env("XDG_CONFIG_HOME", &dir.0)
         .env("XDG_CACHE_HOME", &dir.0)
