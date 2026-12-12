@@ -241,3 +241,55 @@ fn an_agents_status_reports_the_tls_its_connection_negotiated() {
     .with_tls(gridpnt::config::TLS_MAY_BE_OFF);
     assert_eq!(session.status()["tls"], json!("off"));
 }
+
+/// `status` says whether each connection's statements are billed: `yes` for
+/// a recognised billed service or `billed = on`, `no` for one's own host,
+/// `billed = off` or a type no billed service speaks, and `unknown` for a
+/// type a billed service speaks on a remote host it does not recognise.
+/// Nothing is opened to say so. (SAFE-008, IFACE-015, IFACE-024)
+#[test]
+fn status_says_whether_each_connection_is_billed() {
+    let dir = Dir::new("status-billed");
+    let config = dir.0.join("gridpnt");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("connections.ini"),
+        "[own]\ntype = postgres\nhost = 10.0.0.5\ndatabase = app\n\
+         [remote]\ntype = postgres\nhost = db.example.com\ndatabase = app\n\
+         [serverless]\ntype = postgres\nhost = wg.123456789012.eu-west-1.redshift-serverless.amazonaws.com\ndatabase = dev\n\
+         [marked_off]\ntype = mysql\nhost = db.example.com\nbilled = off\n\
+         [marked_on]\ntype = redis\nhost = 10.0.0.6\nbilled = on\n\
+         [cache]\ntype = redis\nhost = cache.example.com\n\
+         [file]\ntype = sqlite\npath = /nowhere/app.db\n",
+    )
+    .unwrap();
+    let out = gridpnt(&dir, &["status", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let all: Json = serde_json::from_slice(&out.stdout).unwrap();
+    let billed = |name: &str| {
+        all["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["connection"] == name)
+            .map(|c| c["billed"].clone())
+            .unwrap()
+    };
+    for (name, expected) in [
+        ("own", "no"),
+        ("remote", "unknown"),
+        ("serverless", "yes"),
+        ("marked_off", "no"),
+        ("marked_on", "yes"),
+        ("cache", "unknown"),
+        ("file", "no"),
+    ] {
+        assert_eq!(billed(name), json!(expected), "{name}");
+    }
+    let text = gridpnt(&dir, &["status", "remote"]);
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("billed: unknown"),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
+}

@@ -245,8 +245,12 @@ folder; the allowance stays yours to give.
 
 `gridpnt status TARGET` says where a connection stands without opening
 it: whether it is across a network, whether writes are on, how much of
-its catalog is cached and when that was read, and its proposals by
-status. Without `TARGET` it covers every connection. With `--json` it
+its catalog is cached and when that was read, its proposals by
+status, and `billed`: `yes` for a recognised billed service or
+`billed = on`, `no` for your own host, `billed = off` or a type no billed
+service speaks, and `unknown` for a type a billed service speaks on a
+remote host gridpnt does not recognise, which an agent cannot query
+without the `spend` power until you mark it `billed = off`. Without `TARGET` it covers every connection. With `--json` it
 prints what the MCP tool `status` returns; an agent gets its own powers
 there, and you, at the command line, hold them all.
 ### `gridpnt erd show`
@@ -330,7 +334,7 @@ read each setting; each database's page in the
 | `--pin LIST` | The only parts of the catalog to list, separated by commas. Most network databases. |
 | `--write on\|off` | Write mode in the grid, for the SQL databases that offer it. Off unless set. |
 | `--allow LIST` | The powers `gridpnt mcp` may grant an agent here, the whole list: `content`, `queries`, `spend`, separated by commas, or `none`. |
-| `--billed on\|off` | `off` says this connection bills nothing by the statement, so an agent's statements there need no `spend` power (see [AI agents](agents.md)). On a connection where an agent is allowed anything, `off` asks you to type the connection's name at a terminal. |
+| `--billed on\|off` | `off` says this connection bills nothing by the statement, so an agent's statements there need no `spend` power (see [AI agents](agents.md)). On a connection where an agent is allowed anything, `off` asks you to type the connection's name at a terminal. `on` says each statement is billed whatever the host, so a billed service reached by a private address or an internal name asks for `--yes` here, and for `spend` and `confirm: true` from an agent; it needs nothing typed. Unset, only a recognised billed service asks at the command line. `config list` shows `billed=on` or `billed=off` when set. |
 | `--audit-statements placeholders\|full` | How the audit log keeps this connection's statements: with each value written in them as `?` (the default), or whole. `full` asks you to type the connection's name at a terminal. |
 | `--proxy URL` | The `http://` or `https://` proxy for this connection's HTTP traffic, in place of the one `HTTPS_PROXY` and the like name. A connection with an allowance uses this one or none. See [Proxies](connections.md#proxies). |
 | `-f`, `--force` | Replace an existing connection without asking. Takes no value. |

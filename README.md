@@ -12,7 +12,11 @@ editor, and for your AI agent.
   The [Neovim plugin](docs/editor.md#the-neovim-plugin) adds keys and pickers.
 - **For your AI agent**: `gridpnt mcp` lets an agent explore the catalog,
   profile tables and run read-only queries. By default it sees the shape of
-  each result, never a cell value.
+  each result, never a cell value. A remote PostgreSQL, MySQL, SQL Server,
+  CQL, MongoDB, Redis or libSQL connection may be a service that bills each
+  statement, so it needs marking once (`gridpnt config set NAME --billed
+  off`) before an agent without the spend power can query it;
+  `gridpnt status` says `billed: unknown` for those.
 
 Every connection is read-only unless you turn on write mode for it, and even
 then each write waits for you to type the connection's name. gridpnt stores

@@ -9,6 +9,7 @@ use gridpnt::backend::athena::{self, Athena};
 use gridpnt::backend::azuremonitor::AzureMonitor;
 use gridpnt::backend::azuretable::AzureTable;
 use gridpnt::backend::bigquery::{self, BigQuery};
+use gridpnt::backend::billing;
 use gridpnt::backend::cassandra::Cassandra;
 use gridpnt::backend::clickhouse::{self, ClickHouse};
 use gridpnt::backend::cloudwatchlogs::CloudWatchLogs;
@@ -422,6 +423,7 @@ fn print_status(args: &[String]) -> Result<ExitCode, Failure> {
             },
             server_read_only_off: cache.server_read_only_off(),
             tls: gridpnt::status::tls(connection.tls, None, &cache),
+            billed: billing::word(billing::as_set(connection.billed, billing::of_kind(&connection.kind))),
             cache: &cache,
             review: &review,
         }));
@@ -660,8 +662,8 @@ struct Opened {
     full_statements: bool,
     /// Its host, port, database, path and the like.
     addresses: Vec<String>,
-    /// Not `billed = off`.
-    billed: bool,
+    /// Its `billed` setting.
+    billed: config::Billed,
 }
 
 /// All three interfaces give a named connection priority over a file path.
@@ -682,7 +684,7 @@ fn resolve(target: &str) -> Result<Connection, String> {
         tls: "off",
         audit_full_statements: false,
         proxy: None,
-        billed: true,
+        billed: config::Billed::Unset,
         addresses: vec![target.to_string()],
         kind: if gridpnt::backend::access::recognizes(path) {
             Kind::Access {
@@ -944,7 +946,10 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     // `billed = off` is taken only from the person's own connections.ini,
     // which is where a connection comes from once any power is asked;
     // without one, the definition may be any file the environment names.
-    let billed = opened.billed || granted.names().is_empty();
+    let billed = match opened.billed {
+        config::Billed::Off if granted.names().is_empty() => config::Billed::Unset,
+        billed => billed,
+    };
     refuse_unheld_budget(budget, opened.backend.as_ref(), &opened.name, kind)?;
     let session = AgentSession::new(
         opened.backend,

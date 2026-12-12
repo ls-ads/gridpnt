@@ -365,8 +365,10 @@ fn cmd_list(path: &Path, out: &mut dyn Write) -> Result<(), String> {
         }
         // What an agent may be granted, even when it is nothing (IFACE-009).
         tags.push(format!("allow={}", conn.allow.to_setting()));
-        if !conn.billed {
-            tags.push("billed=off".into());
+        match conn.billed {
+            config::Billed::On => tags.push("billed=on".into()),
+            config::Billed::Off => tags.push("billed=off".into()),
+            config::Billed::Unset => {}
         }
         let suffix = format!(" [{}]", tags.join(", "));
         writeln!(
@@ -509,7 +511,7 @@ fn cmd_edit(path: &Path, input: &mut dyn BufRead, out: &mut dyn Write, terminal:
         }
         let was_unbilled = before
             .iter()
-            .any(|c| c.name == conn.name && c.kind == conn.kind && !c.billed);
+            .any(|c| c.name == conn.name && c.kind == conn.kind && c.billed == config::Billed::Off);
         if lifts_spend_gate(conn, was_unbilled) {
             confirm_unbilled(&conn.name, input, out, terminal)?;
         }
@@ -622,7 +624,9 @@ fn cmd_set(
     if saved.audit_full_statements && !was_full {
         confirm_full_statements(&name, input, out, terminal)?;
     }
-    let was_unbilled = previous.as_ref().is_some_and(|before| !moved && !before.billed);
+    let was_unbilled = previous
+        .as_ref()
+        .is_some_and(|before| !moved && before.billed == config::Billed::Off);
     if lifts_spend_gate(saved, was_unbilled) {
         confirm_unbilled(&name, input, out, terminal)?;
     }
@@ -667,7 +671,7 @@ fn confirm_grant(
 /// off` then lets an agent's statements run without the spend power, so
 /// it is asked as a grant is. (SAFE-008, IFACE-015)
 fn lifts_spend_gate(conn: &config::Connection, was_unbilled: bool) -> bool {
-    !conn.billed && !was_unbilled && config::allowed(conn)
+    conn.billed == config::Billed::Off && !was_unbilled && config::allowed(conn)
 }
 
 /// `billed = off` on an allowed connection needs its name typed at a

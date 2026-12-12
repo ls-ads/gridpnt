@@ -188,8 +188,8 @@ impl Backend for Firebase {
         self.label.clone()
     }
 
-    fn statement_cost(&self) -> Option<&'static str> {
-        Some(billing::FIREBASE)
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
+        Some(billing::Cost::Billed(billing::FIREBASE))
     }
 
     fn sampling_cost(&self, path: &[String]) -> Option<&'static str> {

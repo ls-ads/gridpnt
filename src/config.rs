@@ -365,16 +365,33 @@ pub struct Connection {
     /// connection uses this one or none, never one the environment names
     /// (`backend::proxy`).
     pub proxy: Option<String>,
-    /// `billed = off`: the person says this connection bills nothing by
-    /// the statement, so an agent needs no spend power for its statements.
-    /// On unless said; turning it off where an agent is allowed anything
-    /// needs the name typed at a terminal (SAFE-008, IFACE-015).
-    pub billed: bool,
+    /// `billed`: the person's word on whether this connection bills each
+    /// statement, where its type and host do not settle it (SAFE-008,
+    /// IFACE-015).
+    pub billed: Billed,
     /// Where it is: the values of its host, port, database, path and the
     /// like, as written. An agent's view of a database error leaves them
     /// out (IFACE-023).
     pub addresses: Vec<String>,
     pub kind: Kind,
+}
+
+/// A connection's `billed` setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Billed {
+    /// Not set: its type and host say whether its statements are billed
+    /// (`backend::billing`).
+    #[default]
+    Unset,
+    /// `billed = on`: a service that bills each statement, whatever its
+    /// host, so one reached by a private address or an internal name is
+    /// asked for as a recognised one is. It only adds a gate, so setting
+    /// it needs nothing typed.
+    On,
+    /// `billed = off`: it bills nothing by the statement, so an agent
+    /// needs no spend power for its statements. Setting it where an agent
+    /// is allowed anything needs the name typed at a terminal.
+    Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1717,7 +1734,11 @@ fn connection(section: &Section) -> Result<Connection, String> {
             }
         },
         proxy: parse_proxy(name, optional("proxy"))?,
-        billed: optional_bool(section, "billed")?.unwrap_or(true),
+        billed: match optional_bool(section, "billed")? {
+            None => Billed::Unset,
+            Some(true) => Billed::On,
+            Some(false) => Billed::Off,
+        },
         addresses: ADDRESS_KEYS
             .iter()
             .filter_map(|key| section.get(key))

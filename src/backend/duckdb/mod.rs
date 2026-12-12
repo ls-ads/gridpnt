@@ -865,8 +865,8 @@ impl Backend for DuckDb {
 
     /// MotherDuck bills the compute each query runs on; a file on this
     /// machine costs nothing.
-    fn statement_cost(&self) -> Option<&'static str> {
-        matches!(self.source, Source::MotherDuck { .. }).then_some(billing::MOTHERDUCK)
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
+        matches!(self.source, Source::MotherDuck { .. }).then_some(billing::Cost::Billed(billing::MOTHERDUCK))
     }
 
     fn children(&mut self, path: &[String]) -> Result<Vec<CatalogNode>> {

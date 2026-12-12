@@ -194,8 +194,8 @@ impl Backend for Firestore {
         self.label.clone()
     }
 
-    fn statement_cost(&self) -> Option<&'static str> {
-        Some(billing::FIRESTORE)
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
+        Some(billing::Cost::Billed(billing::FIRESTORE))
     }
 
     fn sampling_cost(&self, path: &[String]) -> Option<&'static str> {

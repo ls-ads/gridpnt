@@ -30,6 +30,9 @@ pub struct Inputs<'a> {
     /// `verified`, or `may be off` until a connection has said (see
     /// `tls`). Not content: an agent may see it.
     pub tls: &'static str,
+    /// Whether its statements are billed: `yes`, `no` or `unknown`
+    /// (`backend::billing::word`). Gridpnt's own word: an agent may see it.
+    pub billed: &'static str,
     pub cache: &'a CatalogCache,
     pub review: &'a ReviewStore,
 }
@@ -67,6 +70,7 @@ pub fn overview(inputs: Inputs) -> Json {
         "connection": inputs.connection,
         "network": inputs.network,
         "writes": inputs.writes,
+        "billed": inputs.billed,
         "powers": {
             "content": inputs.powers.content,
             "queries": inputs.powers.queries,

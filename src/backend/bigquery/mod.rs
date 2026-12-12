@@ -872,8 +872,8 @@ impl Backend for BigQuery {
         true
     }
 
-    fn statement_cost(&self) -> Option<&'static str> {
-        Some(billing::BIGQUERY)
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
+        Some(billing::Cost::Billed(billing::BIGQUERY))
     }
 
     fn take_warning(&mut self) -> Option<Warning> {

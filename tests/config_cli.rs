@@ -2989,3 +2989,37 @@ fn billed_off_on_an_allowed_connection_needs_the_name_typed() {
     call_away(cfg.clone(), &["set", "cache", "--billed", "on"]).unwrap();
     assert!(call_away(cfg.clone(), &["set", "cache", "--billed", "maybe"]).is_err());
 }
+
+/// `billed = on` only adds a gate, so it needs no name typed even on an
+/// allowed connection, and `config list` shows `billed=on` or `billed=off`
+/// where either is set, and nothing where neither is. (SAFE-008)
+#[test]
+fn billed_on_needs_nothing_typed_and_config_list_shows_it() {
+    let dir = Dir::new("cfg-cli-billed-on");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    call_away(
+        cfg.clone(),
+        &[
+            "set",
+            "warehouse",
+            "--type",
+            "postgres",
+            "--host",
+            "10.0.0.5",
+            "--database",
+            "app",
+        ],
+    )
+    .unwrap();
+    call(cfg.clone(), &["set", "warehouse", "--allow", "queries"], "warehouse\n").unwrap();
+    let listed = call(cfg.clone(), &["list"], "").unwrap();
+    assert!(!listed.contains("billed="), "{listed}");
+    call_away(cfg.clone(), &["set", "warehouse", "--billed", "on"]).unwrap();
+    assert!(fs::read_to_string(&cfg).unwrap().contains("billed = on"));
+    let listed = call(cfg.clone(), &["list"], "").unwrap();
+    assert!(listed.contains("billed=on"), "{listed}");
+    call(cfg.clone(), &["set", "warehouse", "--billed", "off"], "warehouse\n").unwrap();
+    let listed = call(cfg.clone(), &["list"], "").unwrap();
+    assert!(listed.contains("billed=off"), "{listed}");
+}
