@@ -194,7 +194,12 @@ fn the_command_line_offers_every_mcp_tool() {
             "not an MCP tool"
         };
         assert!(text(&own.stdout).contains(names), "{}", text(&own.stdout));
-        // Names follow the convention: `verb_noun`, list tools may pluralise.
+        // Names follow the convention: `verb_noun`, list tools may pluralise;
+        // a standard command of the family is named for itself.
+        if op.verb.is_empty() {
+            assert_eq!(op.tool, op.noun);
+            continue;
+        }
         let mechanical = format!("{}_{}", op.verb, op.noun);
         assert!(
             op.tool == mechanical || op.tool == format!("{mechanical}s"),
@@ -274,4 +279,139 @@ fn operations_answer_as_the_mcp_tools_do() {
     let write = gridpnt(&dir, &["query", "run", file, "DELETE FROM people"]);
     assert_eq!(write.status.code(), Some(1));
     assert!(text(&write.stderr).contains("refused"), "{}", text(&write.stderr));
+}
+
+/// The command line is the person: `query run` returns the grid's 10,000
+/// rows, not the agent's 200, under the same guard (IFACE-004).
+#[test]
+fn query_run_returns_the_grids_ten_thousand_rows() {
+    let dir = Dir::new("cli-ten-thousand");
+    let db = TempDb::new(12_000);
+    let file = db.path.to_str().unwrap();
+    let result = json_out(&gridpnt(
+        &dir,
+        &["query", "run", file, "SELECT n FROM numbers", "--json"],
+    ));
+    assert_eq!(result["rows"].as_array().unwrap().len(), gridpnt::exec::ROW_CAP);
+    assert_eq!(result["truncated"], true);
+    // The guard is the same: a write is refused.
+    let write = gridpnt(&dir, &["query", "run", file, "DELETE FROM numbers"]);
+    assert_ne!(write.status.code(), Some(0));
+}
+
+/// An error is one line, `gridpnt: message`, on standard error, with
+/// nothing on standard output, `--json` or not (IFACE-022).
+#[test]
+fn an_error_is_one_line_on_standard_error() {
+    let dir = Dir::new("cli-error-line");
+    let db = TempDb::new(0);
+    let file = db.path.to_str().unwrap();
+    for json in [false, true] {
+        let mut args = vec!["query", "run", file, "SELECT nope FROM nowhere"];
+        if json {
+            args.push("--json");
+        }
+        let out = gridpnt(&dir, &args);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+        let err = text(&out.stderr);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(
+            err.starts_with("gridpnt: ") && err[9..].starts_with(char::is_lowercase),
+            "{err}"
+        );
+    }
+    assert_eq!(
+        gridpnt::operations::error_line("relation \"x\" does not exist\n  DETAIL: none\n\n"),
+        "relation \"x\" does not exist; DETAIL: none"
+    );
+}
+
+/// `GRIDPNT_HOME` moves gridpnt's own files: connections.ini and settings
+/// in it, the cache and state in folders inside it (IFACE-011). Trust
+/// never moves with it: tests/mcp_powers.rs plants it as a route.
+#[test]
+fn gridpnt_home_moves_the_files() {
+    let dir = Dir::new("cli-gridpnt-home");
+    let home = dir.0.join("elsewhere");
+    fs::create_dir_all(&home).unwrap();
+    let db = TempDb::new(0);
+    fs::write(
+        home.join("connections.ini"),
+        format!(
+            "[moved]\ntype = sqlite\npath = {}\n",
+            db.path.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        .args(["catalog", "list", "moved", "--json"])
+        .env("GRIDPNT_HOME", &home)
+        .env("APPDATA", dir.0.join("not-here"))
+        .env("LOCALAPPDATA", dir.0.join("not-here"))
+        .env("XDG_CONFIG_HOME", dir.0.join("not-here"))
+        .env("XDG_STATE_HOME", dir.0.join("not-here"))
+        .env("XDG_CACHE_HOME", dir.0.join("not-here"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(home.join("state").join("audit.jsonl").exists());
+    assert!(!dir.0.join("not-here").exists());
+    let path = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        .args(["config", "path"])
+        .env("GRIDPNT_HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(
+        text(&path.stdout).trim(),
+        home.join("connections.ini").display().to_string()
+    );
+}
+
+/// Times are UTC: `YYYY-MM-DD HH:MM:SS` in text, RFC 3339 in JSON, and a
+/// date the person wrote stays as written (IFACE-032).
+#[test]
+fn times_are_utc_in_text_and_rfc_3339_in_json() {
+    use gridpnt::audit::{now_utc, text_time};
+    let now = now_utc();
+    assert!(now.ends_with('Z') && now.len() == 20, "{now}");
+    let shown = text_time(&now).unwrap();
+    assert_eq!(shown.len(), 19);
+    assert_eq!(&shown[10..11], " ");
+    assert_eq!(text_time("2026-12-11"), None);
+    assert_eq!(text_time("2026-12-11T09:14:03+01:00"), None);
+
+    let dir = Dir::new("cli-times");
+    let db = TempDb::new(0);
+    let file = db.path.to_str().unwrap();
+    let added = json_out(&gridpnt(
+        &dir,
+        &["proposal", "add", file, "SELECT 1", "--reason", "x", "--json"],
+    ));
+    let id = added["proposal_id"].as_str().unwrap();
+    let json = json_out(&gridpnt(&dir, &["proposal", "show", file, id, "--json"]));
+    let time = json["time"].as_str().unwrap();
+    assert!(text_time(time).is_some(), "{time}");
+    let text_out = text(&gridpnt(&dir, &["proposal", "show", file, id]).stdout);
+    assert!(text_out.contains(&text_time(time).unwrap()), "{text_out}");
+}
+
+/// `--json` is global: before the command it prints exactly what it
+/// prints after it, the MCP tool's schema and nothing else (IFACE-005).
+#[test]
+fn json_goes_before_or_after_the_command() {
+    let dir = Dir::new("cli-global-json");
+    let db = TempDb::new(3);
+    let file = db.path.to_str().unwrap();
+    for args in [vec!["catalog", "list", file], vec!["status", file], vec!["tools", file]] {
+        let mut after = args.clone();
+        after.push("--json");
+        let mut before = vec!["--json"];
+        before.extend(&args);
+        assert_eq!(
+            json_out(&gridpnt(&dir, &before)),
+            json_out(&gridpnt(&dir, &after)),
+            "{args:?}"
+        );
+    }
 }

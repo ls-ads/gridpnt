@@ -146,6 +146,22 @@ pub fn kind_name(kind: guard::Kind) -> &'static str {
     }
 }
 
+/// A time as text shows it, `YYYY-MM-DD HH:MM:SS` in UTC, from the RFC 3339
+/// form JSON and gridpnt's files hold (IFACE-032). Anything else, such as
+/// a date the person wrote, is left as it is.
+pub fn text_time(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let shaped = value.len() == 20
+        && value.ends_with('Z')
+        && bytes[10] == b'T'
+        && [4, 7].iter().all(|&i| bytes[i] == b'-')
+        && [13, 16].iter().all(|&i| bytes[i] == b':')
+        && value
+            .char_indices()
+            .all(|(i, c)| [4, 7, 10, 13, 16, 19].contains(&i) || c.is_ascii_digit());
+    shaped.then(|| format!("{} {}", &value[..10], &value[11..19]))
+}
+
 /// Current UTC time as an RFC-3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
 pub fn now_utc() -> String {
     let secs = SystemTime::now()
@@ -156,7 +172,7 @@ pub fn now_utc() -> String {
 }
 
 /// Convert Unix seconds to `YYYY-MM-DDTHH:MM:SSZ` without pulling in a date crate.
-fn format_utc(unix_secs: u64) -> String {
+pub fn format_utc(unix_secs: u64) -> String {
     let days = (unix_secs / 86_400) as i64;
     let rem = unix_secs % 86_400;
     let hour = rem / 3_600;

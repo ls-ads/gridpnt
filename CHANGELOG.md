@@ -7,6 +7,21 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`gridpnt install mcp-claude-code|mcp-opencode CONNECTION`** (IFACE-010)
+  prints the registration with and without powers; with `--allow` it
+  prints the launch flags and the allowance together, and `--run`
+  registers it. Also: `--json` may come before the command (IFACE-005),
+  and times in text read `YYYY-MM-DD HH:MM:SS` UTC (IFACE-032).
+- **`GRIDPNT_HOME`** (IFACE-011) moves all of gridpnt's files into one
+  folder. It never moves trust: powers are still granted only from your
+  own `connections.ini` where the operating system says it is.
+- **An error is always one line** (IFACE-022): a database error with
+  detail lines has them joined with `; `.
+- **`gridpnt status [TARGET]`** and the MCP tool `status` (IFACE-024): where
+  a connection stands, read from gridpnt's own files without opening it:
+  across a network or not, writes on or off, the powers held, the catalog
+  cache and the proposals by status. An agent's instructions now say to
+  call it first.
 - **`gridpnt mcp` speaks the stateless MCP version `2026-07-28`**
   (IFACE-019): no `initialize`, each request carries its version and
   client, and `server/discover` describes the server. A version it does not

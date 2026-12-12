@@ -1739,9 +1739,23 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// Where `connections.ini` lives: `%APPDATA%\gridpnt` on Windows,
-/// `$XDG_CONFIG_HOME/gridpnt` or `~/.config/gridpnt` elsewhere.
+/// `GRIDPNT_HOME`, when set: one folder holding all of gridpnt's own files,
+/// with the cache and state in `cache` and `state` inside it (convention
+/// §10.1). It moves files, never trust: an agent's allowance, and the
+/// definition of a connection a power is granted for, are read only from
+/// the folder the operating system reports (`own_connections_file`).
+pub fn gridpnt_home() -> Option<PathBuf> {
+    std::env::var_os("GRIDPNT_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Where `connections.ini` lives: `GRIDPNT_HOME`, or `%APPDATA%\gridpnt` on
+/// Windows, `$XDG_CONFIG_HOME/gridpnt` or `~/.config/gridpnt` elsewhere.
 pub fn config_dir() -> Option<PathBuf> {
+    if let Some(home) = gridpnt_home() {
+        return Some(home);
+    }
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else {
@@ -1756,6 +1770,9 @@ pub fn config_dir() -> Option<PathBuf> {
 /// Where caches live: `%LOCALAPPDATA%\gridpnt` on Windows,
 /// `$XDG_CACHE_HOME/gridpnt` or `~/.cache/gridpnt` elsewhere.
 pub fn cache_dir() -> Option<PathBuf> {
+    if let Some(home) = gridpnt_home() {
+        return Some(home.join("cache"));
+    }
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -1770,6 +1787,9 @@ pub fn cache_dir() -> Option<PathBuf> {
 /// Where state such as the MCP audit log lives: `%LOCALAPPDATA%\gridpnt` on
 /// Windows, `$XDG_STATE_HOME/gridpnt` or `~/.local/state/gridpnt` elsewhere.
 pub fn state_dir() -> Option<PathBuf> {
+    if let Some(home) = gridpnt_home() {
+        return Some(home.join("state"));
+    }
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {

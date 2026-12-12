@@ -1860,6 +1860,19 @@ impl AgentSession {
     }
 
     /// The powers this session holds, by the names `--allow-` uses.
+    /// Where this connection stands, from gridpnt's own files (IFACE-024).
+    pub fn status(&self) -> serde_json::Value {
+        crate::status::overview(crate::status::Inputs {
+            connection: &self.connection,
+            env: self.env.as_deref(),
+            network: self.network,
+            writes: self.writes,
+            powers: self.powers(),
+            cache: &self.cache,
+            review: &self.review,
+        })
+    }
+
     pub fn powers(&self) -> crate::config::Powers {
         crate::config::Powers {
             content: !self.policy.privacy,

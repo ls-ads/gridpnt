@@ -49,6 +49,17 @@ gridpnt \- one safe, fast door to every database
 .RI [ target ]
 .RB [ \-\-json ]
 .br
+.B gridpnt status
+.RI [ target ]
+.RB [ \-\-json ]
+.br
+.B gridpnt install
+.I target connection
+.RB [ \-\-allow
+.IR list ]
+.RB [ \-\-run ]
+.RB [ \-\-json ]
+.br
 .B gridpnt help
 .br
 .B gridpnt \-\-help
@@ -297,6 +308,28 @@ checks it and runs it as if it had been typed at its
 prompt; the results stay on its screen.
 .B gridpnt run
 is its old name and still works.
+.TP
+\fBgridpnt install\fR \fItarget connection\fR [\fB\-\-allow\fR \fIlist\fR] [\fB\-\-run\fR] [\fB\-\-json\fR]
+Print how to register
+.B gridpnt mcp
+.I connection
+with an agent harness,
+.B mcp\-claude\-code
+or
+.BR mcp\-opencode ,
+with and without powers. With
+.B \-\-allow
+it prints the launch flags and the allowance they need together.
+.B \-\-run
+registers it; the allowance stays yours to give at a terminal.
+.TP
+\fBgridpnt status\fR [\fItarget\fR] [\fB\-\-json\fR]
+Say where a connection stands, or every connection without
+.IR target ,
+from gridpnt's own files without opening it: whether it is across a
+network, whether writes are on, the catalog cache and the proposals by
+status (MCP tool
+.BR status ).
 .TP
 \fBgridpnt catalog list\fR \fItarget\fR [\fIpath\fR] [\fB\-\-refresh\fR] [\fB\-\-limit\fR \fIn\fR] [\fB\-\-cursor\fR \fIcursor\fR]
 List what the catalog holds under
@@ -989,6 +1022,20 @@ On Windows,
 On Linux and macOS, the audit log, proposals and running-grid files are
 readable only by you.
 .SH ENVIRONMENT
+.TP
+.B GRIDPNT_HOME
+One folder for all of gridpnt's files:
+.I connections.ini
+and
+.I colors.ini
+in it, the catalog cache in
+.I cache
+and the audit log and proposals in
+.I state
+inside it. It moves files, never trust: an agent's power is granted, and a
+connection it is granted for defined, only from the
+.I connections.ini
+in the folder the operating system gives as yours.
 .TP
 .B XDG_CONFIG_HOME
 The folder for

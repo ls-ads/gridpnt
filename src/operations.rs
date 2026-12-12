@@ -150,6 +150,18 @@ const fn sql(description: &'static str) -> Param {
 
 /// Every operation, in the order `tools/list` and `--help` show them.
 pub const OPERATIONS: &[Operation] = &[
+    // A standard command of the family (convention §4), so a word of its
+    // own rather than `NOUN VERB`.
+    Operation {
+        noun: "status",
+        verb: "",
+        tool: "status",
+        description: "Where the connection stands, from gridpnt's own files with no call to the database: whether it is across a network, whether writes are on, the powers held, the catalog cache and the proposals by status. A good first call.",
+        params: &[],
+        reads: true,
+        asks_database: false,
+        command_only: None,
+    },
     Operation {
         noun: "catalog",
         verb: "list",
@@ -485,7 +497,7 @@ impl Param {
 impl Operation {
     /// The command line's words for it: `catalog list`.
     pub fn command(&self) -> String {
-        format!("{} {}", self.noun, self.verb)
+        format!("{} {}", self.noun, self.verb).trim_end().to_string()
     }
 
     /// The JSON schema of its arguments, which `check_arguments` enforces.
@@ -684,6 +696,7 @@ fn run_confirmed(session: &mut AgentSession, op: &Operation, args: &Json) -> Res
     let columns = || names("columns").unwrap_or_default();
 
     match op.tool {
+        "status" => Ok(session.status()),
         "list_catalog" => to_json(session.list_catalog(&path(), flag("refresh"), count("limit"), text("cursor"))?),
         "search_catalog" => to_json(session.search_catalog(
             text("pattern").unwrap_or_default(),
@@ -802,6 +815,18 @@ fn value_from_text(param: &Param, text: &str) -> Result<Json, String> {
     })
 }
 
+/// An error as the one line the command line prints after `gridpnt: `
+/// (IFACE-022): a message of several lines, such as a database's error
+/// with its detail, has its lines joined with `; `.
+pub fn error_line(message: &str) -> String {
+    message
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// A result as text for a person: each field on a line of its own, and a
 /// list of records as a table.
 pub fn render_text(value: &Json) -> String {
@@ -875,7 +900,8 @@ fn table_into(out: &mut String, rows: &[Json], indent: usize) {
 fn scalar(value: &Json) -> String {
     match value {
         Json::Null => String::new(),
-        Json::String(text) => text.clone(),
+        // A time reads as `YYYY-MM-DD HH:MM:SS` in text (IFACE-032).
+        Json::String(text) => crate::audit::text_time(text).unwrap_or_else(|| text.clone()),
         Json::Array(items) => items.iter().map(scalar).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
     }

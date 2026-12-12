@@ -88,6 +88,10 @@ usage:
                          print a Mermaid ERD of tables from their declared keys
   gridpnt tools [TARGET] [--json]
                          list the operations below as the MCP server lists them
+  gridpnt status [TARGET] [--json]
+                         where a connection stands, without opening it
+  gridpnt install TARGET CONNECTION [--allow LIST] [--run]
+                         print how to register gridpnt mcp with an agent
   gridpnt help           show this help (also --help, -h)
   gridpnt --version      show the version (also -V)
 
@@ -102,6 +106,27 @@ Keys:
   /  n  N             search              y  Y    copy cell / row
   Ctrl-c              cancel query        ?       all keys
   q                   quit";
+
+const INSTALL_USAGE: &str = "\
+usage: gridpnt install TARGET CONNECTION [--allow LIST] [--run] [--json]
+
+Print how to register `gridpnt mcp CONNECTION` with an agent harness, with
+and without powers. TARGET is mcp-claude-code or mcp-opencode.
+
+  --allow LIST  the powers to grant, from content, queries and spend: prints
+                the launch flags and the allowance they need, together
+  --run         register it: runs `claude mcp add`, or merges the server into
+                opencode.json in this folder; the allowance stays yours to
+                give, at a terminal
+  --json        print the snippet as JSON";
+
+const STATUS_USAGE: &str = "\
+usage: gridpnt status [TARGET] [--json]
+
+Where a connection stands, or every connection without TARGET, read from
+gridpnt's own files without opening the connection: whether it is across a
+network, whether writes are on, the catalog cache and the proposals by
+status. --json prints what the MCP tool status returns.";
 
 const TOOLS_USAGE: &str = "\
 usage: gridpnt tools [TARGET] [--json]
@@ -186,15 +211,22 @@ impl From<&str> for Failure {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `--json` is global: before the command it means what it means after
+    // it (IFACE-005).
+    while args.first().is_some_and(|word| word == "--json") && args.len() > 1 {
+        args.remove(0);
+        args.push("--json".into());
+    }
     match dispatch(&args) {
         Ok(code) => code,
+        // One line on standard error, `--json` or not (IFACE-022).
         Err(Failure::Usage(message)) => {
-            eprintln!("gridpnt: {message}");
+            eprintln!("gridpnt: {}", operations::error_line(&message));
             ExitCode::from(2)
         }
         Err(Failure::Error(message)) => {
-            eprintln!("gridpnt: {message}");
+            eprintln!("gridpnt: {}", operations::error_line(&message));
             ExitCode::FAILURE
         }
     }
@@ -267,6 +299,10 @@ fn dispatch(args: &[String]) -> Result<ExitCode, Failure> {
         "lsp" => Ok(ExitCode::from(serve_lsp(rest)?)),
         "tools" if asks_for_help(rest) => help(TOOLS_USAGE),
         "tools" => print_tools(rest),
+        "install" if asks_for_help(rest) => help(INSTALL_USAGE),
+        "install" => install(rest),
+        "status" if asks_for_help(rest) => help(STATUS_USAGE),
+        "status" => print_status(rest),
         noun if operations::is_noun(noun) => run_operation(noun, rest),
         "view" if asks_for_help(rest) => help(VIEW_USAGE),
         "view" => match rest {
@@ -292,6 +328,122 @@ fn operations_help() -> String {
         text.push_str(&format!("\n  {}", op.usage()));
     }
     text
+}
+
+/// `gridpnt install TARGET CONNECTION [--allow LIST] [--run] [--json]`
+/// (IFACE-010).
+fn install(args: &[String]) -> Result<ExitCode, Failure> {
+    let usage = || {
+        Failure::Usage(
+            "usage: gridpnt install TARGET CONNECTION [--allow LIST] [--run] [--json]; see gridpnt install --help"
+                .into(),
+        )
+    };
+    let mut words = Vec::new();
+    let (mut json_out, mut run, mut powers) = (false, false, config::Powers::default());
+    let mut rest = args.iter();
+    while let Some(word) = rest.next() {
+        match word.as_str() {
+            "--json" => json_out = true,
+            "--run" => run = true,
+            "--allow" => {
+                powers = config::Powers::parse(rest.next().ok_or_else(usage)?)
+                    .map_err(|e| Failure::Usage(format!("usage: {e}")))?
+            }
+            flag if flag.starts_with("--allow=") => {
+                powers = config::Powers::parse(&flag["--allow=".len()..])
+                    .map_err(|e| Failure::Usage(format!("usage: {e}")))?
+            }
+            flag if flag.starts_with('-') => return Err(usage()),
+            word => words.push(word),
+        }
+    }
+    let [target, connection] = words[..] else {
+        return Err(usage());
+    };
+    let snippet = gridpnt::install::snippet(target, connection, &powers)?;
+    if run {
+        let folder = std::env::current_dir().map_err(|e| e.to_string())?;
+        let done = gridpnt::install::run(&snippet, &folder)?;
+        if json_out {
+            println!("{done}");
+        } else {
+            println!("registered {connection} with {target}");
+            if let Some(allowance) = done.get("allowance") {
+                let command: Vec<&str> = allowance["command"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|w| w.as_str())
+                    .collect();
+                println!("still to do, at a terminal: {}", command.join(" "));
+            }
+        }
+    } else if json_out {
+        println!("{snippet}");
+    } else {
+        print!("{}", gridpnt::install::as_text(&snippet));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `gridpnt status [TARGET] [--json]`: where each connection stands, from
+/// gridpnt's own files; the connection is never opened (IFACE-024).
+fn print_status(args: &[String]) -> Result<ExitCode, Failure> {
+    let json_out = args.iter().any(|arg| arg == "--json");
+    let targets: Vec<&String> = args.iter().filter(|arg| *arg != "--json").collect();
+    let connections = match targets[..] {
+        [] => config::load_connections()?,
+        [target] if !target.starts_with('-') => vec![resolve(target)?],
+        _ => {
+            return Err(Failure::Usage(
+                "usage: gridpnt status [TARGET] [--json]; see gridpnt status --help".into(),
+            ));
+        }
+    };
+    let review = gridpnt::review::ReviewStore::default_location();
+    let audit = AuditLog::default_location();
+    let mut overviews = Vec::new();
+    for connection in &connections {
+        let cache = CatalogCache::for_connection(&connection.name);
+        overviews.push(gridpnt::status::overview(gridpnt::status::Inputs {
+            connection: &connection.name,
+            env: connection.env.as_deref(),
+            network: reaches_network(&connection.kind),
+            writes: connection.write,
+            // The person at the command line holds every power.
+            powers: config::Powers {
+                content: true,
+                queries: true,
+                spend: true,
+            },
+            cache: &cache,
+            review: &review,
+        }));
+        let _ = audit.append(&gridpnt::audit::AuditEntry {
+            time: gridpnt::audit::now_utc(),
+            actor: command_line_actor(),
+            connection: connection.name.clone(),
+            tool: "status",
+            statement: String::new(),
+            classification: "none",
+            row_count: None,
+            truncated: false,
+            elapsed_ms: 0,
+            outcome: "ok",
+            error: None,
+        });
+    }
+    let value = match (targets.len(), overviews.as_slice()) {
+        (1, [one]) => one.clone(),
+        _ => serde_json::json!({ "connections": overviews }),
+    };
+    if json_out {
+        println!("{value}");
+    } else {
+        print!("{}", operations::render_text(&value));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `gridpnt tools [TARGET] [--json]`.

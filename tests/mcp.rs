@@ -111,6 +111,7 @@ fn handshake_notifications_and_error_codes() {
     assert_eq!(
         tool_names,
         [
+            "status",
             "list_catalog",
             "search_catalog",
             "show_table",
@@ -491,7 +492,7 @@ fn tool_hints_and_schemas_are_accurate() {
         let name = tool["name"].as_str().unwrap();
         // Only what asks the database reaches across the network; proposals,
         // formatting and checks stay on the person's machine.
-        let expected = !name.contains("proposal") && !["format_query", "check_query"].contains(&name);
+        let expected = !name.contains("proposal") && !["format_query", "check_query", "status"].contains(&name);
         assert_eq!(tool["annotations"]["openWorldHint"], expected, "{name} over a network");
     }
 }

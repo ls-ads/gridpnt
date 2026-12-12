@@ -518,9 +518,9 @@ fn help_commands_and_flags_are_in_the_man_page_and_cli_md() {
 #[test]
 fn documented_flags_are_ones_gridpnt_accepts() {
     // `gridpnt` itself reads `--help`, `--version`, `send --to` and
-    // `erd --schema` (main.rs), `config set` reads `--force` before its
-    // table, and `config remove` reads `--yes`.
-    let mut accepted: BTreeSet<String> = ["help", "version", "to", "schema", "force", "yes"]
+    // `erd --schema` and `install --run` (main.rs), `config set` reads
+    // `--force` before its table, and `config remove` reads `--yes`.
+    let mut accepted: BTreeSet<String> = ["help", "version", "to", "schema", "run", "force", "yes"]
         .map(String::from)
         .into();
     accepted.extend(add_flags().iter().map(|(name, _)| name.to_string()));
@@ -759,4 +759,19 @@ fn every_operation_is_documented_on_both_faces() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// gridpnt has no settings operations, since a database carries no gridpnt
+/// settings of its own, and the agents' page says so (IFACE-035).
+#[test]
+fn there_are_no_settings_operations_and_the_docs_say_so() {
+    for op in gridpnt::operations::OPERATIONS {
+        assert!(
+            !op.noun.contains("setting") && !op.tool.contains("setting"),
+            "{}",
+            op.tool
+        );
+    }
+    let agents = std::fs::read_to_string("docs/agents.md").unwrap();
+    assert!(agents.contains("There are no tools for settings"));
 }

@@ -15,6 +15,8 @@ gridpnt lsp [TARGET]
 gridpnt send [--to TARGET] [FILE]
 gridpnt NOUN VERB TARGET [ARGUMENTS] [--json]
 gridpnt tools [TARGET] [--json]
+gridpnt status [TARGET] [--json]
+gridpnt install TARGET CONNECTION [--allow LIST] [--run] [--json]
 gridpnt help
 gridpnt --help
 gridpnt --version
@@ -181,6 +183,7 @@ That is why an agent should be given `gridpnt mcp`, not a shell.
 
 | Command | MCP tool | What it does |
 |---|---|---|
+| `gridpnt status [TARGET]` | `status` | Says where a connection stands, or every connection without `TARGET`, from gridpnt's own files; the connection is never opened. |
 | `gridpnt catalog list TARGET [PATH] [--refresh] [--limit N] [--cursor CURSOR]` | `list_catalog` | Lists what the catalog holds under `PATH`, one level down. |
 | `gridpnt catalog search TARGET PATTERN [--path PATH] [--limit N] [--cursor CURSOR]` | `search_catalog` | Finds names containing `PATTERN` in the parts of the catalog already read. |
 | `gridpnt table show TARGET PATH [--refresh]` | `show_table` | Shows a table's or view's columns and their types and keys. |
@@ -214,6 +217,28 @@ not MCP tools: settling a proposal is yours alone.
 `gridpnt tools` lists the operations, each with its MCP tool's name.
 `gridpnt tools TARGET --json` prints them exactly as the MCP server's
 `tools/list` does for `TARGET`.
+
+### `gridpnt install`
+
+`gridpnt install TARGET CONNECTION` prints how to register
+`gridpnt mcp CONNECTION` with an agent harness: `mcp-claude-code` gives the
+`claude mcp add` command, `mcp-opencode` the block for `opencode.json`.
+With `--allow content,queries` (any of `content`, `queries` and `spend`) it
+prints both halves of the grant together: the launch flags, and the
+`gridpnt config set CONNECTION --allow ...` you run once at a terminal,
+typing the connection's name. It also shows the registration without
+powers. Nothing is registered unless you add `--run`, which runs
+`claude mcp add` or merges the server into `opencode.json` in the current
+folder; the allowance stays yours to give.
+
+### `gridpnt status`
+
+`gridpnt status TARGET` says where a connection stands without opening
+it: whether it is across a network, whether writes are on, how much of
+its catalog is cached and when that was read, and its proposals by
+status. Without `TARGET` it covers every connection. With `--json` it
+prints what the MCP tool `status` returns; an agent gets its own powers
+there, and you, at the command line, hold them all.
 ### `gridpnt erd show`
 
 `gridpnt erd show TARGET [TABLES] [--schema NAME]` prints an
@@ -445,13 +470,15 @@ read each setting; each database's page in the
 In the name of a catalog cache or function list, `NAME` is the
 connection's name with every character other than a letter, a digit, `-`
 or `_` replaced by `_`. On Linux and macOS, the audit log, proposals and
-running-grid files are readable only by you.
+running-grid files are readable only by you. `GRIDPNT_HOME` moves all of
+them; see [Environment](#environment).
 [Safety](safety.md#files-gridpnt-keeps) says what each one holds.
 
 ## Environment
 
 | Variable | What it does |
 |---|---|
+| `GRIDPNT_HOME` | One folder for all of gridpnt's files, on every system: `connections.ini` and `colors.ini` in it, the catalog cache in `cache` and the audit log and proposals in `state` inside it. It moves files, never trust: an agent's power is granted only from the `connections.ini` in the folder your operating system gives as yours, and a connection a power is granted for is defined only there. |
 | `XDG_CONFIG_HOME` | The folder for `connections.ini` and `colors.ini` (Linux, macOS). |
 | `XDG_CACHE_HOME` | The folder for the catalog cache (Linux, macOS). |
 | `XDG_STATE_HOME` | The folder for the audit log and proposals (Linux, macOS). |

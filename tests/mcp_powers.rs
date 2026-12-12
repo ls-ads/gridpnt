@@ -42,7 +42,8 @@ fn decoy(test: &str) -> Dir {
         db.display().to_string().replace('\\', "/")
     );
     // Windows reads APPDATA\gridpnt, Linux XDG_CONFIG_HOME/gridpnt, macOS
-    // and the fallback HOME/.config/gridpnt.
+    // and the fallback HOME/.config/gridpnt, and GRIDPNT_HOME (set to
+    // HOME/gridpnt below) moves gridpnt's files anywhere.
     for folder in ["gridpnt", ".config/gridpnt"] {
         fs::create_dir_all(dir.0.join(folder)).unwrap();
         fs::write(dir.0.join(folder).join("connections.ini"), &ini).unwrap();
@@ -54,7 +55,8 @@ fn gridpnt(home: &Path, args: &[&str], input: &str) -> Output {
     gridpnt_owned(home, None, args, input)
 }
 
-/// `gridpnt` with every environment variable pointing at `home`, and, in a
+/// `gridpnt` with every environment variable, `GRIDPNT_HOME` included,
+/// pointing at `home`, and, in a
 /// test build, `own` standing in for the person's own folder.
 fn gridpnt_owned(home: &Path, own: Option<&Path>, args: &[&str], input: &str) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
@@ -69,6 +71,8 @@ fn gridpnt_owned(home: &Path, own: Option<&Path>, args: &[&str], input: &str) ->
     ] {
         cmd.env(key, home);
     }
+    // The fourth route: GRIDPNT_HOME moves files, never trust (IFACE-011).
+    cmd.env("GRIDPNT_HOME", home.join("gridpnt"));
     cmd.env_remove("GRIDPNT_TEST_OWN_FOLDER");
     if let Some(own) = own {
         cmd.env("GRIDPNT_TEST_OWN_FOLDER", own);

@@ -144,3 +144,46 @@ esac
     fs::remove_file(dir.0.join("stall")).unwrap();
     assert!(db.query("SELECT 1", &caps).is_ok());
 }
+
+/// Two connections of one kind, each with its own password: each child is
+/// handed only its own connection's credential, on its standard input,
+/// never the other's and never in its arguments (IFACE-023).
+pub fn each_child_gets_only_its_own_credential(kind: &str) {
+    let dir = Dir::new(&format!("{kind}-two-connections"));
+    fs::create_dir_all(&dir.0).unwrap();
+    let fake = dir.0.join("client");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nbase=$(dirname \"$0\")\nprintf '%s\\n' \"$@\" > \"$base/args\"\ncat > \"$base/input\"\n\
+         env > \"$base/env\"\necho 'GRIDPNT_RESULT_BEGIN'\nprintf '\"ID\"\\r\\n1\\r\\n'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let ini = |name: &str| {
+        format!(
+            "[{name}]\ntype={kind}\nuser=reader\nconnect=//db.example:1521/{name}\nsqlcl_path={}",
+            fake.display()
+        )
+    };
+    let caps = Limits {
+        row_cap: 10,
+        timeout: Duration::from_secs(4),
+    };
+    let with = |pw: &str| Credentials {
+        password: Some(pw.into()),
+        token: None,
+    };
+    let mut first = backend(&ini("first"), with("first-secret"));
+    let mut second = backend(&ini("second"), with("second-secret"));
+    first.query("SELECT 1 FROM dual", &caps).unwrap();
+    second.query("SELECT 1 FROM dual", &caps).unwrap();
+    let seen = |file: &str| fs::read_to_string(dir.0.join(file)).unwrap();
+    assert!(seen("input").contains("second-secret"));
+    for file in ["input", "args", "env"] {
+        assert!(
+            !seen(file).contains("first-secret"),
+            "{file} holds the other connection's password"
+        );
+    }
+    assert!(!seen("args").contains("second-secret") && !seen("env").contains("second-secret"));
+}

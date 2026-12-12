@@ -47,6 +47,7 @@ error and status 1.
 
 | Tool | Command line | Takes | Gives back |
 |---|---|---|---|
+| `status` | `status` | nothing | Where the connection stands, from gridpnt's own files with no call to the database: whether it is across a network, whether writes are on, the powers held, the catalog cache and the proposals by status. A good first call. |
 | `list_catalog` | `catalog list` | `path` (a list of names, empty for the top), `refresh`, `limit` (100 unless set, at most 500), `cursor` | The catalog entries under the path, from the cache unless `refresh` is true. |
 | `search_catalog` | `catalog search` | `pattern`, `path`, `limit` (50 unless set, at most 200), `cursor` | Names containing the pattern, ignoring case unless it has capitals, in the parts of the catalog already read. It never crawls the rest. |
 | `show_table` | `table show` | `path`, `refresh` | A table's or view's columns and their types. |
@@ -95,6 +96,10 @@ accepts; it never ignores or changes a value. The profiling tools
 database can count exactly with SQL; elsewhere they say profiling is not
 available. Queries from agents have the same limits as yours: 10,000 rows
 and 10 minutes.
+
+There are no tools for settings: a database carries no gridpnt settings of
+its own, and a connection's settings are yours, set with
+[`gridpnt config`](connections.md), which no agent can call.
 
 `gridpnt mcp` never writes, even on a connection in
 [write mode](connections.md#write-mode). An agent that wants a change made

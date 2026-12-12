@@ -1354,7 +1354,7 @@ fn draw_review(frame: &mut Frame, area: Rect, connection: &str, items: &[ReviewI
                 if outcome == "ok" { theme.blue } else { theme.red },
             ),
         };
-        let short_time = item.time.get(11..19).unwrap_or(&item.time);
+        let short_time = audit::text_time(&item.time).unwrap_or_else(|| item.time.clone());
         let one_line = text::clean(&item.statement, list_area.width as usize);
         let mut spans = vec![Span::styled(
             format!("[{tag}] "),
