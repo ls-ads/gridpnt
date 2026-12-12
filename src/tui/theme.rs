@@ -291,14 +291,21 @@ impl Theme {
 /// says what is wrong, for the footer: the person is told, not kept from
 /// their work (IFACE-036).
 pub fn load() -> (Theme, Option<String>) {
-    let path = config::config_dir().map(|dir| dir.join("colors.ini"));
+    let var = |name: &str| std::env::var(name).ok();
+    load_from(config::config_dir().as_deref(), &var)
+}
+
+/// `load`, with the config directory and the environment passed in, so a
+/// test can start from an empty directory without touching the process's
+/// own environment.
+fn load_from(dir: Option<&std::path::Path>, var: &dyn Fn(&str) -> Option<String>) -> (Theme, Option<String>) {
+    let path = dir.map(|dir| dir.join("colors.ini"));
     let (base, problem) = match path.as_deref().map(read_colors) {
         Some(Ok(theme)) => (theme, None),
         Some(Err((theme, problem))) => (theme, Some(problem)),
         None => (Theme::default(), None),
     };
-    let var = |name: &str| std::env::var(name).ok();
-    (base.for_depth(detect_depth(&var)), problem)
+    (base.for_depth(detect_depth(var)), problem)
 }
 
 /// The theme the file at `path` sets; the default when there is none. On a
@@ -467,6 +474,62 @@ mod tests {
     }
 
     use super::*;
+
+    /// The default theme is Catppuccin Mocha, checked against the palette's
+    /// published hex values rather than against our own constructor (LOOK-001).
+    #[test]
+    fn the_default_theme_is_catppuccin_mocha() {
+        let mocha = |hex: &str| parse_hex(hex).unwrap();
+        let theme = Theme::default();
+        assert_eq!(theme.text, mocha("#cdd6f4"));
+        assert_eq!(theme.subtext, mocha("#a6adc8")); // Subtext 0
+        assert_eq!(theme.overlay, mocha("#6c7086")); // Overlay 0
+        assert_eq!(theme.surface2, mocha("#585b70"));
+        assert_eq!(theme.surface0, mocha("#313244"));
+        assert_eq!(theme.crust, mocha("#11111b"));
+        assert_eq!(theme.mauve, mocha("#cba6f7"));
+        assert_eq!(theme.red, mocha("#f38ba8"));
+        assert_eq!(theme.peach, mocha("#fab387"));
+        assert_eq!(theme.green, mocha("#a6e3a1"));
+        assert_eq!(theme.teal, mocha("#94e2d5"));
+        assert_eq!(theme.blue, mocha("#89b4fa"));
+        assert!(!theme.no_color);
+        // No slot holds Mocha's base (#1e1e2e): the background is the
+        // terminal's own (LOOK-003).
+        let base = mocha("#1e1e2e");
+        let slots = [
+            theme.text,
+            theme.subtext,
+            theme.overlay,
+            theme.surface2,
+            theme.surface0,
+            theme.crust,
+            theme.mauve,
+            theme.red,
+            theme.peach,
+            theme.green,
+            theme.teal,
+            theme.blue,
+        ];
+        assert!(!slots.contains(&base));
+        assert_eq!(Theme::by_name("catppuccin-mocha"), Some(theme));
+    }
+
+    /// A fresh start, with no colors.ini in the config directory, gets the
+    /// Mocha theme, unchanged on a truecolour terminal (LOOK-001).
+    #[test]
+    fn a_fresh_start_without_a_colors_file_uses_mocha() {
+        let dir = std::env::temp_dir().join(format!("gridpnt-fresh-colors-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let truecolor = |name: &str| (name == "COLORTERM").then(|| "truecolor".to_string());
+        let (theme, problem) = load_from(Some(&dir), &truecolor);
+        assert_eq!(theme, Theme::catppuccin_mocha());
+        assert_eq!(problem, None);
+        // With no config directory at all, the same.
+        assert_eq!(load_from(None, &truecolor), (Theme::catppuccin_mocha(), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn built_in_themes_and_overrides_parse() {
