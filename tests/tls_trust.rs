@@ -88,13 +88,18 @@ fn assert_refused(backend_port: u16, preamble: Preamble, attempt: impl Fn(u16, T
     for (tls, reason) in refusals() {
         let front = TlsFront::start(backend_port, preamble);
         let error = attempt(front.port, tls);
-        assert_eq!(
-            tls::certificate_refusal(&error),
-            Some(reason),
+        let given = tls::certificate_refusal(&error);
+        // macOS's verifier reports a CA it has never seen as untrusted
+        // without saying the issuer is unknown, so there either reason is
+        // the honest one; every other reason, and everywhere else, is exact.
+        let accepted = given == Some(reason)
+            || (cfg!(target_os = "macos") && reason == Refusal::UnknownIssuer && given == Some(Refusal::Untrusted));
+        assert!(
+            accepted,
             "expected `certificate refused: {}`, got: {error}",
             reason.words()
         );
-        assert!(error.contains(&reason.message()), "{error}");
+        assert!(error.contains(&given.unwrap().message()), "{error}");
         assert_eq!(front.accepted(), 1, "one connection, no retry: {error}");
         assert_eq!(front.relayed(), 0, "bytes reached the server after a refused handshake");
     }
