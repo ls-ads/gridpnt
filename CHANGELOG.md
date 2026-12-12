@@ -387,6 +387,26 @@ This project follows [Semantic Versioning](https://semver.org/).
   (`gridpnt config set NAME --billed off`) says a connection bills nothing
   by the statement; on an allowed connection it asks for the name typed at
   a terminal.
+- **Only agents are stopped for a host gridpnt does not recognise**
+  (SAFE-008, IFACE-015): at the command line, only a recognised billed
+  service asks for `--yes`; a remote PostgreSQL, MySQL, SQL Server, CQL,
+  MongoDB, Redis or libSQL host gridpnt does not recognise runs without
+  asking. Over MCP it is still gated, and the refusal is one sentence
+  naming `gridpnt config set NAME --billed off`.
+- **`billed = on` gates a billed service on a private address** (SAFE-008):
+  `billed` is now unset, `on` or `off`. `on` makes each statement billed
+  whatever the host, so a service reached through a private endpoint or an
+  internal name asks for `--yes` at the command line and for `spend` and
+  `confirm: true` from an agent; it needs nothing typed. `config list`
+  shows `billed=on` or `billed=off` when set.
+- **`status` says whether a connection is billed** (IFACE-024, SAFE-008):
+  `billed: yes`, `no` or `unknown`, from the definition alone.
+- **The function list cache keeps no user-defined description** (CAT-003):
+  `functions-NAME.json` drops the descriptions of user-defined functions on
+  write and on read, as the catalog cache drops comments; for Spark, Hive,
+  Databricks, Trino, DataFusion, SQLite, Druid and QuestDB, whose lists
+  cannot tell built-in from user-defined, it keeps none of the server's,
+  and gridpnt's own built-in descriptions are used again on read.
 - **A Snowflake warehouse whose state cannot be told is warned about**
   (SAFE-008): with no `warehouse` in the definition, the session's default
   warehouse is found and checked; a failed or empty `SHOW WAREHOUSES` is

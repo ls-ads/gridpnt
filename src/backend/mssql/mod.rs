@@ -35,7 +35,7 @@ pub struct Mssql {
     cancel_requested: Arc<AtomicBool>,
     /// Why each statement costs money, on a service that bills them
     /// (Synapse's serverless SQL pool), or may (see `billing`).
-    statement_cost: Option<&'static str>,
+    statement_cost: Option<crate::backend::billing::Cost>,
     /// How the session is protected: `sslmode = prefer` encrypts only the
     /// login unless the server asks for more (DIST-003).
     tls: &'static str,
@@ -389,7 +389,7 @@ impl Backend for Mssql {
         self.name.clone()
     }
 
-    fn statement_cost(&self) -> Option<&'static str> {
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
         self.statement_cost
     }
 

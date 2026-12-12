@@ -35,9 +35,10 @@ mod vector_mock;
 
 use gridpnt::audit::AuditLog;
 use gridpnt::backend::Backend;
+use gridpnt::backend::billing::{self, Cost};
 use gridpnt::backend::cloud_auth::{AwsCredentials, GcpTokenSource};
 use gridpnt::cache::CatalogCache;
-use gridpnt::config::{AgentPolicy, VectorEngine};
+use gridpnt::config::{AgentPolicy, Billed, VectorEngine};
 use gridpnt::operations;
 use gridpnt::privacy::{AgentSession, UNSAMPLED_NOTE};
 use serde_json::{Value as Json, json};
@@ -656,7 +657,7 @@ fn billed_off_lifts_the_gate() {
     settings.serverless = true;
     let backend = Redis::from_config("cache".into(), &settings);
     assert!(backend.statement_cost().is_some());
-    let mut unbilled = session(Box::new(backend), false).with_billed(false);
+    let mut unbilled = session(Box::new(backend), false).with_billed(Billed::Off);
     unbilled.run_query("GET greeting").unwrap();
     assert_eq!(server.commands().iter().filter(|a| a[0] == b"GET").count(), 1);
 
@@ -669,7 +670,154 @@ fn billed_off_lifts_the_gate() {
         trust_server_certificate: false,
     };
     let firestore = Firestore::new("app".into(), access, "p", "(default)", &[]).unwrap();
-    let mut unbilled = session(Box::new(firestore), false).with_billed(false);
+    let mut unbilled = session(Box::new(firestore), false).with_billed(Billed::Off);
     let (columns, note) = shown_columns(&mut unbilled, &["people"], json!({}));
     assert!(columns > 0 && note.is_none(), "sampled without spend or confirm");
+}
+
+/// A SQLite database that says its statements cost `cost`: a stand-in for
+/// a connection on a remote host, which no loopback mock can be.
+struct Priced {
+    inner: gridpnt::backend::sqlite::Sqlite,
+    cost: Option<Cost>,
+}
+
+impl Backend for Priced {
+    fn label(&self) -> String {
+        self.inner.label()
+    }
+    fn children(&mut self, path: &[String]) -> gridpnt::backend::Result<Vec<gridpnt::backend::CatalogNode>> {
+        self.inner.children(path)
+    }
+    fn relation_sql(&self, path: &[String]) -> Option<String> {
+        self.inner.relation_sql(path)
+    }
+    fn query(
+        &mut self,
+        sql: &str,
+        limits: &gridpnt::backend::Limits,
+    ) -> gridpnt::backend::Result<gridpnt::backend::ResultSet> {
+        self.inner.query(sql, limits)
+    }
+    fn canceller(&self) -> gridpnt::backend::Cancel {
+        self.inner.canceller()
+    }
+    fn statement_cost(&self) -> Option<Cost> {
+        self.cost
+    }
+}
+
+fn priced(cost: Option<Cost>) -> (common::TempDb, Box<dyn Backend>) {
+    let db = common::TempDb::new(1);
+    let inner = gridpnt::backend::sqlite::Sqlite::open(&db.path).unwrap();
+    (db, Box::new(Priced { inner, cost }))
+}
+
+/// At the command line only a recognised billed service asks for `--yes`:
+/// a type a billed service speaks, on a remote host gridpnt does not
+/// recognise, runs without asking there; an agent is still gated.
+/// (SAFE-008, IFACE-015)
+#[test]
+fn the_command_line_asks_only_for_a_recognised_billed_service() {
+    let (_db, unrecognised) = priced(Some(Cost::MayBe(billing::MAY_BE_POSTGRES)));
+    session(unrecognised, false)
+        .as_the_person()
+        .run_query("SELECT 1")
+        .unwrap();
+    // An agent with the spend power goes ahead once it confirms.
+    let (_db, unrecognised) = priced(Some(Cost::MayBe(billing::MAY_BE_POSTGRES)));
+    let mut agent = session(unrecognised, true);
+    assert!(agent.run_query("SELECT 1").is_err());
+    agent.set_confirm(true);
+    agent.run_query("SELECT 1").unwrap();
+
+    let (_db, recognised) = priced(Some(Cost::Billed(billing::REDSHIFT_SERVERLESS)));
+    let mut person = session(recognised, false).as_the_person();
+    let refused = person.run_query("SELECT 1").unwrap_err();
+    assert!(refused.as_str().contains("--yes"), "{refused}");
+    person.set_confirm(true);
+    person.run_query("SELECT 1").unwrap();
+}
+
+/// Over MCP an unrecognised remote host is refused in one sentence naming
+/// the command that marks the connection `billed = off`. (SAFE-008)
+#[test]
+fn an_agent_is_told_the_command_that_marks_a_connection_unbilled() {
+    use gridpnt::backend::redis::Redis;
+    let server = redis_mock::FakeRedis::start();
+    let mut settings = server.settings();
+    settings.host = "cache.example.com".into();
+    for spend in [false, true] {
+        let backend = Redis::from_config("cache".into(), &settings);
+        let mut agent = AgentSession::with_cache(
+            Box::new(backend),
+            "cache".into(),
+            None,
+            AgentPolicy::default(),
+            CatalogCache::default(),
+            AuditLog::disabled(),
+        )
+        .with_spend(spend);
+        let refused = agent.run_query("GET k").unwrap_err();
+        let text = refused.as_str();
+        assert!(text.contains("`gridpnt config set cache --billed off`"), "{text}");
+        assert!(!text.trim_end_matches('.').contains(". "), "one sentence: {text}");
+    }
+    assert!(server.commands().iter().all(|a| a[0] != b"GET"));
+}
+
+/// `billed = on` makes any connection a billed service to the session,
+/// and makes an unrecognised host a known one, so the person is asked too;
+/// `billed = off` lifts both. (SAFE-008, IFACE-015)
+#[test]
+fn billed_on_makes_a_known_cost_of_any_connection() {
+    for cost in [None, Some(Cost::MayBe(billing::MAY_BE_POSTGRES))] {
+        let (_db, backend) = priced(cost);
+        let refused = session(backend, false)
+            .with_billed(Billed::On)
+            .run_query("SELECT 1")
+            .unwrap_err();
+        assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+        let (_db, backend) = priced(cost);
+        let refused = session(backend, false)
+            .as_the_person()
+            .with_billed(Billed::On)
+            .run_query("SELECT 1")
+            .unwrap_err();
+        assert!(refused.as_str().contains("--yes"), "{refused}");
+        let (_db, backend) = priced(cost);
+        session(backend, false)
+            .with_billed(Billed::Off)
+            .run_query("SELECT 1")
+            .unwrap();
+    }
+}
+
+/// `billed = on` marks a connection as a billed service whatever its host,
+/// so one reached by a private address is gated: `--yes` at the command
+/// line. (SAFE-008, IFACE-015)
+#[test]
+fn billed_on_gates_a_connection_on_ones_own_host_at_the_command_line() {
+    let db = common::TempDb::new(1);
+    let home = std::env::temp_dir().join(format!("gridpnt-billed-on-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("connections.ini"),
+        format!("[local]\ntype = sqlite\npath = {}\nbilled = on\n", db.path.display()).replace('\\', "/"),
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+            .args(["query", "run", "local", "SELECT 1"])
+            .args(extra)
+            .env("GRIDPNT_HOME", &home)
+            .output()
+            .unwrap()
+    };
+    let refused = run(&[]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--yes"));
+    let ran = run(&["--yes"]);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let _ = std::fs::remove_dir_all(&home);
 }

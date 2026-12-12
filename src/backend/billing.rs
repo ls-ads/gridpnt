@@ -21,8 +21,12 @@
 //! (FIPS, dual-stack and VPC endpoints, custom domains, proxies), so a
 //! connection of such a type is taken to be billed unless its host is
 //! plainly one's own: this machine, a private address, a name only a local
-//! network resolves. The person says otherwise with `billed = off`, which
-//! the agent session honours (`AgentSession::with_billed`). See `may_bill`.
+//! network resolves. Such a host is a `Cost::MayBe`, which only an agent
+//! over MCP is stopped for; the person at the command line is asked only
+//! for a `Cost::Billed`, a service known by its type or host. The person
+//! says otherwise with `billed = off`, or marks a service reached by a
+//! private address or an internal name with `billed = on`, both of which
+//! the session honours (`AgentSession::with_billed`). See `may_bill`.
 //!
 //! On the document stores here that learn a table's fields from a sample of
 //! its documents (Firestore, Cosmos DB, DynamoDB, Azure Table storage, the
@@ -51,29 +55,143 @@ pub const ASTRA: &str = "Astra DB bills each read";
 pub const ELASTICACHE_SERVERLESS: &str = "ElastiCache Serverless bills each command by the compute and data it uses";
 pub const UPSTASH: &str = "Upstash Redis bills each command";
 
+/// A connection the person marked `billed = on`, which no host or type
+/// gives a reason for.
+pub const MARKED: &str = "this connection is marked `billed = on`, as a service that bills each statement";
+
+/// Why a statement costs money, and how sure gridpnt is that it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cost {
+    /// A service known to bill each statement: by its type, by its host,
+    /// or by the person's `billed = on`. Everyone is asked before it runs:
+    /// an agent needs the spend power and confirmation, the person `--yes`.
+    Billed(&'static str),
+    /// A type a billed service speaks, on a remote host gridpnt does not
+    /// recognise: it may bill, or may be the person's own server. Only an
+    /// agent over MCP is stopped, until the person marks it `billed = off`.
+    MayBe(&'static str),
+}
+
+impl Cost {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Cost::Billed(reason) | Cost::MayBe(reason) => reason,
+        }
+    }
+}
+
 /// The kinds of connection a billed service speaks, each with gridpnt's
 /// own reason, given for a host that is neither recognised nor one's own.
 pub const MAY_BE_POSTGRES: &str = "this PostgreSQL connection may be a service that bills each statement, \
-     such as Aurora DSQL or Redshift Serverless; if it is not, set `billed = off` on it";
+     such as Aurora DSQL or Redshift Serverless";
 pub const MAY_BE_MYSQL: &str = "this MySQL connection may be a service that bills each statement, \
-     such as TiDB Cloud Serverless; if it is not, set `billed = off` on it";
+     such as TiDB Cloud Serverless";
 pub const MAY_BE_MSSQL: &str = "this SQL Server connection may be a service that bills each query, \
-     such as Synapse's serverless SQL pool; if it is not, set `billed = off` on it";
+     such as Synapse's serverless SQL pool";
 pub const MAY_BE_CQL: &str = "this CQL connection may be a service that bills each read, \
-     such as Amazon Keyspaces, Astra DB or Cosmos DB; if it is not, set `billed = off` on it";
+     such as Amazon Keyspaces, Astra DB or Cosmos DB";
 pub const MAY_BE_MONGODB: &str = "this MongoDB connection may be a service that bills each query, \
-     such as Cosmos DB for MongoDB; if it is not, set `billed = off` on it";
+     such as Cosmos DB for MongoDB";
 pub const MAY_BE_REDIS: &str = "this Redis connection may be a service that bills each command, \
-     such as Upstash or ElastiCache Serverless; if it is not, set `billed = off` on it";
+     such as Upstash or ElastiCache Serverless";
 pub const MAY_BE_LIBSQL: &str = "this libSQL connection may be a service that bills each query, \
-     such as Turso; if it is not, set `billed = off` on it";
+     such as Turso";
 
 /// Why each statement on a connection of a type that a billed service
 /// speaks (`maybe`, one of the `MAY_BE_` reasons) costs money, at `host`:
 /// the service's own reason where the host is recognised, none where the
 /// host is one's own, and `maybe` for any other host.
-pub fn may_bill(host: &str, maybe: &'static str) -> Option<&'static str> {
-    by_host(host).or_else(|| (!unbilled_host(host)).then_some(maybe))
+pub fn may_bill(host: &str, maybe: &'static str) -> Option<Cost> {
+    by_host(host)
+        .map(Cost::Billed)
+        .or_else(|| (!unbilled_host(host)).then_some(Cost::MayBe(maybe)))
+}
+
+/// A PostgreSQL connection's cost: Aurora DSQL is known by its host or by
+/// its own login, as other services are by their hosts.
+pub fn postgres(host: &str, dsql_login: bool) -> Option<Cost> {
+    match by_host(host) {
+        Some(reason) => Some(Cost::Billed(reason)),
+        None if dsql_login => Some(Cost::Billed(AURORA_DSQL)),
+        None => may_bill(host, MAY_BE_POSTGRES),
+    }
+}
+
+/// A Redis connection's cost: one the person marked `serverless = on` is
+/// ElastiCache Serverless, whatever its host.
+pub fn redis(host: &str, serverless: bool) -> Option<Cost> {
+    if serverless {
+        Some(Cost::Billed(ELASTICACHE_SERVERLESS))
+    } else {
+        may_bill(host, MAY_BE_REDIS)
+    }
+}
+
+/// A MongoDB connection's cost, by the first of its seeds that says one.
+pub fn mongodb<'a>(seeds: impl IntoIterator<Item = &'a str>) -> Option<Cost> {
+    seeds.into_iter().find_map(|host| may_bill(host, MAY_BE_MONGODB))
+}
+
+/// The cost of each statement on a connection as configured, without
+/// opening it, for `status`: what its backend's `statement_cost` says once
+/// opened, from the same settings.
+pub fn of_kind(kind: &crate::config::Kind) -> Option<Cost> {
+    use crate::config::{Kind, PostgresAuth, VectorEngine};
+    let billed = |reason| Some(Cost::Billed(reason));
+    match kind {
+        Kind::Athena(_) => billed(ATHENA),
+        Kind::AzureTable(_) => billed(AZURE_TABLE),
+        Kind::BigQuery(_) => billed(BIGQUERY),
+        Kind::Cosmos(_) => billed(COSMOS),
+        Kind::D1(_) => billed(D1),
+        Kind::DynamoDb(_) => billed(DYNAMODB),
+        Kind::Firebase(_) => billed(FIREBASE),
+        Kind::Firestore(_) => billed(FIRESTORE),
+        Kind::DuckDb { path } => path
+            .to_str()
+            .is_some_and(crate::backend::duckdb::is_motherduck_uri)
+            .then_some(Cost::Billed(MOTHERDUCK)),
+        Kind::Redshift(c) => c.workgroup.is_some().then_some(Cost::Billed(REDSHIFT_SERVERLESS)),
+        Kind::Vector(c) => match c.engine {
+            VectorEngine::Pinecone => billed(PINECONE),
+            VectorEngine::Zilliz => billed(ZILLIZ),
+            _ => by_host(&c.host).map(Cost::Billed),
+        },
+        Kind::Postgres(c) => postgres(&c.host, c.auth == PostgresAuth::Dsql),
+        Kind::Mysql(c) => may_bill(&c.host, MAY_BE_MYSQL),
+        Kind::Mssql(c) => may_bill(&c.host, MAY_BE_MSSQL),
+        Kind::Cassandra(c) => may_bill(c.host.trim().trim_start_matches('[').trim_end_matches(']'), MAY_BE_CQL),
+        Kind::MongoDb(c) => mongodb(c.seeds.iter().map(|(host, _)| host.as_str())),
+        Kind::Redis(c) => redis(&c.host, c.serverless),
+        Kind::LibSql(c) => may_bill(&c.host, MAY_BE_LIBSQL),
+        _ => None,
+    }
+}
+
+/// `cost`, a backend's word or `of_kind`'s, as the person's `billed`
+/// setting leaves it: `off` takes it away, and `on` makes it, or none, a
+/// known cost.
+pub fn as_set(billed: crate::config::Billed, cost: Option<Cost>) -> Option<Cost> {
+    use crate::config::Billed;
+    match (billed, cost) {
+        (Billed::Off, _) => None,
+        (Billed::On, Some(Cost::Billed(reason))) => Some(Cost::Billed(reason)),
+        (Billed::On, _) => Some(Cost::Billed(MARKED)),
+        (Billed::Unset, cost) => cost,
+    }
+}
+
+/// What `status` says of a connection's billing: `yes` for a service
+/// known to bill each statement or one marked `billed = on`, `no` for one
+/// that bills nothing by the statement or is marked `billed = off`, and
+/// `unknown` for a type a billed service speaks on a host gridpnt does not
+/// recognise. (SAFE-008)
+pub fn word(cost: Option<Cost>) -> &'static str {
+    match cost {
+        Some(Cost::Billed(_)) => "yes",
+        Some(Cost::MayBe(_)) => "unknown",
+        None => "no",
+    }
 }
 
 /// Whether `url` (a URL, a bare host or a socket path) plainly reaches no
@@ -273,13 +391,13 @@ mod tests {
             "evil.example/x.local",
         ] {
             assert!(!unbilled_host(host), "{host}");
-            assert_eq!(may_bill(host, MAY_BE_REDIS), Some(MAY_BE_REDIS), "{host}");
+            assert_eq!(may_bill(host, MAY_BE_REDIS), Some(Cost::MayBe(MAY_BE_REDIS)), "{host}");
         }
         // A recognised service gives its own reason.
-        assert_eq!(may_bill("a.upstash.io", MAY_BE_REDIS), Some(UPSTASH));
+        assert_eq!(may_bill("a.upstash.io", MAY_BE_REDIS), Some(Cost::Billed(UPSTASH)));
         assert_eq!(
             may_bill("wg.1.us-east-1.redshift-serverless.amazonaws.com", MAY_BE_POSTGRES),
-            Some(REDSHIFT_SERVERLESS)
+            Some(Cost::Billed(REDSHIFT_SERVERLESS))
         );
     }
 }

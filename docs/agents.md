@@ -89,13 +89,24 @@ MongoDB, Redis and the like, libSQL) is taken to be billed in the same way
 unless its host is plainly your own: this machine, a private address
 (`10.`, `172.16-31.`, `192.168.`, link-local, IPv6 unique-local), a name
 with no dot (a container's), or a name under `.localhost`, `.local`,
-`.internal` or `.svc`, or a Unix socket. When such a connection bills
-nothing by the statement (a server of your own on a public name, a
-provisioned cluster), say so with `billed = off` (`gridpnt config set NAME
---billed off`); on a connection where an agent is allowed anything, that
-asks you to type the connection's name at a terminal, as a grant does.
-`billed = off` is read only from your own `connections.ini`, and a
-warehouse about to start is still warned about.
+`.internal` or `.svc`, or a Unix socket. An agent refused on such a host
+is told, in one sentence, the command that marks it. When such a
+connection bills nothing by the statement (a server of your own on a
+public name, a provisioned cluster), say so once with `billed = off`
+(`gridpnt config set NAME --billed off`); on a connection where an agent
+is allowed anything, that asks you to type the connection's name at a
+terminal, as a grant does. `billed = off` is read only from your own
+`connections.ini`, and a warehouse about to start is still warned about.
+
+This holds for agents only. At the command line (`gridpnt query`, `run`
+and the other operations) only a recognised billed service asks for
+`--yes`; a host gridpnt does not recognise runs without asking. The
+other way round, a billed service reached by a private address or an
+internal name looks like your own: mark it `billed = on` (`gridpnt
+config set NAME --billed on`, which needs nothing typed, since it only
+adds a gate), and it is asked for as a recognised one is, everywhere.
+`gridpnt status` says `billed: yes`, `no` or `unknown` for each
+connection: `unknown` is a host that needs marking.
 
 Firestore, Cosmos DB, DynamoDB, Azure Table storage and the Firebase
 Realtime Database declare no fields, so gridpnt learns a table's fields

@@ -324,8 +324,8 @@ impl Backend for AzureTable {
         self.label.clone()
     }
 
-    fn statement_cost(&self) -> Option<&'static str> {
-        Some(billing::AZURE_TABLE)
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
+        Some(billing::Cost::Billed(billing::AZURE_TABLE))
     }
 
     fn sampling_cost(&self, path: &[String]) -> Option<&'static str> {

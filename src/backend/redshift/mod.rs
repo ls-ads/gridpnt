@@ -640,8 +640,11 @@ impl Backend for Redshift {
 
     /// A serverless workgroup bills the compute each query runs on; a
     /// provisioned cluster runs, and bills, whether queried or not.
-    fn statement_cost(&self) -> Option<&'static str> {
-        self.creds.workgroup.is_some().then_some(billing::REDSHIFT_SERVERLESS)
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
+        self.creds
+            .workgroup
+            .is_some()
+            .then_some(billing::Cost::Billed(billing::REDSHIFT_SERVERLESS))
     }
 
     fn cache_name(&self) -> Option<String> {

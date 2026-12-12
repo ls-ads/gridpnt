@@ -373,7 +373,7 @@ impl Backend for LibSql {
     /// Turso's cloud bills each query by the rows it reads; a libSQL
     /// server of one's own does not, but only a host plainly one's own
     /// says so, since Turso may sit behind a custom domain.
-    fn statement_cost(&self) -> Option<&'static str> {
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
         billing::may_bill(&self.creds.base_url, billing::MAY_BE_LIBSQL)
     }
 

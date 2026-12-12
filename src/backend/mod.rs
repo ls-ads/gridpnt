@@ -385,7 +385,7 @@ pub trait Backend: Send {
     /// An agent then needs the spend power and confirmation before each
     /// statement is sent (SAFE-008, IFACE-015). `None` where statements are
     /// free, or paid for by capacity that runs whether gridpnt asks or not.
-    fn statement_cost(&self) -> Option<&'static str> {
+    fn statement_cost(&self) -> Option<billing::Cost> {
         None
     }
 

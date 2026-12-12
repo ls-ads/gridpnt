@@ -679,8 +679,8 @@ impl Backend for Athena {
         self.label.clone()
     }
 
-    fn statement_cost(&self) -> Option<&'static str> {
-        Some(billing::ATHENA)
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
+        Some(billing::Cost::Billed(billing::ATHENA))
     }
 
     fn cache_name(&self) -> Option<String> {

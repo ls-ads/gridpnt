@@ -270,11 +270,11 @@ impl Backend for VectorStore {
     /// Pinecone and Zilliz Cloud bill reads by what they use, as Chroma's
     /// cloud does; Qdrant and Weaviate bill their clusters by the hour, and
     /// a store of one's own bills nothing.
-    fn statement_cost(&self) -> Option<&'static str> {
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
         match self.client.creds.engine {
-            VectorEngine::Pinecone => Some(billing::PINECONE),
-            VectorEngine::Zilliz => Some(billing::ZILLIZ),
-            _ => billing::by_host(&self.client.creds.base_url),
+            VectorEngine::Pinecone => Some(billing::Cost::Billed(billing::PINECONE)),
+            VectorEngine::Zilliz => Some(billing::Cost::Billed(billing::ZILLIZ)),
+            _ => billing::by_host(&self.client.creds.base_url).map(billing::Cost::Billed),
         }
     }
 

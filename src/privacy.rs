@@ -22,9 +22,10 @@ use std::time::Instant;
 use serde::Serialize;
 
 use crate::audit::{self, AuditEntry, AuditLog};
+use crate::backend::billing::{self, Cost};
 use crate::backend::{Backend, CatalogNode, NodeKind, ResultSet, Value, Warning};
 use crate::cache::CatalogCache;
-use crate::config::AgentPolicy;
+use crate::config::{AgentPolicy, Billed};
 use crate::erd;
 use crate::lsp::catalog::{Source, View};
 use crate::lsp::context::ConnectionInfo;
@@ -1883,9 +1884,12 @@ pub struct AgentSession {
     addresses: Vec<String>,
     /// Whether the person granted operations that cost money (IFACE-015).
     spend: bool,
-    /// Whether the backend's word that its statements and samples are
-    /// billed is taken; off only where the person set `billed = off`.
-    billed: bool,
+    /// The person's `billed` setting, which overrides the backend's word
+    /// on whether its statements and samples are billed.
+    billed: Billed,
+    /// The person's own session at the command line, rather than an agent
+    /// over MCP: only a service known to bill is asked for (SAFE-008).
+    person: bool,
     /// The person's `--budget` in bytes (IFACE-015).
     budget: Option<u64>,
     /// Whether this call goes ahead with what the database warns about.
@@ -1971,7 +1975,8 @@ impl AgentSession {
             full_statements: false,
             addresses: Vec::new(),
             spend: false,
-            billed: true,
+            billed: Billed::Unset,
+            person: false,
             budget: None,
             confirm: false,
             warned: None,
@@ -2112,8 +2117,12 @@ impl AgentSession {
                 format_size(budget)
             ))));
         }
-        if let Some(cost) = self.backend.statement_cost().filter(|_| self.billed) {
-            self.go_ahead(tool, Warning::Money, Some(cost.to_string()))?;
+        match self.statement_cost() {
+            Some(Cost::Billed(reason)) => self.go_ahead(tool, Warning::Money, Some(reason.to_string()))?,
+            // A host gridpnt does not recognise may be the person's own
+            // server: only an agent is stopped for it.
+            Some(Cost::MayBe(reason)) if !self.person => self.go_ahead_unrecognised(tool, reason)?,
+            Some(Cost::MayBe(_)) | None => {}
         }
         if let Some(warned) = self.warned {
             self.go_ahead(tool, warned, None)?;
@@ -2162,9 +2171,35 @@ impl AgentSession {
         ))))
     }
 
+    /// Why each statement on this connection costs money, as the person's
+    /// `billed` setting leaves the backend's word.
+    fn statement_cost(&self) -> Option<Cost> {
+        billing::as_set(self.billed, self.backend.statement_cost())
+    }
+
+    /// Whether an agent may go ahead on a connection that may be a billed
+    /// service, on a host gridpnt does not recognise: with the spend power
+    /// and confirmation, as for a known one. Refused, it is told in one
+    /// sentence the command by which the person says it bills nothing.
+    fn go_ahead_unrecognised(&self, tool: &str, reason: &str) -> Result<(), Refusal> {
+        if self.spend && self.confirm {
+            return Ok(());
+        }
+        let otherwise = if self.spend {
+            format!("call `{tool}` again with confirm: true to go ahead")
+        } else {
+            format!("`{tool}` needs --allow-spend and confirm: true to go ahead")
+        };
+        Err(Refusal::Own(SafeError::own(format!(
+            "Nothing ran, since {reason}: if it bills nothing, the person runs              `gridpnt config set {} --billed off` once; otherwise {otherwise}",
+            self.connection
+        ))))
+    }
+
     /// The person's own session, on the command line: every power, and the
     /// grid's row cap rather than an agent's (IFACE-004, convention 8.8).
     pub fn as_the_person(mut self) -> Self {
+        self.person = true;
         self.policy = AgentPolicy {
             privacy: false,
             comments: true,
@@ -2181,12 +2216,14 @@ impl AgentSession {
         self
     }
 
-    /// The person's `billed = off`: this connection bills nothing by the
-    /// statement, whatever its type or host suggests, so its statements and
-    /// samples need neither the spend power nor confirmation. A warning the
-    /// database itself gives, such as a warehouse about to start, still
-    /// does. (SAFE-008, IFACE-015)
-    pub fn with_billed(mut self, billed: bool) -> Self {
+    /// The person's `billed` setting. `off`: this connection bills nothing
+    /// by the statement, whatever its type or host suggests, so its
+    /// statements and samples need neither the spend power nor
+    /// confirmation; a warning the database itself gives, such as a
+    /// warehouse about to start, still does. `on`: each statement is billed
+    /// whatever its host, so it is asked for as a recognised service is.
+    /// (SAFE-008, IFACE-015)
+    pub fn with_billed(mut self, billed: Billed) -> Self {
         self.billed = billed;
         self
     }
@@ -2213,6 +2250,7 @@ impl AgentSession {
                 .server_read_only_off()
                 .or_else(|| self.cache.server_read_only_off()),
             tls: crate::status::tls(self.tls, self.backend.negotiated_tls(), &self.cache),
+            billed: billing::word(self.statement_cost()),
             cache: &self.cache,
             review: &self.review,
         })
@@ -2930,7 +2968,8 @@ impl AgentSession {
     /// still samples. Fields sampled before cost nothing to read again.
     /// (SAFE-008, IFACE-015)
     fn load_listing(&mut self, path: &[String], refresh: bool) -> Result<(Vec<CatalogNode>, bool), SafeError> {
-        let gated = self.billed && self.backend.sampling_cost(path).is_some() && !(self.spend && self.confirm);
+        let gated =
+            self.billed != Billed::Off && self.backend.sampling_cost(path).is_some() && !(self.spend && self.confirm);
         let listed = if !gated {
             worker::children(self.backend.as_mut(), Some(&mut self.cache), path, refresh).map(|nodes| (nodes, false))
         } else if let Some(remembered) = self.cache.get(path).filter(|_| !refresh) {

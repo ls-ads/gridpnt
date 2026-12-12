@@ -32,7 +32,7 @@ pub struct Postgres {
     cancel_target: Arc<Mutex<Option<(CancelAddr, i32, i32)>>>,
     cancel_requested: Arc<AtomicBool>,
     /// Why each statement costs money, on a service that bills them.
-    statement_cost: Option<&'static str>,
+    statement_cost: Option<crate::backend::billing::Cost>,
     /// How the connection made is protected: `sslmode = prefer` may have
     /// settled for plain text (DIST-003).
     tls: &'static str,
@@ -106,9 +106,7 @@ impl Postgres {
             // by its own login. Any other host not one's own may be a
             // service that bills too (see `billing`).
             tls,
-            statement_cost: billing::by_host(&settings.host)
-                .or((settings.auth == PostgresAuth::Dsql).then_some(billing::AURORA_DSQL))
-                .or_else(|| billing::may_bill(&settings.host, billing::MAY_BE_POSTGRES)),
+            statement_cost: billing::postgres(&settings.host, settings.auth == PostgresAuth::Dsql),
         })
     }
 
@@ -401,7 +399,7 @@ impl Backend for Postgres {
         self.name.clone()
     }
 
-    fn statement_cost(&self) -> Option<&'static str> {
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
         self.statement_cost
     }
 

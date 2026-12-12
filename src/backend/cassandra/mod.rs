@@ -416,7 +416,7 @@ impl Backend for Cassandra {
 
     /// Amazon Keyspaces, Astra DB and Cosmos DB bill each read; a cluster
     /// of one's own does not, but only a host plainly one's own says so.
-    fn statement_cost(&self) -> Option<&'static str> {
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
         billing::may_bill(&self.target.host, billing::MAY_BE_CQL)
     }
 

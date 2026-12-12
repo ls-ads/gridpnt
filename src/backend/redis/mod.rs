@@ -37,7 +37,7 @@ pub struct Redis {
     read_only_commands: HashSet<Vec<u8>>,
     /// Why each command costs money, on a service that bills per command:
     /// ElastiCache Serverless or Upstash (SAFE-008, IFACE-015).
-    statement_cost: Option<&'static str>,
+    statement_cost: Option<crate::backend::billing::Cost>,
     listed: Option<Listed>,
 }
 
@@ -132,12 +132,8 @@ impl Redis {
 /// `serverless = on` is ElastiCache Serverless, whatever its host; any
 /// other is known by its host, or may bill unless its host is plainly
 /// one's own.
-fn statement_cost(cfg: &config::Redis) -> Option<&'static str> {
-    if cfg.serverless {
-        Some(billing::ELASTICACHE_SERVERLESS)
-    } else {
-        billing::may_bill(&cfg.host, billing::MAY_BE_REDIS)
-    }
+fn statement_cost(cfg: &config::Redis) -> Option<billing::Cost> {
+    billing::redis(&cfg.host, cfg.serverless)
 }
 
 fn database(name: &str) -> Result<u32> {
@@ -151,7 +147,7 @@ impl Backend for Redis {
     fn cache_name(&self) -> Option<String> {
         Some(self.label.clone())
     }
-    fn statement_cost(&self) -> Option<&'static str> {
+    fn statement_cost(&self) -> Option<crate::backend::billing::Cost> {
         self.statement_cost
     }
     fn query_language(&self) -> QueryLanguage {
