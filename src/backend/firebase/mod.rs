@@ -59,6 +59,9 @@ pub struct Firebase {
     /// Paths to list instead of the root's keys.
     pins: Vec<String>,
     epoch: Arc<AtomicU64>,
+    /// Whether listing a table's fields may read a sample of its documents,
+    /// which the service bills (SAFE-008).
+    sampling: bool,
 }
 
 impl Firebase {
@@ -68,6 +71,7 @@ impl Firebase {
             client: Arc::new(Client::new(creds)),
             pins: pins.to_vec(),
             epoch: Arc::default(),
+            sampling: true,
         }
     }
 
@@ -128,6 +132,17 @@ impl Firebase {
         for segment in &segments {
             rtdb::check_key(segment).map_err(|e| format!("[Firebase bad_path] {e}"))?;
         }
+        let column = |name: &str, detail: String| CatalogNode {
+            name: name.to_string(),
+            kind: NodeKind::Column,
+            detail,
+            has_children: false,
+        };
+        // Every child has its key; the rest is only in the children, whose
+        // download is billed.
+        if !self.sampling {
+            return Ok(vec![column(rows::KEY, "key".into())]);
+        }
         let parameters = vec![
             ("orderBy", Json::from("$key").to_string()),
             ("limitToFirst", SAMPLE.to_string()),
@@ -136,12 +151,6 @@ impl Firebase {
         let op = Operation::new(&self.epoch, CATALOG_TIMEOUT);
         let reply = self.get(segments.clone(), parameters, &op)?;
         let children = rows::children(reply, segments.last().map_or("", String::as_str));
-        let column = |name: &str, detail: String| CatalogNode {
-            name: name.to_string(),
-            kind: NodeKind::Column,
-            detail,
-            has_children: false,
-        };
         let mut nodes = vec![column(rows::KEY, "key".into())];
         let plain: Vec<&str> = children
             .iter()
@@ -181,6 +190,14 @@ impl Backend for Firebase {
 
     fn statement_cost(&self) -> Option<&'static str> {
         Some(billing::FIREBASE)
+    }
+
+    fn sampling_cost(&self, path: &[String]) -> Option<&'static str> {
+        matches!(path, [_]).then_some(billing::FIREBASE)
+    }
+
+    fn set_sampling(&mut self, allowed: bool) {
+        self.sampling = allowed;
     }
 
     // No `cache_name`: field names may be stored keys, so the catalog is

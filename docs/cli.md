@@ -189,16 +189,16 @@ That is why an agent should be given `gridpnt mcp`, not a shell.
 | Command | MCP tool | What it does |
 |---|---|---|
 | `gridpnt status [TARGET]` | `status` | Says where a connection stands, or every connection without `TARGET`, from gridpnt's own files; the connection is never opened. |
-| `gridpnt catalog list TARGET [PATH] [--refresh] [--limit LIMIT] [--cursor CURSOR]` | `list_catalog` | Lists what the catalog holds under `PATH`, one level down. |
-| `gridpnt catalog search TARGET PATTERN [--path PATH] [--limit LIMIT] [--cursor CURSOR]` | `search_catalog` | Finds names containing `PATTERN` in the parts of the catalog already read. |
-| `gridpnt table show TARGET PATH [--refresh]` | `show_table` | Shows a table's or view's columns and their types and keys. |
+| `gridpnt catalog list TARGET [PATH] [--refresh] [--limit LIMIT] [--cursor CURSOR] [--yes]` | `list_catalog` | Lists what the catalog holds under `PATH`, one level down. |
+| `gridpnt catalog search TARGET PATTERN [--path PATH] [--limit LIMIT] [--cursor CURSOR] [--yes]` | `search_catalog` | Finds names containing `PATTERN` in the parts of the catalog already read. |
+| `gridpnt table show TARGET PATH [--refresh] [--yes]` | `show_table` | Shows a table's or view's columns and their types and keys. |
 | `gridpnt table profile TARGET PATH [--columns COLUMNS] [--yes]` | `profile_table` | Profiles a whole table: row count, and nulls and distinct values per column. |
 | `gridpnt key check TARGET PATH --columns COLUMNS [--yes]` | `check_key` | Checks whether the columns form a candidate key. |
 | `gridpnt duplicates check TARGET PATH --columns COLUMNS [--yes]` | `check_duplicates` | Counts the duplicate combinations of the columns. |
 | `gridpnt query run TARGET [SQL] [--yes]` | `run_query` | Runs one read-only statement, from `SQL` or standard input, and prints its rows. |
 | `gridpnt query format TARGET [SQL]` | `format_query` | Prints the statement formatted as the language server formats it. |
 | `gridpnt query check TARGET [SQL]` | `check_query` | Checks a statement without running it; exits 1 when it has errors. |
-| `gridpnt erd show TARGET [TABLES] [--schema SCHEMA]` | `show_erd` | Prints a Mermaid ERD of tables from their declared keys. |
+| `gridpnt erd show TARGET [TABLES] [--schema SCHEMA] [--yes]` | `show_erd` | Prints a Mermaid ERD of tables from their declared keys. |
 | `gridpnt proposal add TARGET [SQL] [--reason REASON]` | `add_proposal` | Queues a statement for you to review in the grid. |
 | `gridpnt proposal list TARGET [--limit LIMIT] [--cursor CURSOR]` | `list_proposals` | Lists the proposals for the connection, newest first, with each one's status. |
 | `gridpnt proposal show TARGET ID` | `show_proposal` | Shows one proposal and its status. |
@@ -211,7 +211,12 @@ commas (`id,email`). `--limit` is 100 unless set and at most 500 for
 a `next_cursor` to pass back as `--cursor`. `--refresh` reads from the
 database instead of the catalog cache. `--yes` goes ahead with a statement
 the database warns about, such as one that starts a stopped warehouse;
-without it such a statement does not run. The MCP tools call it `confirm`. `--json` prints the result exactly
+without it such a statement does not run. On a service that bills each
+document read (Firestore, Cosmos DB, DynamoDB, Azure Table storage, the
+Firebase Realtime Database), `--yes` on `catalog list`, `catalog search`,
+`table show` and `erd show` lets them read a few documents to learn a
+table's fields; without it they list only what needs no billed read and
+say the fields were not sampled. The MCP tools call it `confirm`. `--json` prints the result exactly
 as the MCP tool returns it; without it, the result is printed as text.
 `gridpnt NOUN VERB --help` shows one operation's parameters.
 `proposal apply` and `proposal reject` work only at a terminal, and are

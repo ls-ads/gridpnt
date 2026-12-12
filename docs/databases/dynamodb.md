@@ -137,6 +137,13 @@ flagged unknown. Functions come from a built-in list: `begins_with`,
 
 ## Notes
 
+- **Cost.** DynamoDB bills each read of an on-demand table, the sample the
+  catalog reads to learn attributes included. The grid's footer says so the
+  first time browsing reads one. An agent needs the `spend` power and
+  `confirm: true` for every query and for that sample; without them the
+  catalog lists only the keys and index keys, which DescribeTable gives for nothing, and says the fields were not sampled (see
+  [AI agents](../agents.md)). `gridpnt lsp` never reads the sample: it
+  offers fields the grid or an agent has already read.
 - **Limits.** Each page asks DynamoDB to evaluate only the rows still
   needed plus one (`Limit`), and paging stops one row past the row cap
   (10,000 rows, a preview 1,000). So a plain `SELECT * FROM "orders"`

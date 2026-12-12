@@ -137,7 +137,8 @@ on the partition key (`WHERE c.<key> = ...`) to run it in one partition.
 
 In `gridpnt lsp`, a statement's container line tells the editor which
 container's properties to offer. After `c.`, completion lists the
-properties sampled from that container, hover shows a property's type, and
+properties sampled from that container (in the grid or by an agent; the
+language server reads no sample itself), hover shows a property's type, and
 Expand `*` writes them out as `c.id, c.total`, with a name that needs it
 written `c["first-name"]`. With no container line, no properties are
 offered, even with `container` set. `FROM c` names no table and properties
@@ -151,6 +152,13 @@ See [Your editor](../editor.md#sql).
 
 ## Notes
 
+- **Cost.** Cosmos DB bills each query by the request units it uses, the
+  sample the catalog reads to learn fields included. The grid's footer says so the
+  first time browsing reads one. An agent needs the `spend` power and
+  `confirm: true` for every query and for that sample; without them the
+  catalog lists no fields and says the fields were not sampled (see
+  [AI agents](../agents.md)). `gridpnt lsp` never reads the sample: it
+  offers fields the grid or an agent has already read.
 - **Limits.** Results arrive in pages of up to 1,000 items and are read as
   they arrive. Reading stops one item past the row cap (10,000 rows, a
   preview 1,000) or at 16 MiB.

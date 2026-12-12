@@ -1,5 +1,5 @@
 //! The services that bill each statement gridpnt sends them, by what it
-//! reads or scans, and why. A backend for one of them returns its reason
+//! reads or scans or per command, and why. A backend for one of them returns its reason
 //! from `Backend::statement_cost`, and an agent then needs the spend power
 //! and confirmation before each statement (SAFE-008, IFACE-015).
 //!
@@ -14,6 +14,12 @@
 //! - Snowflake and Databricks, whose warehouses bill while they run: those
 //!   backends warn whenever a statement would start a stopped one.
 //! - CloudWatch Logs Insights, whose backend warns before every query itself.
+//!
+//! On the document stores here that learn a table's fields from a sample of
+//! its documents (Firestore, Cosmos DB, DynamoDB, Azure Table storage, the
+//! Firebase Realtime Database), the same reason is returned from
+//! `Backend::sampling_cost` for the listing that reads that sample, which
+//! an agent then needs the spend power and confirmation for too.
 
 pub const ATHENA: &str = "Athena bills each query by the data it scans";
 pub const BIGQUERY: &str = "BigQuery bills each query by the data it scans, unless the project pays for capacity";
@@ -33,6 +39,8 @@ pub const AURORA_DSQL: &str = "Aurora DSQL bills each statement by the work it d
 pub const SYNAPSE_SERVERLESS: &str = "Synapse's serverless SQL pool bills each query by the data it processes";
 pub const KEYSPACES: &str = "Amazon Keyspaces bills each read of an on-demand table";
 pub const ASTRA: &str = "Astra DB bills each read";
+pub const ELASTICACHE_SERVERLESS: &str = "ElastiCache Serverless bills each command by the compute and data it uses";
+pub const UPSTASH: &str = "Upstash Redis bills each command";
 
 /// The reason for a service recognised by the host name in `url` (a URL or
 /// a bare host), where its host alone says the service bills per statement.
@@ -53,6 +61,12 @@ pub fn by_host(url: &str) -> Option<&'static str> {
         Some(ASTRA)
     } else if host == "api.trychroma.com" {
         Some(CHROMA_CLOUD)
+    } else if ends(".cache.amazonaws.com") && host.contains(".serverless.") {
+        // `<name>-<id>.serverless.<region>.cache.amazonaws.com`; a
+        // cluster's nodes, billed by the hour, have no `serverless` part.
+        Some(ELASTICACHE_SERVERLESS)
+    } else if ends(".upstash.io") {
+        Some(UPSTASH)
     } else {
         None
     }
@@ -84,6 +98,16 @@ mod tests {
             ("cassandra.eu-west-1.amazonaws.com", KEYSPACES),
             ("https://id-region.apps.astra.datastax.com", ASTRA),
             ("https://api.trychroma.com", CHROMA_CLOUD),
+            (
+                "my-cache-abc123.serverless.use1.cache.amazonaws.com",
+                ELASTICACHE_SERVERLESS,
+            ),
+            (
+                "rediss://My-Cache-x.Serverless.eu-west-1.cache.amazonaws.com:6379",
+                ELASTICACHE_SERVERLESS,
+            ),
+            ("rediss://default@eager-fox-12345.upstash.io:6379", UPSTASH),
+            ("eu1-eager-fox-12345.upstash.io", UPSTASH),
         ] {
             assert_eq!(by_host(url), Some(reason), "{url}");
         }
@@ -96,6 +120,12 @@ mod tests {
             "https://chroma.example.com",
             "https://user@evil.example/?x=.turso.io",
             "https://evil.example/a@b.turso.io",
+            // A cluster of nodes bills by the hour, whatever it is sent.
+            "my-cluster.abc123.ng.0001.use1.cache.amazonaws.com",
+            "clustercfg.my-cluster.abc123.use1.cache.amazonaws.com",
+            "serverless.example.com",
+            "upstash.io.example.com",
+            "redis://user@evil.example/?x=.upstash.io",
         ] {
             assert_eq!(by_host(url), None, "{url}");
         }

@@ -64,6 +64,9 @@ pub struct DynamoDb {
     keys: HashMap<String, Keys>,
     /// The statement last refused with the scan warning.
     warned: RefuseOnce,
+    /// Whether listing a table's fields may read a sample of its documents,
+    /// which the service bills (SAFE-008).
+    sampling: bool,
 }
 
 impl DynamoDb {
@@ -75,6 +78,7 @@ impl DynamoDb {
             epoch: Arc::default(),
             keys: HashMap::new(),
             warned: RefuseOnce::default(),
+            sampling: true,
         }
     }
 
@@ -171,6 +175,11 @@ impl DynamoDb {
             if let Some(sort) = sort {
                 add(sort, format!("{} · key of index {index}", declared(sort)), &mut nodes);
             }
+        }
+        // The keys come from DescribeTable, which is free; the rest only
+        // from items, which are billed.
+        if !self.sampling {
+            return Ok(nodes);
         }
         let op = Operation::new(&self.epoch, ADMIN_TIMEOUT);
         let sample = self.execute(format!("SELECT * FROM {}", quote(table)), Vec::new(), SAMPLE, &op, true)?;
@@ -323,6 +332,14 @@ impl Backend for DynamoDb {
 
     fn take_warning(&mut self) -> Option<Warning> {
         self.warned.take_warning()
+    }
+
+    fn sampling_cost(&self, path: &[String]) -> Option<&'static str> {
+        matches!(path, [_]).then_some(billing::DYNAMODB)
+    }
+
+    fn set_sampling(&mut self, allowed: bool) {
+        self.sampling = allowed;
     }
 
     fn cache_name(&self) -> Option<String> {

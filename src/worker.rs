@@ -42,6 +42,9 @@ pub enum Response {
     Children {
         path: Vec<String>,
         result: Result<Vec<CatalogNode>>,
+        /// Why this listing read billed documents, when it did: the grid
+        /// says so the first time (SAFE-008).
+        billed: Option<&'static str>,
     },
     Skeleton {
         result: Result<String>,
@@ -98,8 +101,15 @@ impl Worker {
 fn handle(backend: &mut dyn Backend, cache: Option<&mut CatalogCache>, request: Request) -> Response {
     match request {
         Request::Children { path, refresh } => {
+            // A listing remembered from before reads nothing billed.
+            let remembered = !refresh && cache.as_ref().is_some_and(|cache| cache.get(&path).is_some());
+            let billed = backend.sampling_cost(&path).filter(|_| !remembered);
             let result = children(backend, cache, &path, refresh);
-            Response::Children { path, result }
+            Response::Children {
+                billed: billed.filter(|_| result.is_ok()),
+                path,
+                result,
+            }
         }
         Request::Skeleton { path } => Response::Skeleton {
             result: select_skeleton(backend, cache, &path),
@@ -299,5 +309,50 @@ mod tests {
         assert_eq!(names(&mut db, &mut cache), ["people", "pets"]);
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A store that samples billed documents to learn a table's fields.
+    struct Billed;
+    impl Backend for Billed {
+        fn label(&self) -> String {
+            "billed".into()
+        }
+        fn children(&mut self, _: &[String]) -> Result<Vec<CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn sampling_cost(&self, path: &[String]) -> Option<&'static str> {
+            (path.len() == 1).then_some(crate::backend::billing::FIRESTORE)
+        }
+        fn relation_sql(&self, _: &[String]) -> Option<String> {
+            None
+        }
+        fn query(&mut self, _: &str, _: &Limits) -> Result<ResultSet> {
+            Ok(ResultSet::default())
+        }
+        fn canceller(&self) -> Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    /// The grid is told when a listing read billed documents, and not when
+    /// it came from the cache or read nothing billed (SAFE-008).
+    #[test]
+    fn a_listing_says_when_it_read_billed_documents() {
+        let billed = |cache: Option<&mut CatalogCache>, path: &[&str], refresh: bool| {
+            let path = path.iter().map(|s| s.to_string()).collect();
+            match handle(&mut Billed, cache, Request::Children { path, refresh }) {
+                Response::Children { billed, .. } => billed,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            billed(None, &["people"], false),
+            Some(crate::backend::billing::FIRESTORE)
+        );
+        assert_eq!(billed(None, &[], false), None);
+        let mut cache = CatalogCache::default();
+        cache.put(&["people".to_string()], &[]);
+        assert_eq!(billed(Some(&mut cache), &["people"], false), None);
+        assert!(billed(Some(&mut cache), &["people"], true).is_some());
     }
 }

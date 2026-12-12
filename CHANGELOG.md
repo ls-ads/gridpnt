@@ -342,6 +342,20 @@ This project follows [Semantic Versioning](https://semver.org/).
   `confirm: true` before anything is sent. On the command line,
   `gridpnt query run` and `gridpnt table profile` on these services now
   need `--yes` each time, as CloudWatch Logs already did.
+- **Catalog samples on billed document stores pass the spend gate too**
+  (SAFE-008, IFACE-015): Firestore, Cosmos DB, DynamoDB, Azure Table
+  storage and the Firebase Realtime Database learn a table's fields from a
+  few billed documents. `list_catalog`, `search_catalog`, `show_table` and
+  `show_erd` take `confirm` (`--yes`) and read that sample only with it
+  and the spend power; without them they list what needs no billed read
+  (DynamoDB's keys, Azure Table storage's system properties, a Realtime
+  Database child's `$key`) with a `fields_note` saying the fields were not
+  sampled. The grid still samples, and its footer says the first time
+  that browsing reads billed documents. `gridpnt lsp` no longer reads the
+  sample at all.
+- **ElastiCache Serverless and Upstash Redis bill each command**
+  (SAFE-008, IFACE-015): known by their hosts or by `serverless = on`, an
+  agent's command there needs the spend power and `confirm: true`.
 - **The audit log keeps a statement's shape, not its values** (AGENT-006,
   IFACE-020): each value written in a statement is logged as `?` and its
   comments are left out; `audit_statements = full`, set at a terminal

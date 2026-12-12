@@ -56,7 +56,11 @@ impl Session {
             let response = match request {
                 Request::Children { path, .. } => {
                     let result = self.sqlite.children(&path);
-                    Response::Children { path, result }
+                    Response::Children {
+                        path,
+                        result,
+                        billed: None,
+                    }
                 }
                 Request::Skeleton { path } => Response::Skeleton {
                     result: worker::select_skeleton(&mut self.sqlite, None, &path),
@@ -138,6 +142,40 @@ fn the_footer_says_when_certificates_are_not_checked() {
     assert!(!s.status().contains("TLS UNVERIFIED"));
     s.app = std::mem::replace(&mut s.app, App::new("x".into(), None)).with_tls_unverified(true);
     assert!(s.status().contains("TLS UNVERIFIED"), "{}", s.status());
+}
+
+/// On a document store billed per read, opening a table reads a sample of
+/// its documents to learn the fields. The footer says so the first time
+/// on the connection, and not again (SAFE-008).
+#[test]
+fn the_footer_says_once_that_browsing_reads_billed_documents() {
+    let mut s = Session::new(1);
+    let notice = "browsing reads billed documents";
+    assert!(!s.status().contains(notice));
+    let field = |name: &str| CatalogNode {
+        name: name.into(),
+        kind: NodeKind::Column,
+        detail: "string".into(),
+        has_children: false,
+    };
+    let reason = gridpnt::backend::billing::FIRESTORE;
+    s.app.on_response(Response::Children {
+        path: vec!["people".into()],
+        result: Ok(vec![field("name")]),
+        billed: Some(reason),
+    });
+    let status = s.status();
+    assert!(status.contains(notice), "{status}");
+
+    // A later message replaces it, and the next billed listing on the same
+    // connection does not bring it back.
+    s.keys(":SELECT 1\n");
+    s.app.on_response(Response::Children {
+        path: vec!["orders".into()],
+        result: Ok(vec![field("total")]),
+        billed: Some(reason),
+    });
+    assert!(!s.status().contains(notice), "{}", s.status());
 }
 
 #[test]
@@ -500,7 +538,11 @@ fn tiny_terminals_draw_without_panicking() {
     for req in app.take_requests() {
         if let Request::Children { path, .. } = req {
             let result = sqlite.children(&path);
-            app.on_response(Response::Children { path, result });
+            app.on_response(Response::Children {
+                path,
+                result,
+                billed: None,
+            });
         }
     }
     let result = exec::run(&mut sqlite, "SELECT id, name FROM people");
@@ -680,6 +722,7 @@ fn shift_e_on_a_schema_draws_all_its_tables_like_a_query() {
             detail: String::new(),
             has_children: true,
         }]),
+        billed: None,
     });
 
     app.on_key(shift_e);
@@ -745,7 +788,11 @@ fn catalog_column_detail_shows_in_status_line_and_g_less_overlay() {
     for req in app.take_requests() {
         if let Request::Children { path, .. } = req {
             let result = sqlite.children(&path);
-            app.on_response(Response::Children { path, result });
+            app.on_response(Response::Children {
+                path,
+                result,
+                billed: None,
+            });
         }
     }
     // Open `child_items` (first table alphabetically) and move down to `parent_ref`.
@@ -754,7 +801,11 @@ fn catalog_column_detail_shows_in_status_line_and_g_less_overlay() {
         for req in app.take_requests() {
             if let Request::Children { path, .. } = req {
                 let result = sqlite.children(&path);
-                app.on_response(Response::Children { path, result });
+                app.on_response(Response::Children {
+                    path,
+                    result,
+                    billed: None,
+                });
             }
         }
     }

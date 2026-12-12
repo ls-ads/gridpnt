@@ -345,19 +345,19 @@ network, whether writes are on, the catalog cache and the proposals by
 status (MCP tool
 .BR status ).
 .TP
-\fBgridpnt catalog list\fR \fItarget\fR [\fIpath\fR] [\fB\-\-refresh\fR] [\fB\-\-limit\fR \fIlimit\fR] [\fB\-\-cursor\fR \fIcursor\fR]
+\fBgridpnt catalog list\fR \fItarget\fR [\fIpath\fR] [\fB\-\-refresh\fR] [\fB\-\-limit\fR \fIlimit\fR] [\fB\-\-cursor\fR \fIcursor\fR] [\fB\-\-yes\fR]
 List what the catalog holds under
 .IR path ,
 one level down (MCP tool
 .BR list_catalog ).
 .TP
-\fBgridpnt catalog search\fR \fItarget\fR \fIpattern\fR [\fB\-\-path\fR \fIpath\fR] [\fB\-\-limit\fR \fIlimit\fR] [\fB\-\-cursor\fR \fIcursor\fR]
+\fBgridpnt catalog search\fR \fItarget\fR \fIpattern\fR [\fB\-\-path\fR \fIpath\fR] [\fB\-\-limit\fR \fIlimit\fR] [\fB\-\-cursor\fR \fIcursor\fR] [\fB\-\-yes\fR]
 Find names containing
 .I pattern
 in the parts of the catalog already read
 .RB ( search_catalog ).
 .TP
-\fBgridpnt table show\fR \fItarget\fR \fIpath\fR [\fB\-\-refresh\fR]
+\fBgridpnt table show\fR \fItarget\fR \fIpath\fR [\fB\-\-refresh\fR] [\fB\-\-yes\fR]
 Show a table's or view's columns, types and keys
 .RB ( show_table ).
 .TP
@@ -445,10 +445,14 @@ to pass back as
 .BR \-\-cursor .
 .B \-\-refresh
 reads from the database instead of the catalog cache.
+.B \-\-yes
+goes ahead with what the database warns about, and on a service that
+bills each document read lets the catalog read a few documents to learn a
+table's fields; without it they are not sampled, and the answer says so.
 .B \-\-json
 prints the result exactly as the MCP tool returns it.
 .TP
-\fBgridpnt erd show\fR \fItarget\fR [\fItables\fR] [\fB\-\-schema\fR \fIschema\fR]
+\fBgridpnt erd show\fR \fItarget\fR [\fItables\fR] [\fB\-\-schema\fR \fIschema\fR] [\fB\-\-yes\fR]
 .RB ( show_erd ).
 The old form,
 \fBgridpnt erd\fR \fItarget\fR [\fB\-\-schema\fR \fIname\fR] [\fItable\fR ...],

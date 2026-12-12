@@ -156,6 +156,13 @@ object, never the text itself. See [Safety](../safety.md).
 
 ## Notes
 
+- **Cost.** Firestore bills each document gridpnt reads, the sample the
+  catalog reads to learn fields included. The grid's footer says so the
+  first time browsing reads one. An agent needs the `spend` power and
+  `confirm: true` for every query and for that sample; without them the
+  catalog lists no fields and says the fields were not sampled (see
+  [AI agents](../agents.md)). `gridpnt lsp` never reads the sample: it
+  offers fields the grid or an agent has already read.
 - **Limits.** The query asks Firestore for one document past the row cap
   (10,000 rows, a preview 1,000), and the reply is read one document at a
   time, stopping there or at 16 MiB.

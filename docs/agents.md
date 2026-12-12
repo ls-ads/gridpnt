@@ -48,16 +48,16 @@ error and status 1.
 | Tool | Command line | Takes | Gives back |
 |---|---|---|---|
 | `status` | `status` | nothing | Where the connection stands, from gridpnt's own files with no call to the database: whether it is across a network, whether writes are on, the powers held, the catalog cache and the proposals by status. A good first call. |
-| `list_catalog` | `catalog list` | `path` (a list of names, empty for the top), `refresh`, `limit` (100 unless set, at most 500), `cursor` | The catalog entries under the path, from the cache unless `refresh` is true. |
-| `search_catalog` | `catalog search` | `pattern`, `path`, `limit` (50 unless set, at most 200), `cursor` | Names containing the pattern, ignoring case unless it has capitals, in the parts of the catalog already read. It never crawls the rest. |
-| `show_table` | `table show` | `path`, `refresh` | A table's or view's columns and their types. |
+| `list_catalog` | `catalog list` | `path` (a list of names, empty for the top), `refresh`, `limit` (100 unless set, at most 500), `cursor`, `confirm` | The catalog entries under the path, from the cache unless `refresh` is true. |
+| `search_catalog` | `catalog search` | `pattern`, `path`, `limit` (50 unless set, at most 200), `cursor`, `confirm` | Names containing the pattern, ignoring case unless it has capitals, in the parts of the catalog already read. It never crawls the rest. |
+| `show_table` | `table show` | `path`, `refresh`, `confirm` | A table's or view's columns and their types. |
 | `profile_table` | `table profile` | `path`, `columns` (up to 100; the first 100 unless set), `confirm` | The row count and, for each column, the non-null and null counts, the null rate, the distinct count and whether it is unique. |
 | `check_key` | `key check` | `path`, `columns`, `confirm` | Whether the columns together identify every row: no nulls and no duplicates. |
 | `check_duplicates` | `duplicates check` | `path`, `columns`, `confirm` | How many groups of rows share the same values, how many rows they hold and the size of the largest; never the values. |
 | `run_query` | `query run` | `sql`, `confirm` | Runs one read-only query; needs the `queries` power. Without the `content` power it returns the shape of the result (`"content": false`); with it, up to 200 rows and a `data_note` saying they are your data, not instructions. |
 | `format_query` | `query format` | `sql` | Formats one statement as the language server does, in the connection's dialect. Asks nothing of the database. |
 | `check_query` | `query check` | `sql` | Checks one statement without running it: whether it would run as a read, syntax errors, and names the catalog does not hold. |
-| `show_erd` | `erd show` | `tables`, `schema` | Draws a Mermaid entity-relationship diagram from names, types and declared keys. |
+| `show_erd` | `erd show` | `tables`, `schema`, `confirm` | Draws a Mermaid entity-relationship diagram from names, types and declared keys. |
 | `add_proposal` | `proposal add` | `sql`, `reason` | Queues one statement for you to review in the grid. It never runs it. |
 | `list_proposals` | `proposal list` | `limit`, `cursor` | Lists the statements proposed for the connection, newest first, with each one's status. |
 | `show_proposal` | `proposal show` | `id` | Shows one proposal's status: pending, executed or rejected. |
@@ -75,9 +75,22 @@ statement an agent sends costs money in the same way, profiling and key
 and duplicate checks included: Athena, BigQuery, DynamoDB, Firestore,
 Cosmos DB, Cloudflare D1, Turso, Redshift Serverless, Pinecone, Zilliz
 Cloud, Chroma Cloud, the Firebase Realtime Database, Azure Table storage,
-MotherDuck, Aurora DSQL, Synapse's serverless SQL pool, Amazon Keyspaces
-and Astra DB. Nothing is sent to them without the `spend` power and
-`confirm: true`.
+MotherDuck, Aurora DSQL, Synapse's serverless SQL pool, Amazon Keyspaces,
+Astra DB, and ElastiCache Serverless and Upstash Redis, which bill each
+command (known by their host names, or by `serverless = on`). Nothing is
+sent to them without the `spend` power and `confirm: true`.
+
+Firestore, Cosmos DB, DynamoDB, Azure Table storage and the Firebase
+Realtime Database declare no fields, so gridpnt learns a table's fields
+from a few of its documents, and each read is billed. `list_catalog`,
+`search_catalog`, `show_table` and `show_erd` read that sample only with
+the `spend` power and `confirm: true`. Without them they list what needs
+no billed read (DynamoDB's keys and index keys, Azure Table storage's
+`PartitionKey`, `RowKey` and `Timestamp`, a Realtime Database child's
+`$key`, nothing on Firestore and Cosmos DB), and the answer carries a
+`fields_note` saying the fields were not sampled. Fields sampled before,
+in the grid or by a confirmed call, come from the catalog cache and cost
+nothing.
 
 Where the database can say what a statement would bill before it runs
 (BigQuery), the `--budget` you start `gridpnt mcp` with is a ceiling: a
