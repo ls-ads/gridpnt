@@ -20,14 +20,19 @@ pub(super) const INITIAL_RESPONSE: &[u8] = b"SigV4\0\0";
 /// The service name Keyspaces signs for.
 const SERVICE: &str = "cassandra";
 
-/// The nonce in a challenge: the 32 characters after `nonce=`, up to a comma.
+/// The nonce in a challenge: the 32 characters after `nonce=`, ended by the
+/// challenge, a comma or white space (AWS's own plugins' tests send it
+/// between other text).
 pub(super) fn nonce(challenge: &[u8]) -> Result<&str, String> {
     let text = std::str::from_utf8(challenge).map_err(|_| "Keyspaces sent a challenge that is not text")?;
     let start = text
         .find("nonce=")
         .ok_or("Keyspaces sent a challenge without a nonce")?
         + "nonce=".len();
-    let nonce = text[start..].split(',').next().unwrap_or_default();
+    let nonce = text[start..]
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .next()
+        .unwrap_or_default();
     if nonce.len() != 32 {
         return Err(format!("Keyspaces sent a nonce of {} characters, not 32", nonce.len()));
     }
@@ -100,6 +105,27 @@ mod tests {
         );
         assert!(nonce(b"nonce=too_short").is_err());
         assert!(nonce(b"nothing to see here").is_err());
+    }
+
+    /// The vector AWS publishes in its Python driver plugin for Keyspaces
+    /// (aws-sigv4-auth-cassandra-python-driver-plugin, tests/test_auth.py,
+    /// `test_full_authorization`): key `UserID-1`, secret `UserSecretKey-1`,
+    /// us-west-2, 2020-06-09T22:41:51Z, and the challenge exactly as that
+    /// test sends it, with text around the nonce.
+    #[test]
+    fn the_response_matches_awss_published_keyspaces_vector() {
+        let creds = AwsCredentials {
+            access_key_id: "UserID-1".into(),
+            secret_access_key: "UserSecretKey-1".into(),
+            session_token: None,
+        };
+        let challenge = b"garbage nonce=91703fdc2ef562e19fbdab0f58e42fe5 garbage";
+        let nonce = nonce(challenge).unwrap();
+        assert_eq!(nonce, "91703fdc2ef562e19fbdab0f58e42fe5");
+        assert_eq!(
+            response(&creds, "us-west-2", nonce, 1_591_742_511_000),
+            "signature=7f3691c18a81b8ce7457699effbfae5b09b4e0714ab38c1292dbdf082c9ddd87,access_key=UserID-1,amzdate=2020-06-09T22:41:51.000Z"
+        );
     }
 
     #[test]

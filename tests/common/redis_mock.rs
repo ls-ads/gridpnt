@@ -113,6 +113,7 @@ impl FakeRedis {
             serverless: false,
             region: None,
             profile: None,
+            nodes: Vec::new(),
         }
     }
     pub fn open(&self) -> Redis {

@@ -426,6 +426,7 @@ read each setting; each database's page in the
 | `--spn SPN` | PostgreSQL, SQL Server: the Kerberos or SSPI service principal name. |
 | `--service NAME` | OpenSearch with `--auth aws`: the signing service, `es` or `aoss`. |
 | `--cache-name NAME` | The Redis family on ElastiCache or MemoryDB: the cache whose IAM token to make. |
+| `--nodes LIST` | The Redis family: a cluster's other nodes, `host[:port]` separated by commas, that redirects may reach with the login. See [Cluster nodes](databases/redis.md#cluster-nodes). |
 | `--serverless on\|off` | The Redis family on ElastiCache: whether the cache is an ElastiCache Serverless cache. Off unless set. |
 | `--log-mech MECH` | Teradata: the logon mechanism, `DEFAULT`, `TD1`, `TD2`, `LDAP`, `KRB5` or `JWT`. |
 

@@ -844,6 +844,10 @@ OpenSearch with \fB\-\-auth aws\fR: the signing service, \fBes\fR or
 The Redis family on ElastiCache or MemoryDB: the cache whose IAM token to
 make.
 .TP
+\fB\-\-nodes\fR \fIlist\fR
+The Redis family: a cluster's other nodes, \fIhost\fR[:\fIport\fR]
+separated by commas, that redirects may reach with the login.
+.TP
 \fB\-\-serverless\fR \fBon\fR|\fBoff\fR
 The Redis family on ElastiCache: whether the cache is an ElastiCache
 Serverless cache. Off unless set.
