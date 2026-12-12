@@ -5876,3 +5876,280 @@ fn etcd_azure_table_meilisearch_and_rtdb_allow_each_listed_key_and_no_other_spel
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Each dialect's own ways to load, unload, refresh and run code: every one
+// is refused in read-only mode, however it is spelled, commented or
+// wrapped. (SAFE-010)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mysql_loads_and_file_writes_are_refused() {
+    check_refused(&[
+        "LOAD DATA INFILE '/tmp/x.csv' INTO TABLE t",
+        "LOAD DATA LOCAL INFILE '/etc/passwd' INTO TABLE t",
+        "load data local infile 'x.csv' into table t fields terminated by ','",
+        "LOAD DATA LOW_PRIORITY LOCAL INFILE 'x' REPLACE INTO TABLE t",
+        "LOAD DATA CONCURRENT INFILE 'x' IGNORE INTO TABLE t",
+        "LOAD /* why */ DATA -- not here\n LOCAL INFILE 'x' INTO TABLE t",
+        "LOAD XML LOCAL INFILE 'x.xml' INTO TABLE t",
+        "`LOAD` DATA INFILE 'x' INTO TABLE t",
+        "SELECT * FROM t INTO DUMPFILE '/tmp/x'",
+        "SELECT * INTO OUTFILE '/tmp/x' FROM t",
+        "WITH x AS (SELECT 1) SELECT * FROM x INTO OUTFILE '/tmp/x'",
+        "SELECT * FROM t INTO @v",
+        // MySQL runs what an executable comment holds.
+        "SELECT * FROM t /*!50000 INTO OUTFILE '/tmp/x' */",
+        "/*!40000 LOAD DATA LOCAL INFILE 'x' INTO TABLE t */",
+        "SELECT 1 /*! , (SELECT 1 INTO OUTFILE '/tmp/x') */",
+        "REPLACE INTO t VALUES (1)",
+        "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 2",
+        "HANDLER t OPEN",
+        "DO RELEASE_ALL_LOCKS()",
+        "INSTALL PLUGIN p SONAME 'p.so'",
+        "SET GLOBAL local_infile = 1",
+        "FLUSH TABLES WITH READ LOCK",
+        "LOCK TABLES t WRITE",
+    ]);
+}
+
+#[test]
+fn redshift_and_athena_unloads_and_loads_are_refused() {
+    check_refused(&[
+        // Redshift
+        "UNLOAD ('SELECT * FROM t') TO 's3://bucket/p' IAM_ROLE 'arn:aws:iam::1:role/r'",
+        "unload ('select 1') to 's3://b/' credentials 'aws_access_key_id=x'",
+        "/* export */ UNLOAD ('SELECT * FROM t WHERE x = ''a''') TO 's3://b/'",
+        "UNLOAD($$SELECT * FROM t$$) TO 's3://b/'",
+        "COPY t FROM 's3://b/' IAM_ROLE 'arn:aws:iam::1:role/r'",
+        "CALL my_proc()",
+        "VACUUM t",
+        "VACUUM DELETE ONLY t TO 100 PERCENT",
+        "ANALYZE t",
+        "ANALYZE COMPRESSION t",
+        "CREATE TEMP TABLE x AS SELECT 1",
+        "SELECT * INTO TEMP new_t FROM t",
+        "REFRESH MATERIALIZED VIEW mv",
+        "ALTER TABLE t APPEND FROM u",
+        "SET search_path TO x",
+        // Athena (Trino)
+        "UNLOAD (SELECT * FROM t) TO 's3://b/p' WITH (format = 'PARQUET')",
+        "unload(select 1) to 's3://x/'",
+        "UNLOAD (WITH x AS (SELECT 1) SELECT * FROM x) TO 's3://b/'",
+        "MSCK REPAIR TABLE t",
+        "ALTER TABLE t ADD PARTITION (dt = '2026-01-01')",
+        "CREATE TABLE x WITH (format = 'PARQUET') AS SELECT 1",
+        "INSERT INTO t SELECT * FROM u",
+        "OPTIMIZE t REWRITE DATA USING BIN_PACK",
+        "PREPARE s FROM DELETE FROM t WHERE id = ?",
+        "EXECUTE s USING 1",
+        "DEALLOCATE PREPARE s",
+    ]);
+}
+
+#[test]
+fn hive_spark_and_databricks_maintenance_and_loads_are_refused() {
+    check_refused(&[
+        "MSCK REPAIR TABLE t",
+        "msck /* x */ repair table db.t",
+        "MSCK REPAIR TABLE t ADD PARTITIONS",
+        "MSCK REPAIR TABLE t SYNC PARTITIONS",
+        "MSCK TABLE t",
+        "REFRESH TABLE t",
+        "refresh table `db`.`t`",
+        "REFRESH t",
+        "REFRESH FUNCTION f",
+        "REFRESH 's3://bucket/path'",
+        "REFRESH FOREIGN CATALOG c",
+        "REFRESH FOREIGN SCHEMA c.s",
+        "REFRESH MATERIALIZED VIEW mv",
+        "REFRESH STREAMING TABLE st",
+        "INVALIDATE METADATA t",
+        "CACHE TABLE t",
+        "CACHE LAZY TABLE c AS SELECT * FROM t",
+        "UNCACHE TABLE t",
+        "CLEAR CACHE",
+        "ADD JAR '/tmp/x.jar'",
+        "ADD FILE '/tmp/x.py'",
+        "LOAD DATA INPATH '/x' INTO TABLE t",
+        "LOAD DATA LOCAL INPATH '/x' OVERWRITE INTO TABLE t",
+        "INSERT OVERWRITE TABLE t SELECT * FROM u",
+        "INSERT OVERWRITE DIRECTORY '/tmp' SELECT 1",
+        "INSERT OVERWRITE LOCAL DIRECTORY '/tmp/x' SELECT * FROM t",
+        // Hive's FROM-first multi-insert.
+        "FROM t INSERT INTO u SELECT *",
+        "FROM t INSERT OVERWRITE TABLE u SELECT a WHERE b = 1",
+        "ANALYZE TABLE t COMPUTE STATISTICS",
+        "ANALYZE TABLE t COMPUTE STATISTICS FOR COLUMNS a",
+        "SET hive.exec.dynamic.partition = true",
+        "SET spark.sql.ansi.enabled = false",
+        "RESET",
+        "USE db",
+        "CREATE TEMPORARY FUNCTION f AS 'com.example.F'",
+        "CREATE TEMPORARY VIEW v AS SELECT 1",
+        "FSCK REPAIR TABLE t",
+        "OPTIMIZE t ZORDER BY (a)",
+        "VACUUM t RETAIN 0 HOURS",
+        "RESTORE TABLE t TO VERSION AS OF 1",
+        "COPY INTO t FROM 's3://b/' FILEFORMAT = CSV",
+        "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE",
+        "CONVERT TO DELTA parquet.`/p`",
+        "GENERATE symlink_format_manifest FOR TABLE t",
+        "SYNC TABLE t FROM hive_metastore.db.t",
+        "WITH x AS (SELECT 1) INSERT OVERWRITE TABLE t SELECT * FROM x",
+    ]);
+}
+
+#[test]
+fn teradata_writes_macros_and_session_commands_are_refused() {
+    check_refused(&[
+        // Teradata's short forms.
+        "INS t (1, 2)",
+        "INS INTO t VALUES (1)",
+        "UPD t SET a = 1",
+        "DEL FROM t ALL",
+        "DEL t ALL",
+        "del /* all */ from t where a = 1",
+        "UPDATE t SET a = 1 WHERE b = 2 ELSE INSERT INTO t (1, 2)",
+        "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN UPDATE SET a = 1",
+        "CALL p(1)",
+        "EXEC m(1)",
+        "EXECUTE m",
+        "CREATE MACRO m AS (DELETE FROM t;)",
+        "REPLACE MACRO m AS (SELECT 1;)",
+        "REPLACE PROCEDURE p () BEGIN DELETE FROM t; END",
+        "COLLECT STATISTICS ON t COLUMN a",
+        "COLLECT STATS COLUMN (a) ON t",
+        "DATABASE x",
+        "SET SESSION DATABASE x",
+        "SET QUERY_BAND = 'a=1;' FOR SESSION",
+        "DIAGNOSTIC HELPSTATS ON FOR SESSION",
+        "LOCKING TABLE t FOR WRITE DELETE FROM t",
+        "LOCKING ROW FOR EXCLUSIVE SELECT * FROM t",
+        "BT",
+        "ET",
+        "ABORT",
+        "GIVE db TO other",
+        "CREATE VOLATILE TABLE vt AS (SELECT 1 AS a) WITH DATA ON COMMIT PRESERVE ROWS",
+        "WITH x (a) AS (SELECT 1) INS t SELECT a FROM x",
+        "WITH x (a) AS (SELECT 1) UPD t SET a = 1",
+        "WITH x (a) AS (SELECT 1) DEL FROM t ALL",
+        "WITH x AS (SELECT 1 AS a), y AS (SELECT 2 AS b) INS t SELECT a FROM x",
+    ]);
+}
+
+#[test]
+fn hana_writes_loads_and_blocks_are_refused() {
+    check_refused(&[
+        "UPSERT t VALUES (1) WITH PRIMARY KEY",
+        "upsert t (a) values (1) where a = 1",
+        "REPLACE t VALUES (1) WITH PRIMARY KEY",
+        "MERGE DELTA OF t",
+        "CALL SYS.STATISTICS_REFRESH()",
+        "CALL p()",
+        "DO BEGIN DELETE FROM t; END",
+        "DO (IN a INT => 1) BEGIN UPDATE t SET b = :a; END",
+        "EXPORT t AS CSV INTO '/tmp/x'",
+        "EXPORT ALL AS BINARY INTO '/tmp/x'",
+        "IMPORT FROM CSV FILE '/tmp/x.csv' INTO t",
+        "IMPORT ALL FROM '/tmp/x'",
+        "LOAD t ALL",
+        "UNLOAD t",
+        "ALTER SYSTEM CLEAR SQL PLAN CACHE",
+        "SET SCHEMA x",
+        "SET 'APPLICATION' = 'x'",
+        "TRUNCATE TABLE t",
+        "LOCK TABLE t IN EXCLUSIVE MODE",
+        "CREATE LOCAL TEMPORARY TABLE #t (a INT)",
+        "SELECT * FROM t FOR UPDATE NOWAIT",
+        "SELECT \"S\".\"NEXTVAL\" FROM DUMMY",
+        "WITH x AS (SELECT 1 AS a FROM DUMMY) UPSERT t SELECT a FROM x",
+    ]);
+}
+
+#[test]
+fn db2_data_change_references_admin_calls_and_session_commands_are_refused() {
+    check_refused(&[
+        // A data change inside a FROM clause.
+        "SELECT * FROM FINAL TABLE (INSERT INTO t VALUES (1))",
+        "SELECT * FROM NEW TABLE (UPDATE t SET a = 1)",
+        "SELECT * FROM OLD TABLE (DELETE FROM t)",
+        "select id from final table ( insert into t (a) values (1) )",
+        "WITH x AS (SELECT * FROM OLD TABLE (DELETE FROM t)) SELECT * FROM x",
+        "SELECT * FROM t WHERE id IN (SELECT id FROM OLD TABLE (DELETE FROM u))",
+        "CALL SYSPROC.ADMIN_CMD('REORG TABLE t')",
+        "CALL SYSPROC.ADMIN_CMD('EXPORT TO /tmp/x OF DEL SELECT * FROM t')",
+        "SET CURRENT SCHEMA x",
+        "SET SCHEMA x",
+        "SET CURRENT ISOLATION = RR",
+        "LOCK TABLE t IN EXCLUSIVE MODE",
+        "DECLARE GLOBAL TEMPORARY TABLE session.t (a INT)",
+        "TRUNCATE TABLE t IMMEDIATE",
+        "REFRESH TABLE mqt",
+        "MERGE INTO t USING (VALUES (1)) AS u (a) ON t.a = u.a WHEN NOT MATCHED THEN INSERT VALUES (u.a)",
+        "BEGIN ATOMIC DELETE FROM t; END",
+        "VALUES NEXT VALUE FOR s",
+        "SELECT * FROM t WITH RS USE AND KEEP EXCLUSIVE LOCKS",
+        "SELECT * FROM t FOR UPDATE WITH RS",
+    ]);
+}
+
+#[test]
+fn more_firebird_writes_and_psql_are_refused() {
+    check_refused(&[
+        "EXECUTE BLOCK AS BEGIN DELETE FROM T; END",
+        "execute block returns (x int) as begin x = 1; suspend; end",
+        "EXECUTE PROCEDURE P",
+        "EXECUTE PROCEDURE P (1, 2) RETURNING_VALUES :X",
+        "UPDATE OR INSERT INTO T VALUES (1) MATCHING (A)",
+        "MERGE INTO T USING S ON T.ID = S.ID WHEN MATCHED THEN DELETE",
+        "SET GENERATOR G TO 1",
+        "ALTER SEQUENCE S RESTART WITH 1",
+        "RECREATE TABLE T (A INT)",
+        "CREATE OR ALTER PROCEDURE P AS BEGIN END",
+        "COMMENT ON TABLE T IS 'x'",
+        "SET TRANSACTION READ WRITE",
+        "INSERT INTO T DEFAULT VALUES RETURNING A",
+        "DELETE FROM T WHERE A = 1 RETURNING A",
+        "WITH X AS (SELECT 1 AS A FROM RDB$DATABASE) UPDATE T SET A = 1",
+        "DECLARE EXTERNAL FUNCTION F RETURNS INT ENTRY_POINT 'f' MODULE_NAME 'm'",
+        "ALTER DATABASE ADD DIFFERENCE FILE 'x'",
+        "SET STATISTICS INDEX I",
+        "GRANT SELECT ON T TO PUBLIC",
+    ]);
+}
+
+#[test]
+fn writing_a_plan_into_a_table_is_refused() {
+    // Oracle's and Db2's EXPLAIN PLAN, and Db2's EXPLAIN ALL, insert the
+    // plan into explain tables.
+    check_refused(&[
+        "EXPLAIN PLAN FOR SELECT * FROM t",
+        "EXPLAIN PLAN SET STATEMENT_ID = 'x' INTO plan_table FOR SELECT * FROM t",
+        "EXPLAIN ALL FOR SELECT * FROM t",
+        "EXPLAIN PLAN FOR DELETE FROM t",
+    ]);
+}
+
+#[test]
+fn reads_after_common_table_expressions_stay_reads() {
+    check(
+        &[
+            "WITH x AS (SELECT 1 AS a) SELECT a FROM x",
+            "WITH x (a) AS (SELECT 1) SELECT a FROM x",
+            "WITH x AS (SELECT 1 AS a), y AS (SELECT 2 AS b) SELECT * FROM x, y",
+            "WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT n FROM r",
+            "WITH x AS MATERIALIZED (SELECT 1 AS a) SELECT a FROM x",
+            "WITH x AS NOT MATERIALIZED (SELECT 1 AS a) SELECT a FROM x",
+            "WITH x AS (SELECT 1 AS a) (SELECT a FROM x)",
+            "WITH x AS (SELECT 1 AS a) VALUES (1)",
+            "WITH x AS (SELECT 1 AS a) TABLE x",
+            // ClickHouse's WITH of expressions.
+            "WITH 5 AS n SELECT n",
+            "WITH (SELECT max(a) FROM t) AS m, toDate(now()) AS d SELECT m, d",
+            // Hive's FROM-first read.
+            "WITH q AS (SELECT 1 AS a) FROM q SELECT a",
+        ],
+        Kind::Read,
+    );
+}
