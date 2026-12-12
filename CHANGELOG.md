@@ -349,9 +349,11 @@ This project follows [Semantic Versioning](https://semver.org/).
   notification integration, external data source, server or user mapping
   keep only their kind and the name of what they set or make, in every
   masked dialect: `SET fs.s3a.access.key = ...` is logged as
-  `SET fs.s3a.access.key (N characters)`, `PRAGMA key = ...` as
-  `PRAGMA key`, `CONNECT u/p@h` as `CONNECT`. A user, role or login's own
-  name is not kept. Before, a value written as a bare word or a
+  `SET fs.s3a.access.key`, `PRAGMA key = ...` as `PRAGMA key`,
+  `CONNECT u/p@h` as `CONNECT`. A user, role or login's own name is not
+  kept. These, the other statements that carry a credential and data
+  loaded inline keep no length either, since a key's length gives a
+  little of it away. Before, a value written as a bare word or a
   double-quoted token after a setting whose name did not look like a
   credential was logged. A JSON key is kept as a known field only when
   the catalog is a declared schema (the tables and columns of a SQL

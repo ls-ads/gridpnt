@@ -188,6 +188,24 @@ kept like every other language's: as its kind only, the first keyword or
 command word and its length, such as `SELECT (63 characters)`. A Splunk
 search keeps `search` or the command after its first `|`, and a
 VictoriaLogs query only its length, since their first words may be values.
+
+A statement that may hold a password or a key keeps no length, since how
+long it is gives away a little of the key, and nothing after the name of
+what it sets or makes. `SET`, `PRAGMA`, `ATTACH`, `ALTER SESSION` and
+`ALTER SYSTEM` keep their kind and the setting or database name, such as
+`SET fs.s3a.access.key` or `PRAGMA key`, never the value. The `CREATE` or
+`ALTER` of a secret, credential, stage, integration, external data
+source, server or database link keeps its kind and the object's name,
+such as `CREATE STAGE st`. `CONNECT` and the `CREATE` or `ALTER` of a user,
+role, login, group or user mapping keep their kind alone, such as
+`CREATE USER`: a user's name is half of a login. Any other statement that
+carries a credential (`IDENTIFIED BY`, a key clause in `COPY`, a
+replication source's password, Redis `AUTH`, `HELLO`, `ACL`, `CONFIG` and
+`MIGRATE`) and data loaded inline (`INSERT ... FORMAT`, `COPY ... FROM
+STDIN`) keep only their first word. A JSON query keeps a key only when it
+is the language's own, such as MongoDB's `$match`, or a column the
+catalog of a SQL database knows; a key or field name a key-value or
+document store read from your data is masked.
 To keep whole statements for a connection, set
 `audit_statements = full` with `gridpnt config set NAME
 --audit-statements full` at a terminal; it asks you to type the
