@@ -407,6 +407,11 @@ impl Postgres {
 }
 
 impl Backend for Postgres {
+    /// Its tables and columns are a declared schema (AGENT-006).
+    fn catalog_is_schema(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> String {
         self.name.clone()
     }

@@ -389,10 +389,10 @@ const CREDENTIAL_STATEMENTS: &[&str] = &[
     "ALTER ROLE r WITH PASSWORD kanar134",
     "CREATE LOGIN kanar135 WITH PASSWORD = 'x'",
     "SET PASSWORD FOR u = kanar136",
-    "CREATE SECRET kanar137 (TYPE s3, KEY_ID 'x', SECRET 'y')",
+    "CREATE SECRET s (TYPE s3, KEY_ID 'x', SECRET kanar137)",
     "CREATE OR REPLACE PERSISTENT SECRET s (TYPE gcs, SECRET kanar138)",
-    "CREATE CREDENTIAL kanar139 WITH IDENTITY = 'u', SECRET = 'x'",
-    "CREATE DATABASE SCOPED CREDENTIAL kanar140 WITH IDENTITY = 'u'",
+    "CREATE CREDENTIAL c WITH IDENTITY = kanar139, SECRET = 'x'",
+    "CREATE DATABASE SCOPED CREDENTIAL c WITH IDENTITY = kanar140",
     "GRANT ALL ON db.* TO u IDENTIFIED BY kanar141",
     "COPY t FROM 's3://b/k' ACCESS_KEY_ID kanar142 SECRET_ACCESS_KEY kanar143",
     "COPY t FROM 's3://b/k' CREDENTIALS 'aws_iam_role=x' SESSION_TOKEN kanar144",
@@ -404,13 +404,25 @@ const CREDENTIAL_STATEMENTS: &[&str] = &[
     "CHANGE REPLICATION SOURCE TO SOURCE_USER = u, SOURCE_PASSWORD = kanar151",
 ];
 
+/// Whether `kept` is a statement's kind, and perhaps the name of what it
+/// sets or makes, and its length: `CREATE STAGE s (N characters)`.
+fn is_kind_and_name(text: &str, kept: &str) -> bool {
+    let count = text.chars().count();
+    let tail = format!(" ({count} characters)");
+    kept.strip_suffix(&tail).is_some_and(|words| {
+        words
+            .split(' ')
+            .all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "_.@".contains(c)))
+    })
+}
+
 #[test]
 fn a_statement_that_carries_a_credential_keeps_only_its_kind() {
     for id in MASKED_SQL {
         for text in CREDENTIAL_STATEMENTS {
             let kept = logged(id, text);
             assert_no_canary(id, text, &kept);
-            assert!(is_kind_only(text, &kept), "{id}: {text} -> {kept}");
+            assert!(is_kind_and_name(text, &kept), "{id}: {text} -> {kept}");
         }
     }
     for text in [
@@ -454,5 +466,147 @@ fn inline_data_keeps_only_its_kind() {
     assert_eq!(
         logged("postgres", "INSERT INTO t SELECT a FROM u WHERE b = 1"),
         "INSERT INTO t SELECT a FROM u WHERE b = ?"
+    );
+}
+
+/// Statements that set a setting, attach a database, connect, or make or
+/// change what holds a credential, each as (kind, target name, text). The
+/// log keeps their kind and target name and never a value, however the
+/// value is written: a bare word, a string, a double-quoted token, a
+/// dotted name. A user name is part of a login, so CONNECT and the
+/// statements that make a user, role or login name none.
+const NAMED_ONLY: &[(&str, &str, &str)] = &[
+    (
+        "SET",
+        "fs.azure.account.key.acct.dfs.core.windows.net",
+        "SET fs.azure.account.key.acct.dfs.core.windows.net = kanar200",
+    ),
+    ("SET", "fs.s3a.access.key", "SET fs.s3a.access.key = AKIAKANAR201"),
+    ("SET", "fs.s3a.secret.key", "SET fs.s3a.secret.key=kanar202"),
+    ("SET", "x.apikey", "SET x.apikey = kanar203"),
+    ("SET", "x", "SET x = \"kanar204\""),
+    ("SET", "x", "SET x TO 'kanar205'"),
+    ("SET", "x", "SET SESSION x = kanar206.kanar207"),
+    ("SET", "PASSWORD", "SET PASSWORD FOR kanar208 = kanar209"),
+    ("PRAGMA", "key", "PRAGMA key = 'kanar210'"),
+    ("PRAGMA", "key", "PRAGMA key = kanar211"),
+    ("PRAGMA", "main.key", "PRAGMA main.key = \"kanar212\""),
+    ("ATTACH", "a", "ATTACH DATABASE 'kanar213.db' AS a KEY kanar214"),
+    ("ATTACH", "a", "ATTACH 'kanar215.db' AS a KEY 'kanar216'"),
+    ("CONNECT", "", "CONNECT kanar217/kanar218"),
+    ("CONNECT", "", "CONNECT kanar219/kanar220@kanar221"),
+    ("CREATE USER", "", "CREATE USER kanar222 WITH PASSWORD kanar223"),
+    ("ALTER ROLE", "", "ALTER ROLE kanar224 SET search_path = kanar225"),
+    ("CREATE LOGIN", "", "CREATE LOGIN kanar226 WITH PASSWORD = 'kanar227'"),
+    (
+        "CREATE USER MAPPING",
+        "",
+        "CREATE USER MAPPING FOR kanar228 SERVER s OPTIONS (user 'u', password 'kanar229')",
+    ),
+    (
+        "CREATE SECRET",
+        "s",
+        "CREATE SECRET s (TYPE s3, KEY_ID kanar230, SECRET kanar231)",
+    ),
+    (
+        "CREATE SECRET",
+        "s",
+        "CREATE OR REPLACE PERSISTENT SECRET IF NOT EXISTS s (TYPE gcs, SECRET kanar232)",
+    ),
+    (
+        "CREATE CREDENTIAL",
+        "c",
+        "CREATE CREDENTIAL c WITH IDENTITY = kanar233, SECRET = kanar234",
+    ),
+    (
+        "CREATE STAGE",
+        "st",
+        "CREATE STAGE st URL = 's3://kanar235' CREDENTIALS = (AWS_KEY_ID = kanar236)",
+    ),
+    (
+        "ALTER STAGE",
+        "st",
+        "ALTER STAGE st SET ENCRYPTION = (MASTER_KEY = kanar237)",
+    ),
+    (
+        "CREATE STORAGE INTEGRATION",
+        "i",
+        "CREATE STORAGE INTEGRATION i TYPE = EXTERNAL_STAGE STORAGE_AWS_ROLE_ARN = kanar238",
+    ),
+    (
+        "CREATE API INTEGRATION",
+        "i",
+        "CREATE API INTEGRATION i API_KEY = kanar239 ENABLED = TRUE",
+    ),
+    (
+        "CREATE NOTIFICATION INTEGRATION",
+        "n",
+        "CREATE NOTIFICATION INTEGRATION n WEBHOOK_SECRET = kanar240",
+    ),
+    (
+        "CREATE EXTERNAL DATA SOURCE",
+        "d",
+        "CREATE EXTERNAL DATA SOURCE d WITH (LOCATION = kanar241, CREDENTIAL = kanar242)",
+    ),
+    (
+        "CREATE SERVER",
+        "fs",
+        "CREATE SERVER fs FOREIGN DATA WRAPPER w OPTIONS (host 'kanar243', dbname kanar244)",
+    ),
+    (
+        "CREATE FOREIGN SERVER",
+        "fs",
+        "CREATE FOREIGN SERVER fs OPTIONS (token kanar245)",
+    ),
+    ("ALTER SERVER", "fs", "ALTER SERVER fs OPTIONS (SET host kanar246)"),
+];
+
+/// `kind` and `target` as the log writes them for `text`.
+fn named(kind: &str, target: &str, text: &str) -> String {
+    let count = text.chars().count();
+    match target {
+        "" => format!("{kind} ({count} characters)"),
+        target => format!("{kind} {target} ({count} characters)"),
+    }
+}
+
+#[test]
+fn settings_connections_and_credential_holders_keep_their_kind_and_name_only() {
+    for id in MASKED_SQL {
+        for (kind, target, text) in NAMED_ONLY {
+            let kept = logged(id, text);
+            assert_no_canary(id, text, &kept);
+            assert_eq!(kept, named(kind, target, text), "{id}: {text}");
+        }
+    }
+    for id in KIND_ONLY_SQL {
+        for (_, _, text) in NAMED_ONLY {
+            assert_no_canary(id, text, &logged(id, text));
+        }
+    }
+    // Among other statements, the text keeps only its first kind.
+    let text = "SELECT a FROM t; SET fs.s3a.access.key = kanar247";
+    for id in MASKED_SQL {
+        let kept = logged(id, text);
+        assert_no_canary(id, text, &kept);
+        assert!(is_kind_only(text, &kept), "{id}: {kept}");
+    }
+}
+
+#[test]
+fn a_dollar_key_is_kept_only_when_the_language_defines_it() {
+    // `$` and a name is a key like any other unless it is one of the
+    // language's own operators.
+    let text = r#"{"selector": {"$kanar250": 1, "a": {"$eq": 2, "$kanar251": 3}}}"#;
+    for id in JSON_LANGUAGES {
+        assert_no_canary(id, text, &logged(id, text));
+    }
+    assert_eq!(logged("mango", text), r#"{"selector":{"?":?,"?":{"$eq":?,"?":?}}}"#);
+    let text = r#"{"aggregate": "people", "pipeline": [{"$match": {"$kanar252": 1, "age": {"$gt": 9137}}}]}"#;
+    let kept = logged_knowing("mql", text, &["age"]);
+    assert_no_canary("mql", text, &kept);
+    assert_eq!(
+        kept,
+        r#"{"aggregate":"?","pipeline":[{"$match":{"?":?,"age":{"$gt":?}}}]}"#
     );
 }

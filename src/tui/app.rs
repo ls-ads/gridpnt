@@ -245,6 +245,13 @@ impl App {
         self
     }
 
+    /// Whether the connection's catalog is a declared schema, whose names
+    /// the audit log may keep as known fields (AGENT-006).
+    pub fn with_schema_catalog(mut self, schema: bool) -> Self {
+        self.catalog.set_schema(schema);
+        self
+    }
+
     /// The connection's dialect, so the audit log reads its literals the
     /// way the database does (AGENT-006).
     pub fn with_dialect(mut self, dialect: &'static crate::lsp::dialect::Dialect) -> Self {

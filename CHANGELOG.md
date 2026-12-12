@@ -342,6 +342,22 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The audit log keeps no setting's value and no key read from data**
+  (AGENT-006, IFACE-020, IFACE-023): `SET`, `PRAGMA`, `ATTACH`, `CONNECT`,
+  `ALTER SESSION` and `ALTER SYSTEM`, and the `CREATE` or `ALTER` of a
+  user, role, login, secret, credential, stage, storage, API or
+  notification integration, external data source, server or user mapping
+  keep only their kind and the name of what they set or make, in every
+  masked dialect: `SET fs.s3a.access.key = ...` is logged as
+  `SET fs.s3a.access.key (N characters)`, `PRAGMA key = ...` as
+  `PRAGMA key`, `CONNECT u/p@h` as `CONNECT`. A user, role or login's own
+  name is not kept. Before, a value written as a bare word or a
+  double-quoted token after a setting whose name did not look like a
+  credential was logged. A JSON key is kept as a known field only when
+  the catalog is a declared schema (the tables and columns of a SQL
+  engine), never a key-value or document store's keys or sampled fields,
+  in the agent server and the grid alike; and a `$` key only when it is
+  one of the language's own operators, such as MongoDB's `$match`.
 - **`gridpnt status` says what the spend gate will do** (SAFE-008,
   IFACE-024): CloudWatch Logs Insights is `billed: yes`, whatever `billed`
   says, since every query is refused until confirmed with the spend power,

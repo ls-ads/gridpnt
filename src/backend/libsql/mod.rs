@@ -366,6 +366,11 @@ impl LibSql {
 }
 
 impl Backend for LibSql {
+    /// Its tables and columns are a declared schema (AGENT-006).
+    fn catalog_is_schema(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> String {
         self.label.clone()
     }

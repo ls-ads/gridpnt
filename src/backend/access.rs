@@ -264,6 +264,11 @@ fn schema_columns(schema: &str) -> Vec<(String, String)> {
 }
 
 impl Backend for Access {
+    /// Its tables and columns are a declared schema (AGENT-006).
+    fn catalog_is_schema(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> String {
         self.label.clone()
     }
