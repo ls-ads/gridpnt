@@ -44,34 +44,50 @@ pub const MAX_LIST_LIMIT: usize = 500;
 pub const DEFAULT_SEARCH_LIMIT: usize = 50;
 pub const MAX_SEARCH_LIMIT: usize = 200;
 
-/// An error safe to show to an MCP client and write to the audit log.
+/// An error safe to show to an MCP client. The audit log keeps only its
+/// category: a database's own text, even when a session may read it, is
+/// never written there. (AGENT-005, IFACE-020)
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SafeError(String);
+pub struct SafeError {
+    text: String,
+    /// For a database's error, the fixed category privacy mode shows.
+    category: Option<&'static str>,
+}
 
 impl SafeError {
     /// An error originated by gridpnt itself (never containing database output).
     pub fn own(message: impl Into<String>) -> Self {
-        SafeError(message.into())
+        SafeError {
+            text: message.into(),
+            category: None,
+        }
     }
 
     /// Turn a backend error into a `SafeError`. In privacy mode, every branch
     /// returns a fixed static string so zero bytes of database error text can
     /// ever cross the boundary.
     pub fn from_backend(raw: &str, privacy: bool) -> Self {
-        if !privacy {
-            return SafeError(raw.to_string());
+        let category = scrub_backend_error(raw);
+        SafeError {
+            text: if privacy { category.to_string() } else { raw.to_string() },
+            category: Some(category),
         }
-        SafeError(scrub_backend_error(raw).to_string())
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
+    }
+
+    /// What the audit log records: gridpnt's own message, or only the
+    /// category of a database's error.
+    pub fn for_audit(&self) -> &str {
+        self.category.unwrap_or(&self.text)
     }
 }
 
 impl fmt::Display for SafeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
@@ -1476,6 +1492,9 @@ pub struct ColumnDescription {
 pub struct TableDescription {
     pub path: Vec<String>,
     pub columns: Vec<ColumnDescription>,
+    /// [`DATA_NOTE`], when a column's comment is among the types.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_note: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1644,7 +1663,7 @@ fn warned_about(raw: &str) -> Option<Warned> {
 /// A warning as an agent may read it, without its advice to run the query
 /// again, which does not hold for an agent.
 fn warning_reason(raw: &str, privacy: bool) -> String {
-    let text = SafeError::from_backend(raw, privacy).0;
+    let text = SafeError::from_backend(raw, privacy).text;
     let cut = ["Run the query again", "run the query again", "Run again", "run again"]
         .iter()
         .filter_map(|advice| text.find(advice))
@@ -1949,7 +1968,9 @@ impl AgentSession {
             .iter()
             .map(|node| catalog_item(node, self.policy.comments))
             .collect();
-        let commented = items.iter().any(|item| item.kind != "column" && item.detail.is_some());
+        let commented = items
+            .iter()
+            .any(|item| carries_comment(item.kind, item.detail.as_deref()));
         Ok(CatalogPage {
             path: path.to_vec(),
             total,
@@ -2020,7 +2041,7 @@ impl AgentSession {
         let start = found.start(cursor, total)?;
         let end = total.min(start.saturating_add(limit));
         let page: Vec<SearchHit> = matches.drain(start..end).collect();
-        let commented = page.iter().any(|hit| hit.kind != "column" && hit.detail.is_some());
+        let commented = page.iter().any(|hit| carries_comment(hit.kind, hit.detail.as_deref()));
         Ok(SearchPage {
             pattern: pattern.to_string(),
             items: page,
@@ -2035,7 +2056,7 @@ impl AgentSession {
         }
         let nodes = self.load_children(path, refresh)?;
         let allow_comments = self.policy.comments;
-        let columns = self
+        let columns: Vec<ColumnDescription> = self
             .agent_view(path, nodes)
             .into_iter()
             .filter(|n| n.kind == NodeKind::Column)
@@ -2049,9 +2070,11 @@ impl AgentSession {
                 name: n.name,
             })
             .collect();
+        let commented = columns.iter().any(|c| carries_comment("column", Some(&c.data_type)));
         Ok(TableDescription {
             path: path.to_vec(),
             columns,
+            data_note: commented.then_some(DATA_NOTE),
         })
     }
 
@@ -2262,7 +2285,7 @@ impl AgentSession {
             match self.load_children(path, false) {
                 Ok(nodes) => Ok(self.agent_view(path, nodes)),
                 Err(error) => {
-                    let message = error.0.clone();
+                    let message = error.as_str().to_string();
                     own_error = Some(error);
                     Err(message)
                 }
@@ -2693,7 +2716,7 @@ impl AgentSession {
             truncated,
             elapsed_ms,
             outcome,
-            error: error.map(|e| e.as_str().to_string()),
+            error: error.map(|e| e.for_audit().to_string()),
         };
         if let Err(err) = self.audit.append(&entry) {
             eprintln!("gridpnt: could not write audit log: {err}");
@@ -2765,6 +2788,17 @@ fn prequote_columns(backend: &dyn Backend, nodes: &[CatalogNode]) -> BTreeMap<St
         .filter(|n| n.kind == NodeKind::Column)
         .map(|n| (n.name.clone(), backend.quote_ident(&n.name)))
         .collect()
+}
+
+/// Whether an entry's detail holds a comment the person wrote: anything
+/// but a column's detail is its comment, and a column's comment follows
+/// its type after ` -- `. Such pages carry [`DATA_NOTE`].
+fn carries_comment(kind: &str, detail: Option<&str>) -> bool {
+    match detail {
+        None => false,
+        Some(detail) if kind == "column" => crate::backend::without_comment(detail) != detail,
+        Some(_) => true,
+    }
 }
 
 fn catalog_item(node: &CatalogNode, allow_comments: bool) -> CatalogItem {

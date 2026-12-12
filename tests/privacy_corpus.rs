@@ -3638,3 +3638,50 @@ fn sparql_agent_sessions_are_shape_only() {
     ];
     assert_shape_only_queries(Box::new(kg), &["vault"], queries, sparql_mock::SERVER_SECRET, "sparql");
 }
+
+/// With the content power an agent reads the database's error text, but the
+/// audit log keeps only its category: no database text is ever written
+/// there (AGENT-005, IFACE-020).
+#[test]
+fn the_audit_log_keeps_only_an_errors_category_even_with_content() {
+    let dir = Dir::new("privacy-audit-category");
+    let audit_file = dir.0.join("audit.jsonl");
+    let content = AgentPolicy::granted(&gridpnt::config::Powers {
+        content: true,
+        queries: true,
+        spend: false,
+    });
+    let mut session = AgentSession::with_cache(
+        Box::new(LeakyMock),
+        "prod-dbx".into(),
+        None,
+        content,
+        CatalogCache::default(),
+        AuditLog::at(audit_file.clone()),
+    );
+    let output = run_mcp(
+        &mut session,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT trigger_cast FROM main.hr.salaries"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":["denied"]}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["main","hr","salaries"]}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":["main","hr","salaries"]}}}),
+        ],
+    );
+    assert!(
+        output.contains(CANARY_ERR),
+        "the agent holds the content power: {output}"
+    );
+    // A column's comment is the person's text, so its answers say so.
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    for i in [2, 3] {
+        let text = replies[i]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains(CANARY_COMMENT) && text.contains("\"data_note\""),
+            "{text}"
+        );
+    }
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert!(audit.contains("\"error\""), "{audit}");
+    assert_no_canaries(&audit, "audit log with content", &[]);
+}
