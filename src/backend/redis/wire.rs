@@ -153,7 +153,7 @@ fn tls(host: &str, trust_any: bool, trust: &TlsTrust, mut socket: TimedSocket) -
     let mut conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| setup(&e))?;
     while conn.is_handshaking() {
         conn.complete_io(&mut socket)
-            .map_err(|e| Error::Broken(format!("Redis TLS handshake failed: {e}")))?;
+            .map_err(|e| Error::Broken(crate::backend::tls::handshake_failed("Redis", &e)))?;
     }
     Ok(Stream::Tls(Box::new(rustls::StreamOwned::new(conn, socket))))
 }

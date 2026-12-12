@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use serde_json::Value as Json;
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig};
 
 use super::{Operation, Result};
 
@@ -24,21 +23,17 @@ pub(in crate::backend) struct Reply {
 }
 
 impl Http {
-    pub fn new(trust_server_certificate: bool) -> Self {
-        let tls = TlsConfig::builder()
-            .root_certs(RootCerts::PlatformVerifier)
-            .disable_verification(trust_server_certificate)
-            .build();
-        Self(Agent::new_with_config(
+    pub fn new(trust_server_certificate: bool, trust: &crate::config::TlsTrust) -> Self {
+        Self(crate::backend::tls::http::agent(
             Agent::config_builder()
                 // The proxy the definition names, never one an allowed
                 // connection's environment would choose (IFACE-023).
                 .proxy(crate::backend::proxy::for_agent())
-                .tls_config(tls)
                 .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
                 .max_redirects(0)
-                .http_status_as_error(false)
-                .build(),
+                .http_status_as_error(false),
+            trust_server_certificate,
+            trust,
         ))
     }
 

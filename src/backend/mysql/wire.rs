@@ -868,12 +868,8 @@ fn upgrade_tls(mut tcp: TcpStream, cfg: &ConnectConfig) -> Result<Transport, Str
         .map_err(|e| format!("MySQL TLS setup failed: {e}"))?;
     // Complete TLS handshake immediately so certificate validation fails BEFORE credentials are sent.
     while conn.is_handshaking() {
-        conn.complete_io(&mut tcp).map_err(|e| {
-            format!(
-                "MySQL TLS handshake failed for `{}`: {e} (for self-signed local/dev servers, set `trust_server_certificate = on`)",
-                cfg.host
-            )
-        })?;
+        conn.complete_io(&mut tcp)
+            .map_err(|e| tls::handshake_failed("MySQL", &e))?;
     }
     Ok(Transport::Tls(Box::new(rustls::StreamOwned::new(conn, tcp))))
 }

@@ -13,7 +13,7 @@
 //! `~/.aws` profile or the AWS CLI. `host` replaces the endpoint (a VPC
 //! endpoint under amazonaws.com, or a test server on this machine).
 
-use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
+use super::{Kind, Section, SslMode, TlsTrust, optional_bool, parse_pins, parse_sslmode};
 use crate::guard::logs::{MAX_LOG_GROUPS, is_log_group_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub struct CloudWatchLogs {
     pub host: Option<String>,
     pub sslmode: Option<SslMode>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
     /// The log groups a query reads when it names none.
     pub log_groups: Vec<String>,
     /// Log group name prefixes to list instead of every log group.
@@ -66,6 +68,7 @@ pub(super) fn connection(section: &Section) -> Result<Kind, String> {
         host: setting("host"),
         sslmode: parse_sslmode(name, setting("sslmode"))?,
         trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+        tls: super::tls_trust(section)?,
         log_groups,
         pins: parse_pins(section.get("pin")),
     }))

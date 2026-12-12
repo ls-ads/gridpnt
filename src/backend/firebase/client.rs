@@ -60,6 +60,8 @@ pub struct Credentials {
     pub namespace: Option<String>,
     pub auth: Auth,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -99,6 +101,7 @@ impl Credentials {
                 namespace: Some(namespace),
                 auth,
                 trust_server_certificate: cfg.trust_server_certificate,
+                tls: cfg.tls.clone(),
             });
         }
         if !is_database_host(&base_url) {
@@ -119,6 +122,7 @@ impl Credentials {
             namespace: None,
             auth: Auth::Google(source),
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -165,7 +169,7 @@ pub(super) struct Client {
 impl Client {
     pub fn new(creds: Credentials) -> Self {
         Client {
-            agent: endpoint::agent(creds.trust_server_certificate),
+            agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
             signer: Signer::new(creds.auth),
             base_url: creds.base_url,
             namespace: creds.namespace,
@@ -281,6 +285,7 @@ mod tests {
 
     fn settings(database: Option<&str>, region: Option<&str>, host: Option<&str>) -> config::Firebase {
         config::Firebase {
+            tls: Default::default(),
             database: database.map(str::to_string),
             region: region.map(str::to_string),
             host: host.map(str::to_string),
@@ -329,6 +334,7 @@ mod tests {
     #[test]
     fn urls_hold_only_checked_keys_and_allowed_parameters() {
         let client = Client::new(Credentials {
+            tls: Default::default(),
             base_url: "https://my-db.firebaseio.com".into(),
             namespace: None,
             auth: Auth::Emulator(None),

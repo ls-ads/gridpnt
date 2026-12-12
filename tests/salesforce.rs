@@ -19,6 +19,7 @@ use salesforce_mock::{BASE, FakeSalesforce, SERVER_SECRET, TOKEN, split_query};
 
 fn credentials(server: &FakeSalesforce, token: &str) -> Credentials {
     Credentials {
+        tls: Default::default(),
         instance_url: server.url(),
         api_version: DEFAULT_API_VERSION.into(),
         source: TokenSource::Fixed(token.into()),

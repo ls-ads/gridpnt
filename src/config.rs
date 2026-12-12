@@ -735,6 +735,8 @@ pub struct Databricks {
     /// The only parts of the catalog gridpnt will list: `catalog` or
     /// `catalog.schema`. Empty means everything.
     pub pins: Vec<String>,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -778,6 +780,8 @@ pub struct Snowflake {
     pub oauth_resource: Option<String>,
     /// Optional `DATABASE` or `DATABASE.SCHEMA` catalog pins.
     pub pins: Vec<String>,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -789,6 +793,8 @@ pub struct ClickHouse {
     pub database: Option<String>,
     pub sslmode: Option<SslMode>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
     /// Optional `database` or `database.table` pins.
     pub pins: Vec<String>,
 }
@@ -807,6 +813,8 @@ pub struct BigQuery {
     pub max_bytes_billed: Option<u64>,
     /// Optional `dataset` or `dataset.table` pins.
     pub pins: Vec<String>,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -821,6 +829,8 @@ pub struct Trino {
     pub presto_headers: bool,
     pub sslmode: Option<SslMode>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
     /// Optional `catalog` or `catalog.schema` pins.
     pub pins: Vec<String>,
 }
@@ -843,6 +853,8 @@ pub struct Athena {
     pub host: Option<String>,
     /// Optional `catalog` or `catalog.database` pins.
     pub pins: Vec<String>,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -852,6 +864,8 @@ pub struct LibSql {
     pub port: Option<u16>,
     pub sslmode: Option<SslMode>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
     /// Optional table name pins.
     pub pins: Vec<String>,
 }
@@ -876,6 +890,8 @@ pub struct Redshift {
     pub host: Option<String>,
     /// Optional `schema` or `schema.table` pins.
     pub pins: Vec<String>,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
 }
 
 /// Secret-bearing options can never be saved, including vendor-prefixed spellings.
@@ -1051,6 +1067,7 @@ pub(crate) fn connection(section: &Section) -> Result<Connection, String> {
                 ));
             }
             Kind::Databricks(Databricks {
+                tls: tls_trust(section)?,
                 host: optional("host"),
                 profile: optional("profile"),
                 client_id: optional("client_id"),
@@ -1084,6 +1101,7 @@ pub(crate) fn connection(section: &Section) -> Result<Connection, String> {
                 },
             };
             Kind::Snowflake(Snowflake {
+                tls: tls_trust(section)?,
                 account: optional("account"),
                 host: optional("host"),
                 profile: optional("profile"),
@@ -1126,6 +1144,7 @@ pub(crate) fn connection(section: &Section) -> Result<Connection, String> {
                 database: optional("database"),
                 sslmode,
                 trust_server_certificate,
+                tls: tls_trust(section)?,
                 pins: parse_pins(section.get("pin")),
             })
         }
@@ -1147,6 +1166,7 @@ pub(crate) fn connection(section: &Section) -> Result<Connection, String> {
                 None => None,
             };
             Kind::BigQuery(BigQuery {
+                tls: tls_trust(section)?,
                 project: optional("project").or_else(|| optional("database")),
                 location: optional("location"),
                 credentials_file: optional("credentials_file").map(PathBuf::from),
@@ -1184,6 +1204,7 @@ pub(crate) fn connection(section: &Section) -> Result<Connection, String> {
                 presto_headers,
                 sslmode,
                 trust_server_certificate,
+                tls: tls_trust(section)?,
                 pins: parse_pins(section.get("pin")),
             })
         }
@@ -1199,6 +1220,7 @@ pub(crate) fn connection(section: &Section) -> Result<Connection, String> {
                 ));
             }
             Kind::Athena(Athena {
+                tls: tls_trust(section)?,
                 region: optional("region"),
                 profile: optional("profile"),
                 workgroup: optional("workgroup"),
@@ -1232,6 +1254,7 @@ pub(crate) fn connection(section: &Section) -> Result<Connection, String> {
                 port,
                 sslmode,
                 trust_server_certificate,
+                tls: tls_trust(section)?,
                 pins: parse_pins(section.get("pin")),
             })
         }
@@ -1359,6 +1382,7 @@ pub(crate) fn connection(section: &Section) -> Result<Connection, String> {
             }
             let db_user = optional("db_user").or_else(|| optional("user"));
             Kind::Redshift(Redshift {
+                tls: tls_trust(section)?,
                 database,
                 region: optional("region"),
                 profile: optional("profile"),

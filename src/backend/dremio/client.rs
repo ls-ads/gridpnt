@@ -34,6 +34,8 @@ pub struct Credentials {
     /// A user and password to log in with (Dremio Software).
     pub login: Option<(String, String)>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -60,6 +62,7 @@ impl Credentials {
             token,
             login,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -79,7 +82,7 @@ pub(super) struct Client {
 impl Client {
     pub fn new(creds: Credentials) -> Self {
         Client {
-            agent: endpoint::agent(creds.trust_server_certificate),
+            agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
             inner: Arc::new(Inner {
                 creds,
                 session: Mutex::new(None),
@@ -365,6 +368,7 @@ mod tests {
     #[test]
     fn cloud_projects_and_software_use_their_own_paths() {
         let creds = |project: Option<&str>| Credentials {
+            tls: Default::default(),
             base_url: "https://d.example.com".into(),
             project_id: project.map(str::to_string),
             token: Some("t".into()),

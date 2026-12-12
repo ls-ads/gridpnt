@@ -27,6 +27,7 @@ fn aws() -> Option<(AwsCredentials, String)> {
 
 fn open_with(server: &FakeNeptune, aws: Option<(AwsCredentials, String)>, pins: &[&str]) -> Neptune {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         aws,
         trust_server_certificate: false,

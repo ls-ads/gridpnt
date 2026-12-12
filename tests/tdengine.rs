@@ -119,6 +119,7 @@ fn errors_carry_a_fixed_prefix() {
         "the raw message is kept outside privacy mode"
     );
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some("Basic d3Jvbmc6d3Jvbmc=".into()),
         trust_server_certificate: false,

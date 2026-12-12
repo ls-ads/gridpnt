@@ -218,6 +218,41 @@ pub enum Warns {
 /// What `status` says when only a warehouse starting costs money.
 pub const WHEN_A_WAREHOUSE_STARTS: &str = "when a warehouse starts";
 
+/// Every value `status` gives for `billed`, and no other: docs/cli.md,
+/// docs/agents.md and the `status` tool's description list exactly these,
+/// and tests/docs.rs holds them to it. (SAFE-008, IFACE-024)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BilledStatus {
+    /// Every statement is asked for as costing money.
+    Yes,
+    /// Only a statement that would start a warehouse is.
+    WhenAWarehouseStarts,
+    /// A type a billed service speaks, on a host gridpnt does not
+    /// recognise: only an agent is stopped for it.
+    Unknown,
+    /// Nothing is.
+    No,
+}
+
+impl BilledStatus {
+    /// The whole list, in the order the docs give it.
+    pub const ALL: [BilledStatus; 4] = [
+        BilledStatus::Yes,
+        BilledStatus::WhenAWarehouseStarts,
+        BilledStatus::Unknown,
+        BilledStatus::No,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BilledStatus::Yes => "yes",
+            BilledStatus::WhenAWarehouseStarts => WHEN_A_WAREHOUSE_STARTS,
+            BilledStatus::Unknown => "unknown",
+            BilledStatus::No => "no",
+        }
+    }
+}
+
 /// The warning a connection's backend gives of its own accord, from its
 /// type, without opening it: what its `Backend::warns_of_cost` says once
 /// opened.
@@ -240,12 +275,13 @@ pub fn warns_of_kind(kind: &crate::config::Kind) -> Option<Warns> {
 /// person's `billed` setting leaves it (`as_set`); a backend's own warning
 /// stands whatever that setting says. (SAFE-008)
 pub fn word(cost: Option<Cost>, warns: Option<Warns>) -> &'static str {
-    match (cost, warns) {
-        (Some(Cost::Billed(_)), _) | (_, Some(Warns::EveryQuery)) => "yes",
-        (_, Some(Warns::WarehouseStart)) => WHEN_A_WAREHOUSE_STARTS,
-        (Some(Cost::MayBe(_)), None) => "unknown",
-        (None, None) => "no",
-    }
+    let status = match (cost, warns) {
+        (Some(Cost::Billed(_)), _) | (_, Some(Warns::EveryQuery)) => BilledStatus::Yes,
+        (_, Some(Warns::WarehouseStart)) => BilledStatus::WhenAWarehouseStarts,
+        (Some(Cost::MayBe(_)), None) => BilledStatus::Unknown,
+        (None, None) => BilledStatus::No,
+    };
+    status.as_str()
 }
 
 /// What `gridpnt status` says of a connection as configured, without
@@ -377,6 +413,7 @@ mod tests {
             Kind::Snowflake(c) => Box::new(snowflake::Snowflake::new(
                 "t".into(),
                 snowflake::auth::Credentials {
+                    tls: Default::default(),
                     host: nowhere,
                     source: snowflake::auth::TokenSource::Pat("test-only".into()),
                     warehouse: c.warehouse.clone(),
@@ -389,6 +426,7 @@ mod tests {
             Kind::Databricks(c) => Box::new(databricks::Databricks::new(
                 "t".into(),
                 databricks::auth::Credentials {
+                    tls: Default::default(),
                     host: nowhere,
                     source: databricks::auth::TokenSource::Fixed("test-only".into()),
                 },
@@ -398,6 +436,7 @@ mod tests {
             Kind::CloudWatchLogs(c) => Box::new(cloudwatchlogs::CloudWatchLogs::new(
                 "t".into(),
                 cloudwatchlogs::Credentials {
+                    tls: Default::default(),
                     base_url: nowhere,
                     region: "us-east-1".into(),
                     aws: AwsCredentials {
@@ -508,6 +547,7 @@ mod tests {
                 &["https://logs.us-east-1.amazonaws.com", "http://127.0.0.1:4566"],
             ),
         ];
+        let mut seen = std::collections::BTreeSet::new();
         for (settings, hosts) in cases {
             for host in *hosts {
                 for billed in ["", "billed = on\n", "billed = off\n"] {
@@ -515,12 +555,32 @@ mod tests {
                     let section = parse_ini(&text).remove(0);
                     let conn = connection(&section).unwrap_or_else(|e| panic!("{text}: {e}"));
                     let at_the_gate = gate(&conn.kind, conn.billed).status()["billed"].clone();
+                    let word = status_word(conn.billed, &conn.kind);
                     assert_eq!(
-                        serde_json::json!(status_word(conn.billed, &conn.kind)),
+                        serde_json::json!(word),
                         at_the_gate,
                         "status and the gate differ for\n{text}"
                     );
+                    seen.insert(word);
                 }
+            }
+        }
+        // Every value status can give is among the cases, `when a
+        // warehouse starts` included.
+        for status in BilledStatus::ALL {
+            assert!(seen.contains(status.as_str()), "no case gives `{}`", status.as_str());
+        }
+    }
+
+    /// Whatever the cost and the backend's own warning, `status` says one
+    /// of the listed values. (SAFE-008)
+    #[test]
+    fn every_billed_word_is_a_listed_value() {
+        let listed: Vec<&str> = BilledStatus::ALL.iter().map(|s| s.as_str()).collect();
+        for cost in [None, Some(Cost::Billed(MARKED)), Some(Cost::MayBe(MAY_BE_POSTGRES))] {
+            for warns in [None, Some(Warns::EveryQuery), Some(Warns::WarehouseStart)] {
+                let said = word(cost, warns);
+                assert!(listed.contains(&said), "{cost:?} {warns:?} says {said}");
             }
         }
     }

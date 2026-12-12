@@ -168,7 +168,7 @@ pub const OPERATIONS: &[Operation] = &[
         noun: "status",
         verb: "",
         tool: "status",
-        description: "Where the connection stands, from gridpnt's own files with no call to the database: whether it is across a network, whether writes are on, the powers held, the catalog cache and the proposals by status. A good first call.",
+        description: "Where the connection stands, from gridpnt's own files with no call to the database: whether it is across a network, whether writes are on, the powers held, the catalog cache, the proposals by status, and whether statements are billed. `billed` is always one of `yes` (every statement is asked for as costing money), `when a warehouse starts` (only a statement that would start a stopped warehouse is), `unknown` (a host gridpnt does not recognise; you need the spend power) or `no`. A good first call.",
         params: &[],
         reads: true,
         asks_database: false,

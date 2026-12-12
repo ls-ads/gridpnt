@@ -16,6 +16,7 @@ use gridpnt::exec;
 
 fn credentials(server: &FakeDremio) -> Credentials {
     Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         project_id: None,
         token: Some(PAT.into()),

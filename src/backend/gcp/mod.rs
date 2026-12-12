@@ -28,7 +28,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value as Json;
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig};
 
 use super::cloud_auth::{GcpTokenSource, is_google_api, resolve_gcp_from_system};
 use super::{Result, endpoint};
@@ -98,6 +97,8 @@ pub struct Access {
     pub base_url: String,
     pub auth: Auth,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Access {
@@ -148,6 +149,8 @@ impl Access {
                 base_url,
                 auth: Auth::Emulator(service.emulator_authorization),
                 trust_server_certificate,
+                // The caller sets the connection's own, as it has it.
+                tls: crate::config::TlsTrust::default(),
             };
             return Ok((access, None));
         }
@@ -163,6 +166,7 @@ impl Access {
             base_url,
             auth: Auth::Google(source),
             trust_server_certificate,
+            tls: crate::config::TlsTrust::default(),
         };
         Ok((access, project))
     }
@@ -254,7 +258,9 @@ impl Signer {
     pub fn new(auth: Auth) -> Self {
         Signer {
             auth,
-            agent: agent(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build()),
+            // Google's token endpoint, checked against the OS trust store
+            // whatever the connection names for its own host.
+            agent: endpoint::agent(false, &crate::config::TlsTrust::default()),
             cached: Mutex::new(None),
         }
     }
@@ -316,12 +322,8 @@ impl Client {
     /// A client for a Google API that has no emulator, such as Sheets;
     /// `engine` names it in messages and error prefixes.
     pub fn named(engine: &'static str, access: Access) -> Self {
-        let tls = TlsConfig::builder()
-            .root_certs(RootCerts::PlatformVerifier)
-            .disable_verification(access.trust_server_certificate)
-            .build();
         Client {
-            agent: agent(tls),
+            agent: endpoint::agent(access.trust_server_certificate, &access.tls),
             // Google's token endpoint is always verified, whatever the
             // database host's `trust_server_certificate` says.
             signer: Arc::new(Signer::new(access.auth)),
@@ -470,21 +472,6 @@ impl Client {
             format!("could not read the reply from {}: {error}", self.engine)
         }
     }
-}
-
-fn agent(tls: TlsConfig) -> Agent {
-    Agent::new_with_config(
-        Agent::config_builder()
-            // The proxy the definition names, never one an allowed
-            // connection's environment would choose (IFACE-023).
-            .proxy(crate::backend::proxy::for_agent())
-            .tls_config(tls)
-            .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
-            // A redirect could carry the token to another host.
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .build(),
-    )
 }
 
 fn read_error_body(response: ureq::http::Response<ureq::Body>) -> Vec<u8> {

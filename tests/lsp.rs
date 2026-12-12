@@ -417,6 +417,7 @@ fn non_sql_backends_complete_names_without_parsing_sql() {
 
     let server = search_mock::FakeSearch::start();
     let creds = Credentials {
+        tls: Default::default(),
         engine: SearchEngine::Elasticsearch,
         base_url: server.url.clone(),
         auth: Auth::None,

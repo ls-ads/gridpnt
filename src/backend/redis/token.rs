@@ -47,7 +47,9 @@ pub(super) fn login_token(cfg: &Redis, tls: bool) -> Result<Option<String>, Stri
         }
         RedisAuth::Google => {
             let (source, _) = cloud_auth::resolve_gcp_from_system(None, CLOUD_PLATFORM_SCOPE)?;
-            source.fetch_token(&endpoint::agent(false)).map(Some)
+            source
+                .fetch_token(&endpoint::agent(false, &crate::config::TlsTrust::default()))
+                .map(Some)
         }
         RedisAuth::Azure => {
             let azure = [".redis.azure.net", ".redis.cache.windows.net"];

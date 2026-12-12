@@ -16,6 +16,7 @@ use spreadsheet_mock::{FakeSheets, SERVER_SECRET, SPREADSHEET, TOKEN, decode, sp
 
 fn open(server: &FakeSheets, header: bool, pins: &[&str]) -> Sheets {
     let access = Access {
+        tls: Default::default(),
         base_url: server.url(),
         auth: Auth::Google(GcpTokenSource::Bearer(TOKEN.into())),
         trust_server_certificate: false,
@@ -204,6 +205,7 @@ fn errors_carry_googles_status() {
     assert!(error.starts_with("[Sheets FAILED_PRECONDITION] "), "{error}");
     assert!(server.requests().iter().all(|r| !r.path.contains("/values/")));
     let access = Access {
+        tls: Default::default(),
         base_url: server.url(),
         auth: Auth::Google(GcpTokenSource::Bearer("wrong".into())),
         trust_server_certificate: false,

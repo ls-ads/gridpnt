@@ -13,6 +13,7 @@ use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -44,6 +45,11 @@ pub enum Preamble {
 
 pub struct TlsFront {
     pub port: u16,
+    /// The TCP connections clients opened to the front.
+    accepted: Arc<AtomicUsize>,
+    /// The bytes clients sent once their TLS session was up, all of which
+    /// went on to the mock.
+    relayed: Arc<AtomicUsize>,
 }
 
 impl TlsFront {
@@ -52,16 +58,35 @@ impl TlsFront {
         let config = Arc::new(server_config());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let relayed = Arc::new(AtomicUsize::new(0));
+        let (counted, sent) = (Arc::clone(&accepted), Arc::clone(&relayed));
         thread::spawn(move || {
             for client in listener.incoming() {
                 let Ok(client) = client else { break };
+                counted.fetch_add(1, Ordering::SeqCst);
                 let config = Arc::clone(&config);
+                let sent = Arc::clone(&sent);
                 thread::spawn(move || {
-                    let _ = serve(client, backend_port, preamble, config);
+                    let _ = serve(client, backend_port, preamble, config, &sent);
                 });
             }
         });
-        TlsFront { port }
+        TlsFront {
+            port,
+            accepted,
+            relayed,
+        }
+    }
+
+    /// How many connections clients opened.
+    pub fn accepted(&self) -> usize {
+        self.accepted.load(Ordering::SeqCst)
+    }
+
+    /// How many bytes reached the mock after a TLS handshake.
+    pub fn relayed(&self) -> usize {
+        self.relayed.load(Ordering::SeqCst)
     }
 }
 
@@ -81,7 +106,13 @@ fn server_config() -> ServerConfig {
     config
 }
 
-fn serve(mut client: TcpStream, backend_port: u16, preamble: Preamble, config: Arc<ServerConfig>) -> io::Result<()> {
+fn serve(
+    mut client: TcpStream,
+    backend_port: u16,
+    preamble: Preamble,
+    config: Arc<ServerConfig>,
+    relayed: &AtomicUsize,
+) -> io::Result<()> {
     client.set_nonblocking(false)?;
     client.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut backend = TcpStream::connect(("127.0.0.1", backend_port))?;
@@ -127,13 +158,13 @@ fn serve(mut client: TcpStream, backend_port: u16, preamble: Preamble, config: A
     while conn.is_handshaking() {
         conn.complete_io(&mut client)?;
     }
-    relay(StreamOwned::new(conn, client), backend);
+    relay(StreamOwned::new(conn, client), backend, relayed);
     Ok(())
 }
 
 /// Copy bytes both ways until either side closes. Short read timeouts let
 /// one thread serve both directions, so the TLS session needs no lock.
-fn relay(mut tls: StreamOwned<ServerConnection, TcpStream>, mut plain: TcpStream) {
+fn relay(mut tls: StreamOwned<ServerConnection, TcpStream>, mut plain: TcpStream, relayed: &AtomicUsize) {
     let tick = Some(Duration::from_millis(5));
     if tls.sock.set_read_timeout(tick).is_err() || plain.set_read_timeout(tick).is_err() {
         return;
@@ -144,6 +175,7 @@ fn relay(mut tls: StreamOwned<ServerConnection, TcpStream>, mut plain: TcpStream
         match tls.read(&mut buf) {
             Ok(0) => return,
             Ok(n) => {
+                relayed.fetch_add(n, Ordering::SeqCst);
                 if plain.write_all(&buf[..n]).is_err() {
                     return;
                 }

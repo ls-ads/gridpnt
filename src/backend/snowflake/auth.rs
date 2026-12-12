@@ -97,6 +97,8 @@ pub struct Credentials {
     pub role: Option<String>,
     pub database: Option<String>,
     pub schema: Option<String>,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 /// One parsed Snowflake profile from `connections.toml` or `config.toml`.
@@ -465,6 +467,7 @@ pub fn resolve(
     };
 
     Ok(Credentials {
+        tls: connection.tls.clone(),
         host,
         source,
         warehouse,

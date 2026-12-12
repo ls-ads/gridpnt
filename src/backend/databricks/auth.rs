@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::backend::Result;
 use crate::backend::auth_ext;
@@ -36,6 +35,8 @@ pub enum TokenSource {
         host: String,
         client_id: String,
         client_secret: String,
+        /// The workspace's CA file and server name, for the token call.
+        tls: crate::config::TlsTrust,
     },
     /// Ask the Databricks CLI each time one is needed (with automatic Azure CLI
     /// fallback on `*.azuredatabricks.net`). These tokens expire after about
@@ -48,6 +49,8 @@ pub struct Credentials {
     /// Workspace URL with scheme and no trailing slash.
     pub host: String,
     pub source: TokenSource,
+    /// The CA file and server name to check the workspace against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 /// Work out credentials from the real environment and `~/.databrickscfg`.
@@ -122,6 +125,7 @@ pub fn resolve(
             host: host.clone(),
             client_id,
             client_secret,
+            tls: connection.tls.clone(),
         }
     } else {
         TokenSource::Cli {
@@ -129,7 +133,11 @@ pub fn resolve(
             profile: matching_profile.map(|p| p.name.clone()),
         }
     };
-    Ok(Credentials { host, source })
+    Ok(Credentials {
+        host,
+        source,
+        tls: connection.tls.clone(),
+    })
 }
 
 /// Tidy a workspace address: add `https://`, drop a trailing slash. Plain
@@ -164,7 +172,8 @@ impl TokenSource {
                 host,
                 client_id,
                 client_secret,
-            } => oauth_m2m_token(host, client_id, client_secret),
+                tls,
+            } => oauth_m2m_token(host, client_id, client_secret, tls),
             TokenSource::Cli { host, profile } => cli_token(host, profile.as_deref()),
         }
     }
@@ -179,18 +188,15 @@ struct OAuthTokenReply {
     access_token: String,
 }
 
-fn oauth_m2m_token(host: &str, client_id: &str, client_secret: &str) -> Result<String> {
-    let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
+fn oauth_m2m_token(host: &str, client_id: &str, client_secret: &str, tls: &crate::config::TlsTrust) -> Result<String> {
     let config = Agent::config_builder()
         // The proxy the definition names, never one an allowed
         // connection's environment would choose (IFACE-023).
         .proxy(crate::backend::proxy::for_agent())
-        .tls_config(tls)
         .timeout_global(Some(Duration::from_secs(30)))
         .http_status_as_error(false)
-        .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
-        .build();
-    let agent = Agent::new_with_config(config);
+        .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")));
+    let agent = crate::backend::tls::http::agent(config, false, tls);
 
     let url = format!("{host}/oidc/v1/token");
     let basic = format!(

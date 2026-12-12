@@ -16,6 +16,7 @@ use pinot_mock::{AUTH, FakePinot};
 
 fn open_with(server: &FakePinot, controller: bool, multistage: bool, pins: &[&str]) -> Pinot {
     let creds = Credentials {
+        tls: Default::default(),
         broker_url: server.url(),
         controller_url: controller.then(|| server.url()),
         authorization: Some(AUTH.to_string()),

@@ -46,6 +46,8 @@ pub struct Credentials {
     /// `default:<bucket>.<scope>`: where unqualified names in queries resolve.
     pub query_context: Option<String>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -61,6 +63,7 @@ impl Credentials {
             )?,
             query_context: cfg.query_context(),
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -209,7 +212,7 @@ impl Couchbase {
     pub fn new(label: String, creds: Credentials, pins: &[String]) -> Self {
         Couchbase {
             client: Client {
-                agent: endpoint::agent(creds.trust_server_certificate),
+                agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
                 creds: Arc::new(creds),
             },
             label,

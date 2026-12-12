@@ -234,6 +234,7 @@ fn clickhouse_lists_system_functions_and_sql_user_defined_ones() {
     };
     let connect = || {
         let credentials = Credentials {
+            tls: Default::default(),
             base_url: url.clone(),
             user: "default".into(),
             password: std::env::var("CLICKHOUSE_PASSWORD").ok(),

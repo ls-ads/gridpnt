@@ -14,6 +14,7 @@ use gridpnt::exec;
 
 fn open_with(server: &FakeD1, token: &str, pins: &[String]) -> D1 {
     let creds = Credentials {
+        tls: Default::default(),
         database_url: server.database_url(),
         authorization: Some(format!("Bearer {token}")),
         trust_server_certificate: false,

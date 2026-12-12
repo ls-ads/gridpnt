@@ -15,6 +15,7 @@ use spreadsheet_mock::{FakeExcel, SERVER_SECRET, TOKEN, WORKBOOK, split_query};
 
 fn open(server: &FakeExcel, header: bool) -> ExcelOnline {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         item: WORKBOOK.into(),
         auth: Auth::Token(TOKEN.into()),
@@ -150,6 +151,7 @@ fn refused_text_never_reaches_the_server_and_errors_carry_a_code() {
     let error = exec::run_within(&mut excel, "nosuch", &limits(5)).unwrap_err();
     assert!(error.starts_with("[ExcelOnline ItemNotFound] "), "{error}");
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         item: WORKBOOK.into(),
         auth: Auth::Token("wrong".into()),

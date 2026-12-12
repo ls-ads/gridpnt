@@ -264,6 +264,7 @@ mod tests {
 
     fn influx(sql: bool) -> InfluxDb {
         let creds = Credentials {
+            tls: Default::default(),
             base_url: "http://127.0.0.1:1".into(),
             authorization: None,
             trust_server_certificate: false,

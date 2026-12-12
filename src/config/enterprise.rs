@@ -4,7 +4,7 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
 
-use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
+use super::{Kind, Section, SslMode, TlsTrust, optional_bool, parse_pins, parse_sslmode};
 use ureq::http::Uri;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +13,8 @@ pub struct Enterprise<T> {
     pub user: Option<String>,
     pub pins: Vec<String>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +77,7 @@ impl Section {
             user: self.setting("user").map(String::from),
             pins: parse_pins(self.get("pin")),
             trust_server_certificate: optional_bool(self, "trust_server_certificate")?.unwrap_or(false),
+            tls: super::tls_trust(self)?,
         })
     }
 }

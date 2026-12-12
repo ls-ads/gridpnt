@@ -38,6 +38,8 @@ pub struct Credentials {
     pub base_url: String,
     pub authorization: Option<String>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -50,6 +52,7 @@ impl Credentials {
             base_url,
             authorization: endpoint::authorization("Solr", cfg.user.as_deref(), "SOLR_PASSWORD", "SOLR_TOKEN")?,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -126,7 +129,7 @@ pub(super) struct Client {
 impl Client {
     pub fn new(creds: Credentials) -> Self {
         Client {
-            agent: endpoint::agent(creds.trust_server_certificate),
+            agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
             creds: Arc::new(creds),
         }
     }
@@ -315,6 +318,7 @@ mod tests {
     #[test]
     fn a_bare_server_gets_solrs_root() {
         let settings = |host: &str| config::Solr {
+            tls: Default::default(),
             host: host.into(),
             port: None,
             user: None,

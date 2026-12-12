@@ -834,3 +834,52 @@ fn the_docs_say_least_privilege_is_the_real_guarantee() {
         }
     }
 }
+
+/// The values `status` gives for `billed` are a closed list
+/// (`BilledStatus::ALL`), and docs/cli.md, docs/agents.md and the `status`
+/// tool's description each list exactly that set, in one sentence that
+/// starts "`billed` is always one of" and names each value in backticks.
+/// (SAFE-008, IFACE-024)
+#[test]
+fn the_billed_values_are_listed_exactly_in_the_docs_and_the_status_tool() {
+    use gridpnt::backend::billing::BilledStatus;
+    const LEAD: &str = "`billed` is always one of";
+    let listed: BTreeSet<String> = BilledStatus::ALL.iter().map(|s| s.as_str().to_string()).collect();
+    // The backticked values of the sentence that starts with LEAD, its
+    // lines joined, or None without one.
+    let values_in = |text: &str| -> Option<BTreeSet<String>> {
+        let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let start = joined.find(LEAD)? + LEAD.len();
+        let sentence = &joined[start..];
+        let sentence = &sentence[..sentence
+            .find(". ")
+            .or_else(|| sentence.find('.'))
+            .unwrap_or(sentence.len())];
+        Some(sentence.split('`').skip(1).step_by(2).map(str::to_string).collect())
+    };
+    let status = gridpnt::operations::OPERATIONS
+        .iter()
+        .find(|op| op.tool == "status")
+        .expect("a status operation");
+    let mut problems = Vec::new();
+    for (name, text) in [
+        ("docs/cli.md".to_string(), cli_text()),
+        (
+            "docs/agents.md".to_string(),
+            read_text(&repo().join("docs/agents.md")).expect("docs/agents.md exists"),
+        ),
+        (
+            "the status tool's description".to_string(),
+            status.description.to_string(),
+        ),
+    ] {
+        match values_in(&text) {
+            None => problems.push(format!("{name} has no sentence starting {LEAD}")),
+            Some(values) if values != listed => {
+                problems.push(format!("{name} lists {values:?}, but status gives {listed:?}"))
+            }
+            Some(_) => {}
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

@@ -16,6 +16,7 @@ use splunk_mock::{FakeSplunk, SERVER_SECRET, TOKEN, params};
 
 fn open_with(server: &FakeSplunk, authorization: &str, pins: &[&str]) -> Splunk {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: authorization.to_string(),
         trust_server_certificate: false,

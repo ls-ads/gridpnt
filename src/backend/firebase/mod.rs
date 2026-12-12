@@ -288,6 +288,7 @@ mod tests {
     #[test]
     fn previews_and_skeletons_pass_the_guard() {
         let creds = Credentials {
+            tls: Default::default(),
             base_url: "http://127.0.0.1:1".into(),
             namespace: Some("db".into()),
             auth: Auth::Emulator(None),

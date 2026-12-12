@@ -314,6 +314,11 @@ fn lex_with_offsets(text: &str) -> Lexed {
         let start = i;
         let count = lexed.tokens.len();
         if let Err(reason) = lex_one(&chars, &mut i, &mut lexed.tokens) {
+            let reason = if chars[start] == '$' && inside_cypher_call(&lexed.tokens) {
+                AGE_CYPHER.to_string()
+            } else {
+                reason
+            };
             lexed.refused = Some((offsets[start], reason));
             break;
         }
@@ -323,6 +328,37 @@ fn lex_with_offsets(text: &str) -> Lexed {
         }
     }
     lexed
+}
+
+/// Why a dollar quote inside Apache AGE's `cypher(...)` is refused. AGE
+/// takes Cypher only as a dollar-quoted string, so the refusal names what
+/// the person tried rather than the quoting. The guard allows nothing more
+/// for it. (DB-040)
+const AGE_CYPHER: &str =
+    "gridpnt runs Apache AGE for browsing and plain SQL only, and does not run cypher() graph queries";
+
+/// Whether the tokens read so far end inside an open `cypher(` call of the
+/// current statement.
+fn inside_cypher_call(tokens: &[Token]) -> bool {
+    let statement = match tokens.iter().rposition(|t| *t == Token::Semicolon) {
+        Some(at) => &tokens[at + 1..],
+        None => tokens,
+    };
+    let Some(call) = statement
+        .windows(2)
+        .rposition(|pair| matches!(&pair[0], Token::Word(w) if w == "CYPHER") && pair[1] == Token::OpenParen)
+    else {
+        return false;
+    };
+    let mut depth = 0i64;
+    for token in &statement[call + 1..] {
+        match token {
+            Token::OpenParen => depth += 1,
+            Token::CloseParen => depth -= 1,
+            _ => {}
+        }
+    }
+    depth > 0
 }
 
 /// Read what starts at `chars[*i]`, move `*i` past it, and add its token to

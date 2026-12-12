@@ -72,6 +72,7 @@ impl FakeEtcd {
 
     pub fn credentials(&self) -> Credentials {
         Credentials {
+            tls: Default::default(),
             base_url: self.url(),
             login: Some((USER.into(), PASSWORD.into())),
             trust_server_certificate: false,

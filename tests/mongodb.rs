@@ -336,7 +336,7 @@ fn tls_finishes_before_authentication_and_self_signed_trust_is_opt_in() {
         ..Options::default()
     });
     let refused = authenticated_query(&server, "pencil", true, false);
-    assert!(refused.contains("TLS handshake failed"), "{refused}");
+    assert!(refused.contains("certificate refused: unknown issuer"), "{refused}");
     assert!(server.requests().is_empty());
     assert!(authenticated_query(&server, "pencil", true, true).contains("Ada"));
 }

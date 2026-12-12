@@ -7,6 +7,24 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`ssl_ca` and `tls_server_name` over HTTPS** (DB-039): every connection
+  reached over HTTP now takes the CA file and certificate name the
+  PostgreSQL, MySQL, SQL Server, Cassandra, MongoDB and Redis connections
+  already took (ClickHouse, Trino, Elasticsearch, Druid, the warehouses,
+  the cloud services and the rest), and Hive's binary transport does too.
+  Without them the operating system's trust store checks the server, as
+  before.
+- **A refused certificate says why** (DB-020, DB-039, DIST-003): every TLS
+  client, over a database's own protocol or HTTPS, stops in the handshake
+  and says `certificate refused:` with the reason (`unknown issuer`,
+  `name mismatch`, `expired`, ...), read from the TLS library's error
+  type; an agent sees the same reason. PostgreSQL now finishes the
+  handshake before sending its startup message.
+- **`billed` in `status` is a closed list** (SAFE-008, IFACE-024): `yes`,
+  `when a warehouse starts`, `unknown` and `no`, listed in docs/cli.md,
+  docs/agents.md and the `status` tool's description, and held to it by
+  tests.
+
 - **A byte budget for every result** (PERF-003): PostgreSQL, MySQL,
   SQLite, Access and DuckDB results now stop at 16 MiB of values as well as
   at the row cap, as the other databases already did, and say they were
@@ -258,6 +276,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Apache AGE's `cypher()` refusal** (DB-040): a statement calling
+  `cypher(...)` is refused as before, now with one sentence saying gridpnt
+  runs Apache AGE for browsing and plain SQL only, and does not run its
+  graph queries, rather than the bare dollar-quote refusal.
 - **`gridpnt run` is gone** (IFACE-008): `run` means executing in every
   datapnt tool, so the old name of `gridpnt send` is now a usage error that
   names `gridpnt send`. The language server's `gridpnt.run` command, the

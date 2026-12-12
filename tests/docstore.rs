@@ -22,6 +22,7 @@ use surrealdb_mock::FakeSurreal;
 
 fn open(store: DocumentStore, url: String, auth: &str, pins: &[&str]) -> DocStore {
     let creds = Credentials {
+        tls: Default::default(),
         store,
         base_url: url,
         namespace: (store == DocumentStore::SurrealDb).then(|| "test".into()),
@@ -173,6 +174,7 @@ fn surrealdb_password_logins_name_where_the_user_is_defined() {
     let server = FakeSurreal::start();
     let login = |auth: &str, auth_level| {
         let creds = Credentials {
+            tls: Default::default(),
             store: DocumentStore::SurrealDb,
             base_url: server.url(),
             namespace: Some("test".into()),
@@ -396,6 +398,7 @@ fn couchdb_lists_the_configured_databases_for_a_user_who_is_not_an_admin() {
     let server = FakeCouch::start();
     let reader = |database: Option<&str>, pins: &[&str]| {
         let creds = Credentials {
+            tls: Default::default(),
             store: DocumentStore::CouchDb,
             base_url: server.url(),
             namespace: None,
@@ -421,6 +424,7 @@ fn couchdb_lists_the_configured_databases_for_a_user_who_is_not_an_admin() {
     );
     // A wrong password is not taken for a user who may not list databases.
     let creds = Credentials {
+        tls: Default::default(),
         store: DocumentStore::CouchDb,
         base_url: server.url(),
         namespace: None,
@@ -465,6 +469,7 @@ fn couchdb_uses_the_connection_database_when_the_find_names_none() {
     let error = exec::run(&mut c, r#"{"selector": {}}"#).unwrap_err();
     assert!(error.contains("which database"), "{error}");
     let creds = Credentials {
+        tls: Default::default(),
         store: DocumentStore::CouchDb,
         base_url: server.url(),
         namespace: None,

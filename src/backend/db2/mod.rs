@@ -35,7 +35,7 @@ pub fn open(label: String, config: Enterprise<Db2>, creds: Credentials, write: b
                 return Err("Db2 REST needs DB2_TOKEN or user and DB2_PASSWORD".into());
             }
             Box::new(Rest {
-                http: Http::new(config.trust_server_certificate),
+                http: Http::new(config.trust_server_certificate, &config.tls),
                 url,
                 login: Arc::new(login),
                 token: Arc::new(Mutex::new(creds.token)),

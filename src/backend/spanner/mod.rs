@@ -236,13 +236,14 @@ impl Spanner {
     }
 
     pub fn from_config(label: String, cfg: &config::Spanner) -> Result<Self> {
-        let (access, file_project) = Access::resolve(
+        let (mut access, file_project) = Access::resolve(
             &gcp::SPANNER,
             cfg.host.as_deref(),
             cfg.sslmode,
             cfg.trust_server_certificate,
             cfg.credentials_file.as_deref(),
         )?;
+        access.tls = cfg.tls.clone();
         let database = Database {
             project: gcp::project(&gcp::SPANNER, cfg.project.as_deref(), file_project)?,
             instance: cfg.instance.clone(),
@@ -487,6 +488,7 @@ mod tests {
 
     fn backend(dialect: Option<Dialect>) -> Spanner {
         let access = Access {
+            tls: Default::default(),
             base_url: "http://127.0.0.1:1".into(),
             auth: gcp::Auth::Emulator(None),
             trust_server_certificate: false,

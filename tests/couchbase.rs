@@ -16,6 +16,7 @@ use gridpnt::exec;
 
 fn open_with(server: &FakeCouchbase, auth: &str, context: Option<&str>, pins: &[&str]) -> Couchbase {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(auth.to_string()),
         query_context: context.map(str::to_string),

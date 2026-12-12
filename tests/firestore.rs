@@ -14,6 +14,7 @@ use gridpnt::exec;
 
 fn open_pinned(server: &FakeGcp, pins: &[String]) -> Firestore {
     let access = Access {
+        tls: Default::default(),
         base_url: server.url.clone(),
         auth: Auth::Emulator(Some("Bearer owner")),
         trust_server_certificate: false,

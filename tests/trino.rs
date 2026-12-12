@@ -21,6 +21,7 @@ use trino_mock::{FakeTrino, RecordedRequest};
 
 fn creds(url: &str, dialect: HeaderDialect) -> Credentials {
     Credentials {
+        tls: Default::default(),
         base_url: url.to_string(),
         user: "analyst".into(),
         auth: Auth::None,

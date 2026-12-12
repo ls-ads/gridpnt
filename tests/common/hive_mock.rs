@@ -199,6 +199,7 @@ impl FakeHive {
             Mode::Http => TransportKind::Http { url: self.url.clone() },
         };
         Endpoint {
+            trust: Default::default(),
             engine: "Hive",
             host: "127.0.0.1".into(),
             port: self.port,

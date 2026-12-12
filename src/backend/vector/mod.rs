@@ -53,6 +53,8 @@ pub struct Credentials {
     /// The collection for queries that name none.
     pub collection: Option<String>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -70,6 +72,7 @@ impl Credentials {
             tenant: cfg.tenant.clone(),
             collection: cfg.collection.clone(),
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -233,7 +236,7 @@ impl VectorStore {
     pub fn new(label: String, creds: Credentials, pins: &[String]) -> Self {
         VectorStore {
             client: Client {
-                agent: endpoint::agent(creds.trust_server_certificate),
+                agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
                 creds: Arc::new(creds),
             },
             label,

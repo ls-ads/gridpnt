@@ -17,6 +17,7 @@ use gridpnt::exec;
 
 fn open_with(server: &FakeCloudWatch, log_groups: &[&str], pins: &[&str]) -> CloudWatchLogs {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         region: "us-east-1".into(),
         aws: AwsCredentials {

@@ -163,6 +163,7 @@ fn a_forgotten_token_is_replaced_once() {
 fn a_cluster_without_authentication_gets_no_sign_in() {
     let server = FakeEtcd::open();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         login: None,
         trust_server_certificate: false,
@@ -187,6 +188,7 @@ fn errors_carry_a_fixed_prefix() {
     let error = exec::run_within(&mut etcd, r#"{"prefix": "/denied/"}"#, &limits(5)).unwrap_err();
     assert!(error.starts_with("[etcd PermissionDenied] "), "{error}");
     let wrong = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         login: Some((USER.into(), format!("{PASSWORD}-wrong"))),
         trust_server_certificate: false,
@@ -196,6 +198,7 @@ fn errors_carry_a_fixed_prefix() {
     assert!(error.starts_with("[etcd auth_failed] "), "{error}");
     assert!(!error.contains(PASSWORD), "{error}");
     let anonymous = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         login: None,
         trust_server_certificate: false,

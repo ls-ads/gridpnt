@@ -236,6 +236,7 @@ mod tests {
 
     fn druid(pins: &[&str]) -> Druid {
         let creds = Credentials {
+            tls: Default::default(),
             base_url: "http://127.0.0.1:1".into(),
             authorization: None,
             trust_server_certificate: false,

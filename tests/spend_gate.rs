@@ -104,6 +104,7 @@ fn aws() -> AwsCredentials {
 fn athena(server: &athena_mock::FakeAthena) -> gridpnt::backend::athena::Athena {
     use gridpnt::backend::athena::{Athena, Credentials};
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         host_header: server.url.trim_start_matches("http://").to_string(),
         region: "us-east-1".into(),
@@ -166,6 +167,7 @@ fn bigquery_bills_each_statement() {
     let server = bigquery_mock::FakeBigQuery::start();
     let open = || {
         let creds = Credentials {
+            tls: Default::default(),
             base_url: server.url.clone(),
             project: "demo-proj".into(),
             location: Some("US".into()),
@@ -194,6 +196,7 @@ fn dynamodb_bills_each_statement() {
     let server = dynamodb_mock::FakeDynamo::start();
     let open = || {
         let creds = Credentials {
+            tls: Default::default(),
             base_url: server.url.clone(),
             region: "us-east-1".into(),
             aws: aws(),
@@ -210,6 +213,7 @@ fn firestore_bills_each_statement() {
     let server = gcp_mock::FakeGcp::start();
     let open = || {
         let access = Access {
+            tls: Default::default(),
             base_url: server.url.clone(),
             auth: Auth::Emulator(Some("Bearer owner")),
             trust_server_certificate: false,
@@ -242,6 +246,7 @@ fn d1_bills_each_statement() {
     let server = d1_mock::FakeD1::start();
     let open = || {
         let creds = Credentials {
+            tls: Default::default(),
             database_url: server.database_url(),
             authorization: Some(format!("Bearer {}", d1_mock::TOKEN)),
             trust_server_certificate: false,
@@ -256,6 +261,7 @@ fn redshift_serverless_bills_each_statement_and_a_cluster_does_not() {
     use gridpnt::backend::redshift::{Credentials, Redshift};
     let server = redshift_mock::FakeRedshift::start();
     let creds = |workgroup: Option<&str>, cluster: Option<&str>| Credentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         host_header: server.url.trim_start_matches("http://").to_string(),
         region: "us-east-1".into(),
@@ -292,6 +298,7 @@ fn firebase_bills_each_statement() {
     let server = firebase_mock::FakeFirebase::start();
     let open = || {
         let creds = Credentials {
+            tls: Default::default(),
             base_url: server.url(),
             namespace: Some(firebase_mock::NAMESPACE.into()),
             auth: Auth::Google(GcpTokenSource::Bearer(firebase_mock::TOKEN.into())),
@@ -315,6 +322,7 @@ fn azure_table_bills_each_statement() {
 fn vector_store(server: &vector_mock::FakeVector, engine: VectorEngine) -> gridpnt::backend::vector::VectorStore {
     use gridpnt::backend::vector::{Credentials, VectorStore};
     let creds = Credentials {
+        tls: Default::default(),
         engine,
         base_url: server.url(),
         key: Some(vector_mock::KEY.into()),
@@ -559,6 +567,7 @@ fn firestore_samples_fields_only_with_spend_and_confirm() {
     let server = gcp_mock::FakeGcp::start();
     let open = || {
         let access = Access {
+            tls: Default::default(),
             base_url: server.url.clone(),
             auth: Auth::Emulator(Some("Bearer owner")),
             trust_server_certificate: false,
@@ -599,6 +608,7 @@ fn dynamodb_samples_attributes_only_with_spend_and_confirm() {
     let server = dynamodb_mock::FakeDynamo::start();
     let open = || {
         let creds = Credentials {
+            tls: Default::default(),
             base_url: server.url.clone(),
             region: "us-east-1".into(),
             aws: aws(),
@@ -630,6 +640,7 @@ fn firebase_samples_fields_only_with_spend_and_confirm() {
     let server = firebase_mock::FakeFirebase::start();
     let open = || {
         let creds = Credentials {
+            tls: Default::default(),
             base_url: server.url(),
             namespace: Some(firebase_mock::NAMESPACE.into()),
             auth: Auth::Google(GcpTokenSource::Bearer(firebase_mock::TOKEN.into())),
@@ -714,6 +725,7 @@ fn a_type_a_billed_service_speaks_is_gated_unless_its_host_is_ones_own() {
 
     let libsql = |url: &str| {
         let creds = Credentials {
+            tls: Default::default(),
             base_url: url.into(),
             auth_token: None,
             trust_server_certificate: false,
@@ -743,6 +755,7 @@ fn billed_off_lifts_the_gate() {
     use gridpnt::backend::firestore::{Access, Auth, Firestore};
     let server = gcp_mock::FakeGcp::start();
     let access = Access {
+        tls: Default::default(),
         base_url: server.url.clone(),
         auth: Auth::Emulator(Some("Bearer owner")),
         trust_server_certificate: false,

@@ -376,6 +376,7 @@ mod tests {
 
     fn backend() -> Kusto {
         let creds = Credentials {
+            tls: Default::default(),
             base_url: "http://127.0.0.1:1".into(),
             database: "Logs".into(),
             auth: Auth::None,

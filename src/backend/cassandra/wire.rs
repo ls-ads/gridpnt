@@ -424,12 +424,8 @@ fn tls(
     socket.set_write_timeout(Some(wait)).map_err(io_failure)?;
     // Finish the handshake now, so a bad certificate fails before any password is sent.
     while conn.is_handshaking() {
-        conn.complete_io(&mut socket).map_err(|e| {
-            Failure::Broken(format!(
-                "{} TLS handshake failed: {e} (for a self-signed test server set `trust_server_certificate = on`)",
-                target.name
-            ))
-        })?;
+        conn.complete_io(&mut socket)
+            .map_err(|e| Failure::Broken(tls::handshake_failed(target.name, &e)))?;
     }
     Ok(rustls::StreamOwned::new(conn, socket))
 }

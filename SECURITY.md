@@ -117,4 +117,9 @@ replacement for database access controls:
   way is still sent only to the target the definition names. See
   [AI agents](docs/agents.md#privacy-mode).
 - **Hardening.** No `unsafe` code (`#![forbid(unsafe_code)]`), OS trust-store
-  TLS verification (`rustls-platform-verifier`), and zero telemetry.
+  TLS verification (`rustls-platform-verifier`), and zero telemetry. A
+  connection that names a CA file (`ssl_ca`) trusts only that file's CAs,
+  over its own protocol and over HTTPS alike; `tls_server_name` changes
+  only the name the certificate must carry. A refused certificate stops
+  the connection in the handshake, before credentials are sent, and its
+  reason is read from the TLS library's error type.

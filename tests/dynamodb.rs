@@ -15,6 +15,7 @@ use gridpnt::exec;
 
 fn open_pinned(server: &FakeDynamo, pins: &[String]) -> DynamoDb {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         region: "us-east-1".into(),
         aws: AwsCredentials {
@@ -211,6 +212,7 @@ fn settings_parse_and_refuse_secrets_and_writes() {
 #[test]
 fn a_local_endpoint_works_without_aws_credentials_but_remote_plain_http_is_refused() {
     let cfg = |host: &str| config::DynamoDb {
+        tls: Default::default(),
         region: Some("us-east-1".into()),
         profile: None,
         host: Some(host.into()),

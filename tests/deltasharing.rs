@@ -55,6 +55,7 @@ fn open(server: &FakeSharing, root: &std::path::Path) -> DeltaSharing {
     let path = root.join("sales.share");
     fs::write(&path, profile).unwrap();
     let cfg = config::DeltaSharing {
+        tls: Default::default(),
         profile: Some(path),
         endpoint: None,
         share: "sales".into(),
@@ -176,6 +177,7 @@ fn errors_carry_the_servers_error_code() {
         return;
     };
     let creds = Credentials {
+        tls: Default::default(),
         endpoint: server.endpoint(),
         authorization: "Bearer wrong".into(),
         share: "sales".into(),

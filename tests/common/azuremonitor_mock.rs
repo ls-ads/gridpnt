@@ -46,6 +46,7 @@ impl FakeMonitor {
 
     pub fn credentials(&self, timespan: Option<&str>) -> Credentials {
         Credentials {
+            tls: Default::default(),
             base_url: self.url(),
             path: format!("/v1/workspaces/{WORKSPACE}"),
             timespan: timespan.map(str::to_string),

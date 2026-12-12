@@ -306,6 +306,7 @@ mod tests {
 
     fn backend() -> Neo4j {
         let creds = Credentials {
+            tls: Default::default(),
             base_url: "http://127.0.0.1:1".into(),
             database: "neo4j".into(),
             authorization: None,

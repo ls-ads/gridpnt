@@ -46,6 +46,8 @@ pub struct Credentials {
     pub auth_level: SurrealAuthLevel,
     pub authorization: Option<String>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -60,6 +62,7 @@ impl Credentials {
             auth_level: cfg.auth_level,
             authorization: endpoint::authorization(engine, cfg.user.as_deref(), password, token)?,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -175,7 +178,7 @@ impl DocStore {
     pub fn new(label: String, creds: Credentials, pins: &[String]) -> Self {
         DocStore {
             client: Client {
-                agent: endpoint::agent(creds.trust_server_certificate),
+                agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
                 creds: Arc::new(creds),
             },
             label,

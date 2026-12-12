@@ -225,6 +225,7 @@ fn postgres_connections_parse_with_defaults_and_options() {
 
 fn settings(host: Option<&str>, profile: Option<&str>) -> config::Databricks {
     config::Databricks {
+        tls: Default::default(),
         host: host.map(str::to_string),
         profile: profile.map(str::to_string),
         client_id: None,
@@ -244,6 +245,7 @@ fn a_profile_supplies_host_and_token() {
     assert_eq!(
         found,
         Credentials {
+            tls: Default::default(),
             host: HOST.into(),
             source: TokenSource::Fixed("dapi123".into())
         }
@@ -539,6 +541,7 @@ fn databricks_resolves_oauth_m2m_only_for_matching_host() {
     assert_eq!(
         found.source,
         TokenSource::OAuthM2m {
+            tls: Default::default(),
             host: HOST.into(),
             client_id: "cid-1".into(),
             client_secret: "csec-1".into(),
@@ -965,4 +968,59 @@ fn aurora_dsql_and_cloud_sql_logins_parse_with_their_defaults() {
         Some("eu-west-2")
     );
     assert_eq!(gridpnt::backend::auth_ext::dsql_region("db.example.com"), None);
+}
+
+/// The HTTP connections take the same CA file and server name as the wire
+/// ones, for their HTTPS. (DB-039)
+#[test]
+fn http_connections_take_a_ca_file_and_a_server_name() {
+    let sections = parse_ini(
+        "[ch]
+         type = clickhouse
+         host = https://10.0.0.7:8443
+         ssl_ca = /keys/ca.pem
+         tls_server_name = ch.internal
+
+         [trino]
+         type = trino
+         host = https://10.0.0.8
+         sslrootcert = /keys/ca.pem
+
+         [es]
+         type = elasticsearch
+         host = https://10.0.0.9:9200
+         tls_server_name = es.internal
+
+         [druid]
+         type = druid
+         host = https://10.0.0.10
+         ssl_ca = /keys/ca.pem",
+    );
+    let conns = config::connections(&sections).unwrap();
+    let ca = Some(std::path::Path::new("/keys/ca.pem"));
+    let Kind::ClickHouse(ch) = &conns[0].kind else {
+        panic!("not clickhouse")
+    };
+    assert_eq!(
+        (ch.tls.ca_file.as_deref(), ch.tls.server_name.as_deref()),
+        (ca, Some("ch.internal"))
+    );
+    let Kind::Trino(trino) = &conns[1].kind else {
+        panic!("not trino")
+    };
+    assert_eq!(
+        (trino.tls.ca_file.as_deref(), trino.tls.server_name.as_deref()),
+        (ca, None)
+    );
+    let Kind::Search(es) = &conns[2].kind else {
+        panic!("not elasticsearch")
+    };
+    assert_eq!(
+        (es.tls.ca_file.as_deref(), es.tls.server_name.as_deref()),
+        (None, Some("es.internal"))
+    );
+    let Kind::Druid(druid) = &conns[3].kind else {
+        panic!("not druid")
+    };
+    assert_eq!(druid.tls.ca_file.as_deref(), ca);
 }

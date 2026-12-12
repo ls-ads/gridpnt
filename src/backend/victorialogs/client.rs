@@ -32,6 +32,8 @@ pub struct Credentials {
     /// `AccountID` and `ProjectID`; none means VictoriaLogs' tenant 0:0.
     pub tenant: Option<(u32, u32)>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -46,6 +48,7 @@ impl Credentials {
             )?,
             tenant: cfg.tenant,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -83,7 +86,7 @@ pub(super) struct Client {
 impl Client {
     pub fn new(creds: Credentials) -> Self {
         Client {
-            agent: endpoint::agent(creds.trust_server_certificate),
+            agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
             creds: Arc::new(creds),
         }
     }

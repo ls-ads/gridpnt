@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use serde_json::Value as Json;
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::backend::cloud_auth::{self, AwsCredentials};
 use crate::backend::{Result, endpoint};
@@ -24,6 +23,8 @@ pub struct Credentials {
     pub region: String,
     pub aws: AwsCredentials,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -57,6 +58,7 @@ impl Credentials {
             region,
             aws,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -79,21 +81,17 @@ pub(super) struct Client {
 
 impl Client {
     pub fn new(creds: Credentials) -> Self {
-        let tls = TlsConfig::builder()
-            .root_certs(RootCerts::PlatformVerifier)
-            .disable_verification(creds.trust_server_certificate)
-            .build();
-        let agent = Agent::new_with_config(
+        let agent = crate::backend::tls::http::agent(
             Agent::config_builder()
                 // The proxy the definition names, never one an allowed
                 // connection's environment would choose (IFACE-023).
                 .proxy(crate::backend::proxy::for_agent())
-                .tls_config(tls)
                 .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
                 // A redirect could carry the signed request to another host.
                 .max_redirects(0)
-                .http_status_as_error(false)
-                .build(),
+                .http_status_as_error(false),
+            creds.trust_server_certificate,
+            &creds.tls,
         );
         Client {
             agent,

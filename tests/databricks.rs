@@ -104,6 +104,7 @@ impl Workspace {
 
     fn connect(&self, pins: &[&str]) -> Databricks {
         let credentials = Credentials {
+            tls: Default::default(),
             host: self.url.clone(),
             source: TokenSource::Fixed("secret-token".into()),
         };
@@ -907,8 +908,10 @@ fn oauth_m2m_exchanges_client_credentials_and_refreshes_on_401() {
     });
 
     let credentials = Credentials {
+        tls: Default::default(),
         host: workspace.url.clone(),
         source: TokenSource::OAuthM2m {
+            tls: Default::default(),
             host: workspace.url.clone(),
             client_id: "sp-id".into(),
             client_secret: "sp-secret".into(),

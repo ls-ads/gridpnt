@@ -63,6 +63,8 @@ pub struct Credentials {
     pub timespan: Option<String>,
     pub auth: Auth,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -96,6 +98,7 @@ impl Credentials {
             timespan: cfg.timespan.clone(),
             auth,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -256,7 +259,7 @@ impl AzureMonitor {
         AzureMonitor {
             label,
             client: Arc::new(Client {
-                agent: endpoint::agent(creds.trust_server_certificate),
+                agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
                 creds,
                 token: Mutex::new(None),
             }),

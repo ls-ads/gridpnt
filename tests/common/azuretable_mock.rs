@@ -55,6 +55,7 @@ impl FakeTables {
 
     pub fn credentials(&self, auth: Auth) -> Credentials {
         Credentials {
+            tls: Default::default(),
             base_url: self.url(),
             auth,
             trust_server_certificate: false,
