@@ -384,12 +384,20 @@ fn cancel_on_an_old_servers_first_query_uses_the_old_api() {
     server.old_server();
     let mut neo = open(&server);
     let cancel = neo.canceller();
-    let killer = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(200));
-        cancel();
+    // Cancel once the server has the query, not after a fixed wait, which
+    // a loaded machine can outrun.
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let started = std::time::Instant::now();
+            while !server.requests().iter().any(|r| r.statement.contains("slow_query")) {
+                assert!(started.elapsed() < Duration::from_secs(10), "the query never arrived");
+                thread::sleep(Duration::from_millis(10));
+            }
+            thread::sleep(Duration::from_millis(50));
+            cancel();
+        });
+        assert_eq!(exec::run(&mut neo, "RETURN slow_query").unwrap_err(), "cancelled");
     });
-    assert_eq!(exec::run(&mut neo, "RETURN slow_query").unwrap_err(), "cancelled");
-    killer.join().unwrap();
     for _ in 0..100 {
         if !server.terminated().is_empty() {
             break;
