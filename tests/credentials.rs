@@ -88,3 +88,84 @@ fn gridpnt_sets_no_environment_value_for_a_child() {
     }
     assert!(found.is_empty(), "these give a child an environment value: {found:?}");
 }
+
+/// With every power, a database that cannot be reached is reported without
+/// its address: the error a network client gives names the host and port,
+/// and those are machine-setup detail too.
+#[test]
+fn no_mcp_error_carries_a_remote_address() {
+    use gridpnt::backend::cloud_auth::GcpTokenSource;
+    use gridpnt::backend::firebase::{Auth, Credentials, Firebase};
+    let dir = Dir::new("credentials-remote");
+    let creds = Credentials {
+        base_url: "http://127.0.0.1:9".into(),
+        namespace: Some("unreachable-ns".into()),
+        auth: Auth::Google(GcpTokenSource::Bearer("unused".into())),
+        trust_server_certificate: false,
+    };
+    let mut session = gridpnt::privacy::AgentSession::with_cache(
+        Box::new(Firebase::new("app".into(), creds, &[])),
+        "app".into(),
+        None,
+        AgentPolicy::granted(&Powers {
+            content: true,
+            queries: true,
+            spend: true,
+        }),
+        CatalogCache::default(),
+        AuditLog::at(dir.0.join("audit.jsonl")),
+    );
+    let calls = [
+        ("list_catalog", json!({})),
+        ("show_table", json!({ "path": ["vault"] })),
+        ("run_query", json!({ "sql": "{\"path\": \"vault\"}" })),
+        ("status", json!({})),
+    ];
+    let out = serve_every_power(&mut session, &calls);
+    for needle in ["127.0.0.1", ":9", "unreachable-ns"] {
+        assert!(!out.contains(needle), "an MCP result holds `{needle}`:\n{out}");
+    }
+
+    // A client whose own error names the server's address (ClickHouse
+    // says where it could not reach) is reported without it.
+    use gridpnt::backend::clickhouse::{ClickHouse, Credentials as ClickHouseCredentials};
+    let creds = ClickHouseCredentials {
+        base_url: "http://127.0.0.1:9".into(),
+        user: "default".into(),
+        password: None,
+        database: None,
+        trust_server_certificate: false,
+    };
+    let mut session = gridpnt::privacy::AgentSession::with_cache(
+        Box::new(ClickHouse::new("ch".into(), creds, &[])),
+        "ch".into(),
+        None,
+        AgentPolicy::granted(&Powers {
+            content: true,
+            queries: true,
+            spend: true,
+        }),
+        CatalogCache::default(),
+        AuditLog::at(dir.0.join("audit.jsonl")),
+    );
+    let calls = [("list_catalog", json!({})), ("run_query", json!({ "sql": "SELECT 1" }))];
+    let out = serve_every_power(&mut session, &calls);
+    assert!(out.contains("cannot reach"), "{out}");
+    for needle in ["127.0.0.1", ":9"] {
+        assert!(!out.contains(needle), "an MCP result holds `{needle}`:\n{out}");
+    }
+}
+
+fn serve_every_power(session: &mut gridpnt::privacy::AgentSession, calls: &[(&str, serde_json::Value)]) -> String {
+    let mut input = String::new();
+    for (i, (name, args)) in calls.iter().enumerate() {
+        input.push_str(&format!(
+            "{}\n",
+            json!({ "jsonrpc": "2.0", "id": i, "method": "tools/call",
+                    "params": { "name": name, "arguments": args } })
+        ));
+    }
+    let mut out = Vec::new();
+    mcp::serve(session, Cursor::new(input), &mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}

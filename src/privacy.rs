@@ -69,7 +69,11 @@ impl SafeError {
     pub fn from_backend(raw: &str, privacy: bool) -> Self {
         let category = scrub_backend_error(raw);
         SafeError {
-            text: if privacy { category.to_string() } else { raw.to_string() },
+            text: if privacy {
+                category.to_string()
+            } else {
+                without_addresses(raw)
+            },
             category: Some(category),
         }
     }
@@ -89,6 +93,42 @@ impl fmt::Display for SafeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.text)
     }
+}
+
+/// A database's error as an agent with the content power reads it: its
+/// words, but not where the database is. Clients name the server they
+/// could not reach, and a server's address is machine-setup detail, not
+/// the person's data (IFACE-023). Each word holding a URL, or ending in
+/// a `host:port`, becomes `[address]`.
+fn without_addresses(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let (word, tail) = rest.split_at(end);
+        out.push_str(if names_an_address(word) { "[address]" } else { word });
+        let space = tail.len() - tail.trim_start().len();
+        out.push_str(&tail[..space]);
+        rest = &tail[space..];
+    }
+    out
+}
+
+/// Whether `word` (with any quotes or punctuation round it) is a URL or a
+/// `host:port`.
+fn names_an_address(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '[' && c != ']');
+    if word.contains("://") {
+        return true;
+    }
+    let Some((host, port)) = word.rsplit_once(':') else {
+        return false;
+    };
+    let host = host.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '[');
+    !port.is_empty()
+        && port.len() <= 5
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && (host.contains('.') || host == "localhost" || host.starts_with('['))
 }
 
 /// Map a raw backend error to a fixed static message. Never copies any slice of
@@ -2977,6 +3017,26 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_error_read_with_content_names_no_address() {
+        assert_eq!(
+            without_addresses("cannot reach ClickHouse at http://127.0.0.1:9: io: refused"),
+            "cannot reach ClickHouse at [address] io: refused"
+        );
+        assert_eq!(
+            without_addresses("cannot connect to Hive at db.example.com:10000: timed out"),
+            "cannot connect to Hive at [address] timed out"
+        );
+        assert_eq!(
+            without_addresses("host `localhost:5432` refused"),
+            "host [address] refused"
+        );
+        assert_eq!(without_addresses("at [::1]:8123 refused"), "at [address] refused");
+        // Words that only look a little like addresses stay.
+        let kept = "column \"t.id\" at 12:30 is not a time; ratio 3:2; schema main.hr";
+        assert_eq!(without_addresses(kept), kept);
+    }
+
     use super::*;
 
     #[test]
