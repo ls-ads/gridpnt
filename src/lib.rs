@@ -15,6 +15,7 @@
 //! - `profile` — whole-table structural profiling (counts only).
 //! - `privacy` — the core boundary enforcing privacy mode and audit logging for MCP.
 //! - `operations` — the operations the CLI and MCP offer, defined once.
+//! - `proposal_cli` — the person applying or rejecting a proposal at a terminal.
 //! - `mcp`     — Model Context Protocol server over stdio.
 //! - `lsp`     — the language server for every query language (LSP).
 //! - `remote`  — accepts SQL sent by `gridpnt send` from an editor.
@@ -40,6 +41,7 @@ pub mod os_folder;
 pub mod privacy;
 mod private_file;
 pub mod profile;
+pub mod proposal_cli;
 pub mod remote;
 pub mod review;
 pub mod tui;

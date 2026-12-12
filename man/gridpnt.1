@@ -337,6 +337,24 @@ or standard input, and print its rows
 Queue a statement for you to review in the grid
 .RB ( add_proposal ).
 .TP
+\fBgridpnt proposal list\fR \fItarget\fR [\fB\-\-limit\fR \fIn\fR] [\fB\-\-cursor\fR \fIcursor\fR]
+List the proposals for the connection, newest first, with each one's status
+.RB ( list_proposals ).
+.TP
+\fBgridpnt proposal show\fR \fItarget id\fR
+Show one proposal and its status
+.RB ( show_proposal ).
+.TP
+\fBgridpnt proposal apply\fR \fItarget id\fR
+At a terminal only, run a pending proposal through the same check as the
+grid; a write needs
+.B write = on
+and the connection's name typed. Not an MCP tool.
+.TP
+\fBgridpnt proposal reject\fR \fItarget id\fR
+At a terminal only, reject a pending proposal without running it. Not an
+MCP tool.
+.TP
 \fBgridpnt tools\fR [\fItarget\fR] [\fB\-\-json\fR]
 List the operations above, each with its MCP tool's name; with
 .BR \-\-json ,

@@ -26,7 +26,7 @@ use crate::backend::{Backend, CatalogNode, NodeKind, ResultSet, Value};
 use crate::cache::CatalogCache;
 use crate::config::AgentPolicy;
 use crate::profile::{DuplicateCheck, KeyCheck, TableProfile};
-use crate::review::ReviewStore;
+use crate::review::{Proposal, ProposalStatus, ReviewStore};
 use crate::{exec, guard, profile, worker};
 
 /// Most rows returned by `run_query` when privacy mode is explicitly turned
@@ -1515,11 +1515,48 @@ pub enum QueryView {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProposalReceipt {
-    pub id: String,
+    pub proposal_id: String,
     pub connection: String,
     pub status: &'static str,
     pub classification: &'static str,
     pub missing_where: bool,
+}
+
+/// One proposal as `proposal list` and `proposal show` give it: its status,
+/// never a result of running it (IFACE-017). The statement and the reason
+/// are content, withheld without the content power.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProposalView {
+    pub proposal_id: String,
+    pub time: String,
+    pub status: ProposalStatus,
+    pub classification: String,
+    pub missing_where: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub statement: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProposalPage {
+    pub connection: String,
+    pub total: usize,
+    pub items: Vec<ProposalView>,
+    /// Pass back as `cursor` for the next page; `null` on the last one.
+    pub next_cursor: Option<String>,
+    /// [`DATA_NOTE`], when a statement or reason is in the page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_note: Option<&'static str>,
+}
+
+/// `proposal show`: one proposal, with [`DATA_NOTE`] when it carries text.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProposalDetail {
+    #[serde(flatten)]
+    pub proposal: ProposalView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_note: Option<&'static str>,
 }
 
 /// The one sentence every datapnt tool refuses with when a call needs a
@@ -2019,12 +2056,99 @@ impl AgentSession {
             .map_err(|e| SafeError::own(format!("could not save proposal: {e}")))?;
         self.record_audit("add_proposal", trimmed, verdict.kind, None, false, 0, "proposed", None);
         Ok(ProposalReceipt {
-            id: proposal.id,
+            proposal_id: proposal.id,
             connection: self.connection.clone(),
-            status: "queued_for_human_review",
+            status: "pending",
             classification: kind_str,
             missing_where: verdict.missing_where,
         })
+    }
+
+    /// The proposals made for this connection, newest first, a page at a
+    /// time (IFACE-017, IFACE-028).
+    pub fn list_proposals(&mut self, limit: Option<usize>, cursor: Option<&str>) -> Result<ProposalPage, SafeError> {
+        let limit = checked_limit(limit, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT)?;
+        let proposals = self.review.proposals_for(&self.connection);
+        let total = proposals.len();
+        // The cursor belongs to this list as it is now: every proposal and
+        // its status, so one applied or rejected since starts again.
+        let marks: Vec<String> = proposals
+            .iter()
+            .map(|p| format!("{}:{}", p.id, proposal_status_name(p.status)))
+            .collect();
+        let listing = Fingerprint::of("list_proposals", marks.iter());
+        let start = listing.start(cursor, total)?;
+        let end = total.min(start.saturating_add(limit));
+        let items: Vec<ProposalView> = proposals[start..end].iter().map(|p| self.proposal_view(p)).collect();
+        let carries_text = items.iter().any(|item| item.statement.is_some());
+        Ok(ProposalPage {
+            connection: self.connection.clone(),
+            total,
+            items,
+            next_cursor: (end < total).then(|| listing.cursor(end)),
+            data_note: carries_text.then_some(DATA_NOTE),
+        })
+    }
+
+    /// One proposal made for this connection.
+    pub fn show_proposal(&mut self, id: &str) -> Result<ProposalDetail, SafeError> {
+        let proposal = self.find_proposal(id)?;
+        let view = self.proposal_view(&proposal);
+        let data_note = view.statement.is_some().then_some(DATA_NOTE);
+        Ok(ProposalDetail {
+            proposal: view,
+            data_note,
+        })
+    }
+
+    /// Proposal `id` for this connection, or why there is none.
+    pub fn find_proposal(&self, id: &str) -> Result<Proposal, SafeError> {
+        self.review.proposal(&self.connection, id).ok_or_else(|| {
+            SafeError::own(format!(
+                "there is no proposal `{id}` for {}; `proposal list` shows them",
+                self.connection
+            ))
+        })
+    }
+
+    /// Proposal `id` for this connection while it is pending, or why not.
+    pub fn pending_proposal(&self, id: &str) -> Result<Proposal, SafeError> {
+        let proposal = self.find_proposal(id)?;
+        if proposal.status == ProposalStatus::Pending {
+            Ok(proposal)
+        } else {
+            Err(SafeError::own(format!(
+                "proposal `{id}` is already {}",
+                proposal_status_name(proposal.status)
+            )))
+        }
+    }
+
+    /// Mark a pending proposal applied or rejected; the person's act alone.
+    pub fn settle_proposal(&mut self, id: &str, status: ProposalStatus) -> Result<(), SafeError> {
+        self.pending_proposal(id)?;
+        self.review
+            .set_status(id, status)
+            .map_err(|e| SafeError::own(format!("could not save the proposal's status: {e}")))?;
+        Ok(())
+    }
+
+    /// The query language the statements of this connection are in.
+    pub fn query_language(&self) -> crate::backend::QueryLanguage {
+        self.backend.query_language()
+    }
+
+    fn proposal_view(&self, p: &Proposal) -> ProposalView {
+        let content = !self.policy.privacy;
+        ProposalView {
+            proposal_id: p.id.clone(),
+            time: p.time.clone(),
+            status: p.status,
+            classification: p.classification.clone(),
+            missing_where: p.missing_where,
+            statement: content.then(|| p.statement.clone()),
+            reason: if content { p.reason.clone() } else { None },
+        }
     }
 
     /// Profiling is written as SQL aggregates. Refuse before writing any for a
@@ -2369,6 +2493,14 @@ fn visible_detail(node: &CatalogNode, allow_comments: bool) -> Option<String> {
         Some(node.detail.clone())
     } else {
         None
+    }
+}
+
+fn proposal_status_name(status: ProposalStatus) -> &'static str {
+    match status {
+        ProposalStatus::Pending => "pending",
+        ProposalStatus::Executed => "executed",
+        ProposalStatus::Rejected => "rejected",
     }
 }
 

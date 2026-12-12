@@ -67,7 +67,7 @@ use gridpnt::lsp::dialect as lsp_dialect;
 use gridpnt::lsp::{Configured, LspServer};
 use gridpnt::operations;
 use gridpnt::privacy::AgentSession;
-use gridpnt::{config_cli, erd, mcp, remote, tui};
+use gridpnt::{config_cli, erd, exec, mcp, proposal_cli, remote, tui};
 
 const USAGE: &str = "\
 gridpnt — one safe, fast door to every database
@@ -298,7 +298,15 @@ fn print_tools(args: &[String]) -> Result<ExitCode, Failure> {
         println!("{}", serde_json::json!({ "tools": mcp::tools(network) }));
     } else {
         for op in operations::OPERATIONS {
-            println!("{:<20} {:<18} {}", op.command(), op.tool, op.description);
+            match op.command_only {
+                None => println!("{:<20} {:<18} {}", op.command(), op.tool, op.description),
+                Some(why) => println!(
+                    "{:<20} {:<18} {} Command line only: {why}.",
+                    op.command(),
+                    "-",
+                    op.description
+                ),
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -356,13 +364,48 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     )
     .with_network(network)
     .as_the_person();
-    let value = operations::run(&mut session, op, &args).map_err(|e| e.as_str().to_string())?;
+    let id = args.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let value = match op.tool {
+        "apply_proposal" => {
+            use std::io::IsTerminal;
+            let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            let mut write = |sql: &str| write_as_the_person(target, sql);
+            proposal_cli::apply(
+                &mut session,
+                id,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr(),
+                terminal,
+                &mut write,
+            )?
+        }
+        "reject_proposal" => {
+            use std::io::IsTerminal;
+            proposal_cli::reject(&mut session, id, std::io::stdin().is_terminal())?
+        }
+        _ => operations::run(&mut session, op, &args).map_err(|e| e.as_str().to_string())?,
+    };
     if json_out {
         println!("{value}");
     } else {
         print!("{}", operations::render_text(&value));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Run a write the person confirmed, on a handle opened for writing: only
+/// for a connection whose section sets `write = on` (SAFE-006).
+fn write_as_the_person(target: &str, sql: &str) -> Result<(), String> {
+    let opened = open(resolve(target)?, true)?;
+    if !opened.write_enabled {
+        return Err(format!(
+            "{} is read-only; set write = on in its section to apply a write",
+            opened.name
+        ));
+    }
+    let mut backend = opened.backend;
+    exec::run_confirmed_write(backend.as_mut(), sql).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Open a target in the grid.

@@ -7,6 +7,14 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Proposals on the command line and over MCP** (IFACE-017, IFACE-037):
+  `gridpnt proposal list` and `proposal show` (`list_proposals`,
+  `show_proposal`) give each proposal's status, pending, executed or
+  rejected, never a result; without the content power they leave out the
+  statement and reason. `gridpnt proposal apply` and `proposal reject` settle
+  one at a terminal, as the grid's review queue does; a write needs
+  `write = on` and the connection's name typed. Neither is an MCP tool.
+  `add_proposal` now answers `proposal_id` and `status: "pending"`.
 - `gridpnt config add --dialect` for Spanner (`postgresql` or `googlesql`),
   which tells the language server which SQL a Spanner database speaks.
 - **Every SQL dialect in the language server** (M5, waves L3, L4 and L5): each

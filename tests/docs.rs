@@ -733,6 +733,18 @@ fn every_operation_is_documented_on_both_faces() {
     let mut problems = Vec::new();
     for op in gridpnt::operations::OPERATIONS {
         let command = format!("gridpnt {}", op.command());
+        if op.command_only.is_some() {
+            // The person's alone: on the command line, never an MCP tool.
+            for (name, text) in [("docs/cli.md", &cli), ("man/gridpnt.1", &man)] {
+                if !has_phrase(text, &command) {
+                    problems.push(format!("{name} lacks `{command}`"));
+                }
+            }
+            if agents.contains(op.tool) {
+                problems.push(format!("docs/agents.md offers `{}`, which is not an MCP tool", op.tool));
+            }
+            continue;
+        }
         if !agents.contains(&format!("| `{}` | `{}` |", op.tool, op.command())) {
             problems.push(format!(
                 "docs/agents.md's table lacks `{}` as `{}`",

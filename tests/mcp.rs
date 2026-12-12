@@ -118,7 +118,9 @@ fn handshake_notifications_and_error_codes() {
             "check_key",
             "check_duplicates",
             "run_query",
-            "add_proposal"
+            "add_proposal",
+            "list_proposals",
+            "show_proposal"
         ]
     );
 
@@ -427,7 +429,11 @@ fn propose_statement_queues_for_human_review_without_executing() {
         }),
     );
     assert!(!err, "{receipt}");
-    assert_eq!(receipt["status"], "queued_for_human_review");
+    assert_eq!(receipt["status"], "pending");
+    assert!(
+        receipt["proposal_id"].as_str().is_some_and(|id| !id.is_empty()),
+        "{receipt}"
+    );
     assert_eq!(receipt["classification"], "write");
     assert_eq!(receipt["missing_where"], true);
 
@@ -480,7 +486,9 @@ fn tool_hints_and_schemas_are_accurate() {
     let mut remote = session.with_network(true);
     for tool in list(&mut remote) {
         let name = tool["name"].as_str().unwrap();
-        let expected = name != "add_proposal";
+        // Only what asks the database reaches across the network; the
+        // proposals are local to the person's machine.
+        let expected = !name.contains("proposal");
         assert_eq!(tool["annotations"]["openWorldHint"], expected, "{name} over a network");
     }
 }

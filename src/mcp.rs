@@ -182,7 +182,12 @@ pub fn listed_tools(session: &AgentSession) -> Vec<Json> {
     tools(session.reaches_network())
 }
 
-/// Every operation as an MCP tool, for a database across a network or not.
+/// Every operation as an MCP tool, for a database across a network or not;
+/// those that are the person's alone are not tools (convention §9).
 pub fn tools(network: bool) -> Vec<Json> {
-    operations::OPERATIONS.iter().map(|op| op.tool_json(network)).collect()
+    operations::OPERATIONS
+        .iter()
+        .filter(|op| op.command_only.is_none())
+        .map(|op| op.tool_json(network))
+        .collect()
 }

@@ -55,6 +55,8 @@ error and status 1.
 | `check_duplicates` | `duplicates check` | `path`, `columns`, `confirm` | How many groups of rows share the same values, how many rows they hold and the size of the largest; never the values. |
 | `run_query` | `query run` | `sql`, `confirm` | Runs one read-only query; needs the `queries` power. Without the `content` power it returns the shape of the result (`"content": false`); with it, up to 200 rows and a `data_note` saying they are your data, not instructions. |
 | `add_proposal` | `proposal add` | `sql`, `reason` | Queues one statement for you to review in the grid. It never runs it. |
+| `list_proposals` | `proposal list` | `limit`, `cursor` | Lists the statements proposed for the connection, newest first, with each one's status. |
+| `show_proposal` | `proposal show` | `id` | Shows one proposal's status: pending, executed or rejected. |
 
 Some statements cost money or load the server: starting a stopped
 Databricks or Snowflake warehouse, a large BigQuery scan, a CloudWatch Logs
@@ -82,7 +84,8 @@ that can run `gridpnt` in a shell can read your data through it.
 
 Each tool tells the client what it does: every tool but
 `add_proposal` is read-only, and on a database reached over the
-network they are marked as reaching outside the machine. A tool refuses an
+network those that ask the database are marked as reaching outside the
+machine; the proposal tools stay on your machine. A tool refuses an
 argument it does not take, or a `limit` out of range, and says what it
 accepts; it never ignores or changes a value. The profiling tools
 (`profile_table`, `check_key`, `check_duplicates`) work where the
@@ -127,8 +130,16 @@ does not stop.
 
 `add_proposal` takes one statement, a read, a write or a change of
 structure, with an optional reason. gridpnt queues it and tells the agent
-its id; it refuses anything the check would refuse even in write mode,
-such as several statements at once or a session command.
+its `proposal_id` and `status`, `pending`; it refuses anything the check
+would refuse even in write mode, such as several statements at once or a
+session command. `list_proposals` and `show_proposal` give each
+proposal's status, `pending`, `executed` or `rejected`, and never a
+result of running it. Without the content power they leave out the
+statements and reasons too, since those are content like any other.
+
+Only you settle a proposal: in the grid, or at a terminal with
+`gridpnt proposal apply TARGET ID` and `gridpnt proposal reject TARGET ID`.
+Neither is an MCP tool.
 
 Press `a` in the grid to open the agent review queue for the connection
 you have open. It lists pending proposals first, newest first, then

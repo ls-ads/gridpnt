@@ -179,15 +179,21 @@ fn the_command_line_offers_every_mcp_tool() {
     let listed = text(&gridpnt(&dir, &["tools"]).stdout);
     let help = text(&gridpnt(&dir, &["--help"]).stdout);
     for op in OPERATIONS {
-        assert!(
-            listed.contains(&op.command()) && listed.contains(op.tool),
-            "{}",
-            op.tool
-        );
+        // An operation that is the person's alone is listed as command-only.
+        let face = match op.command_only {
+            None => op.tool.to_string(),
+            Some(why) => format!("Command line only: {why}."),
+        };
+        assert!(listed.contains(&op.command()) && listed.contains(&face), "{}", op.tool);
         assert!(help.contains(&op.usage()), "--help lacks {}", op.usage());
         let own = gridpnt(&dir, &[op.noun, op.verb, "--help"]);
         assert_eq!(own.status.code(), Some(0));
-        assert!(text(&own.stdout).contains(op.tool), "{}", text(&own.stdout));
+        let names = if op.command_only.is_none() {
+            op.tool
+        } else {
+            "not an MCP tool"
+        };
+        assert!(text(&own.stdout).contains(names), "{}", text(&own.stdout));
         // Names follow the convention: `verb_noun`, list tools may pluralise.
         let mechanical = format!("{}_{}", op.verb, op.noun);
         assert!(

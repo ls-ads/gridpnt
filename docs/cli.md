@@ -190,16 +190,22 @@ That is why an agent should be given `gridpnt mcp`, not a shell.
 | `gridpnt duplicates check TARGET PATH --columns COLUMNS [--yes]` | `check_duplicates` | Counts the duplicate combinations of the columns. |
 | `gridpnt query run TARGET [SQL] [--yes]` | `run_query` | Runs one read-only statement, from `SQL` or standard input, and prints its rows. |
 | `gridpnt proposal add TARGET [SQL] [--reason TEXT]` | `add_proposal` | Queues a statement for you to review in the grid. |
+| `gridpnt proposal list TARGET [--limit N] [--cursor CURSOR]` | `list_proposals` | Lists the proposals for the connection, newest first, with each one's status. |
+| `gridpnt proposal show TARGET ID` | `show_proposal` | Shows one proposal and its status. |
+| `gridpnt proposal apply TARGET ID` | none: yours alone | Runs a pending proposal through the same check as the grid; a write needs `write = on` and the connection's name typed. |
+| `gridpnt proposal reject TARGET ID` | none: yours alone | Rejects a pending proposal without running it. |
 
 `PATH` is written with dots (`main.sales.orders`) and `COLUMNS` with
 commas (`id,email`). `--limit` is 100 unless set and at most 500 for
-`catalog list`, 50 and at most 200 for `catalog search`; a page ends with
+`catalog list` and `proposal list`, 50 and at most 200 for `catalog search`; a page ends with
 a `next_cursor` to pass back as `--cursor`. `--refresh` reads from the
 database instead of the catalog cache. `--yes` goes ahead with a statement
 the database warns about, such as one that starts a stopped warehouse;
 without it such a statement does not run. The MCP tools call it `confirm`. `--json` prints the result exactly
 as the MCP tool returns it; without it, the result is printed as text.
 `gridpnt NOUN VERB --help` shows one operation's parameters.
+`proposal apply` and `proposal reject` work only at a terminal, and are
+not MCP tools: settling a proposal is yours alone.
 
 ### `gridpnt tools`
 

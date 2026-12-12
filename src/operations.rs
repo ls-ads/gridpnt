@@ -59,6 +59,10 @@ pub struct Operation {
     pub reads: bool,
     /// Asks the database; open-world when that is across a network.
     pub asks_database: bool,
+    /// Why the operation is the person's alone, when it is: it is then
+    /// offered on the command line only and never listed or run over MCP
+    /// (convention §9).
+    pub command_only: Option<&'static str>,
 }
 
 const PATH: &str =
@@ -122,6 +126,17 @@ const fn cursor() -> Param {
     }
 }
 
+const fn proposal_id(description: &'static str) -> Param {
+    Param {
+        name: "id",
+        shape: Shape::Text,
+        required: true,
+        non_empty: true,
+        positional: true,
+        description,
+    }
+}
+
 const fn sql(description: &'static str) -> Param {
     Param {
         name: "sql",
@@ -159,6 +174,7 @@ pub const OPERATIONS: &[Operation] = &[
         ],
         reads: true,
         asks_database: true,
+        command_only: None,
     },
     Operation {
         noun: "catalog",
@@ -201,6 +217,7 @@ pub const OPERATIONS: &[Operation] = &[
         ],
         reads: true,
         asks_database: true,
+        command_only: None,
     },
     Operation {
         noun: "table",
@@ -210,6 +227,7 @@ pub const OPERATIONS: &[Operation] = &[
         params: &[path(PATH, true), REFRESH],
         reads: true,
         asks_database: true,
+        command_only: None,
     },
     Operation {
         noun: "table",
@@ -227,6 +245,7 @@ pub const OPERATIONS: &[Operation] = &[
         ],
         reads: true,
         asks_database: true,
+        command_only: None,
     },
     Operation {
         noun: "key",
@@ -240,6 +259,7 @@ pub const OPERATIONS: &[Operation] = &[
         ],
         reads: true,
         asks_database: true,
+        command_only: None,
     },
     Operation {
         noun: "duplicates",
@@ -253,6 +273,7 @@ pub const OPERATIONS: &[Operation] = &[
         ],
         reads: true,
         asks_database: true,
+        command_only: None,
     },
     Operation {
         noun: "query",
@@ -262,6 +283,7 @@ pub const OPERATIONS: &[Operation] = &[
         params: &[sql("One read-only statement."), CONFIRM],
         reads: true,
         asks_database: true,
+        command_only: None,
     },
     Operation {
         noun: "proposal",
@@ -283,12 +305,72 @@ pub const OPERATIONS: &[Operation] = &[
         // queues another. It never touches the database.
         reads: false,
         asks_database: false,
+        command_only: None,
+    },
+    Operation {
+        noun: "proposal",
+        verb: "list",
+        tool: "list_proposals",
+        description: "List the statements proposed for this connection, newest first, with each one's status: pending, executed or rejected. Never a result of running one. Without the content power the statements and reasons are withheld.",
+        params: &[
+            Param {
+                name: "limit",
+                shape: Shape::Count {
+                    min: 1,
+                    max: MAX_LIST_LIMIT as u64,
+                    default: DEFAULT_LIST_LIMIT as u64,
+                },
+                required: false,
+                non_empty: false,
+                positional: false,
+                description: "How many proposals a page holds.",
+            },
+            cursor(),
+        ],
+        reads: true,
+        asks_database: false,
+        command_only: None,
+    },
+    Operation {
+        noun: "proposal",
+        verb: "show",
+        tool: "show_proposal",
+        description: "Show one proposal's status: pending, executed or rejected. Never a result of running it. Without the content power its statement and reason are withheld.",
+        params: &[proposal_id(
+            "The proposal's id, as `add_proposal` or `list_proposals` gave it.",
+        )],
+        reads: true,
+        asks_database: false,
+        command_only: None,
+    },
+    Operation {
+        noun: "proposal",
+        verb: "apply",
+        tool: "apply_proposal",
+        description: "Run a pending proposal, as the person, through the same guard as the grid; a write needs the connection's name typed at a terminal and the connection's write = on.",
+        params: &[proposal_id("The proposal's id, as `proposal list` shows it.")],
+        reads: false,
+        asks_database: true,
+        command_only: Some("applying a proposal is the person's act"),
+    },
+    Operation {
+        noun: "proposal",
+        verb: "reject",
+        tool: "reject_proposal",
+        description: "Reject a pending proposal without running it.",
+        params: &[proposal_id("The proposal's id, as `proposal list` shows it.")],
+        reads: false,
+        asks_database: false,
+        command_only: Some("rejecting a proposal is the person's act"),
     },
 ];
 
-/// The operation with this MCP tool name.
+/// The operation with this MCP tool name. One that is the person's alone
+/// has no tool: over MCP there is no such name (convention §9).
 pub fn by_tool(name: &str) -> Option<&'static Operation> {
-    OPERATIONS.iter().find(|op| op.tool == name)
+    OPERATIONS
+        .iter()
+        .find(|op| op.tool == name && op.command_only.is_none())
 }
 
 /// The operation with this command-line `NOUN VERB`.
@@ -425,11 +507,19 @@ impl Operation {
             };
             text.push_str(&format!("  {name:<18} {}{form}\n", param.full_description()));
         }
-        text.push_str(&format!(
-            "  {:<18} Print the result as JSON, exactly as the MCP tool {} returns it.\n\n\
-             Every --name value also takes --name=value. TARGET is a connection's name or a file.",
-            "--json", self.tool
-        ));
+        match self.command_only {
+            Some(why) => text.push_str(&format!(
+                "  {:<18} Print the result as JSON.\n\n\
+                 Command line only, at a terminal: {why}, so it is not an MCP tool.\n\
+                 Every --name value also takes --name=value. TARGET is a connection's name or a file.",
+                "--json"
+            )),
+            None => text.push_str(&format!(
+                "  {:<18} Print the result as JSON, exactly as the MCP tool {} returns it.\n\n\
+                 Every --name value also takes --name=value. TARGET is a connection's name or a file.",
+                "--json", self.tool
+            )),
+        }
         text
     }
 }
@@ -544,6 +634,8 @@ fn run_confirmed(session: &mut AgentSession, op: &Operation, args: &Json) -> Res
         "check_duplicates" => to_json(session.check_duplicates(&path(), &columns())?),
         "run_query" => to_json(session.run_query(text("sql").unwrap_or_default())?),
         "add_proposal" => to_json(session.propose_statement(text("sql").unwrap_or_default(), text("reason"))?),
+        "list_proposals" => to_json(session.list_proposals(count("limit"), text("cursor"))?),
+        "show_proposal" => to_json(session.show_proposal(text("id").unwrap_or_default())?),
         other => Err(SafeError::own(format!("there is no operation `{other}`"))),
     }
 }

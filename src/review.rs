@@ -235,6 +235,25 @@ impl ReviewStore {
         pending.truncate(limit);
         pending
     }
+
+    /// Every proposal for `connection`, newest first: what `proposal list`
+    /// pages through.
+    pub fn proposals_for(&self, connection: &str) -> Vec<Proposal> {
+        let Some(file) = &self.proposals_file else {
+            return Vec::new();
+        };
+        let mut found: Vec<Proposal> = read_proposals(file)
+            .into_iter()
+            .filter(|p| p.connection == connection)
+            .collect();
+        found.reverse();
+        found
+    }
+
+    /// Proposal `id`, if it was made for `connection`.
+    pub fn proposal(&self, connection: &str, id: &str) -> Option<Proposal> {
+        self.proposals_for(connection).into_iter().find(|p| p.id == id)
+    }
 }
 
 fn read_proposals(file: &Path) -> Vec<Proposal> {
