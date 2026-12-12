@@ -208,3 +208,62 @@ fn connections_parse_and_refuse_secrets_and_writes() {
         assert!(error.contains(needle), "{body}: {error}");
     }
 }
+
+/// A statement that only loads the server needs confirmation alone from an
+/// agent, never the spend power: refused unconfirmed with nothing sent,
+/// run once confirmed (IFACE-015).
+#[test]
+fn an_agent_confirms_allow_filtering_without_the_spend_power() {
+    use gridpnt::audit::AuditLog;
+    use gridpnt::cache::CatalogCache;
+    use gridpnt::config::AgentPolicy;
+    use gridpnt::privacy::AgentSession;
+    let server = FakeCql::start();
+    let mut session = AgentSession::with_cache(
+        Box::new(open(&server)),
+        "cql".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::disabled(),
+    )
+    .with_spend(false);
+    let sql = "SELECT * FROM t WHERE v > 1 ALLOW FILTERING";
+    let refused = session.run_query(sql).unwrap_err();
+    assert!(refused.as_str().contains("confirm: true"), "{refused}");
+    assert!(!refused.as_str().contains("allow-spend"), "{refused}");
+    assert!(server.queries().is_empty());
+    session.set_confirm(true);
+    session.run_query(sql).unwrap();
+    assert_eq!(server.queries().len(), 1);
+}
+
+/// On the command line `--yes` is the confirmation: without it a statement
+/// the database warns about does not run; with it, it runs (IFACE-015).
+#[test]
+fn the_command_line_confirms_with_yes() {
+    let server = FakeCql::start();
+    let home = std::env::temp_dir().join(format!("gridpnt-cql-yes-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("connections.ini"),
+        format!("[cql]\ntype = cassandra\nhost = 127.0.0.1\nport = {}\n", server.port),
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+            .args(["query", "run", "cql", "SELECT * FROM t WHERE v > 1 ALLOW FILTERING"])
+            .args(extra)
+            .env("GRIDPNT_HOME", &home)
+            .output()
+            .unwrap()
+    };
+    let refused = run(&[]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--yes"));
+    assert!(server.queries().is_empty());
+    let ran = run(&["--yes"]);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(server.queries().len(), 1);
+    let _ = std::fs::remove_dir_all(&home);
+}
