@@ -2255,8 +2255,24 @@ impl AgentSession {
     /// A Mermaid ERD of `tables` (or every table in `schema`) from their
     /// declared keys: names, types and keys only, never a comment.
     pub fn show_erd(&mut self, schema: Option<&str>, tables: &[String]) -> Result<ErdView, SafeError> {
-        let diagram = erd::from_names(self.backend.as_mut(), schema, tables)
-            .map_err(|raw| SafeError::from_backend(&raw, self.policy.privacy))?;
+        // Through the agent's view of the catalog, like every other tool:
+        // names taken from stored values are shown by position. (AGENT-005)
+        let mut own_error = None;
+        let mut children = |path: &[String]| -> crate::backend::Result<Vec<CatalogNode>> {
+            match self.load_children(path, false) {
+                Ok(nodes) => Ok(self.agent_view(path, nodes)),
+                Err(error) => {
+                    let message = error.0.clone();
+                    own_error = Some(error);
+                    Err(message)
+                }
+            }
+        };
+        let drawn = erd::from_names_listed(schema, tables, &mut children);
+        if let Some(error) = own_error {
+            return Err(error);
+        }
+        let diagram = drawn.map_err(|raw| SafeError::from_backend(&raw, self.policy.privacy))?;
         Ok(ErdView {
             mermaid: diagram.text,
             tables: diagram.tables,

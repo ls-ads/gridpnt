@@ -84,12 +84,19 @@ fn count(n: usize, noun: &str) -> String {
 /// given; or, with no names, every table in `schema`, or at the top of a
 /// database that has no schemas. Each part of the catalog is listed once.
 pub fn from_names(backend: &mut dyn Backend, schema: Option<&str>, names: &[String]) -> Result<Diagram> {
+    from_names_listed(schema, names, &mut |path: &[String]| backend.children(path))
+}
+
+/// The same, reading the catalog through `children`: an agent's session
+/// passes its own view of the catalog, so the diagram shows only what the
+/// agent may see. (MODEL-001, AGENT-005)
+pub fn from_names_listed(schema: Option<&str>, names: &[String], children: &mut List<'_>) -> Result<Diagram> {
     let mut listed: HashMap<Vec<String>, Vec<CatalogNode>> = HashMap::new();
     let mut list = |path: &[String]| -> Result<Vec<CatalogNode>> {
         if let Some(nodes) = listed.get(path) {
             return Ok(nodes.clone());
         }
-        let nodes = backend.children(path)?;
+        let nodes = children(path)?;
         listed.insert(path.to_vec(), nodes.clone());
         Ok(nodes)
     };

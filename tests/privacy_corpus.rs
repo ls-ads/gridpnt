@@ -3178,6 +3178,12 @@ fn assert_header_cells_stay_hidden(backend: Box<dyn Backend>, name: &str) {
             call(4, "run_query", json!({"sql": "vault"})),
             call(5, "run_query", json!({"sql": "nosuch!A1:B2"})),
             call(6, "run_query", json!({"sql": "=IMPORTRANGE(\"x\", \"A1\")"})),
+            // Every other tool that reads the catalog or the session.
+            call(7, "show_erd", json!({"tables": ["vault"]})),
+            call(8, "check_query", json!({"sql": "vault"})),
+            call(9, "status", json!({})),
+            call(10, "list_proposals", json!({})),
+            call(11, "show_proposal", json!({"id": "1"})),
         ],
     );
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -3311,6 +3317,9 @@ fn firebase_keys_and_field_names_never_reach_an_agent() {
                 "run_query",
                 json!({"sql": "{\"path\": \"vault\", \"x-http-method-override\": \"DELETE\"}"}),
             ),
+            call(7, "show_erd", json!({"tables": ["vault"]})),
+            call(8, "check_query", json!({"sql": "{\"path\": \"vault\"}"})),
+            call(9, "status", json!({})),
         ],
     );
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
