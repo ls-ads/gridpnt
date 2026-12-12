@@ -694,6 +694,7 @@ fn a_type_a_billed_service_speaks_is_gated_unless_its_host_is_ones_own() {
         trust_server_certificate: false,
         tls: Default::default(),
         pins: Vec::new(),
+        aws: None,
     };
     for host in [
         "cassandra-fips.us-east-1.amazonaws.com",

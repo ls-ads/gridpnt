@@ -401,3 +401,31 @@ fn ferretdb_lists_databases_without_authorized_databases() {
     assert!(lists[0].1.get("authorizedDatabases").is_some());
     assert!(lists[1].1.get("authorizedDatabases").is_none());
 }
+
+// DB-040: Azure Cosmos DB for MongoDB through the MongoDB backend, against
+// replies shaped like it: wire version 8, the `globaldb` set name, and
+// collection entries without a `type`. It browses and queries.
+#[test]
+fn cosmos_db_for_mongodb_browses_and_queries() {
+    let server = FakeMongo::with(Options {
+        cosmos: true,
+        ..Options::default()
+    });
+    let mut db = server.backend();
+    let databases: Vec<String> = db.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
+    assert_eq!(databases, ["shop"]);
+    let collections: Vec<String> = db
+        .children(&["shop".into()])
+        .unwrap()
+        .into_iter()
+        .map(|n| n.name)
+        .collect();
+    assert_eq!(collections, ["people"]);
+    let rs = exec::run(&mut db, "db.people.find()").unwrap();
+    assert!(!rs.rows.is_empty(), "{rs:?}");
+    assert!(
+        exec::run(&mut db, "db.people.drop()")
+            .unwrap_err()
+            .starts_with("refused")
+    );
+}

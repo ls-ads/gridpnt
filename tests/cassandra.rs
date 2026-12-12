@@ -2,6 +2,8 @@
 
 #[path = "common/cql_mock.rs"]
 mod cql_mock;
+#[path = "common/dir.rs"]
+mod dir;
 
 use std::thread;
 use std::time::Duration;
@@ -34,6 +36,7 @@ fn settings(server: &FakeCql, pins: &[&str]) -> config::Cassandra {
         trust_server_certificate: false,
         tls: Default::default(),
         pins: pins.iter().map(|p| p.to_string()).collect(),
+        aws: None,
     }
 }
 
@@ -266,4 +269,140 @@ fn the_command_line_confirms_with_yes() {
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(server.queries().len(), 1);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+// DB-036: a `type = ycql` connection reaches YugabyteDB's YCQL through the
+// CQL backend, against YugabyteDB-shaped replies (its release version and
+// its own `system_platform` keyspace, hidden like Cassandra's system ones).
+#[test]
+fn yugabytedb_ycql_runs_through_the_cql_backend() {
+    let server = FakeCql::start();
+    server.as_yugabyte();
+    let parsed = config::connections(&config::parse_ini(&format!(
+        "[ycql]\ntype = ycql\nhost = 127.0.0.1\nport = {}\nsslmode = disable\n",
+        server.port
+    )))
+    .unwrap();
+    let config::Kind::Cassandra(cfg) = &parsed[0].kind else {
+        panic!("ycql is not a CQL connection")
+    };
+    assert_eq!(cfg.flavor, CqlFlavor::Ycql);
+    let mut ycql = Cassandra::from_config("ycql".into(), cfg).unwrap();
+    let release = exec::run(&mut ycql, "SELECT release_version FROM system.local").unwrap();
+    assert_eq!(release.rows[0][0], gridpnt::backend::Value::Text("3.9-SNAPSHOT".into()));
+    let keyspaces: Vec<String> = ycql.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
+    assert_eq!(keyspaces, ["sales", "shop"]);
+    let tables = ycql.children(&["shop".into()]).unwrap();
+    assert!(tables.iter().any(|n| n.name == "people"));
+    assert!(exec::run(&mut ycql, "DELETE FROM shop.people WHERE id = 1").is_err());
+}
+
+/// Run one CQL query through `gridpnt mcp` against `port`, with `vars` as
+/// the whole AWS environment, and return its reply.
+fn mcp_query(port: u16, label: &str, settings: &str, vars: &[(&str, &str)], cql: &str) -> String {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let dir = dir::Dir::new(label);
+    let cfg_dir = dir.0.join("gridpnt");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("connections.ini"),
+        format!("[ks]\ntype=cassandra\nhost=127.0.0.1\nport={port}\nallow=queries\n{settings}\n"),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    for var in [
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "HOME",
+        "USERPROFILE",
+    ] {
+        cmd.env(var, &dir.0);
+    }
+    for var in [
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_PROFILE",
+        "AWS_DEFAULT_PROFILE",
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "CASSANDRA_PASSWORD",
+    ] {
+        cmd.env_remove(var);
+    }
+    let missing = dir.0.join("no-such-aws-file");
+    cmd.env("AWS_SHARED_CREDENTIALS_FILE", &missing)
+        .env("AWS_CONFIG_FILE", &missing);
+    for (k, v) in vars {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .env("GRIDPNT_TEST_OWN_FOLDER", &cfg_dir)
+        .args(["mcp", "ks", "--allow-queries"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":cql}}})
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+// DB-041: Amazon Keyspaces' SigV4 login. The client asks for a nonce, signs
+// it with the AWS environment's credentials for its region, and the mock,
+// checking with its own SigV4 arithmetic, lets it in; wrong credentials are
+// refused, and no password is ever sent.
+#[test]
+fn keyspaces_logs_in_with_a_sigv4_signed_nonce() {
+    let server = FakeCql::start();
+    server.require_sigv4("AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "us-east-1");
+    let settings = "auth=sigv4\nregion=us-east-1";
+    let env = |secret: &'static str| [("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"), ("AWS_SECRET_ACCESS_KEY", secret)];
+    let out = mcp_query(
+        server.port,
+        "keyspaces",
+        settings,
+        &env("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"),
+        "SELECT 1",
+    );
+    assert!(out.contains("row_count"), "{out}");
+    assert_eq!(server.sigv4_checks(), [true]);
+    assert!(server.logins().is_empty(), "no password login was tried");
+
+    let out = mcp_query(
+        server.port,
+        "keyspaces-wrong",
+        settings,
+        &env("not-the-secret"),
+        "SELECT 1",
+    );
+    assert!(!out.contains("row_count"), "{out}");
+    assert_eq!(server.sigv4_checks(), [true, false]);
+
+    // Settings: `auth = sigv4` takes its region and profile; others are refused.
+    let parse = |text: &str| config::connections(&config::parse_ini(text));
+    let parsed = parse("[k]\ntype = cassandra\nhost = cassandra.us-east-1.amazonaws.com\nport = 9142\nauth = sigv4\nregion = us-east-1\nprofile = ops\n").unwrap();
+    let config::Kind::Cassandra(cfg) = &parsed[0].kind else {
+        panic!("not a CQL connection")
+    };
+    assert_eq!(
+        cfg.aws,
+        Some(config::CqlAws {
+            region: Some("us-east-1".into()),
+            profile: Some("ops".into()),
+        })
+    );
+    let error = parse("[k]\ntype = cassandra\nhost = h\nauth = kerberos\n").unwrap_err();
+    assert!(error.contains("`password` or `sigv4`"), "{error}");
 }

@@ -9,6 +9,10 @@
 //! pin = shop, sales.orders
 //! ```
 //!
+//! Amazon Keyspaces signs in with SigV4 instead: `auth = sigv4`, with
+//! `region` and `profile` as the AWS backends take them, and the
+//! credentials from the AWS environment. (DB-041)
+//!
 //! The password never lives here. Plain TCP goes only to this machine unless
 //! `sslmode = disable`; anything else uses TLS, as the HTTP backends do.
 
@@ -56,6 +60,17 @@ pub struct Cassandra {
     pub tls: TlsTrust,
     /// `keyspace` or `keyspace.table` names to list instead of everything.
     pub pins: Vec<String>,
+    /// Sign in to Amazon Keyspaces with SigV4 (`auth = sigv4`) instead of a
+    /// password. (DB-041)
+    pub aws: Option<CqlAws>,
+}
+
+/// Where a Keyspaces SigV4 login finds its AWS credentials and region; the
+/// credentials themselves come from the AWS environment, never this file.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CqlAws {
+    pub region: Option<String>,
+    pub profile: Option<String>,
 }
 
 pub(super) fn connection(section: &Section, flavor: CqlFlavor) -> Result<Kind, String> {
@@ -74,6 +89,18 @@ pub(super) fn connection(section: &Section, flavor: CqlFlavor) -> Result<Kind, S
             .map_err(|_| format!("connection [{name}] has invalid `port` value `{raw}`"))?,
         None => 9042,
     };
+    let aws = match setting("auth").map(|a| a.to_ascii_lowercase()).as_deref() {
+        None | Some("password") => None,
+        Some("sigv4" | "aws" | "iam" | "keyspaces") => Some(CqlAws {
+            region: setting("region"),
+            profile: setting("profile"),
+        }),
+        Some(other) => {
+            return Err(format!(
+                "connection [{name}] has invalid `auth` value `{other}` (use `password` or `sigv4`)"
+            ));
+        }
+    };
     Ok(Kind::Cassandra(Cassandra {
         flavor,
         host,
@@ -84,5 +111,6 @@ pub(super) fn connection(section: &Section, flavor: CqlFlavor) -> Result<Kind, S
         trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
         tls: super::tls_trust(section)?,
         pins: parse_pins(section.get("pin")),
+        aws,
     }))
 }

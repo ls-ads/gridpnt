@@ -184,8 +184,13 @@ impl Mysql {
                 if matches!(
                     name.to_ascii_lowercase().as_str(),
                     "information_schema" | "mysql" | "performance_schema" | "sys" | "metrics_schema" | "_statistics_"
-                        // OceanBase's and Vitess's own system databases. (DB-040)
+                        // OceanBase's and Vitess's own system databases; OceanBase
+                        // 4 also lists its label-security and audit schemas and
+                        // its recycle bin in a MySQL tenant. (DB-040)
                         | "oceanbase"
+                        | "lbacsys"
+                        | "oraauditor"
+                        | "__recyclebin"
                         | "_vt"
                 ) {
                     return None;

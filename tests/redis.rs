@@ -2,8 +2,12 @@
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/http_mock.rs"]
+mod http_mock;
 #[path = "common/redis_mock.rs"]
 mod redis_mock;
+#[path = "common/tls_front.rs"]
+mod tls_front;
 
 use std::fs;
 use std::io::Write;
@@ -342,15 +346,17 @@ fn malformed_replies_and_nested_errors_never_desynchronise_the_next_query() {
 }
 
 fn mcp_query(server: &FakeRedis, label: &str, settings: &str, vars: &[(&str, &str)]) -> String {
+    mcp_query_at(server.port, label, settings, vars)
+}
+
+/// `mcp_query` against whatever listens on `port`, such as a TLS front.
+fn mcp_query_at(port: u16, label: &str, settings: &str, vars: &[(&str, &str)]) -> String {
     let dir = dir::Dir::new(label);
     let cfg_dir = dir.0.join("gridpnt");
     fs::create_dir_all(&cfg_dir).unwrap();
     fs::write(
         cfg_dir.join("connections.ini"),
-        format!(
-            "[cache]\nhost=127.0.0.1\nport={}\nallow=queries\n{settings}\n",
-            server.port
-        ),
+        format!("[cache]\nhost=127.0.0.1\nport={port}\nallow=queries\n{settings}\n"),
     )
     .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
@@ -363,7 +369,13 @@ fn mcp_query(server: &FakeRedis, label: &str, settings: &str, vars: &[(&str, &st
     ] {
         cmd.env(var, &dir.0);
     }
-    for var in ["REDIS_PASSWORD", "VALKEY_PASSWORD", "REDISCLI_AUTH"] {
+    for var in [
+        "REDIS_PASSWORD",
+        "VALKEY_PASSWORD",
+        "REDISCLI_AUTH",
+        "GOOGLE_OAUTH_ACCESS_TOKEN",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    ] {
         cmd.env_remove(var);
     }
     for (k, v) in vars {
@@ -563,4 +575,166 @@ fn a_listing_sends_a_fixed_number_of_commands_across_a_cluster() {
     // A refresh straight after reuses it.
     redis.children(&["0".into()]).unwrap();
     assert_eq!(listing_commands(&server), sent);
+}
+
+/// The commands a server saw, as text.
+fn trace(server: &FakeRedis) -> Vec<String> {
+    server
+        .commands()
+        .iter()
+        .map(|a| {
+            a.iter()
+                .map(|b| String::from_utf8_lossy(b))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+// DB-042: a key read that a cluster node answers with MOVED is re-sent to
+// the named node, and one answered with ASK is re-sent there after ASKING.
+#[test]
+fn moved_and_ask_redirects_are_followed_to_the_owning_node() {
+    for ask in [false, true] {
+        let owner = FakeRedis::with(|_, a| (a[0] == b"GET").then(|| bulk(b"from-the-owner")));
+        let owner_port = owner.port;
+        let word = if ask { "ASK" } else { "MOVED" };
+        let first = FakeRedis::with(move |_, a| {
+            (a[0] == b"GET").then(|| format!("-{word} 3999 127.0.0.1:{owner_port}\r\n").into_bytes())
+        });
+        let mut r = first.open();
+        let rs = exec::run(&mut r, "GET user:1").unwrap();
+        assert_eq!(rs.rows, [[Value::Text("from-the-owner".into())]], "{word}");
+        assert!(trace(&first).contains(&"GET user:1".to_string()), "{word}");
+        let seen = trace(&owner);
+        let get = seen
+            .iter()
+            .position(|c| c == "GET user:1")
+            .expect("the owner got the read");
+        let asking = seen.iter().position(|c| c == "ASKING");
+        if ask {
+            assert!(asking.is_some_and(|i| i < get), "ASK must send ASKING first: {seen:?}");
+        } else {
+            assert_eq!(asking, None, "MOVED needs no ASKING: {seen:?}");
+        }
+    }
+}
+
+// DB-042: Memorystore's IAM login. The Google token is minted (a refresh
+// token exchanged at the credentials' token_uri) and sent as the AUTH
+// password, over TLS proved by the connection's own CA file.
+#[test]
+fn memorystore_mints_a_google_token_and_logs_in_with_it_over_tls() {
+    let tokens = http_mock::Server::start(|req| {
+        if req.method == "POST" && req.path == "/token" {
+            http_mock::Response::json(
+                200,
+                &serde_json::json!({"access_token": "ya29.minted-for-memorystore", "expires_in": 3600, "token_type": "Bearer"}),
+            )
+        } else {
+            http_mock::Response::json(404, &serde_json::json!({}))
+        }
+    });
+    let dir = dir::Dir::new("memorystore-creds");
+    fs::create_dir_all(&dir.0).unwrap();
+    let creds = dir.0.join("adc.json");
+    fs::write(
+        &creds,
+        serde_json::json!({
+            "type": "authorized_user",
+            "client_id": "client-id",
+            "client_secret": "client-secret",
+            "refresh_token": "refresh-me",
+            "token_uri": format!("{}/token", tokens.url),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let server = FakeRedis::start();
+    let front = tls_front::TlsFront::start(server.port, tls_front::Preamble::None);
+    let settings = format!(
+        "type=redis\nauth=memorystore\nsslmode=require\nssl_ca={}\ntls_server_name={}",
+        tls_front::ca_file().display(),
+        tls_front::SERVER_NAME
+    );
+    let out = mcp_query_at(
+        front.port,
+        "memorystore",
+        &settings,
+        &[("GOOGLE_APPLICATION_CREDENTIALS", creds.to_str().unwrap())],
+    );
+    assert!(out.contains("row_count"), "{out}");
+    let minted = tokens.requests();
+    assert_eq!(minted.len(), 1, "one token minted");
+    let form = String::from_utf8_lossy(&minted[0].body).into_owned();
+    assert!(
+        form.contains("grant_type=refresh_token") && form.contains("refresh-me"),
+        "{form}"
+    );
+    assert_eq!(
+        trace(&server)[0],
+        "HELLO 3 AUTH default ya29.minted-for-memorystore",
+        "the minted token is the login password"
+    );
+}
+
+/// A RESP3 `HELLO` reply naming `version`, as Redis-compatible servers send.
+fn hello(version: &str) -> Vec<u8> {
+    format!("%3\r\n+server\r\n+redis\r\n+version\r\n+{version}\r\n+proto\r\n:3\r\n").into_bytes()
+}
+
+// DB-040: Dragonfly, Garnet and Kvrocks through the Redis backend, against
+// replies shaped like each: their HELLO versions, Garnet's and Dragonfly's
+// refusal of CLIENT NO-TOUCH, Kvrocks's legacy-free HELLO and the extra
+// scan lines it puts in INFO's keyspace section. Each browses and reads.
+#[test]
+fn dragonfly_garnet_and_kvrocks_browse_and_read_over_resp() {
+    type Handler = fn(u32, &[Vec<u8>]) -> Option<Vec<u8>>;
+    let engines: [(&str, Handler); 3] = [
+        ("dragonfly", |_, a| match a[0].as_slice() {
+            b"HELLO" => Some(hello("7.4.0")),
+            b"CLIENT" if a[1] == b"NO-TOUCH" => {
+                Some(b"-ERR Unknown subcommand or wrong number of arguments for 'NO-TOUCH'\r\n".to_vec())
+            }
+            b"INFO" => Some(bulk(b"# Keyspace\r\ndb0:keys=5,expires=0,avg_ttl=0\r\n")),
+            _ => None,
+        }),
+        ("garnet", |_, a| match a[0].as_slice() {
+            b"HELLO" => Some(hello("7.2.5")),
+            b"CLIENT" if a[1] == b"NO-TOUCH" => Some(b"-ERR unknown subcommand 'NO-TOUCH'.\r\n".to_vec()),
+            b"INFO" => Some(bulk(b"# Keyspace\r\ndb0:keys=5,expires=0,avg_ttl=0\r\n")),
+            _ => None,
+        }),
+        ("kvrocks", |_, a| {
+            match a[0].as_slice() {
+            b"HELLO" => Some(hello("6.2.0")),
+            b"INFO" => Some(bulk(
+                b"# Keyspace\r\n# Last scan db time: Thu Jan  1 00:00:00 1970\r\ndb0:keys=5,expires=0,avg_ttl=0,expired=0\r\nsequence:42\r\nused_db_size:1024\r\n",
+            )),
+            _ => None,
+        }
+        }),
+    ];
+    for (ty, handler) in engines {
+        let server = FakeRedis::with(handler);
+        let parsed = config::connections(&config::parse_ini(&format!(
+            "[r]\ntype = {ty}\nhost = 127.0.0.1\nport = {}\n",
+            server.port
+        )))
+        .unwrap();
+        let Kind::Redis(cfg) = &parsed[0].kind else {
+            panic!("{ty} is not a RESP connection")
+        };
+        let mut r = Redis::from_config(ty.into(), cfg);
+        let databases: Vec<String> = r.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
+        assert_eq!(databases, ["0"], "{ty}");
+        let keys = r.children(&["0".into()]).unwrap();
+        assert!(keys.iter().any(|k| k.name == "people"), "{ty}: {keys:?}");
+        let rs = exec::run(&mut r, "GET greeting").unwrap();
+        assert_eq!(rs.rows, [[Value::Text("greeting".into())]], "{ty}");
+        assert!(
+            exec::run(&mut r, "SET greeting hi").unwrap_err().starts_with("refused"),
+            "{ty}"
+        );
+    }
 }

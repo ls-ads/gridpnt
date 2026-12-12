@@ -334,3 +334,228 @@ fn wide_results_stop_at_the_byte_budget() {
     );
     assert_eq!(exec::run(&mut db, "SELECT 1").unwrap().rows, [[Value::Integer(1)]]);
 }
+
+// DB-036: a `type = yugabytedb` connection reaches YSQL through the
+// PostgreSQL backend: a YugabyteDB-shaped server (a `-YB-` server version,
+// its own version() banner) takes the read-only login, browses and answers.
+#[test]
+fn yugabytedb_ysql_runs_through_the_postgresql_backend() {
+    let server = FakePg::start_yugabyte(AuthMode::Trust, "");
+    let parsed = gridpnt::config::connections(&gridpnt::config::parse_ini(&format!(
+        "[yb]\ntype = yugabytedb\nhost = 127.0.0.1\nport = {}\ndatabase = yugabyte\nuser = yugabyte\nsslmode = disable\n",
+        server.port
+    )))
+    .unwrap();
+    let gridpnt::config::Kind::Postgres(cfg) = &parsed[0].kind else {
+        panic!("yugabytedb is not a PostgreSQL connection")
+    };
+    let mut yb = Postgres::connect("yb".into(), cfg).unwrap();
+    let banner = exec::run(&mut yb, "SELECT version()").unwrap();
+    let Value::Text(text) = &banner.rows[0][0] else {
+        panic!("version() is text: {banner:?}")
+    };
+    assert!(text.contains(pg_mock::YUGABYTE_VERSION), "{text}");
+    assert_eq!(exec::run(&mut yb, "SELECT 1").unwrap().rows.len(), 1);
+    let relations = yb.children(&["public".into()]).unwrap();
+    assert!(relations.iter().any(|n| n.name == "people"), "{relations:?}");
+    assert!(
+        server
+            .received_options
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|o| o.contains("default_transaction_read_only=on")),
+        "YSQL sessions start read-only too"
+    );
+    assert!(
+        exec::run(&mut yb, "DELETE FROM people")
+            .unwrap_err()
+            .starts_with("refused")
+    );
+}
+
+// DB-032: QuestDB through its PostgreSQL wire (`type = postgres`, port
+// 8812): a QuestDB-shaped server without `format_type` still lists a
+// table's columns with their type names, and answers a read-only query.
+#[test]
+fn questdb_runs_through_the_postgresql_backend() {
+    let server = FakePg::start_questdb(AuthMode::Trust, "");
+    let parsed = gridpnt::config::connections(&gridpnt::config::parse_ini(&format!(
+        "[ticks]\ntype = postgres\nhost = 127.0.0.1\nport = {}\ndatabase = qdb\nuser = admin\nsslmode = disable\n",
+        server.port
+    )))
+    .unwrap();
+    let gridpnt::config::Kind::Postgres(cfg) = &parsed[0].kind else {
+        panic!("not a PostgreSQL connection")
+    };
+    let mut qdb = Postgres::connect("ticks".into(), cfg).unwrap();
+    let columns = qdb.children(&["public".into(), "trades".into()]).unwrap();
+    let columns: Vec<(&str, &str)> = columns.iter().map(|c| (c.name.as_str(), c.detail.as_str())).collect();
+    assert_eq!(
+        columns,
+        [("symbol", "varchar"), ("price", "float8"), ("ts", "timestamp")]
+    );
+    let rs = exec::run(&mut qdb, "SELECT symbol, price FROM trades").unwrap();
+    assert_eq!(rs.rows.len(), 2);
+    assert_eq!(rs.rows[0][0], Value::Text("BTC-USD".into()));
+    assert_eq!(rs.rows[0][1], Value::Real(101.5));
+    assert!(
+        exec::run(&mut qdb, "DELETE FROM trades")
+            .unwrap_err()
+            .starts_with("refused")
+    );
+}
+
+// DB-015: CockroachDB through the PostgreSQL backend, against a server
+// shaped like it (version 13.0.0, `crdb_version`, its `crdb_internal` and
+// `pg_extension` schemas, which browsing hides).
+#[test]
+fn cockroachdb_runs_through_the_postgresql_backend() {
+    let server = FakePg::start_cockroach(AuthMode::Trust, "");
+    let parsed = gridpnt::config::connections(&gridpnt::config::parse_ini(&format!(
+        "[c]\ntype = cockroachdb\nhost = 127.0.0.1\nport = {}\ndatabase = app\nuser = reader\nsslmode = disable\n",
+        server.port
+    )))
+    .unwrap();
+    let gridpnt::config::Kind::Postgres(cfg) = &parsed[0].kind else {
+        panic!("cockroachdb is not a PostgreSQL connection")
+    };
+    let mut crdb = Postgres::connect("crdb".into(), cfg).unwrap();
+    let schemas: Vec<String> = crdb.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
+    assert_eq!(schemas, ["public"]);
+    assert!(
+        crdb.children(&["public".into()])
+            .unwrap()
+            .iter()
+            .any(|n| n.name == "people")
+    );
+    assert_eq!(exec::run(&mut crdb, "SELECT 1").unwrap().rows.len(), 1);
+    assert!(
+        exec::run(&mut crdb, "DELETE FROM people")
+            .unwrap_err()
+            .starts_with("refused")
+    );
+}
+
+// DB-015: Amazon Redshift over its PostgreSQL 8.0 wire, against a server
+// shaped like it: `SET LOCAL statement_timeout` and `= ANY(int2vector)` are
+// refused, so the query falls back to a session timeout inside the same
+// read-only transaction and columns are listed without key flags.
+#[test]
+fn redshift_runs_over_the_postgresql_wire() {
+    let server = FakePg::start_redshift(AuthMode::Trust, "");
+    let parsed = gridpnt::config::connections(&gridpnt::config::parse_ini(&format!(
+        "[rs]\ntype = postgres\nhost = 127.0.0.1\nport = {}\ndatabase = dev\nuser = awsuser\nsslmode = disable\n",
+        server.port
+    )))
+    .unwrap();
+    let gridpnt::config::Kind::Postgres(cfg) = &parsed[0].kind else {
+        panic!("not a PostgreSQL connection")
+    };
+    let mut rs = Postgres::connect("redshift".into(), cfg).unwrap();
+    assert_eq!(exec::run(&mut rs, "SELECT 1").unwrap().rows.len(), 1);
+    let columns = rs.children(&["public".into(), "people".into()]).unwrap();
+    assert!(columns.iter().any(|c| c.name == "id"), "{columns:?}");
+    assert!(
+        exec::run(&mut rs, "DELETE FROM people")
+            .unwrap_err()
+            .starts_with("refused")
+    );
+}
+
+/// Open `ty` against a server shaped like `shape`, through the config.
+fn open_shaped(ty: &str, shape: pg_mock::Shape) -> (FakePg, Postgres) {
+    let server = FakePg::start_shaped(AuthMode::Trust, "", shape);
+    let parsed = gridpnt::config::connections(&gridpnt::config::parse_ini(&format!(
+        "[e]\ntype = {ty}\nhost = 127.0.0.1\nport = {}\ndatabase = app\nuser = reader\nsslmode = disable\n",
+        server.port
+    )))
+    .unwrap();
+    let gridpnt::config::Kind::Postgres(cfg) = &parsed[0].kind else {
+        panic!("{ty} is not a PostgreSQL connection")
+    };
+    let pg = Postgres::connect(ty.into(), cfg).unwrap();
+    (server, pg)
+}
+
+fn schema_names(pg: &mut Postgres) -> Vec<String> {
+    pg.children(&[]).unwrap().into_iter().map(|n| n.name).collect()
+}
+
+// DB-040: Materialize, RisingWave, CrateDB, ParadeDB and Apache AGE through
+// the PostgreSQL backend, each against replies shaped like that engine: its
+// version banner and its own catalog schemas, which browsing hides.
+#[test]
+fn postgresql_protocol_engines_browse_and_query_with_their_own_catalogs() {
+    use pg_mock::Shape;
+    for (ty, shape, banner, schemas, parent) in [
+        (
+            "materialize",
+            Shape::Materialize,
+            "Materialize v",
+            &["public"][..],
+            "public",
+        ),
+        ("risingwave", Shape::RisingWave, "RisingWave", &["public"][..], "public"),
+        ("cratedb", Shape::CrateDb, "CrateDB", &["blob", "doc", "sys"][..], "doc"),
+        (
+            "paradedb",
+            Shape::ParadeDb,
+            "PostgreSQL 16.4",
+            &["paradedb", "public"][..],
+            "public",
+        ),
+        (
+            "postgres",
+            Shape::Age,
+            "PostgreSQL 16.4",
+            &["public", "social"][..],
+            "public",
+        ),
+    ] {
+        let (_server, mut pg) = open_shaped(ty, shape);
+        let version = exec::run(&mut pg, "SELECT version()").unwrap();
+        let Value::Text(text) = &version.rows[0][0] else {
+            panic!("{ty}: version() is text")
+        };
+        assert!(text.contains(banner), "{ty}: {text}");
+        assert_eq!(schema_names(&mut pg), schemas, "{shape:?}");
+        let relations = pg.children(&[parent.into()]).unwrap();
+        assert!(relations.iter().any(|n| n.name == "people"), "{shape:?}: {relations:?}");
+        assert_eq!(exec::run(&mut pg, "SELECT 1").unwrap().rows.len(), 1, "{shape:?}");
+        assert!(
+            exec::run(&mut pg, "DELETE FROM people")
+                .unwrap_err()
+                .starts_with("refused"),
+            "{shape:?}"
+        );
+    }
+}
+
+// DB-040: ParadeDB's `@@@` search is a read, and AGE's graph schema lists
+// its label tables. AGE takes Cypher only as a dollar-quoted string, which
+// the guard refuses (dollar quotes read differently across databases), so
+// Cypher through `cypher()` is refused before it reaches the server.
+#[test]
+fn paradedb_search_and_age_cypher_are_reads() {
+    let (_server, mut parade) = open_shaped("paradedb", pg_mock::Shape::ParadeDb);
+    let rs = exec::run(&mut parade, "SELECT id, name FROM people WHERE name @@@ 'ada'").unwrap();
+    assert_eq!(rs.rows[0][1], Value::Text("Ada".into()));
+
+    let (_server, mut age) = open_shaped("postgres", pg_mock::Shape::Age);
+    let labels: Vec<String> = age
+        .children(&["social".into()])
+        .unwrap()
+        .into_iter()
+        .map(|n| n.name)
+        .collect();
+    assert!(labels.contains(&"Person".to_string()), "{labels:?}");
+    let error = exec::run(
+        &mut age,
+        "SELECT * FROM cypher('social', $$ MATCH (n:Person) RETURN n $$) AS (n agtype)",
+    )
+    .unwrap_err();
+    assert!(error.contains("dollar-quoted"), "{error}");
+    // A label's rows still read as plain SQL.
+    assert_eq!(exec::run(&mut age, "SELECT 1").unwrap().rows.len(), 1);
+}

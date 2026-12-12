@@ -474,11 +474,13 @@ impl Backend for Postgres {
 
 fn is_dialect_system_schema(name: &str) -> bool {
     // Materialize's catalogs are `mz_catalog`, `mz_internal`, `mz_introspection`
-    // and the like; RisingWave's is `rw_catalog`. (DB-040)
+    // and the like; RisingWave's is `rw_catalog`; Apache AGE keeps its graphs'
+    // bookkeeping in `ag_catalog`. (DB-040)
     name.starts_with("mz_")
         || matches!(
             name,
             "crdb_internal"
+                | "ag_catalog"
                 | "rw_catalog"
                 | "pg_extension"
                 | "pg_internal"
