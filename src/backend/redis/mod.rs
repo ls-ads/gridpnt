@@ -11,7 +11,7 @@ mod wire;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use super::{Backend, Cancel, CatalogNode, Limits, QueryLanguage, Result, ResultSet};
+use super::{Backend, Cancel, CatalogNode, Limits, QueryLanguage, Result, ResultSet, billing};
 use crate::{config, guard};
 use catalog::{KeyType, Types};
 
@@ -26,6 +26,9 @@ pub struct Redis {
     types: Types,
     /// Module and vector-set commands the server has flagged read-only.
     read_only_commands: HashSet<Vec<u8>>,
+    /// Why each command costs money, on a service that bills per command:
+    /// ElastiCache Serverless or Upstash (SAFE-008, IFACE-015).
+    statement_cost: Option<&'static str>,
 }
 
 /// Vector-set commands (Redis 8), named without a module prefix.
@@ -79,6 +82,7 @@ impl Redis {
             types_db: cfg.database,
             types: Types::new(),
             read_only_commands: HashSet::new(),
+            statement_cost: statement_cost(cfg),
         }
     }
 
@@ -113,6 +117,17 @@ impl Redis {
     }
 }
 
+/// Why each command on `cfg` costs money: a cache the person marked
+/// `serverless = on` is ElastiCache Serverless, whatever its host; any
+/// other is known by its host, if at all.
+fn statement_cost(cfg: &config::Redis) -> Option<&'static str> {
+    if cfg.serverless {
+        Some(billing::ELASTICACHE_SERVERLESS)
+    } else {
+        billing::by_host(&cfg.host)
+    }
+}
+
 fn database(name: &str) -> Result<u32> {
     name.parse().map_err(|_| "invalid Redis database number".into())
 }
@@ -123,6 +138,9 @@ impl Backend for Redis {
     }
     fn cache_name(&self) -> Option<String> {
         Some(self.label.clone())
+    }
+    fn statement_cost(&self) -> Option<&'static str> {
+        self.statement_cost
     }
     fn query_language(&self) -> QueryLanguage {
         QueryLanguage::Redis

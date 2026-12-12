@@ -132,6 +132,13 @@ rules; without one the database refuses the query.
 
 ## Notes
 
+- **Cost.** The Firebase Realtime Database bills the data each read
+  downloads, the sample the catalog reads to learn fields included. The grid's footer says so the
+  first time browsing reads one. An agent needs the `spend` power and
+  `confirm: true` for every query and for that sample; without them the
+  catalog lists only `$key` and says the fields were not sampled (see
+  [AI agents](../agents.md)). `gridpnt lsp` never reads the sample: it
+  offers fields the grid or an agent has already read.
 - **Limits.** Each query asks for one child past the row cap
   (`limitToFirst`, or `limitToLast` when the query reads from the end),
   lowering but never raising its own limit, and ordered by key unless it

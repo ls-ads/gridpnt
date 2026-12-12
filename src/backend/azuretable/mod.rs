@@ -51,6 +51,12 @@ const SAMPLE: usize = 20;
 /// The most entities the service returns in one page.
 const PAGE: usize = 1_000;
 const CATALOG_CAP: usize = 1_000;
+/// The properties every entity has, whatever else it holds.
+const SYSTEM_PROPERTIES: [(&str, &str); 3] = [
+    ("PartitionKey", "Edm.String"),
+    ("RowKey", "Edm.String"),
+    ("Timestamp", "Edm.DateTime"),
+];
 
 /// A query that names no table, on a connection without one.
 pub const NEEDS_TABLE: &str =
@@ -64,6 +70,9 @@ pub struct AzureTable {
     /// Tables to list instead of every table.
     pins: Vec<String>,
     epoch: Arc<AtomicU64>,
+    /// Whether listing a table's fields may read a sample of its documents,
+    /// which the service bills (SAFE-008).
+    sampling: bool,
 }
 
 /// Entities as the service sent them, with their keys in the order sent.
@@ -82,6 +91,7 @@ impl AzureTable {
             table,
             pins: pins.to_vec(),
             epoch: Arc::default(),
+            sampling: true,
         }
     }
 
@@ -184,8 +194,20 @@ impl AzureTable {
         Ok(names)
     }
 
-    /// A table's properties, from a sample of its entities.
+    /// A table's properties, from a sample of its entities. Without the
+    /// sample, only the three every entity has.
     fn properties(&self, table: &str) -> Result<Vec<CatalogNode>> {
+        if !self.sampling {
+            return Ok(SYSTEM_PROPERTIES
+                .iter()
+                .map(|(name, edm)| CatalogNode {
+                    name: name.to_string(),
+                    kind: NodeKind::Column,
+                    detail: edm.to_string(),
+                    has_children: false,
+                })
+                .collect());
+        }
         let sample = self.entities(table.to_string(), None, Vec::new(), SAMPLE, CATALOG_TIMEOUT)?;
         let rs = entity_table(&sample.items, &sample.order, SAMPLE);
         Ok(rs
@@ -304,6 +326,14 @@ impl Backend for AzureTable {
 
     fn statement_cost(&self) -> Option<&'static str> {
         Some(billing::AZURE_TABLE)
+    }
+
+    fn sampling_cost(&self, path: &[String]) -> Option<&'static str> {
+        matches!(path, [_]).then_some(billing::AZURE_TABLE)
+    }
+
+    fn set_sampling(&mut self, allowed: bool) {
+        self.sampling = allowed;
     }
 
     fn cache_name(&self) -> Option<String> {

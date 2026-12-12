@@ -26,6 +26,8 @@ mod firebase_mock;
 mod gcp_mock;
 #[path = "common/http_mock.rs"]
 mod http_mock;
+#[path = "common/redis_mock.rs"]
+mod redis_mock;
 #[path = "common/redshift_mock.rs"]
 mod redshift_mock;
 #[path = "common/vector_mock.rs"]
@@ -36,7 +38,9 @@ use gridpnt::backend::Backend;
 use gridpnt::backend::cloud_auth::{AwsCredentials, GcpTokenSource};
 use gridpnt::cache::CatalogCache;
 use gridpnt::config::{AgentPolicy, VectorEngine};
-use gridpnt::privacy::AgentSession;
+use gridpnt::operations;
+use gridpnt::privacy::{AgentSession, UNSAMPLED_NOTE};
+use serde_json::{Value as Json, json};
 
 fn session(backend: Box<dyn Backend>, spend: bool) -> AgentSession {
     AgentSession::with_cache(
@@ -365,4 +369,203 @@ fn a_free_database_needs_neither() {
     let sqlite = gridpnt::backend::sqlite::Sqlite::open(&db.path).unwrap();
     assert_eq!(sqlite.statement_cost(), None);
     session(Box::new(sqlite), false).run_query("SELECT 1").unwrap();
+}
+
+#[test]
+fn elasticache_serverless_bills_each_command() {
+    use gridpnt::backend::redis::Redis;
+    let server = redis_mock::FakeRedis::start();
+    let gets = || server.commands().iter().filter(|args| args[0] == b"GET").count();
+    // The mock answers on a loopback address, which no host name of
+    // ElastiCache Serverless or Upstash reaches; the connection's own
+    // `serverless = on` marks it instead. Hosts are checked in `billing`.
+    let open = || {
+        let mut settings = server.settings();
+        settings.serverless = true;
+        Box::new(Redis::from_config("cache".into(), &settings)) as Box<dyn Backend>
+    };
+    assert_each_statement_is_gated(open, "GET greeting", gets);
+    assert_eq!(
+        server.open().statement_cost(),
+        None,
+        "a Redis of one's own bills nothing"
+    );
+}
+
+/// One catalog operation, called as an MCP client calls it: its arguments
+/// checked against the tool's schema, then run.
+fn call(session: &mut AgentSession, tool: &str, args: Json) -> Json {
+    let op = operations::by_tool(tool).unwrap();
+    operations::check_arguments(op, &args).unwrap_or_else(|e| panic!("{tool}: {e}"));
+    operations::run(session, op, &args).unwrap_or_else(|e| panic!("{tool}: {e}"))
+}
+
+/// How many columns `show_table` gives for `path`, and its note on fields
+/// left unsampled.
+fn shown_columns(session: &mut AgentSession, path: &[&str], extra: Json) -> (usize, Option<String>) {
+    let mut args = json!({ "path": path });
+    if let (Some(args), Some(extra)) = (args.as_object_mut(), extra.as_object()) {
+        args.extend(extra.clone());
+    }
+    let shown = call(session, "show_table", args);
+    let columns = shown["columns"].as_array().map_or(0, Vec::len);
+    (columns, shown["fields_note"].as_str().map(String::from))
+}
+
+/// The cases every document store that samples billed documents to learn
+/// a table's fields must pass, over the MCP tools that list columns.
+/// `declared` is how many fields it knows without a billed read; `samples`
+/// counts the sample reads the mock has seen so far.
+fn assert_sampling_is_gated(
+    open: impl Fn() -> Box<dyn Backend>,
+    path: &[&str],
+    declared: usize,
+    samples: impl Fn() -> usize,
+) {
+    let owned: Vec<String> = path.iter().map(|s| s.to_string()).collect();
+    assert!(
+        open().sampling_cost(&owned).is_some(),
+        "the backend says listing the table's fields is billed"
+    );
+    let (_, parent) = path.split_last().unwrap();
+
+    // Without the spend power, confirmed or not, and with it unconfirmed,
+    // nothing billed is read: the answer is what needs no billed read, and
+    // says the fields were not sampled.
+    for (spend, confirm) in [(false, false), (false, true), (true, false)] {
+        let mut gated = session(open(), spend);
+        let extra = json!({ "confirm": confirm });
+        let (columns, note) = shown_columns(&mut gated, path, extra.clone());
+        assert_eq!(columns, declared, "spend {spend}, confirm {confirm}");
+        assert_eq!(
+            note.as_deref(),
+            Some(UNSAMPLED_NOTE),
+            "spend {spend}, confirm {confirm}"
+        );
+
+        let mut args = json!({ "path": path, "refresh": true });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let listed = call(&mut gated, "list_catalog", args);
+        assert_eq!(listed["items"].as_array().unwrap().len(), declared);
+        assert_eq!(listed["fields_note"], json!(UNSAMPLED_NOTE));
+
+        let mut args = json!({ "pattern": "e", "path": path });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let found = call(&mut gated, "search_catalog", args);
+        assert_eq!(found["fields_note"], json!(UNSAMPLED_NOTE));
+
+        // The tables themselves are listed as before, with no note.
+        let tables = call(&mut gated, "list_catalog", json!({ "path": parent }));
+        assert!(tables.get("fields_note").is_none(), "{tables}");
+    }
+    assert_eq!(samples(), 0, "no sample was read without the spend power and confirm");
+
+    // With both, the sample is read and its fields appear.
+    let mut allowed = session(open(), true);
+    let (columns, note) = shown_columns(&mut allowed, path, json!({ "confirm": true }));
+    assert!(columns > declared, "{columns} columns, sampled");
+    assert_eq!(note, None);
+    let read = samples();
+    assert!(read >= 1, "the confirmed sample was read");
+
+    // Once sampled, the fields are remembered and cost nothing to show
+    // again, confirmed or not.
+    let (again, note) = shown_columns(&mut allowed, path, json!({}));
+    assert_eq!((again, note), (columns, None));
+    assert_eq!(samples(), read, "the remembered fields read nothing billed");
+}
+
+#[test]
+fn firestore_samples_fields_only_with_spend_and_confirm() {
+    use gridpnt::backend::firestore::{Access, Auth, Firestore};
+    let server = gcp_mock::FakeGcp::start();
+    let open = || {
+        let access = Access {
+            base_url: server.url.clone(),
+            auth: Auth::Emulator(Some("Bearer owner")),
+            trust_server_certificate: false,
+        };
+        Box::new(Firestore::new("app".into(), access, "p", "(default)", &[]).unwrap()) as Box<dyn Backend>
+    };
+    let samples = || {
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path.ends_with(":runQuery"))
+            .count()
+    };
+    assert_sampling_is_gated(open, &["people"], 0, samples);
+}
+
+#[test]
+fn cosmos_samples_fields_only_with_spend_and_confirm() {
+    let server = cosmos_mock::FakeCosmos::start();
+    let samples = || {
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.method == "POST" && r.path.ends_with("/docs"))
+            .count()
+    };
+    assert_sampling_is_gated(
+        || Box::new(server.backend(None, None, &[])),
+        &["shop", "people"],
+        0,
+        samples,
+    );
+}
+
+#[test]
+fn dynamodb_samples_attributes_only_with_spend_and_confirm() {
+    use gridpnt::backend::dynamodb::{Credentials, DynamoDb};
+    let server = dynamodb_mock::FakeDynamo::start();
+    let open = || {
+        let creds = Credentials {
+            base_url: server.url.clone(),
+            region: "us-east-1".into(),
+            aws: aws(),
+            trust_server_certificate: false,
+        };
+        Box::new(DynamoDb::new("ddb".into(), creds, &[])) as Box<dyn Backend>
+    };
+    // The keys and index keys come from DescribeTable, which is free.
+    assert_sampling_is_gated(open, &["people"], 3, || server.statements().len());
+}
+
+#[test]
+fn azure_table_samples_properties_only_with_spend_and_confirm() {
+    let server = azuretable_mock::FakeTables::start();
+    let samples = || {
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path.contains("/people()"))
+            .count()
+    };
+    // PartitionKey, RowKey and Timestamp: every entity has them.
+    assert_sampling_is_gated(|| Box::new(server.backend(None)), &["people"], 3, samples);
+}
+
+#[test]
+fn firebase_samples_fields_only_with_spend_and_confirm() {
+    use gridpnt::backend::firebase::{Auth, Credentials, Firebase};
+    let server = firebase_mock::FakeFirebase::start();
+    let open = || {
+        let creds = Credentials {
+            base_url: server.url(),
+            namespace: Some(firebase_mock::NAMESPACE.into()),
+            auth: Auth::Google(GcpTokenSource::Bearer(firebase_mock::TOKEN.into())),
+            trust_server_certificate: false,
+        };
+        Box::new(Firebase::new("app".into(), creds, &[])) as Box<dyn Backend>
+    };
+    let samples = || {
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path.contains("limitToFirst"))
+            .count()
+    };
+    // `$key` is every child's own.
+    assert_sampling_is_gated(open, &["people"], 1, samples);
 }

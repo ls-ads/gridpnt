@@ -231,6 +231,12 @@ quick fix to `SCAN` or `SORT_RO`. See
 
 ## Notes
 
+- **Cost.** ElastiCache Serverless and Upstash Redis bill each command, so
+  an agent needs the `spend` power and `confirm: true` for every command it
+  sends (see [AI agents](../agents.md)). gridpnt knows them by their hosts
+  (`*.serverless.<region>.cache.amazonaws.com`, `*.upstash.io`) or by
+  `serverless = on`. Listing the catalog, which sends `SCAN` and `TYPE`,
+  is not gated.
 - **Limits.** A result keeps up to 10,000 rows (a preview 1,000) and
   16 MiB. A reply cut off there is not read to its end: the connection is
   closed and the next query opens a new one.

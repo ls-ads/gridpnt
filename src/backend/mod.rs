@@ -360,6 +360,22 @@ pub trait Backend: Send {
         None
     }
 
+    /// Why listing `path` reads billed documents: where this backend learns
+    /// a table's fields from a sample of its stored documents, on a service
+    /// that bills each read (see `billing`). An agent then needs the spend
+    /// power and confirmation before the sample is read, and the grid says
+    /// once that browsing reads them (SAFE-008, IFACE-015). `None` where
+    /// listing `path` reads nothing billed.
+    fn sampling_cost(&self, _path: &[String]) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether `children` may read a sample of billed documents to learn
+    /// fields. When not, it lists only what needs no billed read: declared
+    /// keys and the like. On until turned off, and then for the caller to
+    /// turn on again.
+    fn set_sampling(&mut self, _allowed: bool) {}
+
     /// What the warning the last statement was refused with is about, if it
     /// was refused with one. Taken, so it is read once: the next call says
     /// `None` until the backend warns again (SAFE-008).

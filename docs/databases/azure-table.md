@@ -136,6 +136,13 @@ filter goes wrong, and the filter is highlighted word by word.
 
 ## Notes
 
+- **Cost.** Azure Table storage bills each request, the sample the
+  catalog reads to learn properties included. The grid's footer says so the
+  first time browsing reads one. An agent needs the `spend` power and
+  `confirm: true` for every query and for that sample; without them the
+  catalog lists only `PartitionKey`, `RowKey` and `Timestamp` and says the fields were not sampled (see
+  [AI agents](../agents.md)). `gridpnt lsp` never reads the sample: it
+  offers fields the grid or an agent has already read.
 - **Limits.** Entities come a page at a time (up to 1,000 each), with
   `$top` set to what is still wanted, until one past the row cap (10,000
   rows, a preview 1,000) or the query's own `top`.

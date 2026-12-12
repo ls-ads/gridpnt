@@ -42,6 +42,9 @@ pub struct Firestore {
     pins: Vec<String>,
     /// Raised by cancel; a running query notices within one document.
     epoch: Arc<AtomicU64>,
+    /// Whether listing a table's fields may read a sample of its documents,
+    /// which the service bills (SAFE-008).
+    sampling: bool,
 }
 
 impl Firestore {
@@ -54,6 +57,7 @@ impl Firestore {
             root: format!("projects/{project}/databases/{database}/documents"),
             pins: pins.to_vec(),
             epoch: Arc::default(),
+            sampling: true,
         })
     }
 
@@ -115,7 +119,11 @@ impl Firestore {
     }
 
     /// Field names and the value types seen in a sample of documents.
+    /// A collection declares none, so without the sample there are none.
     fn fields(&self, collection: &str) -> Result<Vec<CatalogNode>> {
+        if !self.sampling {
+            return Ok(Vec::new());
+        }
         let text = json!({ "collection": collection, "limit": SAMPLE }).to_string();
         let query = guard::firestore::parse(&text)?;
         let body = json!({ "structuredQuery": query.structured(&self.root, SAMPLE as u32) });
@@ -188,6 +196,14 @@ impl Backend for Firestore {
 
     fn statement_cost(&self) -> Option<&'static str> {
         Some(billing::FIRESTORE)
+    }
+
+    fn sampling_cost(&self, path: &[String]) -> Option<&'static str> {
+        matches!(path, [_]).then_some(billing::FIRESTORE)
+    }
+
+    fn set_sampling(&mut self, allowed: bool) {
+        self.sampling = allowed;
     }
 
     fn cache_name(&self) -> Option<String> {

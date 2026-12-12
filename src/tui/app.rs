@@ -142,6 +142,9 @@ pub struct App {
     server_read_only_off: Option<String>,
     /// Certificate checks are off for this connection.
     tls_unverified: bool,
+    /// The footer has said that browsing this connection reads billed
+    /// documents; it says so once (SAFE-008).
+    billed_browsing_noted: bool,
     /// Keep whole statements in the audit log (`audit_statements = full`).
     full_statements: bool,
     /// Environment label such as `prod`, always shown. (SAFE-007)
@@ -233,6 +236,7 @@ impl App {
             quit: false,
             server_read_only_off: None,
             tls_unverified: false,
+            billed_browsing_noted: false,
             full_statements: false,
         }
     }
@@ -380,8 +384,19 @@ impl App {
 
     pub fn on_response(&mut self, response: Response) {
         match response {
-            Response::Children { path, result } => match result {
-                Ok(nodes) => self.catalog.insert_children(&path, nodes),
+            Response::Children { path, result, billed } => match result {
+                Ok(nodes) => {
+                    self.catalog.insert_children(&path, nodes);
+                    if let Some(reason) = billed
+                        && !self.billed_browsing_noted
+                    {
+                        self.billed_browsing_noted = true;
+                        self.message = Some((
+                            format!("browsing reads billed documents to learn fields: {reason}"),
+                            false,
+                        ));
+                    }
+                }
                 Err(error) => self.message = Some((error, true)),
             },
             Response::Skeleton { result } => match result {

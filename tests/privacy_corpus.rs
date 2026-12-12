@@ -118,12 +118,24 @@ fn run_mcp(session: &mut AgentSession, requests: &[Json]) -> String {
     String::from_utf8(raw_out).unwrap()
 }
 
-/// The same calls, each that runs statements with `confirm: true`. A
+/// The same calls, each that runs statements or lists columns with
+/// `confirm: true`. A
 /// service that bills each statement runs an agent's only with the spend
 /// power and confirmation (tests/spend_gate.rs); given both, what its
 /// statements show an agent is checked like any other's.
 fn confirmed(requests: &[Json]) -> Vec<Json> {
-    const RUN_STATEMENTS: [&str; 4] = ["run_query", "profile_table", "check_key", "check_duplicates"];
+    // The catalog tools that list columns take it too, for the billed
+    // sample of documents some stores learn fields from (SAFE-008).
+    const RUN_STATEMENTS: [&str; 8] = [
+        "run_query",
+        "profile_table",
+        "check_key",
+        "check_duplicates",
+        "list_catalog",
+        "search_catalog",
+        "show_table",
+        "show_erd",
+    ];
     requests
         .iter()
         .cloned()

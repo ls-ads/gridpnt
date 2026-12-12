@@ -56,6 +56,9 @@ pub struct Cosmos {
     pins: Vec<String>,
     /// Raised by cancel; a running operation notices within one poll.
     epoch: Arc<AtomicU64>,
+    /// Whether listing a table's fields may read a sample of its documents,
+    /// which the service bills (SAFE-008).
+    sampling: bool,
 }
 
 /// The container a query runs in.
@@ -74,6 +77,7 @@ impl Cosmos {
             container: cfg.container.clone(),
             pins: cfg.pins.clone(),
             epoch: Arc::default(),
+            sampling: true,
         }
     }
 
@@ -172,6 +176,14 @@ impl Backend for Cosmos {
 
     fn statement_cost(&self) -> Option<&'static str> {
         Some(billing::COSMOS)
+    }
+
+    fn sampling_cost(&self, path: &[String]) -> Option<&'static str> {
+        matches!(path, [_, _]).then_some(billing::COSMOS)
+    }
+
+    fn set_sampling(&mut self, allowed: bool) {
+        self.sampling = allowed;
     }
 
     fn cache_name(&self) -> Option<String> {

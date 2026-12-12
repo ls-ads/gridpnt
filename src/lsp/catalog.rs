@@ -564,6 +564,11 @@ fn run_fetcher(shared: Arc<Shared>, connection: Connection, jobs: mpsc::Receiver
         Connection::Open(backend) => Some(backend),
         Connection::ToOpen(open) => open(&shared.name).ok(),
     };
+    // The language server reads no billed sample of documents to learn a
+    // table's fields: completion is not worth a bill (SAFE-008).
+    if let Some(backend) = backend.as_mut() {
+        backend.set_sampling(false);
+    }
     for job in jobs {
         match job {
             Job::Children { path, require_relation } => {
@@ -654,6 +659,13 @@ fn list(
         return None;
     }
     let fresh = backend.children(path).ok()?;
+    // Fields listed without their billed sample are what needs no billed
+    // read: kept for this session only, never in the cache the grid and
+    // agents share, which would then never sample them. With none at all
+    // there is nothing to keep.
+    if backend.sampling_cost(path).is_some() {
+        return (!fresh.is_empty()).then_some(fresh);
+    }
     // A table always has columns: an empty list means its metadata was not
     // ready yet, so it is not remembered (see `worker::children`).
     if !(fresh.is_empty() && backend.relation_sql(path).is_some()) {
@@ -1091,5 +1103,79 @@ mod tests {
         let _ = source.describe_function("other");
         let _ = source.functions();
         assert_eq!(*lock(&asked), ["DESCRIBE FUNCTION `main`.`default`.`tax`"]);
+    }
+
+    /// A document store that learns a table's fields from a billed sample
+    /// of its documents, as Firestore or DynamoDB do.
+    struct Sampler {
+        sampling: bool,
+        sampled: Arc<AtomicBool>,
+    }
+
+    impl Backend for Sampler {
+        fn label(&self) -> String {
+            "billed".into()
+        }
+        fn children(&mut self, path: &[String]) -> crate::backend::Result<Vec<CatalogNode>> {
+            let node = |name: &str, kind| CatalogNode {
+                name: name.into(),
+                kind,
+                detail: String::new(),
+                has_children: kind == NodeKind::Table,
+            };
+            if path.is_empty() {
+                return Ok(vec![node("people", NodeKind::Table)]);
+            }
+            let mut fields = vec![node("id", NodeKind::Column)];
+            if self.sampling {
+                self.sampled.store(true, Ordering::SeqCst);
+                fields.push(node("name", NodeKind::Column));
+            }
+            Ok(fields)
+        }
+        fn sampling_cost(&self, path: &[String]) -> Option<&'static str> {
+            (path.len() == 1).then_some(crate::backend::billing::FIRESTORE)
+        }
+        fn set_sampling(&mut self, allowed: bool) {
+            self.sampling = allowed;
+        }
+        fn relation_sql(&self, path: &[String]) -> Option<String> {
+            (path.len() == 1).then(|| path[0].clone())
+        }
+        fn query(&mut self, _: &str, _: &crate::backend::Limits) -> crate::backend::Result<crate::backend::ResultSet> {
+            Ok(crate::backend::ResultSet::default())
+        }
+        fn canceller(&self) -> crate::backend::Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    /// The language server never reads billed documents to learn fields:
+    /// it lists what needs no billed read, and keeps that out of the cache
+    /// the grid and agents share, so they still sample when they may
+    /// (SAFE-008).
+    #[test]
+    fn the_language_server_never_samples_billed_documents() {
+        let sampled = Arc::new(AtomicBool::new(false));
+        let backend = Sampler {
+            sampling: true,
+            sampled: Arc::clone(&sampled),
+        };
+        let source = Source::new(
+            "billed",
+            super::super::dialect::generic(),
+            CatalogCache::default(),
+            Some(Box::new(backend)),
+            true,
+        );
+        let path = vec!["people".to_string()];
+        let fields = source.view().children(&path, Fetch::Always);
+        let names: Vec<&str> = fields.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["id"]);
+        assert!(!sampled.load(Ordering::SeqCst), "no billed sample was read");
+        assert!(
+            lock(&source.shared.cache).get(&path).is_none(),
+            "nothing unsampled was cached"
+        );
     }
 }

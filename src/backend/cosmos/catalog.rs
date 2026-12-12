@@ -86,7 +86,11 @@ impl Cosmos {
     }
 
     /// Field names and the JSON types seen in the container's first documents.
+    /// A container declares none, so without the sample there are none.
     fn fields(&self, database: &str, container: &str) -> Result<Vec<CatalogNode>> {
+        if !self.sampling {
+            return Ok(Vec::new());
+        }
         let target = Target {
             database: database.to_string(),
             container: container.to_string(),

@@ -115,6 +115,18 @@ const CONFIRM: Param = Param {
     description: "Go ahead with a statement the database warned about: one that costs money, such as starting a stopped warehouse or a large scan (which also needs the spend power), or one that loads the server. Without it such a statement is refused and nothing runs.",
 };
 
+/// Letting the catalog read a few documents to learn a table's fields,
+/// on a service that bills each read (with the spend power). `--yes` on
+/// the command line, as `CONFIRM` is (SAFE-008, IFACE-015).
+const SAMPLE: Param = Param {
+    name: "confirm",
+    shape: Shape::Flag,
+    required: false,
+    non_empty: false,
+    positional: false,
+    description: "Where a service bills each document read (Firestore, Cosmos DB, DynamoDB, Azure Table storage, the Firebase Realtime Database), read a few documents to learn a table's fields; also needs the spend power. Without it the fields are not sampled and the answer says so.",
+};
+
 const fn cursor() -> Param {
     Param {
         name: "cursor",
@@ -183,6 +195,7 @@ pub const OPERATIONS: &[Operation] = &[
                 description: "How many entries to return.",
             },
             cursor(),
+            SAMPLE,
         ],
         reads: true,
         asks_database: true,
@@ -226,6 +239,7 @@ pub const OPERATIONS: &[Operation] = &[
                 description: "How many matches to return.",
             },
             cursor(),
+            SAMPLE,
         ],
         reads: true,
         asks_database: true,
@@ -236,7 +250,7 @@ pub const OPERATIONS: &[Operation] = &[
         verb: "show",
         tool: "show_table",
         description: "The columns of a table or view: each name, and its type as the catalog shows it, with marks such as pk, not null and fk -> table where the database declares them.",
-        params: &[path(PATH, true), REFRESH],
+        params: &[path(PATH, true), REFRESH, SAMPLE],
         reads: true,
         asks_database: true,
         command_only: None,
@@ -342,6 +356,7 @@ pub const OPERATIONS: &[Operation] = &[
                 positional: false,
                 description: "The schema the tables are in, or whose every table is drawn.",
             },
+            SAMPLE,
         ],
         reads: true,
         asks_database: true,
