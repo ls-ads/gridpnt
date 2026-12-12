@@ -27,13 +27,23 @@ const RECORDED: [&str; 13] = [
 
 /// The crate names in every dependency table of Cargo.toml.
 fn direct_dependencies() -> BTreeSet<String> {
-    let manifest = std::fs::read_to_string("Cargo.toml").unwrap();
+    dependency_names(&std::fs::read_to_string("Cargo.toml").unwrap())
+}
+
+/// The crate names a manifest depends on: each `name = ...` line in a
+/// `[dependencies]`-like table (also under `[target.'cfg(...)'...]`), and
+/// each `[dependencies.name]` table of its own.
+fn dependency_names(manifest: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut in_dependencies = false;
     for line in manifest.lines() {
         let line = line.trim();
         if line.starts_with('[') {
-            in_dependencies = line.trim_end_matches(']').ends_with("dependencies");
+            let table = line.trim_start_matches('[').trim_end_matches(']');
+            in_dependencies = table.ends_with("dependencies");
+            if let Some((_, name)) = table.rsplit_once("dependencies.") {
+                names.insert(name.trim_matches('"').to_string());
+            }
             continue;
         }
         if in_dependencies && let Some((name, _)) = line.split_once('=') {
@@ -44,6 +54,19 @@ fn direct_dependencies() -> BTreeSet<String> {
         }
     }
     names
+}
+
+/// Every way Cargo.toml can name a dependency is read.
+#[test]
+fn every_form_of_dependency_table_is_read() {
+    let manifest = "[package]\nname = \"x\"\n\
+        [dependencies]\nplain = \"1\"\n\
+        [dependencies.own_table]\nversion = \"1\"\n\
+        [target.'cfg(windows)'.dependencies]\nwindows_only = \"1\"\n\
+        [target.'cfg(unix)'.dependencies.unix_table]\nversion = \"1\"\n\
+        [dev-dependencies]\nfor_tests = \"1\"\n";
+    let names: Vec<String> = dependency_names(manifest).into_iter().collect();
+    assert_eq!(names, ["for_tests", "own_table", "plain", "unix_table", "windows_only"]);
 }
 
 /// A crate added to Cargo.toml without its record fails here (ENG-002).
@@ -184,13 +207,21 @@ fn no_setting_loads_plugins_or_changes_behaviour() {
         "editor",
     ];
     let settings: Vec<&str> = gridpnt::config_cli::add_flags().iter().map(|(_, key)| *key).collect();
-    let colours = ["theme"];
     let behaving: Vec<_> = settings
         .iter()
-        .chain(colours.iter())
         .filter(|key| BEHAVIOUR.iter().any(|word| key.contains(word)))
         .collect();
     assert!(behaving.is_empty(), "settings that change behaviour: {behaving:?}");
+
+    // colors.ini refuses any key but a theme or a colour slot, so no such
+    // setting can be added there without this failing.
+    for word in BEHAVIOUR {
+        let text = format!("{word} = ./evil.so\n");
+        assert!(
+            gridpnt::tui::theme::parse_colors(&text).is_err(),
+            "colors.ini accepts `{word}`"
+        );
+    }
 
     // A setting gridpnt does not know loads nothing: the connection holds
     // no trace of it.
@@ -223,6 +254,22 @@ fn tls_trusts_the_operating_systems_store() {
             for (number, line) in text.lines().enumerate() {
                 if line.contains(".root_certs(") && !line.contains("RootCerts::PlatformVerifier") {
                     problems.push(format!("{}:{} sets other roots", path.display(), number + 1));
+                }
+            }
+            // Certificate checks are off only where the person set
+            // trust_server_certificate on that connection: the switch is
+            // on the line or the `if` just above it.
+            let lines: Vec<&str> = text.lines().collect();
+            for (number, line) in lines.iter().enumerate() {
+                if line.contains("disable_verification(") || line.contains(".dangerous()") {
+                    let nearby = &lines[number.saturating_sub(3)..=number];
+                    if !nearby.iter().any(|l| l.contains("trust")) {
+                        problems.push(format!(
+                            "{}:{} turns certificate checks off without trust_server_certificate",
+                            path.display(),
+                            number + 1
+                        ));
+                    }
                 }
             }
             if text.contains("ClientConfig::builder") && !text.contains("with_platform_verifier") {
