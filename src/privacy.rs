@@ -2034,13 +2034,19 @@ impl AgentSession {
             return Err(SafeError::own("path does not name a table or view for this backend"));
         }
         let nodes = self.load_children(path, refresh)?;
+        let allow_comments = self.policy.comments;
         let columns = self
             .agent_view(path, nodes)
             .into_iter()
             .filter(|n| n.kind == NodeKind::Column)
             .map(|n| ColumnDescription {
+                // A column's comment is content: only with the power. (CAT-001)
+                data_type: if allow_comments {
+                    n.detail
+                } else {
+                    crate::backend::without_comment(&n.detail).to_string()
+                },
                 name: n.name,
-                data_type: n.detail,
             })
             .collect();
         Ok(TableDescription {
@@ -2420,7 +2426,7 @@ impl AgentSession {
             .backend
             .relation_sql(path)
             .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
-        let catalog_columns = self.load_children(path, false)?;
+        let catalog_columns = self.column_types(path)?;
         let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
         let comparable_map: std::collections::HashMap<String, bool> = catalog_columns
             .iter()
@@ -2458,7 +2464,7 @@ impl AgentSession {
             .backend
             .relation_sql(path)
             .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
-        let catalog_columns = self.load_children(path, false)?;
+        let catalog_columns = self.column_types(path)?;
         let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
         let comparable_map: std::collections::HashMap<String, bool> = catalog_columns
             .iter()
@@ -2496,7 +2502,7 @@ impl AgentSession {
             .backend
             .relation_sql(path)
             .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
-        let catalog_columns = self.load_children(path, false)?;
+        let catalog_columns = self.column_types(path)?;
         let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
         let comparable_map: std::collections::HashMap<String, bool> = catalog_columns
             .iter()
@@ -2575,7 +2581,25 @@ impl AgentSession {
     /// mode, columns a backend named after stored values (a spreadsheet's
     /// header row, a Realtime Database's keys) are listed by position, as a
     /// query's columns are; names the backend gives itself stay. (D-024)
+    /// A table's columns with their types and marks only, no comments:
+    /// profiling reads the type to decide what it can compare, and
+    /// reports it, so a comment must neither steer nor reach it. (CAT-001)
+    fn column_types(&mut self, path: &[String]) -> Result<Vec<CatalogNode>, SafeError> {
+        let mut nodes = self.load_children(path, false)?;
+        for node in nodes.iter_mut().filter(|n| n.kind == NodeKind::Column) {
+            node.detail = crate::backend::without_comment(&node.detail).to_string();
+        }
+        Ok(nodes)
+    }
+
     fn agent_view(&self, path: &[String], mut nodes: Vec<CatalogNode>) -> Vec<CatalogNode> {
+        // A column's comment is text a person wrote: content, shown only
+        // with the power. Its type and marks stay. (CAT-001)
+        if !self.policy.comments {
+            for node in nodes.iter_mut().filter(|n| n.kind == NodeKind::Column) {
+                node.detail = crate::backend::without_comment(&node.detail).to_string();
+            }
+        }
         if self.policy.privacy && self.backend.catalog_names_from_values(path) {
             let own = self.backend.own_column_names();
             let columns = nodes.iter_mut().filter(|n| n.kind == NodeKind::Column);
@@ -2740,12 +2764,15 @@ fn visible_detail(node: &CatalogNode, allow_comments: bool) -> Option<String> {
     if node.detail.is_empty() {
         return None;
     }
-    // Column detail holds type and nullability, not a free-text comment.
-    if node.kind == NodeKind::Column || allow_comments {
-        Some(node.detail.clone())
-    } else {
-        None
+    if allow_comments {
+        return Some(node.detail.clone());
     }
+    // A column keeps its type and marks; its comment is content. (CAT-001)
+    if node.kind == NodeKind::Column {
+        let kind = crate::backend::without_comment(&node.detail);
+        return (!kind.is_empty()).then(|| kind.to_string());
+    }
+    None
 }
 
 fn proposal_status_name(status: ProposalStatus) -> &'static str {

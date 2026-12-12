@@ -175,7 +175,10 @@ impl Backend for LeakyMock {
                 CatalogNode {
                     name: "emp_id".into(),
                     kind: NodeKind::Column,
-                    detail: "bigint not null".into(),
+                    // A column's comment, as the eight backends with column
+                    // comments write it (CAT-001); a person wrote it, so it
+                    // is content.
+                    detail: format!("bigint not null -- employee note: {CANARY_COMMENT}"),
                     has_children: false,
                 },
                 CatalogNode {
@@ -353,6 +356,7 @@ fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
             // Grouping on a MAP column is refused cleanly before hitting the warehouse.
             json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"check_duplicates","arguments":{"path":["main","hr","salaries"],"columns":["tags"]}}}),
             json!({"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT duckdb_cast FROM salaries"}}}),
+            json!({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["main","hr","salaries"]}}}),
         ],
     );
 

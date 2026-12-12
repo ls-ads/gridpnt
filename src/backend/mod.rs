@@ -177,6 +177,16 @@ pub fn with_comment(detail: String, comment: Option<&str>) -> String {
     }
 }
 
+/// A column's detail without the comment [`with_comment`] added: its type
+/// and marks only. A comment is text a person wrote, so an agent without
+/// the content power sees only this. (CAT-001, AGENT-005)
+pub fn without_comment(detail: &str) -> &str {
+    if detail.starts_with("-- ") {
+        return "";
+    }
+    detail.split_once(" -- ").map_or(detail, |(kind, _)| kind)
+}
+
 /// The limits every query runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -499,5 +509,8 @@ mod comment_tests {
         assert_eq!(with_comment("int".into(), Some("   ")), "int");
         assert_eq!(with_comment("int".into(), None), "int");
         assert_eq!(with_comment(String::new(), Some("only a note")), "-- only a note");
+        assert_eq!(super::without_comment("int not null -- the id"), "int not null");
+        assert_eq!(super::without_comment("-- only a note"), "");
+        assert_eq!(super::without_comment("int"), "int");
     }
 }
