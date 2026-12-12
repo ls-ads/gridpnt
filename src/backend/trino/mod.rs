@@ -12,9 +12,12 @@
 //! - Errors carry a fixed `[Trino <errorName>]` prefix so MCP privacy mode
 //!   classifies by error name alone without inspecting user data.
 //! - Read queries run inside `START TRANSACTION READ ONLY`, rolled back
-//!   afterwards, so the server itself refuses writes too; if the server
-//!   refuses that, reads run in autocommit as before and
-//!   `server_read_only_off` says why. (SAFE-004)
+//!   afterwards, so the server itself refuses writes too. Whether the server
+//!   allows that is decided once, by the first `START`, before any query
+//!   runs in it: if the server refuses it, reads run in autocommit and
+//!   `server_read_only_off` says why. A query's own error never decides it,
+//!   and a transient failure of `START` is retried, then refuses the query.
+//!   (SAFE-004)
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -45,6 +48,11 @@ const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(30);
 /// The transaction-id header value that asks the server to allow a
 /// `START TRANSACTION` on this request.
 const NO_TRANSACTION_YET: &str = "NONE";
+/// How many times to send `START TRANSACTION READ ONLY` when the server
+/// fails transiently (HTTP 5xx, a dropped connection). (SAFE-004)
+const START_ATTEMPTS: u32 = 3;
+/// The wait before the first retry; it doubles after each one.
+const START_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HeaderDialect {
@@ -138,6 +146,9 @@ struct Pin {
 struct Running {
     next_uri: Mutex<Option<String>>,
     cancel_requested: AtomicBool,
+    /// Whether the last statement failed in a way worth retrying: an HTTP
+    /// 5xx or a dropped connection, rather than an answer from the server.
+    transient_failure: AtomicBool,
 }
 
 struct ActiveUri<'a>(&'a Running);
@@ -175,6 +186,17 @@ enum ReadOnlyStart {
     Refused(String),
 }
 
+/// Whether reads run in a read-only transaction on this connection.
+/// Decided once, by the first `START TRANSACTION READ ONLY`. (SAFE-004)
+enum ReadOnlyMode {
+    /// No `START` has been answered yet.
+    Undecided,
+    /// The server started one: every read runs in one from now on.
+    On,
+    /// The server refused it; reads run in autocommit, and this says why.
+    Off(String),
+}
+
 #[derive(Deserialize, Default, Clone)]
 #[serde(default)]
 struct TrinoColumn {
@@ -198,9 +220,8 @@ pub struct Trino {
     pins: Vec<Pin>,
     running: Arc<Running>,
     write_enabled: bool,
-    /// Why reads no longer run in a read-only transaction, once the server
-    /// refused it on this connection. (SAFE-004)
-    read_only_off: Option<String>,
+    /// Whether reads run in a read-only transaction. (SAFE-004)
+    read_only: ReadOnlyMode,
 }
 
 impl Trino {
@@ -238,7 +259,7 @@ impl Trino {
             pins,
             running: Arc::new(Running::default()),
             write_enabled: false,
-            read_only_off: None,
+            read_only: ReadOnlyMode::Undecided,
         }
     }
 
@@ -255,28 +276,47 @@ impl Trino {
 
     /// Run a read inside `START TRANSACTION READ ONLY` and roll it back
     /// afterwards, so the server refuses any write as well as gridpnt's
-    /// guard. Returns `Ok(None)` once the server has refused the
-    /// transaction, with the reason kept in `read_only_off`. (SAFE-004)
+    /// guard. Returns `Ok(None)` when the first `START` on this connection is
+    /// refused, with the reason kept in `read_only`; the read then runs in
+    /// autocommit. The read's own error is returned as it is: SQL can be
+    /// written to fail in any way, so it must never turn read-only off.
+    /// (SAFE-004)
     fn query_read_only(&mut self, sql: &str, limits: &Limits) -> Result<Option<ResultSet>> {
-        let transaction_id = match self.start_read_only(limits)? {
+        let transaction_id = match self.start_read_only_retrying(limits)? {
             ReadOnlyStart::Started(id) => id,
             ReadOnlyStart::Refused(reason) => {
-                self.read_only_off = Some(reason);
+                if matches!(self.read_only, ReadOnlyMode::On) {
+                    // Read-only worked on this connection, so a refusal now
+                    // is a failure, not a reason to drop it.
+                    return Err(format!("{reason}; the query was not run"));
+                }
+                self.read_only = ReadOnlyMode::Off(reason);
                 return Ok(None);
             }
         };
+        self.read_only = ReadOnlyMode::On;
         let result = self.run_statement(sql, limits, Some(&transaction_id));
         self.roll_back(&transaction_id);
+        result.map(|finished| Some(finished.rows))
+    }
 
-        match result {
-            Ok(finished) => Ok(Some(finished.rows)),
-            Err(err) if is_transaction_refusal(&err) => {
-                // Only the error name: the message may quote the query's data.
-                let name = error_category(&err);
-                self.read_only_off = Some(format!("Trino refused a read inside a read-only transaction ({name})"));
-                Ok(None)
+    /// `start_read_only`, sent again after a transient failure. A failure
+    /// that lasts is returned as an error, never taken as a refusal, so a
+    /// struggling server cannot turn read-only off. (SAFE-004)
+    fn start_read_only_retrying(&self, limits: &Limits) -> Result<ReadOnlyStart> {
+        let mut delay = START_RETRY_DELAY;
+        let mut attempt = 1;
+        loop {
+            match self.start_read_only(limits) {
+                Err(_) if attempt < START_ATTEMPTS && self.running.transient_failure.load(Ordering::SeqCst) => {
+                    if sleep_interruptible(delay, &self.running.cancel_requested) {
+                        return Err("cancelled".into());
+                    }
+                    delay *= 2;
+                    attempt += 1;
+                }
+                other => return other,
             }
-            Err(err) => Err(err),
         }
     }
 
@@ -288,9 +328,10 @@ impl Trino {
         };
         let finished = match self.run_statement("START TRANSACTION READ ONLY", &limits, Some(NO_TRANSACTION_YET)) {
             Ok(finished) => finished,
-            // An error the server sent back is a refusal; cancel, timeout or
-            // an unreachable server is not, and is returned as it is.
-            Err(err) if is_server_error(&err) => {
+            // An error the server answered with is a refusal. A transient
+            // failure, cancel, timeout or an unreachable server is not, and
+            // is returned as it is.
+            Err(err) if is_server_error(&err) && !self.running.transient_failure.load(Ordering::SeqCst) => {
                 // The category only: `status` shows this reason. (SAFE-004)
                 return Ok(ReadOnlyStart::Refused(format!(
                     "Trino refused START TRANSACTION READ ONLY ({})",
@@ -322,6 +363,7 @@ impl Trino {
     /// A cancel requested before this starts still applies.
     fn run_statement(&self, sql: &str, limits: &Limits, transaction_id: Option<&str>) -> Result<Finished> {
         *self.running.next_uri.lock().unwrap() = None;
+        self.running.transient_failure.store(false, Ordering::SeqCst);
         let _active = ActiveUri(&self.running);
 
         let started = Instant::now();
@@ -451,11 +493,32 @@ impl Trino {
             req = req.header(&format!("{p}-Transaction-Id"), id);
         }
         req = apply_auth(req, &self.creds.auth);
+        self.read_reply(req.send(sql), p)
+    }
 
-        let mut resp = req
-            .send(sql)
-            .map_err(|e| format!("cannot reach Trino at {}: {e}", self.creds.base_url))?;
-        parse_statement_response(&mut resp, p)
+    /// Read a reply, noting in `transient_failure` whether a failure is one
+    /// worth retrying: no answer at all, or HTTP 5xx from the coordinator or
+    /// a proxy in front of it. (SAFE-004)
+    fn read_reply(
+        &self,
+        sent: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        prefix: &str,
+    ) -> Result<StatementReply> {
+        let mut resp = match sent {
+            Ok(resp) => resp,
+            Err(e) => {
+                self.running.transient_failure.store(true, Ordering::SeqCst);
+                return Err(format!("cannot reach Trino at {}: {e}", self.creds.base_url));
+            }
+        };
+        let server_failed = resp.status().is_server_error();
+        let reply = parse_statement_response(&mut resp, prefix);
+        if let Err(err) = &reply
+            && (server_failed || err.starts_with("could not read reply"))
+        {
+            self.running.transient_failure.store(true, Ordering::SeqCst);
+        }
+        reply
     }
 
     fn get_next(&self, url: &str, transaction_id: Option<&str>) -> Result<StatementReply> {
@@ -470,11 +533,7 @@ impl Trino {
             req = req.header(&format!("{p}-Transaction-Id"), id);
         }
         req = apply_auth(req, &self.creds.auth);
-
-        let mut resp = req
-            .call()
-            .map_err(|e| format!("cannot reach Trino at {}: {e}", self.creds.base_url))?;
-        parse_statement_response(&mut resp, p)
+        self.read_reply(req.call(), p)
     }
 
     fn map_cancel_err(&self, err: String) -> String {
@@ -689,14 +748,14 @@ impl Backend for Trino {
         }
     }
 
-    /// Reads run in a read-only transaction until the server refuses one;
-    /// from then on they run in autocommit as before, which gridpnt's
-    /// statement guard already limits to a single read. (SAFE-004)
+    /// Reads run in a read-only transaction unless the server refused the
+    /// first one on this connection; then they run in autocommit, which
+    /// gridpnt's statement guard already limits to a single read. (SAFE-004)
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
         // Cleared once here, not per statement, so a cancel that lands
         // between starting the transaction and sending the read still counts.
         self.running.cancel_requested.store(false, Ordering::SeqCst);
-        if self.read_only_off.is_none()
+        if !matches!(self.read_only, ReadOnlyMode::Off(_))
             && let Some(rows) = self.query_read_only(sql, limits)?
         {
             return Ok(rows);
@@ -705,7 +764,10 @@ impl Backend for Trino {
     }
 
     fn server_read_only_off(&self) -> Option<String> {
-        self.read_only_off.clone()
+        match &self.read_only {
+            ReadOnlyMode::Off(reason) => Some(reason.clone()),
+            ReadOnlyMode::Undecided | ReadOnlyMode::On => None,
+        }
     }
 
     fn execute_write(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
@@ -795,41 +857,9 @@ fn is_server_error(err: &str) -> bool {
     err.starts_with("[Trino ") || err.starts_with("Trino returned HTTP")
 }
 
-/// Whether a query failed because of the transaction around it rather than
-/// its own SQL: `NOT_SUPPORTED`, or a message about transactions, such as a
-/// connector that only writes in autocommit. Quoted names are skipped, so a
-/// missing column called `transaction` is still the query's own error.
-/// (SAFE-004)
-fn is_transaction_refusal(err: &str) -> bool {
-    let Some(name) = trino_error_name(err) else {
-        return false;
-    };
-    if name == "NOT_SUPPORTED" {
-        return true;
-    }
-    unquoted(err)
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .any(|word| word.eq_ignore_ascii_case("transaction") || word.eq_ignore_ascii_case("transactions"))
-}
-
 /// The error name in `[Trino <name>] <message>`.
 fn trino_error_name(err: &str) -> Option<&str> {
     err.strip_prefix("[Trino ")?.split_once(']').map(|(name, _)| name)
-}
-
-/// `text` without anything inside single or double quotes.
-fn unquoted(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut open_quote: Option<char> = None;
-    for c in text.chars() {
-        match open_quote {
-            Some(q) if c == q => open_quote = None,
-            Some(_) => {}
-            None if c == '\'' || c == '"' => open_quote = Some(c),
-            None => out.push(c),
-        }
-    }
-    out
 }
 
 /// An error's name, such as `NOT_SUPPORTED`, when it is one; otherwise
@@ -1117,28 +1147,6 @@ mod tests {
             "http://127.0.0.1:8080",
             "http://evil.example.com:8080/v1/statement/queued/1"
         ));
-    }
-
-    #[test]
-    fn tells_transaction_refusals_from_query_errors() {
-        // SAFE-004: only these fall back to autocommit.
-        assert!(is_transaction_refusal(
-            "[Trino NOT_SUPPORTED] Catalog only supports writes using autocommit"
-        ));
-        assert!(is_transaction_refusal(
-            "[Trino GENERIC_INTERNAL_ERROR] Transaction already active"
-        ));
-        // The query's own errors, even when they name a `transaction` column.
-        assert!(!is_transaction_refusal(
-            "[Trino COLUMN_NOT_FOUND] Column 'transaction' cannot be resolved"
-        ));
-        assert!(!is_transaction_refusal(
-            "[Trino COLUMN_NOT_FOUND] Column transaction_id cannot be resolved"
-        ));
-        assert!(!is_transaction_refusal(
-            "[Trino SYNTAX_ERROR] line 1:8: mismatched input"
-        ));
-        assert!(!is_transaction_refusal("cancelled"));
     }
 
     #[test]

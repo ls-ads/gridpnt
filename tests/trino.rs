@@ -259,3 +259,123 @@ fn sql_error_inside_read_only_transaction_is_returned_and_rolled_back() {
         ["START TRANSACTION READ ONLY", "SELECT error_canary", "ROLLBACK"]
     );
 }
+
+/// The SQL of every POST since `before`.
+fn posts_since(server: &FakeTrino, before: usize) -> Vec<String> {
+    requests_since(server, before)
+        .into_iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| r.sql)
+        .collect()
+}
+
+/// A statement's own error inside a working read-only transaction is only
+/// that statement's error: read-only stays on and nothing runs again in
+/// autocommit, whatever the error says. (SAFE-004)
+fn assert_statement_error_keeps_read_only(sql: &str, error_name: &str) {
+    let server = FakeTrino::start();
+    let mut tr = Trino::new("tr-ro-own".into(), creds(&server.url, HeaderDialect::Trino), &[]);
+    let err = tr.query(sql, &exec::LIMITS).unwrap_err();
+    assert!(err.starts_with(&format!("[Trino {error_name}]")), "{err}");
+    assert_eq!(tr.server_read_only_off(), None);
+    assert_eq!(
+        posts_since(&server, 0),
+        ["START TRANSACTION READ ONLY", sql, "ROLLBACK"]
+    );
+    let reqs = requests_since(&server, 0);
+    let user_sql: Vec<&RecordedRequest> = reqs.iter().filter(|r| r.sql == sql).collect();
+    assert!(
+        user_sql
+            .iter()
+            .all(|r| r.transaction_header.as_deref().is_some_and(|id| id.starts_with("tx-"))),
+        "{user_sql:?}"
+    );
+
+    // The next statement still runs read-only.
+    let before = server.requests.lock().unwrap().len();
+    tr.query("SELECT exact_five", &exec::LIMITS).unwrap();
+    assert_eq!(
+        posts_since(&server, before),
+        ["START TRANSACTION READ ONLY", "SELECT exact_five", "ROLLBACK"]
+    );
+    assert_eq!(tr.server_read_only_off(), None);
+}
+
+#[test]
+fn not_supported_statement_error_does_not_turn_read_only_off() {
+    assert_statement_error_keeps_read_only("SELECT not_supported_canary", "NOT_SUPPORTED");
+}
+
+#[test]
+fn statement_error_naming_transactions_does_not_turn_read_only_off() {
+    assert_statement_error_keeps_read_only("SELECT transaction_canary", "GENERIC_INTERNAL_ERROR");
+}
+
+#[test]
+fn one_failed_start_is_retried_and_the_read_stays_read_only() {
+    // SAFE-004: a single HTTP 5xx is transient, not a refusal.
+    let server = FakeTrino::start();
+    server.fail_starts(1);
+    let mut tr = Trino::new("tr-ro-retry".into(), creds(&server.url, HeaderDialect::Trino), &[]);
+    let rows = tr.query("SELECT exact_five", &exec::LIMITS).unwrap();
+    assert_eq!(rows.rows.len(), 5);
+    assert_eq!(tr.server_read_only_off(), None);
+    assert_eq!(
+        posts_since(&server, 0),
+        [
+            "START TRANSACTION READ ONLY",
+            "START TRANSACTION READ ONLY",
+            "SELECT exact_five",
+            "ROLLBACK"
+        ]
+    );
+    let reqs = requests_since(&server, 0);
+    let read = reqs.iter().find(|r| r.sql == "SELECT exact_five").unwrap();
+    assert!(
+        read.transaction_header
+            .as_deref()
+            .is_some_and(|id| id.starts_with("tx-"))
+    );
+}
+
+#[test]
+fn start_that_keeps_failing_refuses_the_statement() {
+    // SAFE-004: never a fallback to autocommit on a transient failure.
+    let server = FakeTrino::start();
+    server.fail_starts(usize::MAX);
+    let mut tr = Trino::new("tr-ro-down".into(), creds(&server.url, HeaderDialect::Trino), &[]);
+    let err = tr.query("SELECT exact_five", &exec::LIMITS).unwrap_err();
+    assert!(err.contains("HTTP 503"), "{err}");
+    assert_eq!(tr.server_read_only_off(), None);
+    let posts = posts_since(&server, 0);
+    assert!(posts.len() > 1, "retried: {posts:?}");
+    assert!(
+        posts.iter().all(|sql| sql == "START TRANSACTION READ ONLY"),
+        "{posts:?}"
+    );
+
+    // Once the server recovers, reads run read-only again.
+    server.fail_starts(0);
+    let before = server.requests.lock().unwrap().len();
+    tr.query("SELECT exact_five", &exec::LIMITS).unwrap();
+    assert_eq!(
+        posts_since(&server, before),
+        ["START TRANSACTION READ ONLY", "SELECT exact_five", "ROLLBACK"]
+    );
+    assert_eq!(tr.server_read_only_off(), None);
+}
+
+#[test]
+fn refusal_after_read_only_worked_refuses_the_statement() {
+    // SAFE-004: decided once; a later refusal of START is an error, not a fallback.
+    let server = FakeTrino::start();
+    let mut tr = Trino::new("tr-ro-later".into(), creds(&server.url, HeaderDialect::Trino), &[]);
+    tr.query("SELECT exact_five", &exec::LIMITS).unwrap();
+    server.refuse_transactions();
+    let before = server.requests.lock().unwrap().len();
+    let err = tr.query("SELECT exact_five", &exec::LIMITS).unwrap_err();
+    assert!(err.contains("NOT_SUPPORTED"), "{err}");
+    assert!(!err.contains("autocommit"), "server text stays out: {err}");
+    assert_eq!(tr.server_read_only_off(), None);
+    assert_eq!(posts_since(&server, before), ["START TRANSACTION READ ONLY"]);
+}
