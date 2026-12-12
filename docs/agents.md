@@ -141,6 +141,19 @@ when a flag asks for a power the file does not allow. The agent sees every
 tool either way; a call that needs a power it does not hold is refused,
 naming the power.
 
+An allowance belongs to the database the connection's definition names,
+and nothing else may move it. A relative `path` on an allowed connection
+is read from the folder its `connections.ini` is in, not the folder the
+server starts in. And where a database would take its server, account,
+project or region from an environment variable when the definition leaves
+it out, such as Databricks' `host` from `DATABRICKS_HOST`, BigQuery's
+`project` from `GOOGLE_CLOUD_PROJECT` or an AWS database's `region` from
+`AWS_REGION`, `gridpnt mcp` refuses to start an allowed connection until
+the definition sets it, naming the setting and the variable. An emulator
+variable such as `SPANNER_EMULATOR_HOST` is refused while it is set,
+unless `host` is set. Credentials still come from the environment as
+before.
+
 On a sensitive connection, grant no power: the agent keeps the catalog,
 profiling and proposal tools, but cannot run queries of its own, which
 closes the slow ways of learning facts from row counts.

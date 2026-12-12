@@ -56,7 +56,10 @@ The rules:
 - `type` names are lower case, as each database page gives them.
 - `on` and `off` settings also take `true` and `false` or `yes` and `no`.
   Any other value is an error rather than a guess.
-- Write paths in full: not every setting expands `~`.
+- Write paths in full: not every setting expands `~`. A relative path is
+  read from the folder gridpnt starts in, except on a connection that
+  allows an agent a power, where it is read from the folder
+  `connections.ini` is in.
 - gridpnt ignores settings it does not know, so check the spelling of
   anything that seems to have no effect against the database's page.
 - Passwords, tokens and other secrets are refused; see

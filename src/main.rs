@@ -857,6 +857,9 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
         config::grant(&asked, &own, target)?;
         connection
     };
+    // An allowance is bound to the database the definition names, so a
+    // target the environment would fill in is refused (IFACE-009, IFACE-023).
+    config::refuse_unbound_target(&connection)?;
     let granted = asked;
     let network = reaches_network(&connection.kind);
     let dialect = lsp_dialect::for_connection(&connection.kind);
