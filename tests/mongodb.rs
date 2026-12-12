@@ -336,7 +336,17 @@ fn tls_finishes_before_authentication_and_self_signed_trust_is_opt_in() {
         ..Options::default()
     });
     let refused = authenticated_query(&server, "pencil", true, false);
-    assert!(refused.contains("certificate refused: unknown issuer"), "{refused}");
+    // The test certificate signs itself and is marked as a CA: Windows
+    // calls that an unknown issuer, the verifier on Linux and macOS a CA
+    // used as the server's own certificate. Both refuse it as untrusted;
+    // neither is about its name or its dates.
+    assert!(
+        matches!(
+            gridpnt::backend::tls::certificate_refusal(&refused),
+            Some(gridpnt::backend::tls::Refusal::UnknownIssuer | gridpnt::backend::tls::Refusal::Untrusted)
+        ),
+        "{refused}"
+    );
     assert!(server.requests().is_empty());
     assert!(authenticated_query(&server, "pencil", true, true).contains("Ada"));
 }
