@@ -1,5 +1,12 @@
-//! Append-only local audit log for statements executed through `gridpnt mcp`.
-//! (AGENT-006, D-024)
+//! Append-only local audit log of what was done to a database, and by
+//! whom (AGENT-006, IFACE-020, D-024): every operation an agent calls over
+//! MCP or the person runs on the command line, with the statement where
+//! there is one, and every statement the grid runs. Each entry names its
+//! actor: `mcp:CLIENTNAME`, `cli:terminal` or `cli:script`, or `tui`. The
+//! language server runs no statement and records nothing.
+//!
+//! The log is bounded: past [`MAX_BYTES`] the file is moved to
+//! `audit.jsonl.1`, replacing the one before, and a new one is started.
 //!
 //! Each line is one JSON object written to a user-private file outside any
 //! project directory (`$XDG_STATE_HOME/gridpnt/audit.jsonl` on Unix,
@@ -22,6 +29,8 @@ use crate::guard;
 #[derive(Debug, Clone, Serialize)]
 pub struct AuditEntry {
     pub time: String,
+    /// Who acted: see the module documentation.
+    pub actor: String,
     pub connection: String,
     pub tool: &'static str,
     pub statement: String,
@@ -34,8 +43,12 @@ pub struct AuditEntry {
     pub error: Option<String>,
 }
 
+/// How large the log grows before it is moved aside.
+pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
+
 pub struct AuditLog {
     file: Option<PathBuf>,
+    max_bytes: u64,
 }
 
 impl AuditLog {
@@ -43,17 +56,30 @@ impl AuditLog {
     pub fn default_location() -> Self {
         AuditLog {
             file: config::state_dir().map(|dir| dir.join("audit.jsonl")),
+            max_bytes: MAX_BYTES,
         }
     }
 
     /// Open an audit log at an explicit file path (for tests).
     pub fn at(file: PathBuf) -> Self {
-        AuditLog { file: Some(file) }
+        AuditLog {
+            file: Some(file),
+            max_bytes: MAX_BYTES,
+        }
     }
 
     /// Discard audit entries (for tests that do not check the log).
     pub fn disabled() -> Self {
-        AuditLog { file: None }
+        AuditLog {
+            file: None,
+            max_bytes: MAX_BYTES,
+        }
+    }
+
+    /// The size past which the log is moved aside (for tests).
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = max_bytes;
+        self
     }
 
     pub fn append(&self, entry: &AuditEntry) -> io::Result<()> {
@@ -74,6 +100,13 @@ impl AuditLog {
             make_dir.create(dir)?;
         }
 
+        // Keep the log bounded: one full file aside, one being written.
+        if std::fs::metadata(file).is_ok_and(|meta| meta.len() + line.len() as u64 > self.max_bytes) {
+            let mut aside = file.clone().into_os_string();
+            aside.push(".1");
+            std::fs::rename(file, aside)?;
+        }
+
         let mut open = OpenOptions::new();
         open.create(true).append(true);
         #[cfg(unix)]
@@ -82,6 +115,22 @@ impl AuditLog {
             open.mode(0o600);
         }
         open.open(file)?.write_all(line.as_bytes())
+    }
+}
+
+/// The actor for an MCP client by the name it gave in `initialize`: at
+/// most 64 characters, nothing that could start a line or a field of its
+/// own, and `mcp:unknown` when it gave none (convention A10).
+pub fn mcp_actor(client_name: Option<&str>) -> String {
+    let name: String = client_name
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
+        .take(64)
+        .collect();
+    match name.trim() {
+        "" => "mcp:unknown".to_string(),
+        name => format!("mcp:{name}"),
     }
 }
 

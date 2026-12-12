@@ -1686,6 +1686,8 @@ pub struct AgentSession {
     /// `write = on`: `query check` then says a write would be confirmed,
     /// rather than refused.
     writes: bool,
+    /// Who the audit log says acted (IFACE-020).
+    actor: String,
 }
 
 impl AgentSession {
@@ -1727,6 +1729,7 @@ impl AgentSession {
             warned: None,
             dialect: None,
             writes: false,
+            actor: audit::mcp_actor(None),
             row_cap: MCP_ROW_CAP,
         }
     }
@@ -1734,6 +1737,37 @@ impl AgentSession {
     pub fn with_review(mut self, review: ReviewStore) -> Self {
         self.review = review;
         self
+    }
+
+    /// Who the audit log says acts in this session.
+    pub fn set_actor(&mut self, actor: String) {
+        self.actor = actor;
+    }
+
+    pub fn with_actor(mut self, actor: String) -> Self {
+        self.actor = actor;
+        self
+    }
+
+    /// Record an operation that runs no statement of its own: its tool and
+    /// outcome, never its arguments (IFACE-020).
+    pub fn record_operation(&self, tool: &'static str, outcome: &'static str) {
+        let entry = AuditEntry {
+            time: audit::now_utc(),
+            actor: self.actor.clone(),
+            connection: self.connection.clone(),
+            tool,
+            statement: String::new(),
+            classification: "none",
+            row_count: None,
+            truncated: false,
+            elapsed_ms: 0,
+            outcome,
+            error: None,
+        };
+        if let Err(err) = self.audit.append(&entry) {
+            eprintln!("gridpnt: could not write audit log: {err}");
+        }
     }
 
     /// The connection's dialect, and whether it has `write = on`.
@@ -2561,6 +2595,7 @@ impl AgentSession {
     ) {
         let entry = AuditEntry {
             time: audit::now_utc(),
+            actor: self.actor.clone(),
             connection: self.connection.clone(),
             tool,
             statement: statement.to_string(),

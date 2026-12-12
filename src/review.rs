@@ -78,6 +78,9 @@ impl ReviewItem {
 #[derive(Debug, Deserialize)]
 struct AuditLine {
     time: String,
+    /// Who acted; logs from before actors were recorded hold only agents.
+    #[serde(default)]
+    actor: Option<String>,
     connection: String,
     tool: String,
     statement: String,
@@ -208,8 +211,15 @@ impl ReviewStore {
                 let Ok(entry) = serde_json::from_str::<AuditLine>(line) else {
                     continue;
                 };
-                // Proposals are listed from the queue itself; older logs call them propose_statement.
-                if entry.connection != connection || matches!(entry.tool.as_str(), "add_proposal" | "propose_statement")
+                // Proposals are listed from the queue itself; older logs call
+                // them propose_statement. The queue shows what agents ran,
+                // so neither the person's own statements nor an operation
+                // without a statement belongs in it.
+                let by_agent = entry.actor.as_deref().is_none_or(|actor| actor.starts_with("mcp"));
+                if entry.connection != connection
+                    || !by_agent
+                    || entry.statement.is_empty()
+                    || matches!(entry.tool.as_str(), "add_proposal" | "propose_statement")
                 {
                     continue;
                 }
@@ -331,6 +341,7 @@ mod tests {
         audit
             .append(&audit::AuditEntry {
                 time: "2026-11-29T00:00:01Z".into(),
+                actor: "mcp:test".into(),
                 connection: "dev".into(),
                 tool: "run_query",
                 statement: "SELECT count(*) FROM orders".into(),
@@ -346,6 +357,7 @@ mod tests {
         audit
             .append(&audit::AuditEntry {
                 time: "2026-11-29T00:00:02Z".into(),
+                actor: "mcp:test".into(),
                 connection: "other".into(),
                 tool: "run_query",
                 statement: "SELECT 1".into(),

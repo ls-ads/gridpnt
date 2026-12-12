@@ -156,10 +156,15 @@ the powers, and [AI agents](agents.md) the tools.
 
 ## Audit log
 
-gridpnt appends every statement an agent runs, proposes or has refused to a
-local audit log, whatever the privacy setting. That includes the statements
-gridpnt writes for the profiling tools. Queries you run yourself in the
-grid are not logged.
+gridpnt appends to a local audit log what is done to your databases, and
+by whom, whatever the privacy setting: every operation an agent calls and
+every one you run with `gridpnt NOUN VERB`, with each statement run,
+proposed or refused, including those gridpnt writes for the profiling
+tools. The statements you run in the grid are logged too, writes
+included: this is new, and stays on your machine. Browsing in the grid,
+such as a table's preview, is not logged, and neither is anything the
+language server does, since it runs no statement. No entry holds a cell
+value, and none of the database's error text.
 
 | System | File |
 |---|---|
@@ -171,10 +176,11 @@ Each line is one JSON object:
 | Field | What it holds |
 |---|---|
 | `time` | When, in UTC, such as `2026-11-28T09:14:03Z` |
+| `actor` | Who acted: `mcp:` and the name the agent's client gives (`mcp:unknown` without one), `cli:terminal` or `cli:script` for the command line, or `tui` for the grid |
 | `connection` | The connection's name |
-| `tool` | The agent's tool: `run_query`, `add_proposal`, `profile_table`, `check_key` or `check_duplicates` |
-| `statement` | The statement itself |
-| `classification` | What the check made of it: `read`, `write`, `ddl`, `session`, `multiple`, `empty` or `unknown` |
+| `tool` | The operation's MCP tool, such as `run_query` or `list_catalog`; `query` or `write` for the grid |
+| `statement` | The statement itself; empty for an operation that runs none, whose arguments are not logged |
+| `classification` | What the check made of it: `read`, `write`, `ddl`, `session`, `multiple`, `empty` or `unknown`; `none` with no statement |
 | `row_count` | Rows returned, when it ran |
 | `truncated` | Whether the result was cut short |
 | `elapsed_ms` | How long it took |
@@ -182,9 +188,11 @@ Each line is one JSON object:
 | `error` | Why it failed or was refused, when it did; a fixed message in privacy mode |
 
 On Linux and macOS the file is readable only by you, in a folder only you
-can open. gridpnt never trims or rotates it; delete it when you no longer
-need it. The grid's agent review queue (`a`) reads it to show what agents
-have run on the connection you have open.
+can open. When it passes 10 MB gridpnt moves it to `audit.jsonl.1`,
+replacing the one before, and starts a new one, so it never holds more
+than about 20 MB; delete either when you no longer need it. The grid's
+agent review queue (`a`) reads it to show what agents have run on the
+connection you have open; nothing gives an agent what you ran.
 
 ## Files gridpnt keeps
 

@@ -7,6 +7,12 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **The audit log names who acted** (IFACE-020): each entry has an `actor`,
+  `mcp:CLIENTNAME` for an agent, `cli:terminal` or `cli:script` for the
+  command line, `tui` for the grid. Every operation from an agent or the
+  command line is logged, without its arguments, and so is each statement
+  you run in the grid, writes included, but never a cell value. The log
+  moves aside at 10 MB, keeping one older file.
 - **`gridpnt query format`, `query check` and `erd show`** (IFACE-002,
   IFACE-003), each an MCP tool too (`format_query`, `check_query`,
   `show_erd`). `query format` and `query check` run the language server's

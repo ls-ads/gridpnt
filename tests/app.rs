@@ -836,6 +836,7 @@ fn agent_review_overlay_shows_proposals_and_runs_edits_or_rejects_them() {
     audit
         .append(&AuditEntry {
             time: "2026-11-29T10:00:00Z".into(),
+            actor: "mcp:test".into(),
             connection: "dev_db".into(),
             tool: "run_query",
             statement: "SELECT name FROM people WHERE id = 2".into(),

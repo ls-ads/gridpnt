@@ -17,6 +17,8 @@ use super::catalog::Catalog;
 use super::grid::Grid;
 use super::text;
 use super::theme::Theme;
+use crate::audit::{self, AuditEntry, AuditLog};
+use crate::backend::ResultSet;
 use crate::erd::Diagram;
 use crate::export::{self, Format};
 use crate::guard::{self, QueryLanguage};
@@ -133,6 +135,11 @@ pub struct App {
     /// Which classifier checks queries typed at `:`. (D-032)
     language: QueryLanguage,
     review_store: ReviewStore,
+    /// Where the statements this grid runs are recorded (IFACE-020).
+    audit: AuditLog,
+    /// The statement running now, to record when it finishes; `None` for
+    /// browsing, such as a table's preview, which is not recorded.
+    logged: Option<String>,
     theme: Theme,
     focus: Focus,
     catalog: Catalog,
@@ -172,6 +179,8 @@ impl App {
             write_enabled: false,
             language: QueryLanguage::Sql,
             review_store: ReviewStore::disabled(),
+            audit: AuditLog::disabled(),
+            logged: None,
             theme,
             focus: Focus::Catalog,
             catalog: Catalog::default(),
@@ -205,6 +214,12 @@ impl App {
     /// The query language of the connection, so `:` checks the right rules.
     pub fn with_language(mut self, language: QueryLanguage) -> Self {
         self.language = language;
+        self
+    }
+
+    /// Record each statement this grid runs in `audit`.
+    pub fn with_audit(mut self, audit: AuditLog) -> Self {
+        self.audit = audit;
         self
     }
 
@@ -247,6 +262,7 @@ impl App {
             }
             Response::Ran { result, elapsed } => {
                 self.running = false;
+                self.record(&result, elapsed);
                 match result {
                     Ok(rows) => {
                         self.grid.set_result(rows, elapsed);
@@ -266,6 +282,30 @@ impl App {
                 Err(error) => self.message = Some((error, true)),
             },
         }
+    }
+
+    /// Record the statement that just finished, if it was one the person
+    /// ran rather than browsing: its class, row count and outcome, never a
+    /// cell value or the database's error text.
+    fn record(&mut self, result: &Result<ResultSet, String>, elapsed: std::time::Duration) {
+        let Some(statement) = self.logged.take() else {
+            return;
+        };
+        let kind = guard::classify_in(self.language, &statement).kind;
+        let entry = AuditEntry {
+            time: audit::now_utc(),
+            actor: "tui".into(),
+            connection: self.label.clone(),
+            tool: if self.running_write { "write" } else { "query" },
+            statement,
+            classification: audit::kind_name(kind),
+            row_count: result.as_ref().ok().map(|rows| rows.rows.len()),
+            truncated: result.as_ref().is_ok_and(|rows| rows.truncated),
+            elapsed_ms: elapsed.as_millis(),
+            outcome: if result.is_ok() { "ok" } else { "error" },
+            error: None,
+        };
+        let _ = self.audit.append(&entry);
     }
 
     /// SQL sent from another program on this machine, such as an editor.
@@ -897,6 +937,10 @@ impl App {
         }
         self.running = true;
         self.running_write = matches!(request, Request::RunWrite { .. });
+        self.logged = match &request {
+            Request::Run { sql } | Request::RunWrite { sql } => Some(sql.clone()),
+            _ => None,
+        };
         self.focus_result = focus_result;
         self.message = Some(("running… Ctrl-c cancels".into(), false));
         self.requests.push(request);

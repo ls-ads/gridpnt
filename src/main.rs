@@ -387,6 +387,7 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     )
     .with_network(network)
     .with_dialect(dialect, writes)
+    .with_actor(command_line_actor())
     .as_the_person();
     let id = args.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
     let value = match op.tool {
@@ -401,14 +402,19 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
                 &mut std::io::stderr(),
                 terminal,
                 &mut write,
-            )?
+            )
         }
         "reject_proposal" => {
             use std::io::IsTerminal;
-            proposal_cli::reject(&mut session, id, std::io::stdin().is_terminal())?
+            proposal_cli::reject(&mut session, id, std::io::stdin().is_terminal())
         }
-        _ => operations::run(&mut session, op, &args).map_err(|e| e.as_str().to_string())?,
+        _ => operations::run(&mut session, op, &args).map_err(|e| e.as_str().to_string()),
     };
+    // The table's operations record themselves; these are run here.
+    if op.command_only.is_some() {
+        session.record_operation(op.tool, if value.is_ok() { "ok" } else { "error" });
+    }
+    let value = value?;
     if json_out {
         println!("{value}");
     } else {
@@ -425,6 +431,17 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
         return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Who the audit log says ran a command: the person at a terminal, or a
+/// script (the family's pair of values).
+fn command_line_actor() -> String {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        "cli:terminal".into()
+    } else {
+        "cli:script".into()
+    }
 }
 
 /// Run a write the person confirmed, on a handle opened for writing: only

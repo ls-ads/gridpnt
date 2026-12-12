@@ -78,7 +78,10 @@ fn handle_request(session: &mut AgentSession, request: &Json) -> Option<Json> {
     }
 }
 
-fn initialize(session: &AgentSession, params: &Json) -> Json {
+fn initialize(session: &mut AgentSession, params: &Json) -> Json {
+    // The audit log names the client by what it calls itself (A10).
+    let client = params.pointer("/clientInfo/name").and_then(Json::as_str);
+    session.set_actor(crate::audit::mcp_actor(client));
     let requested = params.get("protocolVersion").and_then(Json::as_str);
     let version = requested
         .filter(|v| SUPPORTED_VERSIONS.contains(v))

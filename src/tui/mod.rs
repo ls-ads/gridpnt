@@ -42,7 +42,8 @@ pub fn run(backend: Box<dyn Backend>, env: Option<String>, write_enabled: bool, 
     let mut app = App::with_theme(label.clone(), env, theme)
         .with_write_enabled(write_enabled)
         .with_language(language)
-        .with_review_store(ReviewStore::default_location());
+        .with_review_store(ReviewStore::default_location())
+        .with_audit(crate::audit::AuditLog::default_location());
     let (sender, inbox) = mpsc::channel::<Message>();
 
     // Accept statements from `gridpnt send`. If listening is not possible

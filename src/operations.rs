@@ -654,7 +654,20 @@ pub fn run(session: &mut AgentSession, op: &Operation, args: &Json) -> Result<Js
     session.set_confirm(args.get("confirm").and_then(Json::as_bool).unwrap_or(false));
     let result = run_confirmed(session, op, args);
     session.set_confirm(false);
+    if !writes_its_statements(op) {
+        session.record_operation(op.tool, if result.is_ok() { "ok" } else { "error" });
+    }
     result
+}
+
+/// Whether an operation's own statements reach the audit log already, so
+/// it needs no entry of its own: running and proposing queries, and the
+/// profiling, which runs its aggregates as statements.
+pub fn writes_its_statements(op: &Operation) -> bool {
+    matches!(
+        op.tool,
+        "run_query" | "add_proposal" | "profile_table" | "check_key" | "check_duplicates"
+    )
 }
 
 fn run_confirmed(session: &mut AgentSession, op: &Operation, args: &Json) -> Result<Json, SafeError> {
