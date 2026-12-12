@@ -5,7 +5,6 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
 
 use crate::private_file::TempFile;
-use std::process::Command;
 
 use super::rows::BYTE_LIMIT;
 use super::{Operation, Result, ResultSet, Sql, Value};
@@ -147,7 +146,7 @@ impl Cli {
 impl Sql for Cli {
     fn run(&mut self, sql: &str, cap: usize, read_only: bool, op: &Operation) -> Result<ResultSet> {
         let sql = statement(sql)?;
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = crate::backend::proxy::command(&self.program);
         let mut batch = None;
         let end = if read_only { "ROLLBACK" } else { "COMMIT" };
         let (name, input) = match &self.client {

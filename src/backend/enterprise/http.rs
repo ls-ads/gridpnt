@@ -31,6 +31,9 @@ impl Http {
             .build();
         Self(Agent::new_with_config(
             Agent::config_builder()
+                // The proxy the definition names, never one an allowed
+                // connection's environment would choose (IFACE-023).
+                .proxy(crate::backend::proxy::for_agent())
                 .tls_config(tls)
                 .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
                 .max_redirects(0)

@@ -89,6 +89,9 @@ pub fn agent(trust_server_certificate: bool) -> ureq::Agent {
         .build();
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
+            // The proxy the definition names, never one an allowed
+            // connection's environment would choose (IFACE-023).
+            .proxy(crate::backend::proxy::for_agent())
             .tls_config(tls)
             .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
             .max_redirects(0)

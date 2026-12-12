@@ -13,7 +13,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ring::hmac;
@@ -374,7 +373,7 @@ struct AwsExportedCreds {
 
 fn aws_cli_export_credentials(profile: Option<&str>) -> Result<AwsCredentials> {
     let program = if cfg!(windows) { "aws.cmd" } else { "aws" };
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::backend::proxy::command(program);
     cmd.args(["configure", "export-credentials", "--format", "process"]);
     if let Some(p) = profile {
         cmd.args(["--profile", p]);
@@ -670,7 +669,7 @@ fn exchange_oauth_form(agent: &Agent, token_uri: &str, form_body: &str) -> Resul
 
 fn gcloud_access_token() -> Result<String> {
     let program = if cfg!(windows) { "gcloud.cmd" } else { "gcloud" };
-    let out = Command::new(program)
+    let out = crate::backend::proxy::command(program)
         .args(["auth", "print-access-token"])
         .output()
         .map_err(|e| {

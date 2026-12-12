@@ -13,7 +13,6 @@
 //! A token is only ever used with the host it was configured for, so a
 //! token for one workspace is never sent to another.
 
-use std::process::Command;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -183,6 +182,9 @@ struct OAuthTokenReply {
 fn oauth_m2m_token(host: &str, client_id: &str, client_secret: &str) -> Result<String> {
     let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
     let config = Agent::config_builder()
+        // The proxy the definition names, never one an allowed
+        // connection's environment would choose (IFACE-023).
+        .proxy(crate::backend::proxy::for_agent())
         .tls_config(tls)
         .timeout_global(Some(Duration::from_secs(30)))
         .http_status_as_error(false)
@@ -256,7 +258,7 @@ fn cli_token(host: &str, profile: Option<&str>) -> Result<String> {
         None => ("--host", host),
     };
     let login = format!("databricks auth login {flag} {target}");
-    match Command::new("databricks")
+    match crate::backend::proxy::command("databricks")
         .args(["auth", "token", flag, target, "--output", "json"])
         .output()
     {

@@ -2,9 +2,12 @@
 //! start instead of waiting for the network, or for a large local file to
 //! be read. (CAT-003, PERF-001)
 //!
-//! Only names, types, and comments are stored: what the catalog tree
-//! shows. Query results are never written to disk, and the file is
-//! readable by its owner only.
+//! Only names and types are stored. A comment is text a person wrote, so
+//! it is never written to disk: the grid shows comments from the live
+//! listing, and a copy read back from disk has none, whoever wrote it.
+//! Query results are never written either. On Linux and macOS the file is
+//! readable by its owner only; on Windows it lives in the person's Local
+//! AppData folder and takes that folder's permissions.
 //!
 //! A local file's catalog carries a stamp of the file (see
 //! `Backend::catalog_stamp`). The copy is used only while the stamp still
@@ -20,7 +23,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend::CatalogNode;
+use crate::backend::{CatalogNode, NodeKind};
 use crate::config;
 
 /// Separates the parts of a catalog path in a cache key. A control
@@ -48,13 +51,34 @@ struct Stored {
 }
 
 /// Read a cache file's text: the current form, or the bare listings that
-/// gridpnt wrote before stamps existed.
+/// gridpnt wrote before stamps existed. Any comment in it is dropped, so a
+/// file written before comments were left out, or planted, gives none.
 fn parse(text: &str) -> Option<Stored> {
-    serde_json::from_str::<Stored>(text).ok().or_else(|| {
+    let mut stored = serde_json::from_str::<Stored>(text).ok().or_else(|| {
         serde_json::from_str(text)
             .ok()
             .map(|listings| Stored { stamp: None, listings })
-    })
+    })?;
+    for nodes in stored.listings.values_mut() {
+        *nodes = names_and_types(nodes);
+    }
+    Some(stored)
+}
+
+/// `nodes` with every comment taken out: a column keeps its type and
+/// marks, and anything else keeps no detail, since its detail is its
+/// comment. (CAT-001)
+fn names_and_types(nodes: &[CatalogNode]) -> Vec<CatalogNode> {
+    nodes
+        .iter()
+        .map(|node| CatalogNode {
+            detail: match node.kind {
+                NodeKind::Column => crate::backend::without_comment(&node.detail).to_string(),
+                _ => String::new(),
+            },
+            ..node.clone()
+        })
+        .collect()
 }
 
 impl CatalogCache {
@@ -201,15 +225,21 @@ impl CatalogCache {
         Some(self.file.as_ref()?.with_extension("read-only-off"))
     }
 
+    /// Write the listings to disk, names and types only; those in memory
+    /// keep their comments for this process.
     fn save(&mut self) {
         let Some(file) = &self.file else { return };
         let stored = Stored {
             stamp: self.stamp.clone(),
-            listings: std::mem::take(&mut self.listings),
+            listings: self
+                .listings
+                .iter()
+                .map(|(path, nodes)| (path.clone(), names_and_types(nodes)))
+                .collect(),
         };
-        let text = serde_json::to_string(&stored);
-        self.listings = stored.listings;
-        let Ok(text) = text else { return };
+        let Ok(text) = serde_json::to_string(&stored) else {
+            return;
+        };
         // Write beside the real file and then rename over it, so a crash
         // part-way through cannot leave a half-written cache.
         let draft = file.with_extension("json.tmp");
@@ -355,6 +385,43 @@ mod tests {
         let note = file.with_extension("read-only-off");
         let mode = std::fs::metadata(&note).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{mode:o}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file holds names and types, never a comment: a comment is text a
+    /// person wrote, and the grid shows it from the live listing. (CAT-001)
+    #[test]
+    fn a_written_cache_holds_no_comment_text() {
+        use crate::backend::{CatalogNode, NodeKind};
+        let dir = std::env::temp_dir().join(format!("gridpnt-cache-comments-{}", std::process::id()));
+        let file = dir.join("catalog-commented.json");
+        let mut cache = CatalogCache::unread(file.clone());
+        let mut commented = table("orders");
+        commented.detail = "the table's own note".into();
+        let column = CatalogNode {
+            name: "id".into(),
+            kind: NodeKind::Column,
+            detail: "bigint not null -- the customer's secret".into(),
+            has_children: false,
+        };
+        cache.put(&[], &[commented]);
+        cache.put(&["orders".into()], &[column]);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("secret") && !text.contains("own note"), "{text}");
+        assert!(text.contains("bigint not null"), "{text}");
+        // What this process listed live still carries the comment.
+        assert_eq!(
+            cache.get(&["orders".into()]).unwrap()[0].detail,
+            "bigint not null -- the customer's secret"
+        );
+
+        // A file written before, or planted, with comments gives none.
+        std::fs::write(
+            &file,
+            r#"{"":[{"name":"id","kind":"Column","detail":"int -- planted words","has_children":false}]}"#,
+        )
+        .unwrap();
+        assert_eq!(CatalogCache::at(file).get(&[]).unwrap()[0].detail, "int");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

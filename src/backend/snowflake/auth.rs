@@ -119,14 +119,16 @@ pub struct SnowflakeProfiles {
     pub profiles: Vec<Profile>,
 }
 
-/// Resolve credentials and defaults from the real environment and `~/.snowflake/`.
-pub fn from_system(connection: &config::Snowflake) -> Result<Credentials> {
+/// Resolve credentials and defaults from the real environment and
+/// `~/.snowflake/`. `bound` is set for a connection with an agent
+/// allowance, whose target comes from its definition alone (`resolve`).
+pub fn from_system(connection: &config::Snowflake, bound: bool) -> Result<Credentials> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let home = var("SNOWFLAKE_HOME")
         .map(PathBuf::from)
         .or_else(|| config::home_dir().map(|h| h.join(".snowflake")));
     let parsed = load_profiles(home.as_deref());
-    resolve(connection, &var, &parsed)
+    resolve(connection, &var, &parsed, bound)
 }
 
 fn load_profiles(dir: Option<&Path>) -> SnowflakeProfiles {
@@ -255,10 +257,19 @@ fn unquote_toml(raw: &str) -> String {
 }
 
 /// Pure credential resolution, separated for deterministic unit tests.
+///
+/// With `bound` (an allowed connection), a profile and the environment may
+/// still sign the connection in, with a token, key file, user or password,
+/// but the account, database, schema, role and warehouse come from the
+/// definition alone: the role decides what may be read and the warehouse
+/// what is billed, so they are the target, not the credential. A variable
+/// that would set one is refused before this (`config::bound`); a
+/// profile's value is not used. (IFACE-009, IFACE-023)
 pub fn resolve(
     connection: &config::Snowflake,
     var: &dyn Fn(&str) -> Option<String>,
     profiles: &SnowflakeProfiles,
+    bound: bool,
 ) -> Result<Credentials> {
     let explicit_profile = connection.profile.as_deref();
     let profile_name = explicit_profile
@@ -299,8 +310,8 @@ pub fn resolve(
     let account = connection
         .account
         .clone()
-        .or_else(|| profile_account.clone())
-        .or_else(|| env_account.clone());
+        .or_else(|| profile_account.clone().filter(|_| !bound))
+        .or_else(|| env_account.clone().filter(|_| !bound));
 
     let host = if let Some(h) = &connection.host {
         normalise_host(h)?
@@ -321,6 +332,10 @@ pub fn resolve(
     let matching_profile = profile.filter(|_| profile_host.as_ref().is_none_or(|h| *h == host));
     let env_matches_host = env_host.as_ref().is_none_or(|h| *h == host);
 
+    // Where the database, schema, role and warehouse may come from when
+    // the definition leaves them out: a matching profile, unless bound.
+    let target_profile = matching_profile.filter(|_| !bound);
+
     let user = connection
         .user
         .clone()
@@ -329,23 +344,23 @@ pub fn resolve(
     let warehouse = connection
         .warehouse
         .clone()
-        .or_else(|| matching_profile.and_then(|p| p.get("warehouse")).map(str::to_string))
-        .or_else(|| var("SNOWFLAKE_WAREHOUSE").filter(|_| env_matches_host));
+        .or_else(|| target_profile.and_then(|p| p.get("warehouse")).map(str::to_string))
+        .or_else(|| var("SNOWFLAKE_WAREHOUSE").filter(|_| env_matches_host && !bound));
     let role = connection
         .role
         .clone()
-        .or_else(|| matching_profile.and_then(|p| p.get("role")).map(str::to_string))
-        .or_else(|| var("SNOWFLAKE_ROLE").filter(|_| env_matches_host));
+        .or_else(|| target_profile.and_then(|p| p.get("role")).map(str::to_string))
+        .or_else(|| var("SNOWFLAKE_ROLE").filter(|_| env_matches_host && !bound));
     let database = connection
         .database
         .clone()
-        .or_else(|| matching_profile.and_then(|p| p.get("database")).map(str::to_string))
-        .or_else(|| var("SNOWFLAKE_DATABASE").filter(|_| env_matches_host));
+        .or_else(|| target_profile.and_then(|p| p.get("database")).map(str::to_string))
+        .or_else(|| var("SNOWFLAKE_DATABASE").filter(|_| env_matches_host && !bound));
     let schema = connection
         .schema
         .clone()
-        .or_else(|| matching_profile.and_then(|p| p.get("schema")).map(str::to_string))
-        .or_else(|| var("SNOWFLAKE_SCHEMA").filter(|_| env_matches_host));
+        .or_else(|| target_profile.and_then(|p| p.get("schema")).map(str::to_string))
+        .or_else(|| var("SNOWFLAKE_SCHEMA").filter(|_| env_matches_host && !bound));
 
     let key_file = connection
         .private_key_file
@@ -806,7 +821,7 @@ token = "free-pat"
             profile: Some("free".into()),
             ..Default::default()
         };
-        let err = resolve(&cfg, &|_| None, &profiles).unwrap_err();
+        let err = resolve(&cfg, &|_| None, &profiles, false).unwrap_err();
         assert!(err.contains("no Snowflake credentials"), "{err}");
 
         let ok_cfg = config::Snowflake {
@@ -814,8 +829,46 @@ token = "free-pat"
             profile: Some("free".into()),
             ..Default::default()
         };
-        let creds = resolve(&ok_cfg, &|_| None, &profiles).unwrap();
+        let creds = resolve(&ok_cfg, &|_| None, &profiles, false).unwrap();
         assert_eq!(creds.source, TokenSource::Pat("free-pat".into()));
+    }
+
+    /// Bound to its definition, a connection takes its sign-in from a
+    /// profile or the environment, and its target from neither.
+    #[test]
+    fn a_bound_connection_signs_in_from_a_profile_but_takes_no_target_from_it() {
+        let profiles = parse_snowflake_toml(
+            r#"
+default_connection_name = "work"
+[work]
+account = "org-acct"
+user = "ann"
+token = "work-pat"
+role = "PROFILE_ROLE"
+warehouse = "PROFILE_WH"
+database = "PROFILE_DB"
+schema = "PROFILE_SCHEMA"
+"#,
+        );
+        let env = |name: &str| match name {
+            "SNOWFLAKE_ROLE" => Some("ENV_ROLE".to_string()),
+            "SNOWFLAKE_DATABASE" => Some("ENV_DB".to_string()),
+            _ => None,
+        };
+        let cfg = config::Snowflake {
+            account: Some("org-acct".into()),
+            warehouse: Some("OWN_WH".into()),
+            ..Default::default()
+        };
+        let bound = resolve(&cfg, &env, &profiles, true).unwrap();
+        assert_eq!(bound.source, TokenSource::Pat("work-pat".into()));
+        assert_eq!(bound.warehouse.as_deref(), Some("OWN_WH"));
+        assert_eq!((bound.role, bound.database, bound.schema), (None, None, None));
+
+        // Without an allowance both still fill what the definition leaves.
+        let free = resolve(&cfg, &env, &profiles, false).unwrap();
+        assert_eq!(free.role.as_deref(), Some("PROFILE_ROLE"));
+        assert_eq!(free.database.as_deref(), Some("PROFILE_DB"));
     }
 
     #[test]
@@ -838,7 +891,7 @@ private_key_file = "/tmp/old.p8"
             profile: Some("my.prod".into()),
             ..Default::default()
         };
-        let creds = resolve(&cfg, &|_| None, &profiles).unwrap();
+        let creds = resolve(&cfg, &|_| None, &profiles, false).unwrap();
         assert_eq!(creds.source, TokenSource::Pat("pat-123".into()));
 
         // Legacy SNOWFLAKE_PRIVATE_KEY_PATH env var works alongside SNOWFLAKE_PRIVATE_KEY_FILE.
@@ -851,7 +904,7 @@ private_key_file = "/tmp/old.p8"
             "SNOWFLAKE_PRIVATE_KEY_PATH" => Some("/tmp/legacy.p8".into()),
             _ => None,
         };
-        let creds = resolve(&env_cfg, &env_var, &SnowflakeProfiles::default()).unwrap();
+        let creds = resolve(&env_cfg, &env_var, &SnowflakeProfiles::default(), false).unwrap();
         assert!(matches!(creds.source, TokenSource::KeyPair { .. }));
     }
 }

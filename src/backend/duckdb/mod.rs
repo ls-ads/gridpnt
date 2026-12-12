@@ -709,7 +709,7 @@ impl DuckDb {
         time_limit: Duration,
         temp_dir: &Path,
     ) -> Result<(Command, Option<Vec<u8>>)> {
-        let mut cmd = Command::new("duckdb");
+        let mut cmd = crate::backend::proxy::command("duckdb");
         match &self.source {
             Source::Database { path, .. } => cmd.arg(path).arg("-readonly"),
             Source::MotherDuck { .. } | Source::DataFile { .. } | Source::Catalog(_) => cmd.arg(":memory:"),

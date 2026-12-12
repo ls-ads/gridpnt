@@ -39,6 +39,9 @@ impl Client {
     pub fn new(credentials: Credentials) -> Self {
         let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
         let config = Agent::config_builder()
+            // The proxy the definition names, never one an allowed
+            // connection's environment would choose (IFACE-023).
+            .proxy(crate::backend::proxy::for_agent())
             .tls_config(tls)
             .timeout_global(Some(REQUEST_TIMEOUT))
             // Error statuses are read here so their message can be shown.

@@ -671,6 +671,7 @@ fn resolve(target: &str) -> Result<Connection, String> {
         tls_unverified: false,
         tls: "off",
         audit_full_statements: false,
+        proxy: None,
         addresses: vec![target.to_string()],
         kind: if gridpnt::backend::access::recognizes(path) {
             Kind::Access {
@@ -688,6 +689,8 @@ fn resolve(target: &str) -> Result<Connection, String> {
 /// `allow_write` is `true` only for the interactive TUI (never for `mcp`/`lsp`,
 /// enforcing `AGENT-002` at the backend handle level).
 fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
+    // An allowed connection's target comes from its definition alone.
+    let bound = config::allowed(&connection);
     let Connection {
         name,
         env,
@@ -697,8 +700,14 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         tls,
         audit_full_statements,
         addresses,
+        proxy,
         ..
     } = connection;
+    // A proxy the definition names carries its traffic whatever the
+    // environment says (`gridpnt mcp` binds an allowed connection's first).
+    if proxy.is_some() {
+        gridpnt::backend::proxy::bind(proxy.as_deref())?;
+    }
     let write_enabled = allow_write && write;
     let backend: Box<dyn Backend> = match kind {
         Kind::Sqlite { path } => {
@@ -722,7 +731,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
             )
         }
         Kind::Snowflake(settings) => {
-            let credentials = snowflake::auth::from_system(&settings)?;
+            let credentials = snowflake::auth::from_system(&settings, bound)?;
             Box::new(Snowflake::new(name.clone(), credentials, &settings.pins).with_write_enabled(write_enabled))
         }
         Kind::ClickHouse(settings) => {
@@ -884,6 +893,16 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     // An allowance is bound to the database the definition names, so a
     // target the environment would fill in is refused (IFACE-009, IFACE-023).
     config::refuse_unbound_target(&connection)?;
+    if config::allowed(&connection) {
+        // Its traffic goes through the proxy its definition names, or none:
+        // never one a project's MCP configuration names in HTTPS_PROXY and
+        // the like, which would see where every request goes (IFACE-023).
+        gridpnt::backend::proxy::bind(connection.proxy.as_deref())?;
+        // Its catalog cache is read from the folder the operating system
+        // reports, never one GRIDPNT_HOME or XDG_CACHE_HOME points at,
+        // where a planted catalog could feed the agent names.
+        config::pin_os_cache();
+    }
     let granted = asked;
     let network = reaches_network(&connection.kind);
     let dialect = lsp_dialect::for_connection(&connection.kind);

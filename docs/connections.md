@@ -81,6 +81,7 @@ connection, and `gridpnt config check` cannot report them.
 | `pin` | The only parts of the catalog to list, separated by commas. See [Pins](#pins). | Everything |
 | `write` | `on` lets you run confirmed writes in the grid. See [Write mode](#write-mode). | `off` |
 | `allow` | The powers `gridpnt mcp` may grant an AI agent here. See [Privacy mode](#privacy-mode). | `none` |
+| `proxy` | The HTTP proxy for this connection, such as `http://proxy.example.com:3128`, in place of the proxy variables. See [Proxies](#proxies). | The variables' |
 
 ### Pins
 
@@ -235,12 +236,33 @@ The proxy must be an HTTP proxy; SOCKS proxies are not supported. A proxy
 that inspects TLS works when its root certificate is in your operating
 system's trust store.
 
+A connection can name its own proxy instead, in `proxy`:
+
+```ini
+[warehouse]
+type = snowflake
+account = myorg-myaccount
+proxy = http://proxy.example.com:3128
+```
+
+Then every request for it goes through that proxy, whatever the variables
+say, `NO_PROXY` included. The URL holds no user name or password. A
+connection that [allows an agent a power](#privacy-mode) never follows the
+variables under `gridpnt mcp`, since a project's MCP configuration can set
+them for the server it starts, and a proxy sees where each request goes:
+it uses the proxy its `proxy` names, or none. Changing `proxy` on such a
+connection asks you to type its name, as pointing it at another database
+does. The language server, which can open several connections at once,
+refuses a second one that names a different proxy.
+
 Connections over a database's own protocol (PostgreSQL, MySQL, SQL Server,
 Cassandra, MongoDB, Redis, Firebird, and Hive over TCP) go straight to the
 server and ignore these variables. To reach one through a jump host, use an
 SSH tunnel, and set `tls_server_name` to the name on the server's
 certificate. Programs that gridpnt starts, such as DuckDB or a cloud's
-command line, follow their own proxy settings.
+command line, follow their own proxy settings; when a connection names a
+`proxy`, or allows an agent a power, gridpnt starts them without the proxy
+variables, so they reach the network directly or by their own settings.
 
 ## Environment labels
 
@@ -332,6 +354,15 @@ flag and the file it read. It reads that file from the folder your
 operating system gives as yours, never from a folder named by
 `APPDATA`, `XDG_CONFIG_HOME` or `HOME`, which a project's own MCP
 configuration could set; when the system cannot say, no power is granted.
+
+A connection that allows a power is bound to the database its definition
+names, and `gridpnt mcp` takes nothing that decides where it points from
+the environment. It refuses to start while a variable would fill in part
+of the target, such as `SNOWFLAKE_ROLE` or `AWS_PROFILE`, until the
+definition names it; it ignores the proxy variables; it ignores the
+database, schema, role and warehouse in a Snowflake profile; and it reads
+the catalog cache only from the folder your operating system reports.
+[AI agents](agents.md#privacy-mode) has the details.
 
 The agent always sees every tool. A call that needs a power it does not
 hold is refused with the power's name, and the server's instructions list
