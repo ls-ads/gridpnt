@@ -456,9 +456,12 @@ impl Session {
                 }
                 f(conn)
             });
+            // A certificate refused, read by its reason, or a handshake that
+            // failed some other way: either way the node is not followed.
             if by_certificate
                 && let Err(e) = &outcome
-                && e.starts_with("Redis TLS handshake failed")
+                && (crate::backend::tls::certificate_refusal(e).is_some()
+                    || e.starts_with("Redis TLS handshake failed"))
             {
                 return Err(format!(
                     "refusing to follow the Redis redirect to `{shown}`: its certificate does not verify for `{name}`, and it is not listed in the connection's `nodes` setting"
