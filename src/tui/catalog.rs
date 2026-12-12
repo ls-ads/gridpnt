@@ -148,6 +148,23 @@ impl Catalog {
         }
     }
 
+    /// The names of the rows loaded under `collection` (its fields, and
+    /// theirs), or under any top-level row when `None`: the audit log keeps
+    /// a JSON key that is one of them. (AGENT-006)
+    pub fn names_under(&self, collection: Option<&str>) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter(|row| {
+                let parent = &row.path[..row.path.len().saturating_sub(1)];
+                match collection {
+                    Some(collection) => parent.iter().any(|name| name == collection),
+                    None => !parent.is_empty(),
+                }
+            })
+            .map(|row| row.node.name.clone())
+            .collect()
+    }
+
     /// Put freshly fetched children under the row at `parent`.
     /// An empty `parent` means these are the top-level rows.
     pub fn insert_children(&mut self, parent: &[String], nodes: Vec<CatalogNode>) {

@@ -332,6 +332,22 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The audit log keeps no value hidden in a name, a bare word or a key**
+  (AGENT-006, IFACE-020): a double-quoted token is masked in SQLite, MySQL,
+  BigQuery, ClickHouse, Databricks and SQL Server, where it can be a string;
+  a statement that sets or carries a credential (`CREATE`/`ALTER USER`,
+  `ROLE` or `LOGIN`, `IDENTIFIED BY`, `SET PASSWORD`, DuckDB's
+  `CREATE SECRET`, `CREATE CREDENTIAL`, `CREDENTIALS` and key clauses,
+  Redis `AUTH`, `HELLO`, `ACL`, `CONFIG`, `MIGRATE`) and data loaded inline
+  (ClickHouse `INSERT ... FORMAT`, an `INSERT` with no `VALUES`,
+  `COPY ... FROM STDIN`) keep only their kind; and a JSON key is kept only
+  when it is the language's own or a field the cached catalog knows for the
+  collection read.
+- An error read with content no longer names the connection's own host
+  when its definition writes it inside a URL or with a port, nor another
+  host in its domain, whatever the suffix (IFACE-023).
+- The refusal on a host that may bill, which names `--billed off`, no
+  longer has a run of spaces in the middle (SAFE-008).
 - A server certificate the operating system's trust store refuses is reported as a certificate failure, to the person and to an agent, from every HTTP backend; Trino no longer takes it for a network failure and retries it.
 - **The audit log keeps no literal a dialect writes its own way**
   (AGENT-006, IFACE-020): a statement keeps its shape with `?` for each

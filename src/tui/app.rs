@@ -449,7 +449,7 @@ impl App {
                 let dialect = self
                     .dialect
                     .unwrap_or_else(|| crate::lsp::dialect::for_language(self.language));
-                audit::without_literals(dialect, &statement)
+                audit::without_literals_knowing(dialect, &statement, &|collection| self.catalog.names_under(collection))
             },
             classification: audit::kind_name(kind),
             row_count: result.as_ref().ok().map(|rows| rows.rows.len()),

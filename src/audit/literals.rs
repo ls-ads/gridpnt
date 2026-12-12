@@ -13,17 +13,29 @@
 //!   lexer for that dialect, and only when the guard's stricter lexer
 //!   accepts the text too (it refuses every form dialects read
 //!   differently: `\'`, `$$`, nested comments, `#`, `//`);
-//! - one JSON value, read by the guard's strict JSON reader: keys stay,
-//!   values go;
+//! - one JSON value, read by the guard's strict JSON reader: values go,
+//!   and so does every key but an operator and a field the catalog
+//!   already knows for the collection read, since a key can be a value
+//!   too (a map keyed by e-mail address);
 //! - a Redis command, read by the guard's own reader: the command word
 //!   stays, each argument is `?`;
 //! - an A1 cell range, which holds no value, when the guard reads it as one.
+//!
+//! Some statements keep only their kind even where their literals can be
+//! read, because a bare word or a quoted name in them may be the value: a
+//! statement that sets or carries a credential (a password, a secret, a
+//! key, a token), and data loaded inline rather than as a `VALUES` list.
 //!
 //! Everything else keeps only its kind: the first keyword or command word
 //! and its length, such as `SELECT (63 characters)`.
 
 use crate::guard::{self, QueryLanguage as L};
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
 use crate::lsp::dialect::Dialect;
+use crate::lsp::json::lang::{self as json_lang, Language};
+use crate::lsp::json::schema::{Object, Shape};
 use crate::lsp::sql::dialects;
 use crate::lsp::sql::lexer;
 use crate::lsp::sql::syntax as sql;
@@ -47,14 +59,22 @@ pub const MASKED_SQL: &[&str] = &[
     "clickhouse",
 ];
 
+/// Dialects where a double-quoted token can be a string: MySQL, BigQuery
+/// and Spark always, SQLite when no column has the name, ClickHouse and
+/// SQL Server by a setting. Their lexers may read it as a name; the log
+/// takes it for a value.
+const DOUBLE_QUOTE_STRINGS: &[&str] = &["sqlite", "mysql", "googlesql", "clickhouse", "spark", "tsql"];
+
 /// `text` as the audit log keeps it for a connection in `dialect`.
-pub fn shape(dialect: &Dialect, text: &str) -> String {
+/// `fields` names the fields the catalog already knows for a collection,
+/// or for every cached one when given `None`.
+pub fn shape(dialect: &Dialect, text: &str, fields: &dyn Fn(Option<&str>) -> Vec<String>) -> String {
     let masked = match dialect.language {
         L::Sql if MASKED_SQL.contains(&dialect.id) => sql_shape(dialect.id, text),
         L::Firestore | L::Mango | L::Vector | L::Etcd | L::AzureTable | L::Meilisearch | L::Rtdb | L::Mql => {
-            json_shape(text)
+            json_shape(dialect.language, text, fields)
         }
-        L::Solr if text.trim_start().starts_with('{') => json_shape(text),
+        L::Solr if text.trim_start().starts_with('{') => json_shape(dialect.language, text, fields),
         L::Redis => redis_shape(text),
         L::A1 => guard::a1::parse(text).ok().map(|_| text.to_string()),
         _ => None,
@@ -148,14 +168,99 @@ fn sql_shape(id: &str, text: &str) -> Option<String> {
         return None;
     }
     let profile = dialects::profile(id);
+    let double_quote_strings = DOUBLE_QUOTE_STRINGS.contains(&id);
     let mut parts = Vec::new();
+    // The words of each statement, upper-cased, to tell what it does.
+    let mut statements: Vec<Vec<String>> = vec![Vec::new()];
     let mut at = 0;
     for lexeme in lexer::lex_with(text, &profile.lexing, profile.grammar) {
         let piece = text.get(at..at + lexeme.len)?;
         at += lexeme.len;
-        parts.push(sql_part(lexeme.kind, piece)?);
+        let part = match sql_part(lexeme.kind, piece)? {
+            Part::Kept(name) if double_quote_strings && name.starts_with('"') => Part::Value,
+            part => part,
+        };
+        match lexeme.kind {
+            SyntaxKind::SEPARATOR if piece == ";" => statements.push(Vec::new()),
+            sql::IDENT | sql::KEYWORD | sql::SOFT_KEYWORD | sql::FUNCTION_NAME | sql::TYPE_WORD => {
+                statements.last_mut()?.push(piece.to_ascii_uppercase());
+            }
+            _ => {}
+        }
+        parts.push(part);
+    }
+    if statements
+        .iter()
+        .any(|words| carries_credential(words) || loads_inline(words))
+    {
+        return None;
     }
     Some(render(&parts))
+}
+
+/// Parts of a word that name a credential, as in `PASSWORD`,
+/// `IDENTIFIED BY`, `CREDENTIALS = (...)`, `SECRET_ACCESS_KEY` or
+/// `SESSION_TOKEN`.
+const CREDENTIAL_PARTS: &[&str] = &[
+    "PASSWORD",
+    "PASSWD",
+    "IDENTIFIED",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "SECRET",
+    "SECRETS",
+    "TOKEN",
+];
+
+/// What a `CREATE` or `ALTER` makes or changes that holds a credential:
+/// `CREATE USER`, `ALTER ROLE`, `CREATE LOGIN`, `CREATE USER MAPPING`,
+/// `CREATE COLUMN MASTER KEY`, DuckDB's `CREATE SECRET`.
+const CREDENTIAL_OBJECTS: &[&str] = &[
+    "USER",
+    "ROLE",
+    "LOGIN",
+    "GROUP",
+    "KEY",
+    "SECRET",
+    "CREDENTIAL",
+    "MAPPING",
+];
+
+/// Whether a statement's words say it sets or carries a credential: a
+/// word with a credential part (a `_KEY` part counts too, as in
+/// `AWS_KEY_ID`), or a `CREATE` or `ALTER` of a user, role, login, key or
+/// secret. A column called `password` or `api_key` makes a statement keep
+/// only its kind too: that loses its shape, never a value.
+fn carries_credential(words: &[String]) -> bool {
+    let credential_word = |word: &String| {
+        let parts: Vec<&str> = word.split('_').collect();
+        parts.iter().any(|part| CREDENTIAL_PARTS.contains(part)) || (parts.len() > 1 && parts.contains(&"KEY"))
+    };
+    if words.iter().any(credential_word) {
+        return true;
+    }
+    // The object follows `CREATE` or `ALTER`, after words such as
+    // `OR REPLACE`, `PERSISTENT` or `DATABASE SCOPED`.
+    matches!(words.first().map(String::as_str), Some("CREATE" | "ALTER"))
+        && words[1..]
+            .iter()
+            .take(4)
+            .any(|word| CREDENTIAL_OBJECTS.contains(&word.as_str()))
+}
+
+/// Whether a statement loads data written inline, where a row's values may
+/// be bare words: ClickHouse's `INSERT ... FORMAT CSV` with its rows after
+/// it, an `INSERT` with no `VALUES`, query or `SET` to hold its values, and
+/// `COPY ... FROM STDIN` with the rows after it.
+fn loads_inline(words: &[String]) -> bool {
+    let has = |word: &str| words.iter().any(|w| w == word);
+    match words.first().map(String::as_str) {
+        Some("INSERT" | "REPLACE" | "UPSERT") => {
+            has("FORMAT") || !(has("VALUES") || has("VALUE") || has("SELECT") || has("SET"))
+        }
+        Some("COPY") => has("STDIN"),
+        _ => false,
+    }
 }
 
 fn sql_part(kind: SyntaxKind, piece: &str) -> Option<Part<'_>> {
@@ -235,16 +340,136 @@ fn render(parts: &[Part<'_>]) -> String {
     out
 }
 
-/// One JSON value with its keys kept and every value `?` (a string
-/// `"?"`); an array of values alone is `[?]`.
-fn json_shape(text: &str) -> Option<String> {
+/// One JSON value with every value `?` (a string `"?"`), and every key
+/// `"?"` but those [`kept_key`] allows; an array of values alone is `[?]`.
+fn json_shape(language: L, text: &str, fields: &dyn Fn(Option<&str>) -> Vec<String>) -> Option<String> {
     let value = guard::json::parse(text).ok()?;
+    let schema = json_lang::of(language)?;
+    let known: BTreeSet<String> = fields(collection_read(schema, &value).as_deref()).into_iter().collect();
+    let keys = Keys {
+        words: vocabulary(language),
+        known: &known,
+    };
     let mut out = String::new();
-    json_into(&value, &mut out);
+    json_into(&value, &keys, &mut out);
     Some(out)
 }
 
-fn json_into(value: &guard::json::Json, out: &mut String) {
+/// The keys a JSON statement may keep.
+struct Keys<'a> {
+    /// Every key the language itself defines.
+    words: &'a BTreeSet<&'static str>,
+    /// The fields the catalog knows for the collection read.
+    known: &'a BTreeSet<String>,
+}
+
+impl Keys<'_> {
+    /// Whether `key` is an operator (`$` and a name, or a key the language
+    /// defines) or a field the catalog knows, alone or as a dotted path of
+    /// known fields. Any other key may be a value.
+    fn kept(&self, key: &str) -> bool {
+        let operator = key
+            .strip_prefix('$')
+            .is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        operator
+            || self.words.contains(key)
+            || self.known.contains(key)
+            || (key.contains('.') && key.split('.').all(|part| self.known.contains(part)))
+    }
+}
+
+/// The collection (table, index ...) a JSON statement reads, by the
+/// language's own key for it, or a MongoDB command document's first key.
+fn collection_read(schema: &Language, value: &guard::json::Json) -> Option<String> {
+    use guard::json::Json;
+    let Json::Object(pairs) = value else {
+        return None;
+    };
+    let named = |key: &str| {
+        pairs.iter().find_map(|(name, value)| match value {
+            Json::String(text) if name == key => Some(text.clone()),
+            _ => None,
+        })
+    };
+    match schema.container_key {
+        // A Realtime Database path's first key is what the catalog lists.
+        Some(key) if schema.container == "node" => {
+            named(key).map(|path| path.split('/').next().unwrap_or("").to_string())
+        }
+        Some(key) => named(key),
+        None => match pairs.first() {
+            Some((_, Json::String(collection))) if schema.root.commands().is_some() => Some(collection.clone()),
+            _ => None,
+        },
+    }
+}
+
+/// Every key a JSON language defines anywhere in its schema: its options,
+/// operators and command names.
+fn vocabulary(language: L) -> &'static BTreeSet<&'static str> {
+    static ALL: OnceLock<Vec<(L, BTreeSet<&'static str>)>> = OnceLock::new();
+    static NONE: BTreeSet<&'static str> = BTreeSet::new();
+    let all = ALL.get_or_init(|| {
+        json_lang::ALL
+            .iter()
+            .filter_map(|&language| {
+                let schema = json_lang::of(language)?;
+                let mut words = BTreeSet::new();
+                shape_words(schema.root, &mut words, &mut Vec::new());
+                Some((language, words))
+            })
+            .collect()
+    });
+    all.iter()
+        .find(|(l, _)| *l == language)
+        .map_or(&NONE, |(_, words)| words)
+}
+
+fn shape_words(shape: Shape, words: &mut BTreeSet<&'static str>, seen: &mut Vec<usize>) {
+    // Schemas refer to themselves (a query inside `$and`, an expression
+    // inside an expression): each part is walked once, known by address.
+    let address = match shape {
+        Shape::Object(object) => object as *const Object as usize,
+        Shape::List(item) => item as *const Shape as usize,
+        Shape::Tuple(items) | Shape::Either(items) => items.as_ptr() as usize,
+        Shape::Command(commands) => commands.as_ptr() as usize,
+        _ => return,
+    };
+    if seen.contains(&address) {
+        return;
+    }
+    seen.push(address);
+    match shape {
+        Shape::Object(object) => {
+            for key in object.keys {
+                words.insert(key.name);
+                shape_words(key.value, words, seen);
+            }
+            if let Some(other) = object.other {
+                shape_words(*other.value, words, seen);
+            }
+        }
+        Shape::List(item) => shape_words(*item, words, seen),
+        Shape::Tuple(items) | Shape::Either(items) => {
+            for item in items {
+                shape_words(*item, words, seen);
+            }
+        }
+        Shape::Command(commands) => {
+            for command in commands {
+                words.insert(command.name);
+                shape_words(command.target, words, seen);
+                for option in command.options {
+                    words.insert(option.name);
+                    shape_words(option.value, words, seen);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn json_into(value: &guard::json::Json, keys: &Keys<'_>, out: &mut String) {
     use guard::json::Json;
     match value {
         Json::String(_) => out.push_str("\"?\""),
@@ -258,7 +483,7 @@ fn json_into(value: &guard::json::Json, out: &mut String) {
                 if n > 0 {
                     out.push(',');
                 }
-                json_into(item, out);
+                json_into(item, keys, out);
             }
             out.push(']');
         }
@@ -268,14 +493,23 @@ fn json_into(value: &guard::json::Json, out: &mut String) {
                 if n > 0 {
                     out.push(',');
                 }
-                out.push_str(&serde_json::Value::String(key.clone()).to_string());
+                if keys.kept(key) {
+                    out.push_str(&serde_json::Value::String(key.clone()).to_string());
+                } else {
+                    out.push_str("\"?\"");
+                }
                 out.push(':');
-                json_into(item, out);
+                json_into(item, keys, out);
             }
             out.push('}');
         }
     }
 }
+
+/// Redis commands that set or carry a credential: `AUTH`, `HELLO ...
+/// AUTH`, `ACL SETUSER`, `CONFIG SET requirepass`, `MIGRATE ... AUTH`.
+/// They keep only their kind.
+const REDIS_CREDENTIAL_COMMANDS: &[&str] = &["AUTH", "HELLO", "ACL", "CONFIG", "MIGRATE"];
 
 /// A Redis command: its word, then `?` for each argument, key or value.
 fn redis_shape(text: &str) -> Option<String> {
@@ -283,6 +517,12 @@ fn redis_shape(text: &str) -> Option<String> {
     let (command, rest) = arguments.split_first()?;
     let command = std::str::from_utf8(command).ok()?;
     redis_command(command)?;
+    if REDIS_CREDENTIAL_COMMANDS
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(command))
+    {
+        return None;
+    }
     Some(
         std::iter::once(command)
             .chain(rest.iter().map(|_| "?"))
