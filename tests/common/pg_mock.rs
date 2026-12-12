@@ -494,6 +494,13 @@ fn execute_fake(
         );
     }
 
+    // 400 rows of 60,000 bytes: past the shared byte budget (PERF-003).
+    if upper.contains("WIDE_ROWS") {
+        let wide = "x".repeat(60_000);
+        let rows: Vec<Vec<Option<&str>>> = (0..400).map(|_| vec![Some(wide.as_str())]).collect();
+        return send_result(s, &[("w", 25)], &rows, max_rows);
+    }
+
     // Many-rows / exact-rows conformance queries
     if upper.contains("MANY_ROWS") {
         let owned: Vec<String> = (1..=10).map(|n| n.to_string()).collect();

@@ -597,6 +597,16 @@ fn handle_client<S: Read + Write>(mut stream: S, state: Arc<SharedState>) -> std
             continue;
         }
 
+        // 400 rows of 60,000 bytes: past the shared byte budget (PERF-003).
+        if upper.contains("WIDE_ROWS") {
+            let cols = [col_def("w", types::TYPE_VAR_STRING, 45, 0)];
+            let wide = "x".repeat(60_000);
+            let count = select_limit.map_or(400, |lim| lim.min(400));
+            let rows: Vec<Vec<Option<&[u8]>>> = (0..count).map(|_| vec![Some(wide.as_bytes())]).collect();
+            write_resultset(&mut stream, cmd_seq + 1, &cols, &rows)?;
+            continue;
+        }
+
         if upper.contains("MANY_ROWS") {
             let cols = [col_def("n", types::TYPE_LONG, 63, 0)];
             let all: Vec<String> = (1..=10).map(|i| i.to_string()).collect();

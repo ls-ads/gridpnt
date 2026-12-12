@@ -417,3 +417,20 @@ fn an_rds_login_without_the_aws_program_names_mysql_pwd() {
         "{stderr}"
     );
 }
+
+/// Wide rows stop at the shared byte budget, and the rest are read and
+/// dropped so the connection stays usable (PERF-003).
+#[test]
+fn wide_results_stop_at_the_byte_budget() {
+    let server = FakeMysql::start("good-pw");
+    let mut db = connect_mock(server.port, Some("good-pw"), Some(SslMode::Prefer), Vec::new(), false).unwrap();
+    let wide = exec::run(&mut db, "SELECT w FROM wide_rows").unwrap();
+    let most = gridpnt::backend::RESULT_BYTE_BUDGET / 60_000;
+    assert!(wide.truncated);
+    assert!(
+        wide.rows.len() <= most && wide.rows.len() >= most - 1,
+        "{} rows kept",
+        wide.rows.len()
+    );
+    assert_eq!(exec::run(&mut db, "SELECT 1").unwrap().rows, [[Value::Integer(1)]]);
+}

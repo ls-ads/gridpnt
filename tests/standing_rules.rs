@@ -265,3 +265,42 @@ fn the_public_basics_are_in_place() {
         "{version}"
     );
 }
+
+/// Every HTTP reply is read with a size limit (PERF-003): either an explicit
+/// `with_config().limit(...)`, or ureq's own `read_to_string`/`read_json`,
+/// which stop at 10 MB. An unlimited reader would let one reply grow memory
+/// without bound.
+#[test]
+fn every_http_reply_is_read_with_a_size_limit() {
+    let unlimited = [
+        ".as_reader()",
+        ".into_reader()",
+        "with_config().reader()",
+        "with_config().read_to_vec()",
+    ];
+    let mut problems = Vec::new();
+    let mut pending = vec![Path::new("src").to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (number, line) in text.lines().enumerate() {
+                if unlimited.iter().any(|reader| line.contains(reader)) {
+                    problems.push(format!(
+                        "{}:{} reads a reply without a limit",
+                        path.display(),
+                        number + 1
+                    ));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

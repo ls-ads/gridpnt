@@ -315,3 +315,20 @@ fn token_logins_need_tls_and_are_refused_before_a_token_is_minted() {
         }
     }
 }
+
+/// Wide rows stop at the shared byte budget, and the rest are read and
+/// dropped so the connection stays usable (PERF-003).
+#[test]
+fn wide_results_stop_at_the_byte_budget() {
+    let server = FakePg::start(AuthMode::Trust, "");
+    let mut db = connect_mock(server.port, Some(SslMode::Disable), Vec::new()).unwrap();
+    let wide = exec::run(&mut db, "SELECT w FROM wide_rows").unwrap();
+    let most = gridpnt::backend::RESULT_BYTE_BUDGET / 60_000;
+    assert!(wide.truncated);
+    assert!(
+        wide.rows.len() <= most && wide.rows.len() >= most - 1,
+        "{} rows kept",
+        wide.rows.len()
+    );
+    assert_eq!(exec::run(&mut db, "SELECT 1").unwrap().rows, [[Value::Integer(1)]]);
+}
