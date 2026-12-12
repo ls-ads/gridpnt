@@ -883,6 +883,25 @@ fn every_operation_answers_alike_on_both_faces_and_is_recorded() {
                 value.as_object_mut().unwrap().remove("proposal_id");
             }
         }
+        // Each face times its own run, so the time is compared for
+        // presence only, wherever it sits in the answer.
+        fn without_time(value: &mut Json) -> usize {
+            let mut found = 0;
+            match value {
+                Json::Object(map) => {
+                    found += usize::from(map.remove("elapsed_ms").is_some());
+                    found += map.values_mut().map(without_time).sum::<usize>();
+                }
+                Json::Array(items) => found += items.iter_mut().map(without_time).sum::<usize>(),
+                _ => {}
+            }
+            found
+        }
+        assert_eq!(
+            without_time(&mut printed),
+            without_time(&mut returned),
+            "{tool}: elapsed_ms"
+        );
         assert_eq!(printed, returned, "{tool}");
         answer
     };
