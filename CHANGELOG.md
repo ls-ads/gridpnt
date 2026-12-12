@@ -358,6 +358,11 @@ This project follows [Semantic Versioning](https://semver.org/).
 - **A warehouse that stopped is warned about again** (SAFE-008): Databricks
   and Snowflake ask the warehouse's state before every statement, so one
   confirmed earlier that has since stopped is not restarted unasked.
+- **A large SQLite file opens at once the second time** (PERF-001): its
+  list of tables is remembered, and used only while the file is
+  unchanged; the grid reads the file again in the background after
+  drawing. Opening a file no longer reads its whole schema first. The
+  catalog cache is now readable only by you on Linux and macOS.
 - **`--budget` is refused where it cannot be held** (IFACE-015): for any
   database but BigQuery it is a usage error naming the database, rather
   than silently ignored.

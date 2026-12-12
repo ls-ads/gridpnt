@@ -86,8 +86,14 @@ See [Safety](../safety.md).
   same read-only checks. A confirmed write or DDL statement runs alone in a
   `BEGIN IMMEDIATE` transaction, and the checks come back straight after.
   Opening a file by its path never allows writes.
-- **Catalog.** Listing a SQLite file is instant, so nothing is remembered
-  between runs.
+- **Catalog.** The list of tables is remembered between runs, so a file
+  of many tables shows at once. The copy is used only while the file's
+  schema version (in its header), size and modification time, and those
+  of its `-wal` file, are what they were when it was read; any difference
+  means the file is read afresh. The grid also reads the file again in the
+  background once it has drawn, so a change shows within moments. The
+  first open of a file with many thousands of tables waits for SQLite to
+  read its whole schema.
 
 ## See also
 

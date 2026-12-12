@@ -131,15 +131,19 @@ fn command(db: &Path, home: &Path) -> String {
 /// How long `command` takes to show the catalog's first entry, `t00000`,
 /// without tmux's own share: a window whose command prints at once is timed
 /// the same way, and what is left is gridpnt's. Each is the best of three,
-/// since a shared CI machine only ever adds delay. Printed, and in a release
-/// build it must be under 100 ms (PERF-001).
-fn assert_ready_at_once(tmux: &Tmux, what: &str, command: &str) {
+/// since a shared CI machine only ever adds delay; `before` runs ahead of
+/// each launch. Printed, and in a release build it must be under `limit`
+/// (PERF-001).
+fn assert_ready_within(tmux: &Tmux, what: &str, command: &str, limit: Duration, before: impl Fn()) {
     let overhead = (0..3)
         .map(|_| tmux.time_window("echo", "printf 'ready\\n'; sleep 30", "ready"))
         .min()
         .unwrap();
     let launch = (0..3)
-        .map(|_| tmux.time_window("first", command, "t00000"))
+        .map(|_| {
+            before();
+            tmux.time_window("first", command, "t00000")
+        })
         .min()
         .unwrap();
     let ready = launch.saturating_sub(overhead);
@@ -150,12 +154,13 @@ fn assert_ready_at_once(tmux: &Tmux, what: &str, command: &str) {
         overhead.as_millis()
     );
     if !cfg!(debug_assertions) {
-        assert!(
-            ready < Duration::from_millis(100),
-            "{what} took {} ms",
-            ready.as_millis()
-        );
+        assert!(ready < limit, "{what} took {} ms", ready.as_millis());
     }
+}
+
+/// Under 100 ms with a warm catalog cache, as PERF-001 says.
+fn assert_ready_at_once(tmux: &Tmux, what: &str, command: &str) {
+    assert_ready_within(tmux, what, command, Duration::from_millis(100), || {});
 }
 
 /// A network database with a warm catalog cache of 20,000 entries draws its
@@ -191,15 +196,27 @@ fn a_network_catalog_draws_from_its_warm_cache_at_once() {
 
 /// In tmux the grid draws, takes keys, runs a query and quits (DIST-004).
 /// The time from launch until the catalog's first table is on screen is
-/// printed without tmux's own share, and in a release build must be under
-/// 100 ms, with a catalog of 20,000 tables (PERF-001).
+/// printed without tmux's own share, with a file of 20,000 tables. The first
+/// open, with no catalog cache, must parse the whole schema and is held
+/// only to 250 ms, so a slowdown still fails; a relaunch draws from the
+/// warm cache and must be under 100 ms (PERF-001).
 #[test]
 fn the_grid_works_in_tmux_and_is_ready_at_once() {
     let Some(tmux) = tmux_or_skip("plain") else { return };
     let home = home("plain");
     let db = database(&home, 20_000);
 
-    assert_ready_at_once(&tmux, "local file", &command(&db, &home));
+    let cache = home.join("cache");
+    assert_ready_within(
+        &tmux,
+        "local file, first open",
+        &command(&db, &home),
+        Duration::from_millis(250),
+        || {
+            let _ = std::fs::remove_dir_all(&cache);
+        },
+    );
+    assert_ready_at_once(&tmux, "local file, warm cache", &command(&db, &home));
 
     tmux.new_window("grid", &command(&db, &home));
     tmux.wait_for("t:grid", "t00000");

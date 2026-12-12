@@ -262,6 +262,14 @@ pub trait Backend: Send {
         None
     }
 
+    /// For a catalog read from a local file: a fingerprint of the file that
+    /// changes whenever its listing may have, cheap enough to take before
+    /// every listing. A remembered listing is used only while it matches.
+    /// `None` for a server, whose cache is refreshed by asking. (PERF-001)
+    fn catalog_stamp(&self) -> Option<String> {
+        None
+    }
+
     /// The catalog entries directly under `path`. An empty path is the root.
     /// Called only when the user opens that part of the tree.
     fn children(&mut self, path: &[String]) -> Result<Vec<CatalogNode>>;

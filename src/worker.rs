@@ -127,6 +127,8 @@ pub fn children(
     let Some(cache) = cache else {
         return backend.children(path);
     };
+    // A local file's listing is remembered only while the file is unchanged.
+    cache.hold_to(backend.catalog_stamp().as_deref());
     if !refresh && let Some(remembered) = cache.get(path) {
         return Ok(remembered);
     }
@@ -256,5 +258,46 @@ mod tests {
             "SELECT\n    order_id,\n    `delete`,\n    `first name`\nFROM `main`.`sales`.`orders`\nLIMIT 100"
         );
         assert!(guard::classify(&sql).allowed_read_only());
+    }
+
+    /// A local file's catalog comes from the cache while the file is
+    /// unchanged, and from the file once its schema changes (PERF-001).
+    #[test]
+    fn a_local_files_cached_listing_gives_way_when_the_file_changes() {
+        use crate::backend::sqlite::Sqlite;
+        let dir = std::env::temp_dir().join(format!("gridpnt-worker-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("people.db");
+        let _ = std::fs::remove_file(&path);
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch("CREATE TABLE people (id INTEGER)").unwrap();
+
+        let mut db = Sqlite::open(&path).unwrap();
+        let mut cache = CatalogCache::unread(dir.join("catalog.json"));
+        let names = |db: &mut Sqlite, cache: &mut CatalogCache| -> Vec<String> {
+            children(db, Some(cache), &[], false)
+                .unwrap()
+                .into_iter()
+                .map(|node| node.name)
+                .collect()
+        };
+        assert_eq!(names(&mut db, &mut cache), ["people"]);
+
+        // While the file is unchanged, what the cache holds is what is shown.
+        cache.put(
+            &[],
+            &[CatalogNode {
+                name: "from the cache".into(),
+                kind: NodeKind::Table,
+                detail: String::new(),
+                has_children: true,
+            }],
+        );
+        assert_eq!(names(&mut db, &mut cache), ["from the cache"]);
+
+        writer.execute_batch("CREATE TABLE pets (id INTEGER)").unwrap();
+        assert_eq!(names(&mut db, &mut cache), ["people", "pets"]);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -474,7 +474,8 @@ read each setting; each database's page in the
 | Running grids, for `gridpnt send` | `$XDG_RUNTIME_DIR/gridpnt/PID.ini`, or `run/PID.ini` in the cache folder when `XDG_RUNTIME_DIR` is not set | `%LOCALAPPDATA%\gridpnt\run\PID.ini` |
 
 In the name of a catalog cache or function list, `NAME` is the
-connection's name with every character other than a letter, a digit, `-`
+connection's name (for a SQLite file, `file-` and the file's name and a
+hash of its full path) with every character other than a letter, a digit, `-`
 or `_` replaced by `_`. On Linux and macOS, the audit log, proposals and
 running-grid files are readable only by you. `GRIDPNT_HOME` moves all of
 them; see [Environment](#environment).

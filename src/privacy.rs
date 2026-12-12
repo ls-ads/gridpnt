@@ -2112,6 +2112,8 @@ impl AgentSession {
             return Err(SafeError::own("pattern must not be empty"));
         }
         let limit = checked_limit(limit, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT)?;
+        // A local file's remembered listings count only while it is unchanged.
+        self.cache.hold_to(self.backend.catalog_stamp().as_deref());
 
         // Ensure the requested scope (or root if nothing is cached yet) is loaded.
         if let Some(prefix) = scope {
@@ -2450,6 +2452,7 @@ impl AgentSession {
     /// an agent may see it.
     fn catalog_for_check(&mut self, dialect: &'static Dialect) -> View {
         let mut read = CatalogCache::default();
+        self.cache.hold_to(self.backend.catalog_stamp().as_deref());
         if self.network || !self.cache.is_empty() {
             // The cache holds the catalog as the backend gave it; the
             // checker reads it as the agent may see it. (AGENT-005)

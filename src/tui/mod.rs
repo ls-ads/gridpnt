@@ -46,6 +46,37 @@ pub fn run(
 ) -> io::Result<()> {
     let label = backend.label();
     let language = backend.query_language();
+    let local_file = backend.catalog_stamp().is_some();
+    let server_read_only_off = backend
+        .cache_name()
+        .and_then(|name| crate::cache::CatalogCache::for_connection(&name).server_read_only_off());
+    let (sender, inbox) = mpsc::channel::<Message>();
+
+    // The worker starts on the catalog's top level at once, so a database
+    // that is slow to list (SQLite parses its whole schema first) does
+    // that while the rest of the grid and the terminal are set up; the
+    // app's own request for it is dropped below. (PERF-001)
+    let worker = {
+        let sender = sender.clone();
+        Worker::spawn(backend, move |response| {
+            let _ = sender.send(Message::Worker(response));
+        })
+    };
+    worker.send(crate::worker::Request::Children {
+        path: Vec::new(),
+        refresh: false,
+    });
+    // A local file's listing may have come from the cache; read the file
+    // again once the grid is drawn, so a change the stamp missed still
+    // shows. A server is not asked again unprompted: that can cost money
+    // or wake a warehouse, and `R` refreshes it.
+    if local_file {
+        worker.send(crate::worker::Request::Children {
+            path: Vec::new(),
+            refresh: true,
+        });
+    }
+
     let mut app = App::new(label.clone(), env)
         .with_theme_source(theme::load)
         .with_write_enabled(write_enabled)
@@ -53,13 +84,10 @@ pub fn run(
         .with_full_statements(full_statements)
         .with_language(language)
         .with_review_store(ReviewStore::default_location())
-        .with_server_read_only_off(
-            backend
-                .cache_name()
-                .and_then(|name| crate::cache::CatalogCache::for_connection(&name).server_read_only_off()),
-        )
+        .with_server_read_only_off(server_read_only_off)
         .with_audit(crate::audit::AuditLog::default_location());
-    let (sender, inbox) = mpsc::channel::<Message>();
+    // The top level is already asked for, above.
+    app.take_requests();
 
     // Accept statements from `gridpnt send`. If listening is not possible
     // gridpnt still works; only the editor hand-off is unavailable.
@@ -73,13 +101,6 @@ pub fn run(
     if listener.is_some() {
         app.help_title = format!("keys | --to {}", remote::target_id(std::process::id()));
     }
-
-    let worker = {
-        let sender = sender.clone();
-        Worker::spawn(backend, move |response| {
-            let _ = sender.send(Message::Worker(response));
-        })
-    };
 
     // `init` switches the terminal to full-screen raw mode and makes sure
     // it is put back even if gridpnt panics.

@@ -10,7 +10,7 @@
 //!    read-only?" test before it runs.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -23,6 +23,8 @@ use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, V
 pub struct Sqlite {
     conn: Connection,
     label: String,
+    /// The database file, or `None` for one built in memory.
+    file: Option<PathBuf>,
     write_enabled: bool,
     /// When the running query must stop. SQLite checks this as it works.
     deadline: Arc<Mutex<Option<Instant>>>,
@@ -32,7 +34,7 @@ impl Sqlite {
     /// Open an existing database file read-only. Never creates one.
     pub fn open(path: &Path) -> Result<Self> {
         let conn = open_read_only(path)?;
-        Self::finish_open(conn, path, false)
+        Ok(Self::finish_open(conn, path, false)?.read_from(path))
     }
 
     /// Open an existing database file with guarded writes enabled (`write = on`
@@ -44,9 +46,14 @@ impl Sqlite {
             Connection::open_with_flags(path, flags).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         conn.pragma_update(None, "query_only", true)
             .map_err(|e| format!("cannot set read-only mode: {e}"))?;
-        conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+        conn.query_row(PROVE_A_DATABASE, [], |_| Ok(()))
             .map_err(|e| format!("{} is not a readable SQLite database: {e}", path.display()))?;
-        Self::finish_open(conn, path, true)
+        Ok(Self::finish_open(conn, path, true)?.read_from(path))
+    }
+
+    fn read_from(mut self, path: &Path) -> Self {
+        self.file = Some(path.to_path_buf());
+        self
     }
 
     fn finish_open(mut conn: Connection, path: &Path, write_enabled: bool) -> Result<Self> {
@@ -72,6 +79,7 @@ impl Sqlite {
         Ok(Sqlite {
             conn,
             label,
+            file: None,
             write_enabled,
             deadline,
         })
@@ -181,6 +189,14 @@ impl Sqlite {
 impl Backend for Sqlite {
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    fn cache_name(&self) -> Option<String> {
+        self.file.as_deref().map(crate::cache::file_cache_name)
+    }
+
+    fn catalog_stamp(&self) -> Option<String> {
+        self.file.as_deref().and_then(stamp)
     }
 
     fn children(&mut self, path: &[String]) -> Result<Vec<CatalogNode>> {
@@ -391,6 +407,13 @@ fn readable(error: rusqlite::Error) -> String {
 /// `-shm` file. If opening fails for that reason and no uncheckpointed `-wal`
 /// file sits beside the database, retry with `immutable=1`, which lets clean
 /// WAL files open from read-only directories and mounts.
+/// The first read on opening a file: it starts a read transaction (so a
+/// WAL file in a read-only folder fails here, as below) and checks the
+/// header, but does not parse the schema. On a file of 20,000 tables that
+/// parse takes about 100 ms, so it is left to the first listing, which a
+/// warm catalog cache answers without it. (PERF-001)
+const PROVE_A_DATABASE: &str = "PRAGMA schema_version";
+
 pub(crate) fn open_read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
@@ -398,9 +421,9 @@ pub(crate) fn open_read_only(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "query_only", true)
         .map_err(|e| format!("cannot set read-only mode: {e}"))?;
 
-    // SQLite opens lazily; reading the schema is what proves the file
-    // really is a database.
-    match conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(())) {
+    // SQLite opens lazily; a first read is what proves the file really is
+    // a database.
+    match conn.query_row(PROVE_A_DATABASE, [], |_| Ok(())) {
         Ok(()) => Ok(conn),
         Err(first_err) if is_readonly_dir_error(&first_err) => {
             drop(conn);
@@ -422,7 +445,7 @@ pub(crate) fn open_read_only(path: &Path) -> Result<Connection> {
                 .map_err(|e| format!("{} is not a readable SQLite database: {e}", path.display()))?;
             conn.pragma_update(None, "query_only", true)
                 .map_err(|e| format!("cannot set read-only mode: {e}"))?;
-            conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+            conn.query_row(PROVE_A_DATABASE, [], |_| Ok(()))
                 .map_err(|e| format!("{} is not a readable SQLite database: {e}", path.display()))?;
             Ok(conn)
         }
@@ -436,6 +459,43 @@ fn is_readonly_dir_error(error: &rusqlite::Error) -> bool {
         rusqlite::Error::SqliteFailure(e, _)
             if matches!(e.code, rusqlite::ErrorCode::ReadOnly | rusqlite::ErrorCode::CannotOpen)
     )
+}
+
+/// A fingerprint of the database file for its catalog cache: the schema
+/// cookie (bytes 40 to 43 of the header, which SQLite changes with every
+/// change of schema) and the size and modification time of the file and
+/// its WAL file, where a change not yet copied into the file is kept. Any
+/// write at all changes the times, so the check errs towards reading the
+/// file afresh. A file that cannot be read gets a stamp that matches
+/// nothing. (PERF-001)
+fn stamp(path: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::time::UNIX_EPOCH;
+    let seen = |path: &Path| {
+        std::fs::metadata(path).ok().map(|meta| {
+            let time = meta
+                .modified()
+                .ok()
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |since| since.as_nanos());
+            format!("{}@{time}", meta.len())
+        })
+    };
+    let mut header = [0u8; 44];
+    let cookie = std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .ok()
+        .map(|()| u32::from_be_bytes([header[40], header[41], header[42], header[43]]));
+    let (Some(cookie), Some(file)) = (cookie, seen(path)) else {
+        let now = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        return Some(format!("unread-{now}"));
+    };
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let wal = seen(Path::new(&wal)).unwrap_or_default();
+    Some(format!("sqlite {cookie} {file} wal {wal}"))
 }
 
 fn has_nonempty_wal(path: &Path) -> bool {
@@ -463,4 +523,37 @@ fn immutable_uri(path: &Path) -> Option<String> {
     }
     encoded.push_str("?mode=ro&immutable=1");
     Some(encoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stamp;
+    use rusqlite::Connection;
+
+    #[test]
+    fn the_stamp_changes_with_the_schema_and_only_then() {
+        let dir = std::env::temp_dir().join(format!("gridpnt-sqlite-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("stamped.db");
+        let _ = std::fs::remove_file(&path);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE a (id INTEGER)").unwrap();
+        let first = stamp(&path);
+        assert_eq!(stamp(&path), first, "reading twice gives the same stamp");
+
+        conn.execute_batch("CREATE TABLE b (id INTEGER)").unwrap();
+        let second = stamp(&path);
+        assert_ne!(second, first);
+
+        // In WAL mode a new table sits in the WAL file until a checkpoint.
+        conn.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE c (id INTEGER)")
+            .unwrap();
+        let third = stamp(&path);
+        conn.execute_batch("CREATE TABLE d (id INTEGER)").unwrap();
+        assert_ne!(stamp(&path), third);
+        drop(conn);
+
+        assert!(stamp(&dir.join("missing.db")).unwrap().starts_with("unread-"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

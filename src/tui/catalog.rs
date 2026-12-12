@@ -162,9 +162,14 @@ impl Catalog {
         });
 
         if parent.is_empty() {
-            self.rows = new_rows.collect();
-            self.cursor = 0;
-            self.loaded = true;
+            let fresh: Vec<Row> = new_rows.collect();
+            if self.loaded {
+                self.replace_top_level(fresh);
+            } else {
+                self.rows = fresh;
+                self.cursor = 0;
+                self.loaded = true;
+            }
             return;
         }
         // The row may have been closed or removed while the fetch was in
@@ -177,6 +182,35 @@ impl Catalog {
         }
         self.rows[index].open = true;
         self.rows.splice(index + 1..index + 1, new_rows);
+    }
+
+    /// Put a fresh top level in place of the one shown, keeping what the
+    /// person opened under entries that are still there and the cursor on
+    /// the same entry, so a listing read again in the background does not
+    /// move them about.
+    fn replace_top_level(&mut self, fresh: Vec<Row>) {
+        let here = self.rows.get(self.cursor).map(|row| row.path.clone());
+        let mut old = std::mem::take(&mut self.rows).into_iter().peekable();
+        // Each top-level row with the rows opened beneath it.
+        let mut kept: std::collections::HashMap<String, Vec<Row>> = std::collections::HashMap::new();
+        while let Some(top) = old.next() {
+            let mut family = vec![top];
+            while let Some(below) = old.next_if(|row| row.path.len() > 1) {
+                family.push(below);
+            }
+            kept.insert(family[0].path[0].clone(), family);
+        }
+        for row in fresh {
+            match kept.remove(&row.path[0]) {
+                Some(mut family) => {
+                    family[0].node = row.node;
+                    self.rows.extend(family);
+                }
+                None => self.rows.push(row),
+            }
+        }
+        let found = here.and_then(|path| self.rows.iter().position(|row| row.path == path));
+        self.cursor = found.unwrap_or(self.cursor).min(self.rows.len().saturating_sub(1));
     }
 
     pub fn draw(&mut self, area: Rect, buf: &mut Buffer, focused: bool, theme: &Theme) {
@@ -249,5 +283,46 @@ impl Catalog {
                 (x, _) = buf.set_stringn(x, y, piece, room, style);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Catalog;
+    use crate::backend::{CatalogNode, NodeKind};
+
+    fn node(name: &str, kind: NodeKind) -> CatalogNode {
+        CatalogNode {
+            name: name.into(),
+            kind,
+            detail: String::new(),
+            has_children: kind == NodeKind::Table,
+        }
+    }
+
+    fn tables(names: &[&str]) -> Vec<CatalogNode> {
+        names.iter().map(|name| node(name, NodeKind::Table)).collect()
+    }
+
+    #[test]
+    fn a_top_level_read_again_keeps_what_is_open_and_where_the_cursor_is() {
+        let mut catalog = Catalog::default();
+        catalog.insert_children(&[], tables(&["a", "b", "c"]));
+        catalog.move_by(1);
+        catalog.insert_children(&["b".to_string()], vec![node("id", NodeKind::Column)]);
+        catalog.move_by(1);
+        let here = |catalog: &Catalog| catalog.rows[catalog.cursor].path.clone();
+        assert_eq!(here(&catalog), ["b", "id"]);
+
+        // Read again in the background with a new table and one gone.
+        catalog.insert_children(&[], tables(&["a", "aa", "b"]));
+        let paths: Vec<String> = catalog.rows.iter().map(|row| row.path.join(".")).collect();
+        assert_eq!(paths, ["a", "aa", "b", "b.id"]);
+        assert_eq!(here(&catalog), ["b", "id"]);
+        assert!(catalog.rows[2].open);
+
+        // When the entry under the cursor is gone, the cursor stays in range.
+        catalog.insert_children(&[], tables(&["a"]));
+        assert_eq!(here(&catalog), ["a"]);
     }
 }
