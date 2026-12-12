@@ -7,6 +7,13 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`gridpnt query format`, `query check` and `erd show`** (IFACE-002,
+  IFACE-003), each an MCP tool too (`format_query`, `check_query`,
+  `show_erd`). `query format` and `query check` run the language server's
+  formatting and checks without an editor and ask nothing of the database;
+  `query check` gives the guard's verdict, syntax errors and unknown names,
+  and exits 1 on errors. `erd show` is `gridpnt erd`'s new name, its tables
+  written with commas; the old form still works.
 - **Proposals on the command line and over MCP** (IFACE-017, IFACE-037):
   `gridpnt proposal list` and `proposal show` (`list_proposals`,
   `show_proposal`) give each proposal's status, pending, executed or

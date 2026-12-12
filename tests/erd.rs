@@ -147,7 +147,11 @@ fn a_sqlite_file_draws_its_declared_keys() {
         "gridpnt: no schema called main"
     );
     let usage = "gridpnt: usage: gridpnt erd <connection|file> [--schema NAME] [TABLE...]; see gridpnt erd --help";
-    assert_eq!(refused(erd(&dir.0, &[])), usage);
+    // Bare `gridpnt erd` names the command it now is.
+    assert_eq!(
+        refused(erd(&dir.0, &[])),
+        "gridpnt: usage: gridpnt erd show TARGET ...; see gridpnt --help"
+    );
     assert_eq!(refused(erd(&dir.0, &[file, "--schema"])), usage);
     assert_eq!(refused(erd(&dir.0, &[file, "--tables", "orders"])), usage);
 }

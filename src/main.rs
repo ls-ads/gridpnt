@@ -150,7 +150,8 @@ still works.
 const ERD_USAGE: &str = "\
 usage: gridpnt erd <connection|file> [--schema NAME] [TABLE...]
 
-Print a Mermaid ERD of tables from the keys their database declares.
+The old form of gridpnt erd show TARGET [TABLES] [--schema NAME]: print a
+Mermaid ERD of tables from the keys their database declares.
 
   --schema NAME   the schema to draw, or to find each TABLE in (also --schema=NAME)";
 
@@ -206,6 +207,17 @@ fn asks_for_help(args: &[String]) -> bool {
     args.iter().any(|arg| arg == "--help" || arg == "-h")
 }
 
+/// Whether `gridpnt erd` was given its old form, a target first rather
+/// than a verb.
+fn is_old_erd(rest: &[String]) -> bool {
+    rest.first().is_some_and(|word| {
+        !word.starts_with('-')
+            && !operations::OPERATIONS
+                .iter()
+                .any(|op| op.noun == "erd" && op.verb == word)
+    })
+}
+
 /// Print a command's help on standard output: asked for, it is not an error.
 fn help(text: &str) -> Result<ExitCode, Failure> {
     println!("{text}");
@@ -245,8 +257,9 @@ fn dispatch(args: &[String]) -> Result<ExitCode, Failure> {
             serve_mcp(rest)?;
             Ok(ExitCode::SUCCESS)
         }
-        "erd" if asks_for_help(rest) => help(ERD_USAGE),
-        "erd" => {
+        // `gridpnt erd TARGET ...` is `erd show`'s old form, kept working.
+        "erd" if is_old_erd(rest) && asks_for_help(rest) => help(ERD_USAGE),
+        "erd" if is_old_erd(rest) => {
             print_erd(rest)?;
             Ok(ExitCode::SUCCESS)
         }
@@ -326,6 +339,14 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
             verbs.join("|")
         ))
     };
+    if rest.first().is_none_or(|word| word == "--help" || word == "-h") && asks_for_help(rest) {
+        let usages: Vec<String> = operations::OPERATIONS
+            .iter()
+            .filter(|op| op.noun == noun)
+            .map(|op| format!("usage: {}", op.usage()))
+            .collect();
+        return help(&usages.join("\n"));
+    }
     let Some((verb, rest)) = rest.split_first() else {
         return Err(choices());
     };
@@ -354,6 +375,8 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
 
     let connection = resolve(target)?;
     let network = reaches_network(&connection.kind);
+    let dialect = lsp_dialect::for_connection(&connection.kind);
+    let writes = connection.write;
     let opened = open(connection, false)?;
     let mut session = AgentSession::new(
         opened.backend,
@@ -363,6 +386,7 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
         AuditLog::default_location(),
     )
     .with_network(network)
+    .with_dialect(dialect, writes)
     .as_the_person();
     let id = args.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
     let value = match op.tool {
@@ -388,7 +412,17 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     if json_out {
         println!("{value}");
     } else {
-        print!("{}", operations::render_text(&value));
+        // A diagram or a formatted statement prints as itself, to be
+        // redirected into a file; other results as text.
+        match op.tool {
+            "show_erd" => print!("{}", value["mermaid"].as_str().unwrap_or_default()),
+            "format_query" => println!("{}", value["sql"].as_str().unwrap_or_default().trim_end()),
+            _ => print!("{}", operations::render_text(&value)),
+        }
+    }
+    // `query check` fails when the statement has errors (IFACE-003).
+    if value["errors"].as_u64().is_some_and(|errors| errors > 0) {
+        return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -622,6 +656,8 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     };
     let granted = asked;
     let network = reaches_network(&connection.kind);
+    let dialect = lsp_dialect::for_connection(&connection.kind);
+    let writes = connection.write;
     let opened = open(connection, false)?;
     let session = AgentSession::new(
         opened.backend,
@@ -631,6 +667,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
         AuditLog::default_location(),
     )
     .with_network(network)
+    .with_dialect(dialect, writes)
     .with_spend(granted.spend);
     mcp::run(session).map_err(|e| e.to_string())
 }

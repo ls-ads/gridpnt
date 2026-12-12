@@ -105,13 +105,13 @@ the primary and foreign keys the database declares; gridpnt does not
 guess at relationships nobody declared.
 
 In the catalog, press `E` on a table to copy its diagram, or on a schema
-to copy the diagram of every table in it. From the shell, `gridpnt erd`
+to copy the diagram of every table in it. From the shell, `gridpnt erd show`
 prints one:
 
 ```sh
-gridpnt erd shop.db > shop.mmd           # every table of a SQLite file
-gridpnt erd shop --schema public         # every table in one schema
-gridpnt erd shop.db orders customers     # only these tables
+gridpnt erd show shop.db > shop.mmd           # every table of a SQLite file
+gridpnt erd show shop --schema public         # every table in one schema
+gridpnt erd show shop.db orders,customers       # only these tables
 ```
 
 The last one prints:

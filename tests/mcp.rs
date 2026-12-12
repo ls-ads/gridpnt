@@ -118,6 +118,9 @@ fn handshake_notifications_and_error_codes() {
             "check_key",
             "check_duplicates",
             "run_query",
+            "format_query",
+            "check_query",
+            "show_erd",
             "add_proposal",
             "list_proposals",
             "show_proposal"
@@ -486,9 +489,9 @@ fn tool_hints_and_schemas_are_accurate() {
     let mut remote = session.with_network(true);
     for tool in list(&mut remote) {
         let name = tool["name"].as_str().unwrap();
-        // Only what asks the database reaches across the network; the
-        // proposals are local to the person's machine.
-        let expected = !name.contains("proposal");
+        // Only what asks the database reaches across the network; proposals,
+        // formatting and checks stay on the person's machine.
+        let expected = !name.contains("proposal") && !["format_query", "check_query"].contains(&name);
         assert_eq!(tool["annotations"]["openWorldHint"], expected, "{name} over a network");
     }
 }

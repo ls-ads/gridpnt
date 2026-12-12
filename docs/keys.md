@@ -49,7 +49,7 @@ query language of its own gets a starting query in that language.
 
 `E` copies an entity-relationship diagram (ERD): on a table, or on one of
 its columns, the diagram of that table; on a schema, of every table in it,
-up to 200. It is the Mermaid text [`gridpnt erd`](cli.md#gridpnt-erd)
+up to 200. It is the Mermaid text [`gridpnt erd show`](cli.md#gridpnt-erd-show)
 prints, drawn from the keys the database declares, and the status line
 says how many tables and relationships it holds. A schema's diagram reads
 the columns of each of its tables, so it runs like a query: `Ctrl-c` stops

@@ -25,6 +25,11 @@ use crate::audit::{self, AuditEntry, AuditLog};
 use crate::backend::{Backend, CatalogNode, NodeKind, ResultSet, Value};
 use crate::cache::CatalogCache;
 use crate::config::AgentPolicy;
+use crate::erd;
+use crate::lsp::catalog::{Source, View};
+use crate::lsp::context::ConnectionInfo;
+use crate::lsp::dialect::{self as lsp_dialect, Dialect};
+use crate::lsp::headless;
 use crate::profile::{DuplicateCheck, KeyCheck, TableProfile};
 use crate::review::{Proposal, ProposalStatus, ReviewStore};
 use crate::{exec, guard, profile, worker};
@@ -1559,6 +1564,48 @@ pub struct ProposalDetail {
     pub data_note: Option<&'static str>,
 }
 
+/// `query format`: the statement as the language server formats it.
+#[derive(Debug, Clone, Serialize)]
+pub struct FormattedQuery {
+    pub dialect: &'static str,
+    pub sql: String,
+}
+
+/// One problem `query check` found, as an editor would underline it.
+#[derive(Debug, Clone, Serialize)]
+pub struct QueryProblem {
+    pub line: usize,
+    pub column: usize,
+    pub severity: &'static str,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// `query check`: the guard's verdict, then every problem found.
+#[derive(Debug, Clone, Serialize)]
+pub struct QueryCheck {
+    pub dialect: &'static str,
+    pub classification: &'static str,
+    /// Whether it would run as a read, as `query run` runs statements.
+    pub read_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub problems: Vec<QueryProblem>,
+    /// How many problems are errors: `gridpnt query check` exits 1 when any are.
+    pub errors: usize,
+}
+
+/// `erd show`: a Mermaid ERD drawn from names, types and declared keys.
+#[derive(Debug, Clone, Serialize)]
+pub struct ErdView {
+    pub mermaid: String,
+    pub tables: usize,
+    pub relationships: usize,
+    pub foreign_keys_outside: usize,
+    pub declares_foreign_keys: bool,
+}
+
 /// The one sentence every datapnt tool refuses with when a call needs a
 /// power the person has not granted (convention A6).
 pub fn needs_power(tool: &str, power: &str) -> String {
@@ -1633,6 +1680,12 @@ pub struct AgentSession {
     row_cap: usize,
     /// A warning the database gave, after which it runs whatever comes next.
     warned: Option<Warned>,
+    /// The connection's dialect, which `query format` and `query check`
+    /// read statements in; by its query language when not set.
+    dialect: Option<&'static Dialect>,
+    /// `write = on`: `query check` then says a write would be confirmed,
+    /// rather than refused.
+    writes: bool,
 }
 
 impl AgentSession {
@@ -1672,12 +1725,21 @@ impl AgentSession {
             spend: false,
             confirm: false,
             warned: None,
+            dialect: None,
+            writes: false,
             row_cap: MCP_ROW_CAP,
         }
     }
 
     pub fn with_review(mut self, review: ReviewStore) -> Self {
         self.review = review;
+        self
+    }
+
+    /// The connection's dialect, and whether it has `write = on`.
+    pub fn with_dialect(mut self, dialect: &'static Dialect, writes: bool) -> Self {
+        self.dialect = Some(dialect);
+        self.writes = writes;
         self
     }
 
@@ -2062,6 +2124,112 @@ impl AgentSession {
             classification: kind_str,
             missing_where: verdict.missing_where,
         })
+    }
+
+    /// The statement as the language server formats it for this
+    /// connection's dialect. Asks nothing of the database (IFACE-003).
+    pub fn format_query(&mut self, sql: &str) -> Result<FormattedQuery, SafeError> {
+        let statement = self.headless_statement(sql);
+        Ok(FormattedQuery {
+            dialect: statement.dialect.id,
+            sql: headless::format(&statement),
+        })
+    }
+
+    /// The guard's verdict on a statement and every problem the language
+    /// server finds in it: syntax errors, and names the cached catalog does
+    /// not hold. Asks nothing of the database (IFACE-003).
+    pub fn check_query(&mut self, sql: &str) -> Result<QueryCheck, SafeError> {
+        let verdict = guard::classify_in(self.backend.query_language(), sql.trim());
+        let statement = self.headless_statement(sql);
+        let problems: Vec<QueryProblem> = headless::check(&statement)
+            .into_iter()
+            .map(|p| QueryProblem {
+                line: p.line,
+                column: p.column,
+                severity: p.severity,
+                message: p.message,
+                code: p.code,
+            })
+            .collect();
+        let read_only = verdict.allowed_read_only();
+        Ok(QueryCheck {
+            dialect: statement.dialect.id,
+            classification: audit::kind_name(verdict.kind),
+            read_only,
+            reason: (!read_only).then(|| verdict.reason.to_string()),
+            errors: problems.iter().filter(|p| p.severity == "error").count(),
+            problems,
+        })
+    }
+
+    /// A Mermaid ERD of `tables` (or every table in `schema`) from their
+    /// declared keys: names, types and keys only, never a comment.
+    pub fn show_erd(&mut self, schema: Option<&str>, tables: &[String]) -> Result<ErdView, SafeError> {
+        let diagram = erd::from_names(self.backend.as_mut(), schema, tables)
+            .map_err(|raw| SafeError::from_backend(&raw, self.policy.privacy))?;
+        Ok(ErdView {
+            mermaid: diagram.text,
+            tables: diagram.tables,
+            relationships: diagram.relationships,
+            foreign_keys_outside: diagram.outside,
+            declares_foreign_keys: diagram.declares_foreign_keys,
+        })
+    }
+
+    fn headless_statement<'a>(&mut self, sql: &'a str) -> headless::Statement<'a> {
+        let language = self.backend.query_language();
+        let dialect = self.dialect.unwrap_or_else(|| {
+            lsp_dialect::DIALECTS
+                .iter()
+                .find(|d| d.language == language)
+                .unwrap_or_else(lsp_dialect::generic)
+        });
+        headless::Statement {
+            text: sql,
+            dialect,
+            connection: Some(ConnectionInfo {
+                name: self.connection.clone(),
+                dialect,
+                write: self.writes,
+                store: None,
+            }),
+            catalog: self.catalog_for_check(dialect),
+        }
+    }
+
+    /// The catalog `query check` judges names against, never fetching:
+    /// what is cached for a database across a network; for a local file,
+    /// which answers at once and keeps no cache, its catalog read now, as
+    /// an agent may see it.
+    fn catalog_for_check(&mut self, dialect: &'static Dialect) -> View {
+        let mut read = CatalogCache::default();
+        if self.network || !self.cache.is_empty() {
+            for (path, nodes) in self.cache.entries() {
+                read.put(&path, nodes);
+            }
+        } else {
+            let mut budget = 300;
+            self.read_catalog_into(&mut read, &[], &mut budget);
+        }
+        Source::new(&self.connection, dialect, read, None, !self.network).view()
+    }
+
+    fn read_catalog_into(&mut self, into: &mut CatalogCache, path: &[String], budget: &mut usize) {
+        if *budget == 0 || path.len() > 3 {
+            return;
+        }
+        *budget -= 1;
+        let Ok(nodes) = worker::children(self.backend.as_mut(), None, path, false) else {
+            return;
+        };
+        let nodes = self.agent_view(path, nodes);
+        into.put(path, &nodes);
+        for node in nodes.iter().filter(|node| node.has_children) {
+            let mut child = path.to_vec();
+            child.push(node.name.clone());
+            self.read_catalog_into(into, &child, budget);
+        }
     }
 
     /// The proposals made for this connection, newest first, a page at a

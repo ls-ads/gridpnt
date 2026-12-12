@@ -13,7 +13,6 @@ gridpnt config [COMMAND] [ARGUMENTS]
 gridpnt mcp TARGET
 gridpnt lsp [TARGET]
 gridpnt send [--to TARGET] [FILE]
-gridpnt erd TARGET [--schema NAME] [TABLE...]
 gridpnt NOUN VERB TARGET [ARGUMENTS] [--json]
 gridpnt tools [TARGET] [--json]
 gridpnt help
@@ -189,6 +188,9 @@ That is why an agent should be given `gridpnt mcp`, not a shell.
 | `gridpnt key check TARGET PATH --columns COLUMNS [--yes]` | `check_key` | Checks whether the columns form a candidate key. |
 | `gridpnt duplicates check TARGET PATH --columns COLUMNS [--yes]` | `check_duplicates` | Counts the duplicate combinations of the columns. |
 | `gridpnt query run TARGET [SQL] [--yes]` | `run_query` | Runs one read-only statement, from `SQL` or standard input, and prints its rows. |
+| `gridpnt query format TARGET [SQL]` | `format_query` | Prints the statement formatted as the language server formats it. |
+| `gridpnt query check TARGET [SQL]` | `check_query` | Checks a statement without running it; exits 1 when it has errors. |
+| `gridpnt erd show TARGET [TABLES] [--schema NAME]` | `show_erd` | Prints a Mermaid ERD of tables from their declared keys. |
 | `gridpnt proposal add TARGET [SQL] [--reason TEXT]` | `add_proposal` | Queues a statement for you to review in the grid. |
 | `gridpnt proposal list TARGET [--limit N] [--cursor CURSOR]` | `list_proposals` | Lists the proposals for the connection, newest first, with each one's status. |
 | `gridpnt proposal show TARGET ID` | `show_proposal` | Shows one proposal and its status. |
@@ -212,13 +214,14 @@ not MCP tools: settling a proposal is yours alone.
 `gridpnt tools` lists the operations, each with its MCP tool's name.
 `gridpnt tools TARGET --json` prints them exactly as the MCP server's
 `tools/list` does for `TARGET`.
-### `gridpnt erd`
+### `gridpnt erd show`
 
-`gridpnt erd TARGET [--schema NAME] [TABLE...]` prints an
+`gridpnt erd show TARGET [TABLES] [--schema NAME]` prints an
 entity-relationship diagram (ERD) of tables as Mermaid `erDiagram` text,
-drawn from the primary and foreign keys the database declares. Name each
-`TABLE` the way the catalog's `y` key copies it, such as `public.orders`;
-with `--schema`, name it inside that schema. With no `TABLE`, it draws
+drawn from the primary and foreign keys the database declares. Name the
+`TABLES`, with commas between them, the way the catalog's `y` key copies
+each, such as `public.orders`; with `--schema`, name them inside that
+schema. With no `TABLES`, it draws
 every table in the schema `--schema` names, or every table of a database
 without schemas, such as a SQLite file. Views are left out unless you
 name them.
@@ -231,7 +234,20 @@ comment says so. One diagram takes at most 200 tables.
 
 It opens the connection read-only and reads only what the catalog pane
 reads: it runs no query, and describes only the tables in the diagram.
-See [Export an ERD](getting-started.md#export-an-erd).
+See [Export an ERD](getting-started.md#export-an-erd). With `--json` it
+prints the diagram as `show_erd` gives it. `gridpnt erd TARGET [--schema
+NAME] [TABLE...]`, its old form, still works.
+
+### `gridpnt query format` and `gridpnt query check`
+
+Both read a statement from `SQL` or standard input and ask nothing of the
+database: they run the language server's own formatting and checks, in
+the connection's dialect. `query format` prints the statement formatted.
+`query check` says whether it would run as a read, and lists every
+problem an editor would underline: the check's reason for refusing it,
+syntax errors, and tables and columns the catalog does not hold (the
+cached catalog, or a local file's catalog read for the check). It exits 1
+when there is an error; unknown names are warnings, as in an editor.
 
 ## Options
 
@@ -254,11 +270,11 @@ to standard output and exits with 0.
 |---|---|
 | `--to TARGET` | Which running gridpnt to send to: a connection's name (or a file's name), `name:NAME` for a name taken as it is, or `pid:NUMBER` for one process. Without it, the only one running, or the only match in your tmux window. Also `--to=TARGET`. |
 
-### Options for gridpnt erd
+### Options for gridpnt erd show
 
 | Option | What it does |
 |---|---|
-| `--schema NAME` | The schema to draw, or to find each `TABLE` in: `public`, or `main.sales` when a catalog holds the schema. Also `--schema=NAME`. |
+| `--schema NAME` | The schema to draw, or to find the `TABLES` in: `public`, or `main.sales` when a catalog holds the schema. Also `--schema=NAME`. |
 
 ### Options for gridpnt config set
 
@@ -475,8 +491,8 @@ gridpnt config set                 # the wizard
 gridpnt config set shop --type postgres --host db.example.com --database shop --user reader --env prod
 gridpnt shop                       # open it
 gridpnt send --to shop query.sql    # send a file of SQL to it
-gridpnt erd shop --schema public   # an ERD of one schema, in Mermaid
-gridpnt erd shop.db > shop.mmd     # every table of a SQLite file
+gridpnt erd show shop --schema public   # an ERD of one schema, in Mermaid
+gridpnt erd show shop.db > shop.mmd     # every table of a SQLite file
 gridpnt mcp shop                   # serve it to an AI agent
 gridpnt lsp shop                   # serve it to an editor
 gridpnt lsp                        # serve every connection to an editor

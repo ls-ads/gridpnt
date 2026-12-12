@@ -34,11 +34,11 @@ gridpnt \- one safe, fast door to every database
 .IR target ]
 .RI [ file ]
 .br
-.B gridpnt erd
+.B gridpnt erd show
 .I target
+.RI [ tables ]
 .RB [ \-\-schema
 .IR name ]
-.RI [ table ...]
 .br
 .B gridpnt
 .I noun verb target
@@ -327,6 +327,17 @@ Check whether the columns form a candidate key
 Count the duplicate combinations of the columns
 .RB ( check_duplicates ).
 .TP
+\fBgridpnt query format\fR \fItarget\fR [\fIsql\fR]
+Print the statement formatted as the language server formats it, in the
+connection's dialect; asks nothing of the database
+.RB ( format_query ).
+.TP
+\fBgridpnt query check\fR \fItarget\fR [\fIsql\fR]
+Check a statement without running it: whether it would run as a read,
+syntax errors, and tables and columns the catalog does not hold. Exits 1
+when it has errors
+.RB ( check_query ).
+.TP
 \fBgridpnt query run\fR \fItarget\fR [\fIsql\fR]
 Run one read-only statement, from
 .I sql
@@ -389,7 +400,12 @@ to pass back as
 reads from the database instead of the catalog cache.
 .B \-\-json
 prints the result exactly as the MCP tool returns it.
-.TP\fBgridpnt erd\fR \fItarget\fR [\fB\-\-schema\fR \fIname\fR] [\fItable\fR ...]
+.TP
+\fBgridpnt erd show\fR \fItarget\fR [\fItables\fR] [\fB\-\-schema\fR \fIname\fR]
+.RB ( show_erd ).
+The old form,
+\fBgridpnt erd\fR \fItarget\fR [\fB\-\-schema\fR \fIname\fR] [\fItable\fR ...],
+still works.
 Print an entity-relationship diagram (ERD) of tables as Mermaid
 .B erDiagram
 text, drawn from the primary and foreign keys the database declares.
@@ -471,7 +487,7 @@ for one process.
 Without it, the only one running, or the only match in your tmux window.
 Also
 .BI \-\-to= target .
-.SS Options for gridpnt erd
+.SS Options for gridpnt erd show
 .TP
 .BI \-\-schema " name"
 The schema to draw, or to find each
@@ -1111,8 +1127,8 @@ Mermaid text:
 .PP
 .RS 4
 .EX
-gridpnt erd shop \-\-schema public
-gridpnt erd shop.db > shop.mmd
+gridpnt erd show shop \-\-schema public
+gridpnt erd show shop.db > shop.mmd
 .EE
 .RE
 .PP
