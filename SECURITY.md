@@ -42,5 +42,12 @@ replacement for database access controls:
   error, or timing oracles. Disable free-form queries (`agent_queries = off`)
   and use least-privilege database views/masks when defending against hostile
   agents.
+- **Billed services.** On a service that bills each statement or read, an
+  agent's statements, and the document samples some stores learn fields
+  from, need the `spend` power and `confirm: true`. Listing the names in the
+  catalog (tables, collections, keys) is not confirmed: those are metadata
+  calls, which these services bill at metadata rates, and a Redis listing
+  sends a fixed number of `SCAN` calls at most. See
+  [AI agents](docs/agents.md).
 - **Hardening.** No `unsafe` code (`#![forbid(unsafe_code)]`), OS trust-store
   TLS verification (`rustls-platform-verifier`), and zero telemetry.

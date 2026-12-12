@@ -169,7 +169,8 @@ The catalog shows databases: the connection's own, and any other that
 `INFO keyspace` reports with keys (when the user may not run it, only the
 connection's own). Under a database are its keys, each with its type and
 TTL, found with `SCAN` over the pinned patterns (or `*`). The list stops
-at 10,000 keys and says when it is incomplete; narrow it with `pin`.
+at 10,000 keys, or after 100 `SCAN` calls (about 100,000 keys looked at),
+and says when it is incomplete; narrow it with `pin`.
 Selecting a key previews it with the command for its type (`GET`,
 `HGETALL`, `LRANGE`, `SSCAN`, `ZRANGE`, `XRANGE` or `JSON.GET`).
 
@@ -236,7 +237,8 @@ quick fix to `SCAN` or `SORT_RO`. See
   sends (see [AI agents](../agents.md)). gridpnt knows them by their hosts
   (`*.serverless.<region>.cache.amazonaws.com`, `*.upstash.io`) or by
   `serverless = on`. Listing the catalog, which sends `SCAN` and `TYPE`,
-  is not gated.
+  is not confirmed: it is bounded instead, to 100 `SCAN` calls and one
+  `TYPE` and `TTL` for each of at most 10,000 keys.
 - **Limits.** A result keeps up to 10,000 rows (a preview 1,000) and
   16 MiB. A reply cut off there is not read to its end: the connection is
   closed and the next query opens a new one.

@@ -377,6 +377,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   unchanged; the grid reads the file again in the background after
   drawing. Opening a file no longer reads its whole schema first. The
   catalog cache is now readable only by you on Linux and macOS.
+- **A Redis key listing is bounded** (SAFE-008): it sends at most 100
+  `SCAN` calls, so a pattern that matches little in a large keyspace no
+  longer walks all of it; past that the list says it is incomplete.
 - **`--budget` is refused where it cannot be held** (IFACE-015): for any
   database but BigQuery it is a usage error naming the database, rather
   than silently ignored.

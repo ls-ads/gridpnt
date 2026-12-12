@@ -177,6 +177,21 @@ fn catalog_stops_after_ten_thousand_distinct_keys_and_marks_the_list() {
     assert_eq!(server.commands().iter().filter(|a| a[0] == b"SCAN").count(), 1);
 }
 
+/// A pin pattern that matches little in a large keyspace makes SCAN walk
+/// the whole of it, page after empty page. On a service that bills each
+/// command that is an unbounded sweep, so a listing sends a fixed number
+/// of SCAN calls at most and then says the list is incomplete (SAFE-008).
+#[test]
+fn catalog_sends_a_fixed_number_of_scans_however_sparse_the_keyspace() {
+    let server = FakeRedis::with(|_, args| (args[0] == b"SCAN").then(|| scan_page("7", &[])));
+    let mut redis = server.open();
+    let keys = redis.children(&["0".into()]).unwrap();
+    let notice = keys.last().unwrap();
+    assert!(notice.name.contains("incomplete") && !notice.has_children);
+    let scans = server.commands().iter().filter(|a| a[0] == b"SCAN").count();
+    assert_eq!(scans, 100);
+}
+
 #[test]
 fn direct_queries_check_the_guard_and_frame_exact_argument_bytes() {
     let server = FakeRedis::start();

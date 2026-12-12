@@ -12,6 +12,12 @@ use crate::guard::redis::arguments;
 const KEY_CAP: usize = 10_000;
 pub(super) const INCOMPLETE: &str = "[Key list incomplete — narrow the pin patterns]";
 const BATCH_SIZE: usize = 64;
+/// The most SCAN calls one listing sends. A pattern that matches little in
+/// a large keyspace would otherwise walk all of it page by page, and on a
+/// service that bills each command (ElastiCache Serverless, Upstash) that
+/// is an unbounded sweep nobody confirmed. 100 calls of COUNT 1000 look at
+/// about 100,000 keys; past that the list says it is incomplete. (SAFE-008)
+const SCAN_CALLS: usize = 100;
 
 pub(super) fn databases(conn: &mut Connection, configured: u32) -> Result<Vec<CatalogNode>> {
     let mut dbs = BTreeSet::from([configured]);
@@ -56,9 +62,15 @@ pub(super) fn scan(conn: &mut Connection, pins: &[String]) -> Result<Keys> {
     let mut keys = Keys::default();
     let mut bytes = BYTE_LIMIT;
     let default_pattern = ["*".to_string()];
+    let mut calls = 0;
     for pattern in if pins.is_empty() { &default_pattern } else { pins } {
         let mut cursor = "0".to_string();
         loop {
+            if calls == SCAN_CALLS {
+                keys.incomplete = true;
+                return Ok(keys);
+            }
+            calls += 1;
             conn.send(&["SCAN", &cursor, "MATCH", pattern, "COUNT", "1000"])?;
             let r = conn.reader();
             let first = resp::head(r, BYTE_LIMIT)?;
