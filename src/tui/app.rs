@@ -153,6 +153,9 @@ pub struct App {
     write_enabled: bool,
     /// Which classifier checks queries typed at `:`. (D-032)
     language: QueryLanguage,
+    /// The connection's dialect, which the audit log reads statements in;
+    /// by its query language when not set.
+    dialect: Option<&'static crate::lsp::dialect::Dialect>,
     review_store: ReviewStore,
     /// Where the statements this grid runs are recorded (IFACE-020).
     audit: AuditLog,
@@ -205,6 +208,7 @@ impl App {
             env,
             write_enabled: false,
             language: QueryLanguage::Sql,
+            dialect: None,
             review_store: ReviewStore::disabled(),
             audit: AuditLog::disabled(),
             logged: None,
@@ -269,6 +273,13 @@ impl App {
     /// The query language of the connection, so `:` checks the right rules.
     pub fn with_language(mut self, language: QueryLanguage) -> Self {
         self.language = language;
+        self
+    }
+
+    /// The connection's dialect, so the audit log reads its literals the
+    /// way the database does (AGENT-006).
+    pub fn with_dialect(mut self, dialect: &'static crate::lsp::dialect::Dialect) -> Self {
+        self.dialect = Some(dialect);
         self
     }
 
@@ -455,7 +466,10 @@ impl App {
             statement: if self.full_statements {
                 statement
             } else {
-                audit::without_literals(self.language, &statement)
+                let dialect = self
+                    .dialect
+                    .unwrap_or_else(|| crate::lsp::dialect::for_language(self.language));
+                audit::without_literals(dialect, &statement)
             },
             classification: audit::kind_name(kind),
             row_count: result.as_ref().ok().map(|rows| rows.rows.len()),

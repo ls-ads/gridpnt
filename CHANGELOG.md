@@ -332,6 +332,29 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The audit log keeps no literal a dialect writes its own way**
+  (AGENT-006, IFACE-020): a statement keeps its shape with `?` for each
+  value only in a dialect gridpnt has a tokenizer for and tests literal by
+  literal (PostgreSQL, MySQL, SQLite, DuckDB, SQL Server, Oracle,
+  Snowflake, BigQuery, Databricks, Trino, Redshift, ClickHouse, JSON
+  queries, Redis commands and cell ranges), read in the connection's own
+  dialect, so MySQL's, BigQuery's and Databricks's double-quoted strings
+  are values. Anything those cannot be sure of, and every other language,
+  keeps only its kind: the first keyword or command word and its length,
+  such as `SELECT (63 characters)`. Before, double-quoted strings, `$$`
+  strings, a backslash before a quote, `.75` and `1e5`, bare UUIDs,
+  Splunk terms, LogQL backtick strings, InfluxQL regexes and `//`, `#` and
+  nested comments could be logged as written. `audit_statements = full`
+  is unchanged.
+- **An error read with the content power names no host in any form**
+  (IFACE-023): the connection's own host, port and database are taken out
+  in any case (Snowflake upper-cases them), and so are a MySQL DSN's
+  `tcp(host:port)`, an address after `@` (full-width too) or `=`, IPv6
+  addresses with or without brackets, port or zone, and host names with
+  no port: one ending in `.com`, `.internal`, `.localdomain` or `.arpa`,
+  one of three or more labels ending in another common suffix such as
+  `.net`, `.org` or `.io`, or one in the connection's own domain. Dotted
+  names such as `main.hr.salaries`, `orders.net` or `t.id` stay.
 - **An allowed connection's home files come from the operating system**
   (IFACE-009, IFACE-011, IFACE-023): for a connection with an `allow`
   setting, `gridpnt mcp` reads `~/` paths and the default credential files

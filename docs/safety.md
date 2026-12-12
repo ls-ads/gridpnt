@@ -173,9 +173,22 @@ language server does, since it runs no statement. No entry holds a cell
 value, and none of the database's error text: an error is kept as its
 category only.
 
-A statement is kept with every value written in it replaced by `?`, and
-its comments left out, so `WHERE ssn = '123-45-6789'` is stored as
-`WHERE ssn = ?`. To keep whole statements for a connection, set
+Where gridpnt reads a language's literals for certain, a statement is
+kept with every value written in it replaced by `?`, and its comments
+left out, so `WHERE ssn = '123-45-6789'` is stored as `WHERE ssn = ?`.
+That is the SQL of PostgreSQL, MySQL, SQLite, DuckDB, SQL Server, Oracle,
+Snowflake, BigQuery, Databricks and Spark, Trino and Athena, Redshift and
+ClickHouse, and the engines that share their dialect; a query written as
+one JSON object, whose keys are kept; a Redis command, kept as its
+command word with a `?` for each argument; and a spreadsheet's cell
+range, which holds no value. Even in those, a statement with something
+databases read differently, such as a backslash before a quote, a
+`$$`-quoted string or a nested comment, or a string that never ends, is
+kept like every other language's: as its kind only, the first keyword or
+command word and its length, such as `SELECT (63 characters)`. A Splunk
+search keeps `search` or the command after its first `|`, and a
+VictoriaLogs query only its length, since their first words may be values.
+To keep whole statements for a connection, set
 `audit_statements = full` with `gridpnt config set NAME
 --audit-statements full` at a terminal; it asks you to type the
 connection's name, and a script or an agent cannot turn it on.
