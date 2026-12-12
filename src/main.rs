@@ -538,6 +538,7 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     let kind = gridpnt::config_cli::kind_name(&connection.kind);
     let opened = open(connection, false)?;
     let tls_verified = !opened.tls_unverified;
+    let full_statements = opened.full_statements;
     refuse_unheld_budget(budget, opened.backend.as_ref(), &opened.name, kind).map_err(Failure::Usage)?;
     let mut session = AgentSession::new(
         opened.backend,
@@ -548,6 +549,7 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     )
     .with_network(network)
     .with_tls_verified(tls_verified)
+    .with_full_statements(full_statements)
     .with_dialect(dialect, writes)
     .with_actor(command_line_actor())
     .as_the_person()
@@ -625,7 +627,14 @@ fn write_as_the_person(target: &str, sql: &str) -> Result<(), String> {
 /// Open a target in the grid.
 fn view(target: &str) -> Result<ExitCode, Failure> {
     let opened = open(resolve(target)?, true)?;
-    tui::run(opened.backend, opened.env, opened.write_enabled, opened.tls_unverified).map_err(|e| e.to_string())?;
+    tui::run(
+        opened.backend,
+        opened.env,
+        opened.write_enabled,
+        opened.tls_unverified,
+        opened.full_statements,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
 }
 struct Opened {
@@ -635,6 +644,8 @@ struct Opened {
     write_enabled: bool,
     /// Certificate checks are off for it (`trust_server_certificate`).
     tls_unverified: bool,
+    /// The audit log keeps whole statements (`audit_statements = full`).
+    full_statements: bool,
 }
 
 /// All three interfaces give a named connection priority over a file path.
@@ -652,6 +663,7 @@ fn resolve(target: &str) -> Result<Connection, String> {
         write: false,
         allow: config::Powers::default(),
         tls_unverified: false,
+        audit_full_statements: false,
         kind: if gridpnt::backend::access::recognizes(path) {
             Kind::Access {
                 path: path.into(),
@@ -674,6 +686,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         write,
         kind,
         tls_unverified,
+        audit_full_statements,
         ..
     } = connection;
     let write_enabled = allow_write && write;
@@ -798,6 +811,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         env,
         write_enabled,
         tls_unverified,
+        full_statements: audit_full_statements,
     })
 }
 
@@ -850,6 +864,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     let kind = gridpnt::config_cli::kind_name(&connection.kind);
     let opened = open(connection, false)?;
     let tls_verified = !opened.tls_unverified;
+    let full_statements = opened.full_statements;
     refuse_unheld_budget(budget, opened.backend.as_ref(), &opened.name, kind)?;
     let session = AgentSession::new(
         opened.backend,
@@ -860,6 +875,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     )
     .with_network(network)
     .with_tls_verified(tls_verified)
+    .with_full_statements(full_statements)
     .with_dialect(dialect, writes)
     .with_spend(granted.spend)
     .with_budget(budget);

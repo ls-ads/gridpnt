@@ -984,7 +984,8 @@ fn redis_map_fields_values_and_errors_stay_out_of_mcp_and_audit() {
     assert_no_canaries(&output, "Redis MCP output", &[redis_mock::SERVER_SECRET]);
     let audit = std::fs::read_to_string(audit_file).unwrap();
     assert!(
-        audit.contains("DATATYPE_MISMATCH") && audit.contains("HGETALL people"),
+        // A Redis key often holds a value, so only the command is kept.
+        audit.contains("DATATYPE_MISMATCH") && audit.contains("HGETALL ?") && !audit.contains("people"),
         "{audit}"
     );
     assert_no_canaries(&audit, "Redis audit log", &[redis_mock::SERVER_SECRET]);
@@ -3689,6 +3690,7 @@ fn the_audit_log_keeps_only_an_errors_category_even_with_content() {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":["denied"]}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["main","hr","salaries"]}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":["main","hr","salaries"]}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT emp_id FROM main.hr.salaries WHERE note = 'CANARY_AUDIT_LITERAL_31' AND emp_id = 987654"}}}),
         ],
     );
     assert!(
@@ -3707,4 +3709,9 @@ fn the_audit_log_keeps_only_an_errors_category_even_with_content() {
     let audit = std::fs::read_to_string(&audit_file).unwrap();
     assert!(audit.contains("\"error\""), "{audit}");
     assert_no_canaries(&audit, "audit log with content", &[]);
+    // A literal the statement was written with is not stored either.
+    assert!(audit.contains("WHERE note = ? AND emp_id = ?"), "{audit}");
+    for literal in ["CANARY_AUDIT_LITERAL_31", "987654"] {
+        assert!(!audit.contains(literal), "the audit log holds `{literal}`: {audit}");
+    }
 }

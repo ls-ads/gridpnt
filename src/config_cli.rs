@@ -42,6 +42,9 @@ Every connection:
   --allow LIST       the powers `gridpnt mcp` may grant an agent here, the whole list:
                      content (cell values, comments, database errors), queries (its own
                      read-only queries), spend (operations that cost money), or none
+  --audit-statements placeholders|full
+                     keep statements in the audit log with values as ? (default) or
+                     whole; full is asked at a terminal with the name typed
   -f, --force        replace an existing connection's settings rather than change them
   --type TYPE        the kind of database, one of:";
 
@@ -492,6 +495,10 @@ fn cmd_edit(path: &Path, input: &mut dyn BufRead, out: &mut dyn Write, terminal:
         if !added.is_empty() {
             confirm_grant(&conn.name, &added, input, out, terminal)?;
         }
+        let was_full = before.iter().any(|c| c.name == conn.name && c.audit_full_statements);
+        if conn.audit_full_statements && !was_full {
+            confirm_full_statements(&conn.name, input, out, terminal)?;
+        }
     }
     write_config_file(path, &edited)?;
     cmd_check(path, None, out)
@@ -590,6 +597,10 @@ fn cmd_set(
     if !granted.is_empty() {
         confirm_grant(&name, &granted, input, out, terminal)?;
     }
+    let was_full = previous.as_ref().is_some_and(|before| before.audit_full_statements);
+    if saved.audit_full_statements && !was_full {
+        confirm_full_statements(&name, input, out, terminal)?;
+    }
 
     write_config_file(path, &updated)?;
     writeln!(out, "\nSaved [{name}] to {}:\n", path.display()).map_err(|e| e.to_string())?;
@@ -619,6 +630,31 @@ fn confirm_grant(
     let question = format!(
         "This allows an agent more of [{name}]: {}. Type the connection's name to confirm",
         powers.join(", ")
+    );
+    if prompt_optional(input, out, &question)?.as_deref() != Some(name) {
+        return Err("cancelled: the name typed did not match".into());
+    }
+    Ok(())
+}
+
+/// Keeping whole statements in the audit log stores the values written in
+/// them, so it is the person's choice, made at a terminal with the
+/// connection's name typed: never by a script or an agent. (IFACE-020)
+fn confirm_full_statements(
+    name: &str,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    terminal: bool,
+) -> Result<(), String> {
+    if !terminal {
+        return Err(format!(
+            "audit_statements = full keeps the values written in [{name}]'s statements in the audit log; \
+             run it at a terminal and type the connection's name"
+        ));
+    }
+    let question = format!(
+        "This keeps whole statements, values included, in the audit log for [{name}]. \
+         Type the connection's name to confirm"
     );
     if prompt_optional(input, out, &question)?.as_deref() != Some(name) {
         return Err("cancelled: the name typed did not match".into());
@@ -727,6 +763,7 @@ pub fn add_flags() -> &'static [(&'static str, &'static str)] {
         ("client-id", "client_id"), ("sslmode", "sslmode"), ("sslcert", "sslcert"),
         ("sslkey", "sslkey"), ("spn", "spn"), ("trust-server-certificate", "trust_server_certificate"),
         ("pin", "pin"), ("env", "env"), ("write", "write"), ("allow", "allow"),
+        ("audit-statements", "audit_statements"),
         ("workspace", "workspace"), ("app", "app"), ("timespan", "timespan"),
         ("oauth2-server-uri", "oauth2_server_uri"), ("oauth2-scope", "oauth2_scope"), ("name", "name"),
         ("protocol", "protocol"), ("version", "version"), ("language", "language"), ("dialect", "dialect"),

@@ -325,6 +325,7 @@ read each setting; each database's page in the
 | `--pin LIST` | The only parts of the catalog to list, separated by commas. Most network databases. |
 | `--write on\|off` | Write mode in the grid, for the SQL databases that offer it. Off unless set. |
 | `--allow LIST` | The powers `gridpnt mcp` may grant an agent here, the whole list: `content`, `queries`, `spend`, separated by commas, or `none`. |
+| `--audit-statements placeholders\|full` | How the audit log keeps this connection's statements: with each value written in them as `?` (the default), or whole. `full` asks you to type the connection's name at a terminal. |
 | `-f`, `--force` | Replace an existing connection without asking. Takes no value. |
 
 **Where the database is**

@@ -1705,6 +1705,7 @@ pub struct AgentSession {
     /// be told which tools are open-world (convention §7.4).
     network: bool,
     tls_verified: bool,
+    full_statements: bool,
     /// Whether the person granted operations that cost money (IFACE-015).
     spend: bool,
     /// The person's `--budget` in bytes (IFACE-015).
@@ -1764,6 +1765,7 @@ impl AgentSession {
             review: ReviewStore::disabled(),
             network: false,
             tls_verified: true,
+            full_statements: false,
             spend: false,
             budget: None,
             confirm: false,
@@ -1819,6 +1821,13 @@ impl AgentSession {
     }
 
     /// Mark the database as reached over a network.
+    /// Keep whole statements in the audit log, literals and all: the
+    /// person's `audit_statements = full`.
+    pub fn with_full_statements(mut self, full: bool) -> Self {
+        self.full_statements = full;
+        self
+    }
+
     /// Certificate checks are off for this connection when `false`.
     pub fn with_tls_verified(mut self, verified: bool) -> Self {
         self.tls_verified = verified;
@@ -2745,7 +2754,11 @@ impl AgentSession {
             actor: self.actor.clone(),
             connection: self.connection.clone(),
             tool,
-            statement: statement.to_string(),
+            statement: if self.full_statements {
+                statement.to_string()
+            } else {
+                audit::without_literals(self.backend.query_language(), statement)
+            },
             classification: audit::kind_name(kind),
             row_count,
             truncated,

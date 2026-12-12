@@ -170,7 +170,15 @@ tools. The statements you run in the grid are logged too, writes
 included: this is new, and stays on your machine. Browsing in the grid,
 such as a table's preview, is not logged, and neither is anything the
 language server does, since it runs no statement. No entry holds a cell
-value, and none of the database's error text.
+value, and none of the database's error text: an error is kept as its
+category only.
+
+A statement is kept with every value written in it replaced by `?`, and
+its comments left out, so `WHERE ssn = '123-45-6789'` is stored as
+`WHERE ssn = ?`. To keep whole statements for a connection, set
+`audit_statements = full` with `gridpnt config set NAME
+--audit-statements full` at a terminal; it asks you to type the
+connection's name, and a script or an agent cannot turn it on.
 
 | System | File |
 |---|---|

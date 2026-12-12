@@ -352,6 +352,9 @@ pub struct Connection {
     /// `trust_server_certificate = on`: the person turned certificate
     /// checks off for this connection, so it says so wherever it shows.
     pub tls_unverified: bool,
+    /// `audit_statements = full`: the audit log keeps statements whole,
+    /// literals included. Off unless the person turned it on at a terminal.
+    pub audit_full_statements: bool,
     pub kind: Kind,
 }
 
@@ -1684,6 +1687,15 @@ fn connection(section: &Section) -> Result<Connection, String> {
         write,
         allow,
         tls_unverified: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+        audit_full_statements: match section.get("audit_statements").map(str::trim) {
+            None | Some("") | Some("placeholders") => false,
+            Some("full") => true,
+            Some(other) => {
+                return Err(format!(
+                    "connection [{name}]: audit_statements is `{other}`; use `placeholders` or `full`"
+                ));
+            }
+        },
         kind,
     })
 }

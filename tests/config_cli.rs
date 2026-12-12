@@ -2879,6 +2879,15 @@ fn set_merges_and_agent_grants_need_the_name_typed() {
             .unwrap()
             .contains("trust_server_certificate = on")
     );
+
+    // Whole statements in the audit log: only at a terminal, name typed.
+    let err = call_away(cfg.clone(), &["set", "lake", "--audit-statements", "full"]).unwrap_err();
+    assert!(err.contains("type the connection's name"), "{err}");
+    assert!(!fs::read_to_string(&cfg).unwrap().contains("audit_statements"));
+    call(cfg.clone(), &["set", "lake", "--audit-statements", "full"], "lake\n").unwrap();
+    assert!(fs::read_to_string(&cfg).unwrap().contains("audit_statements = full"));
+    // Back to placeholders needs nothing.
+    call_away(cfg.clone(), &["set", "lake", "--audit-statements", "placeholders"]).unwrap();
     let err = call_away(cfg.clone(), &["set", "shop", "--allow", "everything"]).unwrap_err();
     assert!(err.contains("not a power"), "{err}");
 

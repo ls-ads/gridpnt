@@ -42,6 +42,7 @@ pub fn run(
     env: Option<String>,
     write_enabled: bool,
     tls_unverified: bool,
+    full_statements: bool,
 ) -> io::Result<()> {
     let label = backend.label();
     let language = backend.query_language();
@@ -49,6 +50,7 @@ pub fn run(
         .with_theme_source(theme::load)
         .with_write_enabled(write_enabled)
         .with_tls_unverified(tls_unverified)
+        .with_full_statements(full_statements)
         .with_language(language)
         .with_review_store(ReviewStore::default_location())
         .with_server_read_only_off(

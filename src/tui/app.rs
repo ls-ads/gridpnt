@@ -142,6 +142,8 @@ pub struct App {
     server_read_only_off: Option<String>,
     /// Certificate checks are off for this connection.
     tls_unverified: bool,
+    /// Keep whole statements in the audit log (`audit_statements = full`).
+    full_statements: bool,
     /// Environment label such as `prod`, always shown. (SAFE-007)
     env: Option<String>,
     /// True only when `write = on` was explicitly enabled in `connections.ini`.
@@ -231,6 +233,7 @@ impl App {
             quit: false,
             server_read_only_off: None,
             tls_unverified: false,
+            full_statements: false,
         }
     }
 
@@ -238,6 +241,12 @@ impl App {
     /// in force on this connection before. (SAFE-004)
     /// The person turned certificate checks off for this connection
     /// (`trust_server_certificate = on`); the footer says so.
+    /// The person keeps whole statements in the audit log.
+    pub fn with_full_statements(mut self, full: bool) -> Self {
+        self.full_statements = full;
+        self
+    }
+
     pub fn with_tls_unverified(mut self, unverified: bool) -> Self {
         self.tls_unverified = unverified;
         self
@@ -428,7 +437,11 @@ impl App {
             actor: "tui".into(),
             connection: self.label.clone(),
             tool: if self.running_write { "write" } else { "query" },
-            statement,
+            statement: if self.full_statements {
+                statement
+            } else {
+                audit::without_literals(self.language, &statement)
+            },
             classification: audit::kind_name(kind),
             row_count: result.as_ref().ok().map(|rows| rows.rows.len()),
             truncated: result.as_ref().is_ok_and(|rows| rows.truncated),
