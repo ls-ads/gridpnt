@@ -349,6 +349,9 @@ pub struct Connection {
     pub write: bool,
     /// The powers an agent may be granted on it (`allow =`).
     pub allow: Powers,
+    /// `trust_server_certificate = on`: the person turned certificate
+    /// checks off for this connection, so it says so wherever it shows.
+    pub tls_unverified: bool,
     pub kind: Kind,
 }
 
@@ -1680,6 +1683,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
         env: optional("env"),
         write,
         allow,
+        tls_unverified: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
         kind,
     })
 }

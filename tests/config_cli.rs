@@ -2847,6 +2847,38 @@ fn set_merges_and_agent_grants_need_the_name_typed() {
     assert!(call(cfg.clone(), &["list"], "").unwrap().contains("allow=none"));
     // With nothing allowed, moving it needs nothing either.
     call_away(cfg.clone(), &["set", "shop", "--path", "shop.db"]).unwrap();
+
+    // Turning certificate checks off weakens a protection: on a connection
+    // with an allowance it needs the name typed, as a grant does (DIST-003).
+    call_away(
+        cfg.clone(),
+        &[
+            "set",
+            "lake",
+            "--type",
+            "postgres",
+            "--host",
+            "db.example",
+            "--database",
+            "app",
+        ],
+    )
+    .unwrap();
+    call(cfg.clone(), &["set", "lake", "--allow", "queries"], "lake\n").unwrap();
+    let err = call_away(cfg.clone(), &["set", "lake", "--trust-server-certificate", "on"]).unwrap_err();
+    assert!(err.contains("type the connection's name"), "{err}");
+    assert!(!fs::read_to_string(&cfg).unwrap().contains("trust_server_certificate"));
+    call(
+        cfg.clone(),
+        &["set", "lake", "--trust-server-certificate", "on"],
+        "lake\n",
+    )
+    .unwrap();
+    assert!(
+        fs::read_to_string(&cfg)
+            .unwrap()
+            .contains("trust_server_certificate = on")
+    );
     let err = call_away(cfg.clone(), &["set", "shop", "--allow", "everything"]).unwrap_err();
     assert!(err.contains("not a power"), "{err}");
 

@@ -1730,6 +1730,7 @@ pub struct AgentSession {
     /// Whether the database is reached over a network, so MCP clients can
     /// be told which tools are open-world (convention §7.4).
     network: bool,
+    tls_verified: bool,
     /// Whether the person granted operations that cost money (IFACE-015).
     spend: bool,
     /// The person's `--budget` in bytes (IFACE-015).
@@ -1785,6 +1786,7 @@ impl AgentSession {
             audit,
             review: ReviewStore::disabled(),
             network: false,
+            tls_verified: true,
             spend: false,
             budget: None,
             confirm: false,
@@ -1840,6 +1842,12 @@ impl AgentSession {
     }
 
     /// Mark the database as reached over a network.
+    /// Certificate checks are off for this connection when `false`.
+    pub fn with_tls_verified(mut self, verified: bool) -> Self {
+        self.tls_verified = verified;
+        self
+    }
+
     pub fn with_network(mut self, network: bool) -> Self {
         self.network = network;
         self
@@ -1963,6 +1971,7 @@ impl AgentSession {
                 .backend
                 .server_read_only_off()
                 .or_else(|| self.cache.server_read_only_off()),
+            tls_verified: self.tls_verified,
             cache: &self.cache,
             review: &self.review,
         })

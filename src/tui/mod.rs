@@ -37,12 +37,18 @@ enum Message {
 
 /// Run the interface until the user quits.
 /// `env` is the connection's environment label, if it has one.
-pub fn run(backend: Box<dyn Backend>, env: Option<String>, write_enabled: bool) -> io::Result<()> {
+pub fn run(
+    backend: Box<dyn Backend>,
+    env: Option<String>,
+    write_enabled: bool,
+    tls_unverified: bool,
+) -> io::Result<()> {
     let label = backend.label();
     let language = backend.query_language();
     let mut app = App::new(label.clone(), env)
         .with_theme_source(theme::load)
         .with_write_enabled(write_enabled)
+        .with_tls_unverified(tls_unverified)
         .with_language(language)
         .with_review_store(ReviewStore::default_location())
         .with_server_read_only_off(

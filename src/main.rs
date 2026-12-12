@@ -421,6 +421,7 @@ fn print_status(args: &[String]) -> Result<ExitCode, Failure> {
                 spend: true,
             },
             server_read_only_off: cache.server_read_only_off(),
+            tls_verified: !connection.tls_unverified,
             cache: &cache,
             review: &review,
         }));
@@ -535,6 +536,7 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     let dialect = lsp_dialect::for_connection(&connection.kind);
     let writes = connection.write;
     let opened = open(connection, false)?;
+    let tls_verified = !opened.tls_unverified;
     let mut session = AgentSession::new(
         opened.backend,
         opened.name,
@@ -543,6 +545,7 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
         AuditLog::default_location(),
     )
     .with_network(network)
+    .with_tls_verified(tls_verified)
     .with_dialect(dialect, writes)
     .with_actor(command_line_actor())
     .as_the_person()
@@ -620,7 +623,7 @@ fn write_as_the_person(target: &str, sql: &str) -> Result<(), String> {
 /// Open a target in the grid.
 fn view(target: &str) -> Result<ExitCode, Failure> {
     let opened = open(resolve(target)?, true)?;
-    tui::run(opened.backend, opened.env, opened.write_enabled).map_err(|e| e.to_string())?;
+    tui::run(opened.backend, opened.env, opened.write_enabled, opened.tls_unverified).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
 }
 struct Opened {
@@ -628,6 +631,8 @@ struct Opened {
     name: String,
     env: Option<String>,
     write_enabled: bool,
+    /// Certificate checks are off for it (`trust_server_certificate`).
+    tls_unverified: bool,
 }
 
 /// All three interfaces give a named connection priority over a file path.
@@ -644,6 +649,7 @@ fn resolve(target: &str) -> Result<Connection, String> {
         env: None,
         write: false,
         allow: config::Powers::default(),
+        tls_unverified: false,
         kind: if gridpnt::backend::access::recognizes(path) {
             Kind::Access {
                 path: path.into(),
@@ -661,7 +667,12 @@ fn resolve(target: &str) -> Result<Connection, String> {
 /// enforcing `AGENT-002` at the backend handle level).
 fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
     let Connection {
-        name, env, write, kind, ..
+        name,
+        env,
+        write,
+        kind,
+        tls_unverified,
+        ..
     } = connection;
     let write_enabled = allow_write && write;
     let backend: Box<dyn Backend> = match kind {
@@ -784,6 +795,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         name,
         env,
         write_enabled,
+        tls_unverified,
     })
 }
 
@@ -834,6 +846,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     let dialect = lsp_dialect::for_connection(&connection.kind);
     let writes = connection.write;
     let opened = open(connection, false)?;
+    let tls_verified = !opened.tls_unverified;
     let session = AgentSession::new(
         opened.backend,
         opened.name,
@@ -842,6 +855,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
         AuditLog::default_location(),
     )
     .with_network(network)
+    .with_tls_verified(tls_verified)
     .with_dialect(dialect, writes)
     .with_spend(granted.spend)
     .with_budget(budget);

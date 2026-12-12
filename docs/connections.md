@@ -190,7 +190,10 @@ Unless a database's page says otherwise:
   is still refused without `sslmode = disable`.
 - `trust_server_certificate = on` skips the certificate check. Use it only
   for a test server with a self-signed certificate. It is `off` unless you
-  set it.
+  set it. While it is on, the grid's footer shows TLS UNVERIFIED and
+  `gridpnt status` reports `tls_verified: false`. On a connection that
+  allows an agent anything, turning it on asks you to type the
+  connection's name, as allowing more does.
 
 `sslmode` also takes `prefer`, and `verify-full` as another name for
 `require`; certificates are checked either way. A few databases differ:

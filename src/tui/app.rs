@@ -140,6 +140,8 @@ pub struct App {
     /// Why the server's own read-only mode is not in force, when it is not:
     /// the footer says so beside the READ-ONLY badge. (SAFE-004)
     server_read_only_off: Option<String>,
+    /// Certificate checks are off for this connection.
+    tls_unverified: bool,
     /// Environment label such as `prod`, always shown. (SAFE-007)
     env: Option<String>,
     /// True only when `write = on` was explicitly enabled in `connections.ini`.
@@ -228,11 +230,19 @@ impl App {
             clipboard: None,
             quit: false,
             server_read_only_off: None,
+            tls_unverified: false,
         }
     }
 
     /// Show from the start that the server's read-only mode was found not
     /// in force on this connection before. (SAFE-004)
+    /// The person turned certificate checks off for this connection
+    /// (`trust_server_certificate = on`); the footer says so.
+    pub fn with_tls_unverified(mut self, unverified: bool) -> Self {
+        self.tls_unverified = unverified;
+        self
+    }
+
     pub fn with_server_read_only_off(mut self, reason: Option<String>) -> Self {
         self.server_read_only_off = reason;
         self
@@ -1289,6 +1299,11 @@ impl App {
             let room = area.right().saturating_sub(x) as usize;
             let style = self.theme.badge(self.theme.peach);
             (x, _) = buf.set_stringn(x, area.y, " SERVER NOT READ-ONLY ", room, style);
+        }
+        if self.tls_unverified {
+            let room = area.right().saturating_sub(x) as usize;
+            let style = self.theme.badge(self.theme.red);
+            (x, _) = buf.set_stringn(x, area.y, " TLS UNVERIFIED ", room, style);
         }
 
         if let Some(env) = &self.env {

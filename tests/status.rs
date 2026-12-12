@@ -136,3 +136,22 @@ fn status_says_when_the_server_refused_read_only() {
         json!({ "in_force": false, "reason": "the server refused START TRANSACTION READ ONLY" })
     );
 }
+
+/// status says whether certificates are checked on a network connection,
+/// false only where the person set trust_server_certificate (DIST-003).
+#[test]
+fn status_says_whether_certificates_are_checked() {
+    let dir = Dir::new("status-tls");
+    let config = dir.0.join("gridpnt");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("connections.ini"),
+        "[lake]\ntype = postgres\nhost = 192.0.2.1\ndatabase = app\n\
+         [test]\ntype = postgres\nhost = 192.0.2.1\ndatabase = app\ntrust_server_certificate = on\n",
+    )
+    .unwrap();
+    let status =
+        |name: &str| -> Json { serde_json::from_slice(&gridpnt(&dir, &["status", name, "--json"]).stdout).unwrap() };
+    assert_eq!(status("lake")["tls_verified"], json!(true));
+    assert_eq!(status("test")["tls_verified"], json!(false));
+}

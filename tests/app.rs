@@ -130,6 +130,16 @@ fn the_footer_says_when_the_server_is_not_read_only() {
     assert!(s.status().contains("SERVER NOT READ-ONLY"), "{}", s.status());
 }
 
+/// A connection whose certificate checks the person turned off says so in
+/// the footer, always (DIST-003).
+#[test]
+fn the_footer_says_when_certificates_are_not_checked() {
+    let mut s = Session::new(1);
+    assert!(!s.status().contains("TLS UNVERIFIED"));
+    s.app = std::mem::replace(&mut s.app, App::new("x".into(), None)).with_tls_unverified(true);
+    assert!(s.status().contains("TLS UNVERIFIED"), "{}", s.status());
+}
+
 #[test]
 fn starts_with_the_catalog_loaded_and_read_only_shown() {
     let mut s = Session::new(0);
