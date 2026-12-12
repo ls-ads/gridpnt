@@ -4,7 +4,8 @@
 //! Verifies AWS SigV4 headers (`redshift-data`), paginated `ListSchemas` /
 //! `ListTables` / `DescribeTable`, `ExecuteStatement` -> `DescribeStatement`
 //! -> paginated `GetStatementResult`, typed Redshift `Field` decoding, and
-//! `CancelStatement` cancellation.
+//! `CancelStatement` cancellation. `BatchExecuteStatement` runs reads inside
+//! `BEGIN READ ONLY`; `refuse_read_only` makes that BEGIN fail. (SAFE-004)
 
 #![allow(dead_code)]
 
@@ -32,6 +33,10 @@ struct State {
     statements: Mutex<HashMap<String, String>>,
     cancelled: Mutex<HashSet<String>>,
     polls: Mutex<HashMap<String, usize>>,
+    /// Statements of each batch, by batch Id.
+    batches: Mutex<HashMap<String, Vec<String>>>,
+    /// Fail `BEGIN READ ONLY`, like a server that will not run it.
+    refuse_read_only: AtomicBool,
 }
 
 pub struct FakeRedshift {
@@ -88,6 +93,13 @@ impl FakeRedshift {
     }
 }
 
+impl FakeRedshift {
+    /// From now on, fail the `BEGIN READ ONLY` statement of every batch.
+    pub fn refuse_read_only(&self) {
+        self.state.refuse_read_only.store(true, Ordering::SeqCst);
+    }
+}
+
 impl Drop for FakeRedshift {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -95,6 +107,61 @@ impl Drop for FakeRedshift {
             let _ = h.join();
         }
     }
+}
+
+/// Where one statement stands when described: status, error and whether it has rows.
+fn statement_outcome(state: &State, poll_key: &str, sql: &str) -> (&'static str, Option<String>, bool) {
+    if sql.contains("slow_query") {
+        return ("STARTED", None, false);
+    }
+    if sql.contains("error_canary") {
+        let error = "ERROR: invalid input syntax for integer: \"CANARY_REDSHIFT_SECRET_882\"";
+        return ("FAILED", Some(error.to_string()), false);
+    }
+    let mut polls = state.polls.lock().unwrap();
+    let count = polls.entry(poll_key.to_string()).or_insert(0);
+    *count += 1;
+    if *count == 1 && sql.contains("typed_sample") {
+        // Exercise at least one SUBMITTED -> FINISHED poll transition.
+        return ("SUBMITTED", None, false);
+    }
+    let upper = sql.to_ascii_uppercase();
+    let has_rs = !upper.starts_with("INSERT") && !upper.starts_with("BEGIN") && upper != "END";
+    ("FINISHED", None, has_rs)
+}
+
+/// Describe a batch: it runs its statements in order and stops at the first
+/// that fails, which fails the batch.
+fn describe_batch(state: &State, id: &str, sqls: &[String]) -> Json {
+    let mut subs = Vec::new();
+    let mut batch_status = "FINISHED";
+    let mut batch_error: Option<String> = None;
+    for (i, sql) in sqls.iter().enumerate() {
+        let sub_id = format!("{id}:{}", i + 1);
+        let (status, error, has_rs) = if batch_status != "FINISHED" {
+            // Statements after one that failed or is still going have not run.
+            ("SUBMITTED", None, false)
+        } else if sql == "BEGIN READ ONLY" && state.refuse_read_only.load(Ordering::SeqCst) {
+            let error = "ERROR: READ ONLY transactions are not supported here".to_string();
+            ("FAILED", Some(error), false)
+        } else {
+            statement_outcome(state, &sub_id, sql)
+        };
+        if status != "FINISHED" && batch_status == "FINISHED" {
+            batch_status = status;
+            batch_error = error.clone();
+        }
+        let mut sub = json!({ "Id": sub_id, "Status": status, "HasResultSet": has_rs });
+        if let Some(error) = error {
+            sub["Error"] = json!(error);
+        }
+        subs.push(sub);
+    }
+    let mut reply = json!({ "Id": id, "Status": batch_status, "HasResultSet": false, "SubStatements": subs });
+    if let Some(error) = batch_error {
+        reply["Error"] = json!(error);
+    }
+    reply
 }
 
 fn handle_conn(
@@ -199,6 +266,21 @@ fn handle_conn(
             state.statements.lock().unwrap().insert(id.clone(), sql);
             (200, json!({ "Id": id }))
         }
+        "BatchExecuteStatement" => {
+            let sqls: Vec<String> = body
+                .get("Sqls")
+                .and_then(Json::as_array)
+                .map(|a| a.iter().filter_map(Json::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            let id = format!("rs-batch-{}", state.next_id.fetch_add(1, Ordering::SeqCst) + 1);
+            // Each sub-statement's rows are read by `<batch id>:<position>`.
+            let mut statements = state.statements.lock().unwrap();
+            for (i, sql) in sqls.iter().enumerate() {
+                statements.insert(format!("{id}:{}", i + 1), sql.clone());
+            }
+            state.batches.lock().unwrap().insert(id.clone(), sqls);
+            (200, json!({ "Id": id }))
+        }
         "CancelStatement" => {
             if let Some(id) = body.get("Id").and_then(Json::as_str) {
                 state.cancelled.lock().unwrap().insert(id.to_string());
@@ -210,32 +292,16 @@ fn handle_conn(
             let id = body.get("Id").and_then(Json::as_str).unwrap_or("");
             if state.cancelled.lock().unwrap().contains(id) {
                 (200, json!({ "Id": id, "Status": "ABORTED", "HasResultSet": false }))
+            } else if let Some(sqls) = state.batches.lock().unwrap().get(id).cloned() {
+                (200, describe_batch(state, id, &sqls))
             } else {
                 let sql = state.statements.lock().unwrap().get(id).cloned().unwrap_or_default();
-                if sql.contains("slow_query") {
-                    (200, json!({ "Id": id, "Status": "STARTED", "HasResultSet": false }))
-                } else if sql.contains("error_canary") {
-                    (
-                        200,
-                        json!({
-                            "Id": id,
-                            "Status": "FAILED",
-                            "HasResultSet": false,
-                            "Error": "ERROR: invalid input syntax for integer: \"CANARY_REDSHIFT_SECRET_882\""
-                        }),
-                    )
-                } else {
-                    let mut polls = state.polls.lock().unwrap();
-                    let count = polls.entry(id.to_string()).or_insert(0);
-                    *count += 1;
-                    if *count == 1 && sql.contains("typed_sample") {
-                        // Exercise at least one SUBMITTED -> FINISHED poll transition.
-                        (200, json!({ "Id": id, "Status": "SUBMITTED", "HasResultSet": false }))
-                    } else {
-                        let has_rs = !sql.to_ascii_uppercase().starts_with("INSERT");
-                        (200, json!({ "Id": id, "Status": "FINISHED", "HasResultSet": has_rs }))
-                    }
+                let (status, error, has_rs) = statement_outcome(state, id, &sql);
+                let mut reply = json!({ "Id": id, "Status": status, "HasResultSet": has_rs });
+                if let Some(error) = error {
+                    reply["Error"] = json!(error);
                 }
+                (200, reply)
             }
         }
         "GetStatementResult" => {

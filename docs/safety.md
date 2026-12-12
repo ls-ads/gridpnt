@@ -34,6 +34,12 @@ each database:
   can only read; gridpnt's own check still applies.
 - **No**: gridpnt's read-only check is the only barrier.
 
+If a server refuses the read-only mode gridpnt asks for, gridpnt carries
+on with its own check alone, as it does for databases with no such mode,
+and says so: the footer shows `SERVER NOT READ-ONLY` beside the
+`READ-ONLY` badge, and `gridpnt status` shows `server_read_only` with the
+server's reason.
+
 Use every layer you can. The check and the server's read-only mode protect
 you from mistakes; only the credentials protect the data from everything
 else.

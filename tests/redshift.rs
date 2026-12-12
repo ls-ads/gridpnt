@@ -106,7 +106,7 @@ fn catalog_sigv4_pins_provisioned_and_guarded_writes_work() {
         .unwrap()
         .iter()
         .rev()
-        .find(|r| r.target == "RedshiftData.ExecuteStatement")
+        .find(|r| r.target == "RedshiftData.BatchExecuteStatement")
         .cloned()
         .unwrap();
     assert_eq!(last_exec.body["ClusterIdentifier"], "prod-cluster-1");
@@ -189,4 +189,88 @@ fn mcp_privacy_scrubs_redshift_errors_profiles_safely_and_lsp_completes() {
         .filter_map(|i| i["label"].as_str())
         .collect();
     assert!(labels.contains(&"id") && labels.contains(&"amount"), "{labels:?}");
+}
+
+/// The targets of the requests sent since `before`, without the `RedshiftData.` prefix.
+fn actions_since(server: &FakeRedshift, before: usize) -> Vec<String> {
+    server.requests.lock().unwrap()[before..]
+        .iter()
+        .map(|r| r.target.trim_start_matches("RedshiftData.").to_string())
+        .collect()
+}
+
+#[test]
+fn reads_run_inside_begin_read_only_and_rows_come_from_sub_statement_two() {
+    // SAFE-004: a read goes as one batch, BEGIN READ ONLY / the read / END.
+    let server = FakeRedshift::start();
+    let mut rs = Redshift::new("rs-ro".into(), serverless_creds(&server.url), &[]);
+    let rows = rs.query("SELECT exact_five", &exec::LIMITS).unwrap();
+    assert_eq!(rows.rows.len(), 5);
+    assert_eq!(rs.server_read_only_off(), None);
+
+    let requests = server.requests.lock().unwrap();
+    assert!(!requests.iter().any(|r| r.target == "RedshiftData.ExecuteStatement"));
+    let batch = requests
+        .iter()
+        .find(|r| r.target == "RedshiftData.BatchExecuteStatement")
+        .unwrap();
+    assert_eq!(
+        batch.body["Sqls"],
+        json!(["BEGIN READ ONLY", "SELECT exact_five", "END"])
+    );
+    assert_eq!(batch.body["WorkgroupName"], "prod-wg");
+    let fetch = requests
+        .iter()
+        .find(|r| r.target == "RedshiftData.GetStatementResult")
+        .unwrap();
+    let batch_id = requests
+        .iter()
+        .find(|r| r.target == "RedshiftData.DescribeStatement")
+        .unwrap()
+        .body["Id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(fetch.body["Id"], format!("{batch_id}:2"));
+}
+
+#[test]
+fn refused_begin_read_only_falls_back_and_is_remembered() {
+    // SAFE-004: when the server will not run BEGIN READ ONLY, reads run as
+    // before and the connection says why.
+    let server = FakeRedshift::start();
+    server.refuse_read_only();
+    let mut rs = Redshift::new("rs-ro-off".into(), serverless_creds(&server.url), &[]);
+
+    let rows = rs.query("SELECT exact_five", &exec::LIMITS).unwrap();
+    assert_eq!(rows.rows.len(), 5);
+    let reason = rs.server_read_only_off().expect("read-only is off");
+    // The category only: the server's text never reaches `status`.
+    assert_eq!(reason, "Redshift refused BEGIN READ ONLY");
+    let first = actions_since(&server, 0);
+    assert_eq!(first[0], "BatchExecuteStatement");
+    assert!(first.contains(&"ExecuteStatement".to_string()), "{first:?}");
+
+    // The next read goes straight to ExecuteStatement.
+    let before = server.requests.lock().unwrap().len();
+    assert_eq!(rs.query("SELECT 1", &exec::LIMITS).unwrap().rows.len(), 1);
+    let next = actions_since(&server, before);
+    assert_eq!(next[0], "ExecuteStatement");
+    assert!(!next.contains(&"BatchExecuteStatement".to_string()), "{next:?}");
+    assert!(rs.server_read_only_off().is_some());
+}
+
+#[test]
+fn sql_error_inside_read_only_batch_is_returned_without_fallback() {
+    // SAFE-004: only a refused BEGIN falls back; the read's own error does not.
+    let server = FakeRedshift::start();
+    let mut rs = Redshift::new("rs-ro-err".into(), serverless_creds(&server.url), &[]);
+    let err = rs.query("SELECT error_canary", &exec::LIMITS).unwrap_err();
+    assert!(err.starts_with("[Redshift CAST_INVALID_INPUT]"), "{err}");
+    assert_eq!(rs.server_read_only_off(), None);
+    assert!(!actions_since(&server, 0).contains(&"ExecuteStatement".to_string()));
+
+    let before = server.requests.lock().unwrap().len();
+    assert_eq!(rs.query("SELECT 1", &exec::LIMITS).unwrap().rows.len(), 1);
+    assert_eq!(actions_since(&server, before)[0], "BatchExecuteStatement");
 }

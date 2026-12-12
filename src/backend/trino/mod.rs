@@ -11,6 +11,10 @@
 //!   `PRESTO_PASSWORD` / `PRESTO_TOKEN`), never stored in `connections.ini`.
 //! - Errors carry a fixed `[Trino <errorName>]` prefix so MCP privacy mode
 //!   classifies by error name alone without inspecting user data.
+//! - Read queries run inside `START TRANSACTION READ ONLY`, rolled back
+//!   afterwards, so the server itself refuses writes too; if the server
+//!   refuses that, reads run in autocommit as before and
+//!   `server_read_only_off` says why. (SAFE-004)
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,6 +40,11 @@ const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum rows read for one catalog listing.
 const METADATA_ROW_CAP: usize = 50_000;
+/// How long to wait for a transaction to start or roll back.
+const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(30);
+/// The transaction-id header value that asks the server to allow a
+/// `START TRANSACTION` on this request.
+const NO_TRANSACTION_YET: &str = "NONE";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HeaderDialect {
@@ -147,6 +156,23 @@ struct StatementReply {
     columns: Option<Vec<TrinoColumn>>,
     data: Option<Vec<Vec<Json>>>,
     error: Option<TrinoError>,
+    /// The `{prefix}-Started-Transaction-Id` response header, when present.
+    #[serde(skip)]
+    started_transaction_id: Option<String>,
+}
+
+/// What a finished statement gave back.
+struct Finished {
+    rows: ResultSet,
+    /// The id of the transaction it started, if it was `START TRANSACTION`.
+    started_transaction_id: Option<String>,
+}
+
+/// How starting the read-only transaction went. (SAFE-004)
+enum ReadOnlyStart {
+    Started(String),
+    /// The server refused it; the reason says why.
+    Refused(String),
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -172,6 +198,9 @@ pub struct Trino {
     pins: Vec<Pin>,
     running: Arc<Running>,
     write_enabled: bool,
+    /// Why reads no longer run in a read-only transaction, once the server
+    /// refused it on this connection. (SAFE-004)
+    read_only_off: Option<String>,
 }
 
 impl Trino {
@@ -209,6 +238,7 @@ impl Trino {
             pins,
             running: Arc::new(Running::default()),
             write_enabled: false,
+            read_only_off: None,
         }
     }
 
@@ -217,16 +247,92 @@ impl Trino {
         self
     }
 
+    /// Run one statement in autocommit, clearing any earlier cancel first.
     fn execute(&self, sql: &str, limits: &Limits) -> Result<ResultSet> {
         self.running.cancel_requested.store(false, Ordering::SeqCst);
+        Ok(self.run_statement(sql, limits, None)?.rows)
+    }
+
+    /// Run a read inside `START TRANSACTION READ ONLY` and roll it back
+    /// afterwards, so the server refuses any write as well as gridpnt's
+    /// guard. Returns `Ok(None)` once the server has refused the
+    /// transaction, with the reason kept in `read_only_off`. (SAFE-004)
+    fn query_read_only(&mut self, sql: &str, limits: &Limits) -> Result<Option<ResultSet>> {
+        let transaction_id = match self.start_read_only(limits)? {
+            ReadOnlyStart::Started(id) => id,
+            ReadOnlyStart::Refused(reason) => {
+                self.read_only_off = Some(reason);
+                return Ok(None);
+            }
+        };
+        let result = self.run_statement(sql, limits, Some(&transaction_id));
+        self.roll_back(&transaction_id);
+
+        match result {
+            Ok(finished) => Ok(Some(finished.rows)),
+            Err(err) if is_transaction_refusal(&err) => {
+                // Only the error name: the message may quote the query's data.
+                let name = error_category(&err);
+                self.read_only_off = Some(format!("Trino refused a read inside a read-only transaction ({name})"));
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Send `START TRANSACTION READ ONLY` and return the id the server gave it.
+    fn start_read_only(&self, limits: &Limits) -> Result<ReadOnlyStart> {
+        let limits = Limits {
+            row_cap: limits.row_cap,
+            timeout: limits.timeout.min(TRANSACTION_TIMEOUT),
+        };
+        let finished = match self.run_statement("START TRANSACTION READ ONLY", &limits, Some(NO_TRANSACTION_YET)) {
+            Ok(finished) => finished,
+            // An error the server sent back is a refusal; cancel, timeout or
+            // an unreachable server is not, and is returned as it is.
+            Err(err) if is_server_error(&err) => {
+                // The category only: `status` shows this reason. (SAFE-004)
+                return Ok(ReadOnlyStart::Refused(format!(
+                    "Trino refused START TRANSACTION READ ONLY ({})",
+                    error_category(&err)
+                )));
+            }
+            Err(err) => return Err(err),
+        };
+        Ok(match finished.started_transaction_id {
+            Some(id) => ReadOnlyStart::Started(id),
+            None => ReadOnlyStart::Refused("Trino gave no transaction id for START TRANSACTION READ ONLY".into()),
+        })
+    }
+
+    /// End the read-only transaction. Best effort: a transaction left open
+    /// only ever read, and the server drops it when it times out.
+    fn roll_back(&self, transaction_id: &str) {
+        // The query is over, so a cancel meant for it must not stop the rollback.
+        self.running.cancel_requested.store(false, Ordering::SeqCst);
+        let limits = Limits {
+            row_cap: 1,
+            timeout: TRANSACTION_TIMEOUT,
+        };
+        let _ = self.run_statement("ROLLBACK", &limits, Some(transaction_id));
+    }
+
+    /// Send one statement and follow `nextUri` until it is done. With
+    /// `transaction_id`, every request carries `{prefix}-Transaction-Id`.
+    /// A cancel requested before this starts still applies.
+    fn run_statement(&self, sql: &str, limits: &Limits, transaction_id: Option<&str>) -> Result<Finished> {
         *self.running.next_uri.lock().unwrap() = None;
         let _active = ActiveUri(&self.running);
 
         let started = Instant::now();
         let stmt_url = format!("{}/v1/statement", self.creds.base_url);
+        if self.running.cancel_requested.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
         let mut reply = self
-            .post_statement(&stmt_url, sql)
+            .post_statement(&stmt_url, sql, transaction_id)
             .map_err(|e| self.map_cancel_err(e))?;
+        let mut started_transaction_id = None;
 
         let mut columns: Vec<String> = Vec::new();
         let mut column_types: Vec<String> = Vec::new();
@@ -239,6 +345,9 @@ impl Trino {
         loop {
             if let Some(err) = reply.error {
                 return Err(self.map_cancel_err(format_trino_error(&err)));
+            }
+            if reply.started_transaction_id.is_some() {
+                started_transaction_id = reply.started_transaction_id.take();
             }
             if columns.is_empty()
                 && let Some(cols) = reply.columns
@@ -300,22 +409,27 @@ impl Trino {
                 poll_ms = 50;
             }
 
-            reply = self.get_next(&next_uri).map_err(|e| self.map_cancel_err(e))?;
+            reply = self
+                .get_next(&next_uri, transaction_id)
+                .map_err(|e| self.map_cancel_err(e))?;
         }
 
         if self.running.cancel_requested.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
 
-        Ok(ResultSet {
-            columns,
-            column_types,
-            rows,
-            truncated,
+        Ok(Finished {
+            rows: ResultSet {
+                columns,
+                column_types,
+                rows,
+                truncated,
+            },
+            started_transaction_id,
         })
     }
 
-    fn post_statement(&self, url: &str, sql: &str) -> Result<StatementReply> {
+    fn post_statement(&self, url: &str, sql: &str, transaction_id: Option<&str>) -> Result<StatementReply> {
         let p = self.creds.dialect.prefix();
         let mut req = self
             .agent
@@ -333,15 +447,18 @@ impl Trino {
         if let Some(role) = &self.creds.role {
             req = req.header(&format!("{p}-Role"), role);
         }
+        if let Some(id) = transaction_id {
+            req = req.header(&format!("{p}-Transaction-Id"), id);
+        }
         req = apply_auth(req, &self.creds.auth);
 
         let mut resp = req
             .send(sql)
             .map_err(|e| format!("cannot reach Trino at {}: {e}", self.creds.base_url))?;
-        parse_statement_response(&mut resp)
+        parse_statement_response(&mut resp, p)
     }
 
-    fn get_next(&self, url: &str) -> Result<StatementReply> {
+    fn get_next(&self, url: &str, transaction_id: Option<&str>) -> Result<StatementReply> {
         let p = self.creds.dialect.prefix();
         let mut req = self
             .agent
@@ -349,12 +466,15 @@ impl Trino {
             .header(&format!("{p}-User"), &self.creds.user)
             .header(&format!("{p}-Source"), "gridpnt")
             .header("Accept", "application/json");
+        if let Some(id) = transaction_id {
+            req = req.header(&format!("{p}-Transaction-Id"), id);
+        }
         req = apply_auth(req, &self.creds.auth);
 
         let mut resp = req
             .call()
             .map_err(|e| format!("cannot reach Trino at {}: {e}", self.creds.base_url))?;
-        parse_statement_response(&mut resp)
+        parse_statement_response(&mut resp, p)
     }
 
     fn map_cancel_err(&self, err: String) -> String {
@@ -569,8 +689,23 @@ impl Backend for Trino {
         }
     }
 
+    /// Reads run in a read-only transaction until the server refuses one;
+    /// from then on they run in autocommit as before, which gridpnt's
+    /// statement guard already limits to a single read. (SAFE-004)
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
-        self.execute(sql, limits)
+        // Cleared once here, not per statement, so a cancel that lands
+        // between starting the transaction and sending the read still counts.
+        self.running.cancel_requested.store(false, Ordering::SeqCst);
+        if self.read_only_off.is_none()
+            && let Some(rows) = self.query_read_only(sql, limits)?
+        {
+            return Ok(rows);
+        }
+        Ok(self.run_statement(sql, limits, None)?.rows)
+    }
+
+    fn server_read_only_off(&self) -> Option<String> {
+        self.read_only_off.clone()
     }
 
     fn execute_write(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
@@ -618,8 +753,16 @@ fn cancel_uri(agent: &Agent, creds: &Credentials, uri: &str) {
     let _ = apply_auth(req, &creds.auth).call();
 }
 
-fn parse_statement_response(resp: &mut ureq::http::Response<ureq::Body>) -> Result<StatementReply> {
+/// Read a `/v1/statement` reply; `prefix` names its headers (`X-Trino`).
+fn parse_statement_response(resp: &mut ureq::http::Response<ureq::Body>, prefix: &str) -> Result<StatementReply> {
     let status = resp.status().as_u16();
+    let started_transaction_id = resp
+        .headers()
+        .get(format!("{prefix}-Started-Transaction-Id"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
     let text = resp
         .body_mut()
         .with_config()
@@ -640,7 +783,62 @@ fn parse_statement_response(resp: &mut ureq::http::Response<ureq::Body>) -> Resu
         });
     }
     let clean = if text.trim().is_empty() { "{}" } else { &text };
-    serde_json::from_str(clean).map_err(|e| format!("unexpected reply from Trino: {e}"))
+    let mut reply: StatementReply =
+        serde_json::from_str(clean).map_err(|e| format!("unexpected reply from Trino: {e}"))?;
+    reply.started_transaction_id = started_transaction_id;
+    Ok(reply)
+}
+
+/// Whether an error came from the server itself, as opposed to cancel,
+/// timeout, or not reaching it. (SAFE-004)
+fn is_server_error(err: &str) -> bool {
+    err.starts_with("[Trino ") || err.starts_with("Trino returned HTTP")
+}
+
+/// Whether a query failed because of the transaction around it rather than
+/// its own SQL: `NOT_SUPPORTED`, or a message about transactions, such as a
+/// connector that only writes in autocommit. Quoted names are skipped, so a
+/// missing column called `transaction` is still the query's own error.
+/// (SAFE-004)
+fn is_transaction_refusal(err: &str) -> bool {
+    let Some(name) = trino_error_name(err) else {
+        return false;
+    };
+    if name == "NOT_SUPPORTED" {
+        return true;
+    }
+    unquoted(err)
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|word| word.eq_ignore_ascii_case("transaction") || word.eq_ignore_ascii_case("transactions"))
+}
+
+/// The error name in `[Trino <name>] <message>`.
+fn trino_error_name(err: &str) -> Option<&str> {
+    err.strip_prefix("[Trino ")?.split_once(']').map(|(name, _)| name)
+}
+
+/// `text` without anything inside single or double quotes.
+fn unquoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut open_quote: Option<char> = None;
+    for c in text.chars() {
+        match open_quote {
+            Some(q) if c == q => open_quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => open_quote = Some(c),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// An error's name, such as `NOT_SUPPORTED`, when it is one; otherwise
+/// `ERROR`. Only names made of capitals and underscores pass, so no text
+/// from the server reaches `status`. (SAFE-004)
+fn error_category(err: &str) -> &str {
+    trino_error_name(err)
+        .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+        .unwrap_or("ERROR")
 }
 
 fn format_trino_error(err: &TrinoError) -> String {
@@ -919,6 +1117,28 @@ mod tests {
             "http://127.0.0.1:8080",
             "http://evil.example.com:8080/v1/statement/queued/1"
         ));
+    }
+
+    #[test]
+    fn tells_transaction_refusals_from_query_errors() {
+        // SAFE-004: only these fall back to autocommit.
+        assert!(is_transaction_refusal(
+            "[Trino NOT_SUPPORTED] Catalog only supports writes using autocommit"
+        ));
+        assert!(is_transaction_refusal(
+            "[Trino GENERIC_INTERNAL_ERROR] Transaction already active"
+        ));
+        // The query's own errors, even when they name a `transaction` column.
+        assert!(!is_transaction_refusal(
+            "[Trino COLUMN_NOT_FOUND] Column 'transaction' cannot be resolved"
+        ));
+        assert!(!is_transaction_refusal(
+            "[Trino COLUMN_NOT_FOUND] Column transaction_id cannot be resolved"
+        ));
+        assert!(!is_transaction_refusal(
+            "[Trino SYNTAX_ERROR] line 1:8: mismatched input"
+        ));
+        assert!(!is_transaction_refusal("cancelled"));
     }
 
     #[test]

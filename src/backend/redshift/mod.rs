@@ -17,6 +17,9 @@
 //!   `RedshiftData.CancelStatement` on the server. (SAFE-005)
 //! - Errors carry a fixed `[Redshift <code>]` prefix so MCP privacy mode
 //!   classifies without exposing cell values.
+//! - Read queries run inside `BEGIN READ ONLY` so Redshift itself refuses
+//!   writes too; if the server refuses that form, reads run as before and
+//!   `server_read_only_off` says why. (SAFE-004)
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -163,6 +166,37 @@ struct DescribeStatementReply {
     error: Option<String>,
     #[serde(rename = "HasResultSet")]
     has_result_set: bool,
+    /// One entry per statement of a `BatchExecuteStatement`; empty otherwise.
+    #[serde(rename = "SubStatements")]
+    sub_statements: Vec<SubStatement>,
+}
+
+impl DescribeStatementReply {
+    /// The batch's statement at 1-based `position`; its Id is `<batch id>:<position>`.
+    fn sub_statement(&self, position: usize) -> Option<&SubStatement> {
+        let suffix = format!(":{position}");
+        self.sub_statements.iter().find(|s| s.id.ends_with(&suffix))
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SubStatement {
+    #[serde(rename = "Id")]
+    id: String,
+    #[serde(rename = "Status")]
+    status: String,
+    #[serde(rename = "Error")]
+    error: Option<String>,
+    #[serde(rename = "HasResultSet")]
+    has_result_set: bool,
+}
+
+/// How a read went when sent inside `BEGIN READ ONLY`. (SAFE-004)
+enum ReadOnlyRun {
+    Done(ResultSet),
+    /// The server refused `BEGIN READ ONLY` itself; the reason says why.
+    Refused(String),
 }
 
 #[derive(Deserialize, Default)]
@@ -212,6 +246,9 @@ pub struct Redshift {
     pins: Vec<Pin>,
     running: Arc<Running>,
     write_enabled: bool,
+    /// Why reads no longer run inside `BEGIN READ ONLY`, once the server
+    /// refused it on this connection. (SAFE-004)
+    read_only_off: Option<String>,
 }
 
 impl Redshift {
@@ -231,6 +268,7 @@ impl Redshift {
             pins: parse_pins(pins),
             running: Arc::new(Running::default()),
             write_enabled: false,
+            read_only_off: None,
         }
     }
 
@@ -400,49 +438,102 @@ impl Redshift {
         schema_pins.iter().any(|p| p.table.as_deref() == Some(table))
     }
 
+    /// Run one statement as it is, with no transaction around it.
     fn execute(&self, sql: &str, limits: &Limits) -> Result<ResultSet> {
-        self.running.cancel_requested.store(false, Ordering::SeqCst);
-        let started = Instant::now();
-
+        let started = self.start_run();
         let mut body = self.base_target_params();
         body.insert("Sql".into(), json!(sql));
-        let exec: ExecuteStatementReply = self.rpc("ExecuteStatement", &Json::Object(body), limits.timeout)?;
-        let stmt_id = exec.id;
-        if stmt_id.is_empty() {
+        let stmt_id = self.submit("ExecuteStatement", body, limits)?;
+        let _active = self.track(&stmt_id);
+
+        let desc = self.wait_until_done(&stmt_id, limits, started)?;
+        if desc.status == "FAILED" {
+            return Err(format_statement_error(desc.error.as_deref().unwrap_or("")));
+        }
+        if !desc.has_result_set {
+            return Ok(ResultSet::default());
+        }
+        self.fetch_results(&stmt_id, &stmt_id, limits, started)
+    }
+
+    /// Run a read as the batch `BEGIN READ ONLY; <sql>; END`, so the server
+    /// refuses any write as well as gridpnt's guard. The batch runs as one
+    /// transaction, and the read's rows are sub-statement 2's. (SAFE-004)
+    fn execute_read_only(&self, sql: &str, limits: &Limits) -> Result<ReadOnlyRun> {
+        let started = self.start_run();
+        let mut body = self.base_target_params();
+        body.insert("Sqls".into(), json!(["BEGIN READ ONLY", sql, "END"]));
+        let batch_id = self.submit("BatchExecuteStatement", body, limits)?;
+        let _active = self.track(&batch_id);
+
+        let desc = self.wait_until_done(&batch_id, limits, started)?;
+        if desc.status == "FAILED" {
+            // Only a failed BEGIN means the server refused the read-only
+            // form; any other failure is the read's own error.
+            if desc.sub_statement(1).is_some_and(|s| s.status == "FAILED") {
+                // The category only: `status` shows this reason, and the
+                // server's own text can quote names or values.
+                return Ok(ReadOnlyRun::Refused("Redshift refused BEGIN READ ONLY".into()));
+            }
+            let error = desc
+                .sub_statement(2)
+                .and_then(|s| s.error.as_deref())
+                .or(desc.error.as_deref());
+            return Err(format_statement_error(error.unwrap_or("")));
+        }
+        if !desc.sub_statement(2).is_some_and(|s| s.has_result_set) {
+            return Ok(ReadOnlyRun::Done(ResultSet::default()));
+        }
+        let rows = self.fetch_results(&batch_id, &format!("{batch_id}:2"), limits, started)?;
+        Ok(ReadOnlyRun::Done(rows))
+    }
+
+    /// Clear any earlier cancel and start the clock for a new statement.
+    fn start_run(&self) -> Instant {
+        self.running.cancel_requested.store(false, Ordering::SeqCst);
+        Instant::now()
+    }
+
+    /// Send `ExecuteStatement` or `BatchExecuteStatement`; returns the statement Id.
+    fn submit(&self, action: &str, body: Map<String, Json>, limits: &Limits) -> Result<String> {
+        let reply: ExecuteStatementReply = self.rpc(action, &Json::Object(body), limits.timeout)?;
+        if reply.id.is_empty() {
             return Err("Redshift Data API returned an empty statement Id".into());
         }
+        Ok(reply.id)
+    }
 
-        *self.running.statement_id.lock().unwrap() = Some(stmt_id.clone());
-        let _active = ActiveStatement(&self.running);
+    /// Make the statement the one the canceller stops, until the guard drops.
+    fn track(&self, stmt_id: &str) -> ActiveStatement<'_> {
+        *self.running.statement_id.lock().unwrap() = Some(stmt_id.to_string());
+        ActiveStatement(&self.running)
+    }
 
-        // If cancel arrived during ExecuteStatement, cancel immediately.
-        if self.running.cancel_requested.load(Ordering::SeqCst) {
-            self.cancel_statement(&stmt_id);
-            return Err("cancelled".into());
-        }
-
+    /// Poll `DescribeStatement` until the statement is `FINISHED` or
+    /// `FAILED`, and return that last reply. Cancel and timeout stop the
+    /// statement on the server and come back as errors.
+    fn wait_until_done(&self, stmt_id: &str, limits: &Limits, started: Instant) -> Result<DescribeStatementReply> {
         let mut delay = Duration::from_millis(50);
-        let has_result_set = loop {
+        loop {
             if self.running.cancel_requested.load(Ordering::SeqCst) {
-                self.cancel_statement(&stmt_id);
+                self.cancel_statement(stmt_id);
                 return Err("cancelled".into());
             }
             let Some(remaining) = limits.timeout.checked_sub(started.elapsed()) else {
-                self.cancel_statement(&stmt_id);
+                self.cancel_statement(stmt_id);
                 return Err(format!("timed out after {} s", limits.timeout.as_secs()));
             };
             let desc: DescribeStatementReply = self.rpc("DescribeStatement", &json!({ "Id": stmt_id }), remaining)?;
             match desc.status.as_str() {
-                "FINISHED" => break desc.has_result_set,
+                "FINISHED" | "FAILED" => return Ok(desc),
                 "ABORTED" => return Err("cancelled".into()),
-                "FAILED" => return Err(format_statement_error(desc.error.as_deref().unwrap_or(""))),
                 "SUBMITTED" | "PICKED" | "STARTED" => {
                     if self.running.cancel_requested.load(Ordering::SeqCst) {
-                        self.cancel_statement(&stmt_id);
+                        self.cancel_statement(stmt_id);
                         return Err("cancelled".into());
                     }
                     let Some(rem) = limits.timeout.checked_sub(started.elapsed()) else {
-                        self.cancel_statement(&stmt_id);
+                        self.cancel_statement(stmt_id);
                         return Err(format!("timed out after {} s", limits.timeout.as_secs()));
                     };
                     thread::sleep(delay.min(rem));
@@ -450,16 +541,12 @@ impl Redshift {
                 }
                 other => return Err(format!("unexpected Redshift statement status `{other}`")),
             }
-        };
-
-        if !has_result_set {
-            return Ok(ResultSet::default());
         }
-
-        self.fetch_results(&stmt_id, limits, started)
     }
 
-    fn fetch_results(&self, stmt_id: &str, limits: &Limits, started: Instant) -> Result<ResultSet> {
+    /// Read the rows of `result_id`. A batch's rows sit under a
+    /// sub-statement Id, but cancelling goes to the whole batch, `stmt_id`.
+    fn fetch_results(&self, stmt_id: &str, result_id: &str, limits: &Limits, started: Instant) -> Result<ResultSet> {
         let mut columns = Vec::new();
         let mut column_types = Vec::new();
         let mut rows = Vec::new();
@@ -478,7 +565,7 @@ impl Redshift {
             };
 
             let mut req = Map::new();
-            req.insert("Id".into(), json!(stmt_id));
+            req.insert("Id".into(), json!(result_id));
             if let Some(tok) = &next_token {
                 req.insert("NextToken".into(), json!(tok));
             }
@@ -578,8 +665,21 @@ impl Backend for Redshift {
             .any(|w| w.eq_ignore_ascii_case("super") || w.eq_ignore_ascii_case("hllsketch"))
     }
 
+    /// Reads run inside `BEGIN READ ONLY` until the server refuses that
+    /// form; from then on they run as before, which gridpnt's statement
+    /// guard already limits to a single read. (SAFE-004)
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
+        if self.read_only_off.is_none() {
+            match self.execute_read_only(sql, limits)? {
+                ReadOnlyRun::Done(rows) => return Ok(rows),
+                ReadOnlyRun::Refused(reason) => self.read_only_off = Some(reason),
+            }
+        }
         self.execute(sql, limits)
+    }
+
+    fn server_read_only_off(&self) -> Option<String> {
+        self.read_only_off.clone()
     }
 
     fn execute_write(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {

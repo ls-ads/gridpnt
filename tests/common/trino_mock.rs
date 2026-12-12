@@ -1,4 +1,8 @@
 //! Loopback Trino / Presto `/v1/statement` REST server for integration & conformance tests.
+//!
+//! `START TRANSACTION READ ONLY` hands out a transaction id in the
+//! `{prefix}-Started-Transaction-Id` header; `refuse_transactions` makes it
+//! fail with `NOT_SUPPORTED` instead. (SAFE-004)
 
 #![allow(dead_code)]
 
@@ -18,6 +22,10 @@ pub struct RecordedRequest {
     pub path: String,
     pub user_header: Option<String>,
     pub presto_user_header: Option<String>,
+    /// `X-Trino-Transaction-Id` or `X-Presto-Transaction-Id`, whichever was sent.
+    pub transaction_header: Option<String>,
+    /// The SQL of a POST; empty for other methods.
+    pub sql: String,
 }
 
 pub struct FakeTrino {
@@ -25,6 +33,7 @@ pub struct FakeTrino {
     stop: Arc<AtomicBool>,
     pub requests: Arc<Mutex<Vec<RecordedRequest>>>,
     pub cancelled: Arc<Mutex<Vec<String>>>,
+    refuse_transactions: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -37,7 +46,9 @@ impl FakeTrino {
         let stop = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let cancelled = Arc::new(Mutex::new(Vec::new()));
+        let refuse_transactions = Arc::new(AtomicBool::new(false));
 
+        let s_refuse = Arc::clone(&refuse_transactions);
         let s_stop = Arc::clone(&stop);
         let s_reqs = Arc::clone(&requests);
         let s_canc = Arc::clone(&cancelled);
@@ -54,8 +65,9 @@ impl FakeTrino {
                         let qmap = Arc::clone(&queries);
                         let ids = Arc::clone(&next_id);
                         let bu = s_url.clone();
+                        let refuse = Arc::clone(&s_refuse);
                         thread::spawn(move || {
-                            let _ = handle_conn(stream, &bu, &reqs, &canc, &qmap, &ids);
+                            let _ = handle_conn(stream, &bu, &reqs, &canc, &qmap, &ids, &refuse);
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -71,8 +83,14 @@ impl FakeTrino {
             stop,
             requests,
             cancelled,
+            refuse_transactions,
             handle: Some(handle),
         }
+    }
+
+    /// From now on, refuse `START TRANSACTION` like a server without transactions.
+    pub fn refuse_transactions(&self) {
+        self.refuse_transactions.store(true, Ordering::SeqCst);
     }
 }
 
@@ -92,6 +110,7 @@ fn handle_conn(
     cancelled: &Mutex<Vec<String>>,
     queries: &Mutex<HashMap<String, String>>,
     next_id: &AtomicUsize,
+    refuse_transactions: &AtomicBool,
 ) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -118,6 +137,7 @@ fn handle_conn(
     let mut content_len = 0usize;
     let mut user_header = None;
     let mut presto_user_header = None;
+    let mut transaction_header = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let kl = k.trim().to_ascii_lowercase();
@@ -128,6 +148,8 @@ fn handle_conn(
                 user_header = Some(v);
             } else if kl == "x-presto-user" {
                 presto_user_header = Some(v);
+            } else if kl == "x-trino-transaction-id" || kl == "x-presto-transaction-id" {
+                transaction_header = Some(v);
             }
         }
     }
@@ -140,11 +162,19 @@ fn handle_conn(
     }
     let sql = String::from_utf8_lossy(&raw[header_end..raw.len().min(header_end + content_len)]).to_string();
 
+    // Answer in the dialect the client spoke.
+    let prefix = if presto_user_header.is_some() {
+        "X-Presto"
+    } else {
+        "X-Trino"
+    };
     requests.lock().unwrap().push(RecordedRequest {
         method: method.clone(),
         path: target.clone(),
         user_header,
         presto_user_header,
+        transaction_header,
+        sql: if method == "POST" { sql.clone() } else { String::new() },
     });
 
     if method == "DELETE" && target.starts_with("/v1/statement/") {
@@ -155,6 +185,20 @@ fn handle_conn(
     if method == "POST" && target == "/v1/statement" {
         let id = format!("q{}", next_id.fetch_add(1, Ordering::SeqCst));
         queries.lock().unwrap().insert(id.clone(), sql.clone());
+
+        if sql.starts_with("START TRANSACTION") && refuse_transactions.load(Ordering::SeqCst) {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "id": id,
+                    "error": {
+                        "errorName": "NOT_SUPPORTED",
+                        "message": "Catalog only supports writes using autocommit"
+                    }
+                }),
+            );
+        }
 
         if sql.contains("cross_origin_redirect") {
             return write_json(
@@ -197,6 +241,20 @@ fn handle_conn(
         let id = segs.next().unwrap_or("");
         let step: usize = segs.next().and_then(|s| s.parse().ok()).unwrap_or(1);
         let sql = queries.lock().unwrap().get(id).cloned().unwrap_or_default();
+
+        if sql.starts_with("START TRANSACTION") {
+            let header = (format!("{prefix}-Started-Transaction-Id"), format!("tx-{id}"));
+            return write_json_with(
+                &mut stream,
+                200,
+                &json!({ "id": id, "updateType": "START TRANSACTION" }),
+                &[header],
+            );
+        }
+
+        if sql == "ROLLBACK" || sql == "COMMIT" {
+            return write_json(&mut stream, 200, &json!({ "id": id, "updateType": sql }));
+        }
 
         if sql.contains("slow_query") {
             if cancelled.lock().unwrap().iter().any(|c| c.contains(id)) {
@@ -340,14 +398,24 @@ fn handle_conn(
 }
 
 fn write_json(stream: &mut TcpStream, status: u16, body: &Json) -> std::io::Result<()> {
+    write_json_with(stream, status, body, &[])
+}
+
+fn write_json_with(
+    stream: &mut TcpStream,
+    status: u16,
+    body: &Json,
+    extra_headers: &[(String, String)],
+) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
         204 => "No Content",
         _ => "Not Found",
     };
     let raw = if status == 204 { String::new() } else { body.to_string() };
+    let extra: String = extra_headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
         raw.len()
     );
     stream.write_all(header.as_bytes())?;

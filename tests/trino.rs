@@ -15,7 +15,7 @@ use gridpnt::lsp::{self, LspServer};
 use gridpnt::mcp;
 use gridpnt::privacy::AgentSession;
 use serde_json::{Value as Json, json};
-use trino_mock::FakeTrino;
+use trino_mock::{FakeTrino, RecordedRequest};
 
 fn creds(url: &str, dialect: HeaderDialect) -> Credentials {
     Credentials {
@@ -135,4 +135,127 @@ fn mcp_privacy_scrubs_trino_errors_profiles_safely_and_lsp_completes() {
         .filter_map(|i| i["label"].as_str())
         .collect();
     assert!(labels.contains(&"id") && labels.contains(&"name"), "{labels:?}");
+}
+
+/// The requests sent since `before`.
+fn requests_since(server: &FakeTrino, before: usize) -> Vec<RecordedRequest> {
+    server.requests.lock().unwrap()[before..].to_vec()
+}
+
+/// A read runs inside START TRANSACTION READ ONLY with the started id on
+/// every request, and ROLLBACK follows. (SAFE-004)
+fn assert_read_runs_in_read_only_transaction(dialect: HeaderDialect) {
+    let server = FakeTrino::start();
+    let mut tr = Trino::new("tr-ro".into(), creds(&server.url, dialect), &[]);
+    let rows = tr.query("SELECT exact_five", &exec::LIMITS).unwrap();
+    assert_eq!(rows.rows.len(), 5);
+    assert_eq!(tr.server_read_only_off(), None);
+
+    let reqs = requests_since(&server, 0);
+    let posts: Vec<&RecordedRequest> = reqs.iter().filter(|r| r.method == "POST").collect();
+    assert_eq!(
+        posts.iter().map(|r| r.sql.as_str()).collect::<Vec<_>>(),
+        ["START TRANSACTION READ ONLY", "SELECT exact_five", "ROLLBACK"]
+    );
+    assert_eq!(posts[0].transaction_header.as_deref(), Some("NONE"));
+
+    // Every request after START, the query's GETs included, carries the started id.
+    let start_get = reqs.iter().position(|r| r.method == "GET").unwrap();
+    let started = reqs[start_get + 1..].to_vec();
+    let id = started[0]
+        .transaction_header
+        .clone()
+        .expect("query carries the transaction id");
+    assert!(id.starts_with("tx-"), "{id}");
+    assert!(
+        started
+            .iter()
+            .all(|r| r.transaction_header.as_deref() == Some(id.as_str())),
+        "{started:?}"
+    );
+    assert!(started.iter().any(|r| r.method == "GET"));
+    assert_eq!(started.last().unwrap().method, "GET", "ROLLBACK is followed to the end");
+
+    // The dialect's user header goes on every request.
+    for r in &reqs {
+        match dialect {
+            HeaderDialect::Trino => assert_eq!(r.user_header.as_deref(), Some("analyst")),
+            HeaderDialect::Presto => assert_eq!(r.presto_user_header.as_deref(), Some("analyst")),
+        }
+    }
+}
+
+#[test]
+fn trino_reads_run_in_a_read_only_transaction() {
+    assert_read_runs_in_read_only_transaction(HeaderDialect::Trino);
+}
+
+#[test]
+fn presto_reads_run_in_a_read_only_transaction() {
+    assert_read_runs_in_read_only_transaction(HeaderDialect::Presto);
+}
+
+/// When the server refuses START TRANSACTION, reads run in autocommit and
+/// the connection says why; later reads skip the transaction. (SAFE-004)
+fn assert_refused_transaction_falls_back(dialect: HeaderDialect) {
+    let server = FakeTrino::start();
+    server.refuse_transactions();
+    let mut tr = Trino::new("tr-ro-off".into(), creds(&server.url, dialect), &[]);
+
+    let rows = tr.query("SELECT exact_five", &exec::LIMITS).unwrap();
+    assert_eq!(rows.rows.len(), 5);
+    let reason = tr.server_read_only_off().expect("read-only is off");
+    assert!(
+        reason.starts_with("Trino refused START TRANSACTION READ ONLY"),
+        "{reason}"
+    );
+    // The error's name only: the server's message never reaches `status`.
+    assert_eq!(reason, "Trino refused START TRANSACTION READ ONLY (NOT_SUPPORTED)");
+    let first = requests_since(&server, 0);
+    let posts: Vec<&str> = first
+        .iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| r.sql.as_str())
+        .collect();
+    assert_eq!(posts, ["START TRANSACTION READ ONLY", "SELECT exact_five"]);
+    let query_requests = first.iter().skip_while(|r| r.sql != "SELECT exact_five");
+    assert!(query_requests.clone().all(|r| r.transaction_header.is_none()));
+
+    let before = server.requests.lock().unwrap().len();
+    assert_eq!(
+        tr.query("SELECT 1", &exec::LIMITS).unwrap().rows,
+        [vec![Value::Integer(1)]]
+    );
+    let later = requests_since(&server, before);
+    assert_eq!(later[0].sql, "SELECT 1");
+    assert!(later.iter().all(|r| r.transaction_header.is_none()), "{later:?}");
+}
+
+#[test]
+fn trino_refused_transaction_falls_back_to_autocommit() {
+    assert_refused_transaction_falls_back(HeaderDialect::Trino);
+}
+
+#[test]
+fn presto_refused_transaction_falls_back_to_autocommit() {
+    assert_refused_transaction_falls_back(HeaderDialect::Presto);
+}
+
+#[test]
+fn sql_error_inside_read_only_transaction_is_returned_and_rolled_back() {
+    // SAFE-004: an ordinary SQL error is the query's own; no fallback.
+    let server = FakeTrino::start();
+    let mut tr = Trino::new("tr-ro-err".into(), creds(&server.url, HeaderDialect::Trino), &[]);
+    let err = tr.query("SELECT error_canary", &exec::LIMITS).unwrap_err();
+    assert!(err.starts_with("[Trino INVALID_CAST_ARGUMENT]"), "{err}");
+    assert_eq!(tr.server_read_only_off(), None);
+    let posts: Vec<String> = requests_since(&server, 0)
+        .into_iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| r.sql)
+        .collect();
+    assert_eq!(
+        posts,
+        ["START TRANSACTION READ ONLY", "SELECT error_canary", "ROLLBACK"]
+    );
 }
