@@ -2335,6 +2335,7 @@ impl AgentSession {
         // loaded. Fields listed without their billed sample are not
         // remembered, so are not searched; the answer says so.
         let unsampled = if let Some(prefix) = scope {
+            self.refuse_unlisted(prefix)?;
             self.load_listing(prefix, false)?.1
         } else if self.cache.is_empty() {
             self.load_listing(&[], false)?.1
@@ -2351,6 +2352,11 @@ impl AgentSession {
             if let Some(prefix) = scope
                 && !parent.starts_with(prefix)
             {
+                continue;
+            }
+            // Only what the catalog lists is searched: with pins, only the
+            // scopes they name (CAT-002).
+            if !self.cache.may_list(&parent) {
                 continue;
             }
             // Names taken from stored values are searched as the agent sees
@@ -2972,6 +2978,24 @@ impl AgentSession {
     /// billed read, which is not remembered, so a confirmed call later
     /// still samples. Fields sampled before cost nothing to read again.
     /// (SAFE-008, IFACE-015)
+    /// Refuse a search scope the catalog does not list: each part of
+    /// `path` must be among the entries listed under the part before it.
+    /// A connection with pins lists only what they name, so a scope
+    /// outside them is refused rather than fetched (CAT-002).
+    fn refuse_unlisted(&mut self, path: &[String]) -> Result<(), SafeError> {
+        for depth in 0..path.len() {
+            let (listed, _) = self.load_listing(&path[..depth], false)?;
+            if !listed.iter().any(|node| node.name == path[depth]) {
+                return Err(SafeError::own(format!(
+                    "{} is not in this connection's catalog; a connection with pins lists and \
+                     searches only what they name",
+                    path[..=depth].join(".")
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn load_listing(&mut self, path: &[String], refresh: bool) -> Result<(Vec<CatalogNode>, bool), SafeError> {
         let gated =
             self.billed != Billed::Off && self.backend.sampling_cost(path).is_some() && !(self.spend && self.confirm);

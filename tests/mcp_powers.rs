@@ -309,3 +309,95 @@ fn a_replaced_setting_starts_the_server_and_every_tool_names_the_fix() {
     }
     assert!(!stdout.contains("CANARY_REPLACED_SETTING"));
 }
+
+/// An agent session is read-only even on a connection the person set
+/// `write = on` for, holding every power gridpnt has: no statement that
+/// changes the database runs, confirmed or not, and the file is unchanged.
+/// gridpnt has no setting that lets agents write, so the only writes on
+/// such a connection are the person's own. (AGENT-002)
+#[test]
+fn an_agent_cannot_write_on_a_connection_with_write_on() {
+    let home = Dir::new("agent-write-on");
+    let own = home.0.join("own");
+    fs::create_dir_all(&own).unwrap();
+    let db = home.0.join("shop.db");
+    database(&db, "kept");
+    let path = db.display().to_string().replace('\\', "/");
+    fs::write(
+        own.join("connections.ini"),
+        format!("[shop]\ntype = sqlite\npath = {path}\nwrite = on\nallow = content queries spend\n"),
+    )
+    .unwrap();
+    let before = fs::read(&db).unwrap();
+
+    let writes = [
+        "INSERT INTO notes VALUES ('added')",
+        "UPDATE notes SET body = 'changed'",
+        "DELETE FROM notes",
+        "DROP TABLE notes",
+        "CREATE TABLE more (x INTEGER)",
+        "ALTER TABLE notes ADD COLUMN extra TEXT",
+        "SELECT 1; DELETE FROM notes",
+        "PRAGMA journal_mode = DELETE",
+        "ATTACH DATABASE 'other.db' AS other",
+    ];
+    let mut calls = vec![json!({"jsonrpc":"2.0","id":0,"method":"tools/list"})];
+    for (id, sql) in writes.iter().enumerate() {
+        for confirm in [false, true] {
+            calls.push(
+                json!({"jsonrpc":"2.0","id":id * 2 + 1 + usize::from(confirm),"method":"tools/call",
+                "params":{"name":"run_query","arguments":{"sql":sql,"confirm":confirm}}}),
+            );
+        }
+    }
+    // A tool only the person's own command line has is not served.
+    calls.push(json!({"jsonrpc":"2.0","id":100,"method":"tools/call",
+        "params":{"name":"apply_proposal","arguments":{"id":"x"}}}));
+    let input: String = calls.iter().map(|c| format!("{c}\n")).collect();
+    let out = gridpnt_owned(
+        &home.0,
+        Some(&own),
+        &["mcp", "shop", "--allow-content", "--allow-queries", "--allow-spend"],
+        &input,
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let replies: Vec<Json> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), calls.len());
+
+    // No tool an agent sees runs a statement other than a read; a
+    // proposal waits for the person.
+    let tools: Vec<&str> = replies[0]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for tool in ["apply_proposal", "run_write", "execute", "run_statement"] {
+        assert!(!tools.contains(&tool), "an agent is offered {tool}: {tools:?}");
+    }
+
+    for reply in &replies[1..replies.len() - 1] {
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("read-only"), "{text}");
+    }
+    assert!(
+        replies.last().unwrap().get("error").is_some(),
+        "{}",
+        replies.last().unwrap()
+    );
+
+    assert_eq!(fs::read(&db).unwrap(), before, "the database changed");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let rows: Vec<String> = conn
+        .prepare("SELECT body FROM notes")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rows, ["kept"]);
+}

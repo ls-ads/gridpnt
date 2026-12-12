@@ -15,8 +15,9 @@ use serde_json::Value as Json;
 use ureq::Agent;
 
 use crate::backend::cloud_auth::{AwsCredentials, GcpTokenSource};
+use crate::backend::endpoint::{self, encode};
 use crate::backend::enterprise::rows::BYTE_LIMIT;
-use crate::backend::{Result, ResultSet, Value, auth_ext, cloud_auth, endpoint};
+use crate::backend::{Result, ResultSet, Value, auth_ext, cloud_auth};
 use crate::config::{self, PromAuth};
 
 const MAX_BODY_BYTES: u64 = 128 * 1024 * 1024;
@@ -229,19 +230,6 @@ impl Client {
         });
         Err(format!("[{engine} {kind}] {message}"))
     }
-}
-
-/// Percent-encode a query-string value.
-pub(in crate::backend) fn encode(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 /// A query result as a table of at most `cap` rows. Loki's metric queries

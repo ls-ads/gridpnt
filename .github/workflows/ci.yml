@@ -233,6 +233,83 @@ jobs:
             echo "the release binary reads GRIDPNT_TEST_OWN_FOLDER"
             exit 1
           fi
+      - name: Release binary needs only the system's own libraries (DIST-001)
+        # One self-contained executable: every shared library it loads comes
+        # with the operating system. Linux reads readelf's NEEDED entries,
+        # macOS otool -L, and Windows the executable's import tables (direct
+        # and delay-loaded), so a C runtime or any library a person would
+        # have to install fails here.
+        shell: python
+        env:
+          BINARY: ${{ matrix.binary }}
+        run: |
+          import os
+          import re
+          import struct
+          import subprocess
+          import sys
+
+          binary = os.environ["BINARY"]
+
+
+          def pe_imports(path):
+              """The DLLs a Windows executable imports, directly or delay-loaded."""
+              data = open(path, "rb").read()
+              pe = struct.unpack_from("<I", data, 0x3C)[0]
+              sections, optional_size = struct.unpack_from("<H12xH", data, pe + 6)
+              optional = pe + 24
+              magic = struct.unpack_from("<H", data, optional)[0]
+              directories = optional + (112 if magic == 0x20B else 96)
+              table = optional + optional_size
+              spans = [struct.unpack_from("<8xIIII", data, table + 40 * i) for i in range(sections)]
+
+              def offset(rva):
+                  for size, address, raw_size, raw in spans:
+                      if address <= rva < address + max(size, raw_size):
+                          return raw + rva - address
+                  raise SystemExit(f"RVA {rva:#x} is in no section")
+
+              def name(rva):
+                  start = offset(rva)
+                  return data[start : data.index(b"\0", start)].decode()
+
+              names = []
+              for index, step, at in [(1, 20, 12), (13, 32, 4)]:
+                  rva = struct.unpack_from("<I", data, directories + 8 * index)[0]
+                  while rva:
+                      entry = offset(rva)
+                      if not any(data[entry : entry + step]):
+                          break
+                      names.append(name(struct.unpack_from("<I", data, entry + at)[0]))
+                      rva += step
+              return names
+
+
+          if sys.platform == "win32":
+              found = pe_imports(binary)
+              system = re.compile(
+                  r"(?i)^(kernel32|kernelbase|ntdll|advapi32|ws2_32|bcrypt|bcryptprimitives|ncrypt|crypt32|"
+                  r"secur32|sspicli|user32|gdi32|ole32|oleaut32|shell32|shlwapi|userenv|iphlpapi|dnsapi|"
+                  r"mswsock|netapi32|rpcrt4|synchronization|api-ms-win-core-[a-z0-9-]+)\.dll$"
+              )
+              ok = [dll for dll in found if system.match(dll)]
+          elif sys.platform == "darwin":
+              out = subprocess.run(["otool", "-L", binary], capture_output=True, text=True, check=True).stdout
+              found = [line.split()[0] for line in out.splitlines()[1:] if line.strip()]
+              ok = [lib for lib in found if lib.startswith(("/usr/lib/", "/System/"))]
+          else:
+              out = subprocess.run(["readelf", "-d", binary], capture_output=True, text=True, check=True).stdout
+              found = re.findall(r"\(NEEDED\)\s+Shared library: \[(.+?)\]", out)
+              system = re.compile(
+                  r"^(libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|"
+                  r"ld-linux-(x86-64|aarch64)\.so\.[12])$"
+              )
+              ok = [lib for lib in found if system.match(lib)]
+
+          print("links:", ", ".join(found) or "nothing")
+          others = [lib for lib in found if lib not in ok]
+          if others:
+              raise SystemExit(f"needs libraries the system does not provide: {', '.join(others)}")
       - name: Smoke check release binary
         run: ./${{ matrix.binary }} --version
       - name: Upload binary
@@ -242,6 +319,26 @@ jobs:
           path: ${{ matrix.binary }}
           if-no-files-found: error
           retention-days: 14
+
+  reproducible:
+    # A release is reproducible (ENG-006): the same commit built twice, in
+    # different target folders, gives the same bytes. Linux only; the macOS
+    # and Windows builds are not checked for this.
+    name: reproducible release build (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install Rust
+        run: rustup update stable && rustup default stable
+      - name: Build the release binary twice, in separate target folders
+        run: |
+          for n in 1 2; do
+            CARGO_TARGET_DIR="$RUNNER_TEMP/build-$n" cargo build --release --locked
+          done
+      - name: The two builds are the same bytes
+        run: |
+          sha256sum "$RUNNER_TEMP"/build-1/release/gridpnt "$RUNNER_TEMP"/build-2/release/gridpnt
+          cmp "$RUNNER_TEMP/build-1/release/gridpnt" "$RUNNER_TEMP/build-2/release/gridpnt"
 
   nvim:
     # The Neovim plugin (editors/nvim), headless, against the gridpnt this

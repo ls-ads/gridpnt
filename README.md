@@ -23,6 +23,11 @@ then each write waits for you to type the connection's name. gridpnt stores
 no passwords or tokens. It is one program, driven from the keyboard with vim
 keys, for Linux, macOS and Windows.
 
+Least-privilege credentials are the real guarantee: connect as a user or
+with a token that can reach only what you mean to expose. gridpnt's own
+checks are defence in depth, a second line behind the database's
+permissions, not a replacement for them ([SECURITY.md](SECURITY.md)).
+
 ## Install
 
 Download the archive for your platform from

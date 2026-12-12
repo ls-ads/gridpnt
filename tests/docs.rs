@@ -819,3 +819,18 @@ fn every_parameter_has_one_name_on_every_face() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+/// The README and the security policy both say plainly that credentials
+/// which can reach no more than intended are what actually protects the
+/// data, and that gridpnt's own checks are a second line behind them.
+/// Line breaks and emphasis are ignored. (SAFE-011)
+#[test]
+fn the_docs_say_least_privilege_is_the_real_guarantee() {
+    for file in ["README.md", "SECURITY.md"] {
+        let text = fs::read_to_string(file).unwrap().replace("**", "").to_lowercase();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for statement in ["least-privilege credentials are the real guarantee", "defence in depth"] {
+            assert!(text.contains(statement), "{file} no longer says \"{statement}\"");
+        }
+    }
+}
