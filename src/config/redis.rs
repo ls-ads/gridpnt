@@ -62,6 +62,10 @@ pub struct Redis {
     pub serverless: bool,
     pub region: Option<String>,
     pub profile: Option<String>,
+    /// The cluster's other nodes, as `nodes` lists them: a redirect to one of
+    /// these is followed with the connection's credentials. A missing port
+    /// matches any port. (DB-042)
+    pub nodes: Vec<(String, Option<u16>)>,
 }
 
 pub(super) fn connection(section: &Section, flavor: RedisFlavor, default_port: u16) -> Result<Kind, String> {
@@ -175,7 +179,11 @@ pub(super) fn connection(section: &Section, flavor: RedisFlavor, default_port: u
             "connection [{name}] needs `user = ...`: the IAM-enabled user (or, on Azure, the identity's object ID)"
         ));
     }
+    let nodes = parse_nodes(section.get("nodes").unwrap_or_default()).map_err(|entry| {
+        format!("connection [{name}] has an invalid `nodes` entry `{entry}` (use host or host:port)")
+    })?;
     Ok(Kind::Redis(Redis {
+        nodes,
         auth,
         cache_name,
         serverless: optional_bool(section, "serverless")?.unwrap_or(false),
@@ -191,4 +199,36 @@ pub(super) fn connection(section: &Section, flavor: RedisFlavor, default_port: u
         tls: super::tls_trust(section)?,
         pins: parse_pins(section.get("pin")),
     }))
+}
+
+/// `nodes = a.example.com:7001, b.example.com [::1]:7003`: commas or spaces
+/// between `host[:port]` entries. The entry is the error.
+fn parse_nodes(list: &str) -> Result<Vec<(String, Option<u16>)>, String> {
+    list.split([',', ' ', '\t'])
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let bad = || entry.to_string();
+            let (host, port) = if let Some(v6) = entry.strip_prefix('[') {
+                let (ip, rest) = v6.split_once(']').ok_or_else(bad)?;
+                ip.parse::<Ipv6Addr>().map_err(|_| bad())?;
+                let port = if rest.is_empty() {
+                    None
+                } else {
+                    Some(rest.strip_prefix(':').ok_or_else(bad)?)
+                };
+                (ip, port)
+            } else if entry.parse::<Ipv6Addr>().is_ok() {
+                (entry, None)
+            } else {
+                entry.split_once(':').map_or((entry, None), |(h, p)| (h, Some(p)))
+            };
+            if host.is_empty() || host.contains(['/', '?', '#', '@', '[', ']']) {
+                return Err(bad());
+            }
+            let port = port
+                .map(|p| p.parse::<u16>().ok().filter(|n| *n != 0).ok_or_else(bad))
+                .transpose()?;
+            Ok((host.to_ascii_lowercase(), port))
+        })
+        .collect()
 }

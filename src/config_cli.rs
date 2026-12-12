@@ -145,6 +145,7 @@ Signing in:
   --service NAME     OpenSearch with --auth aws: signing service, es | aoss
   --cache-name NAME  Redis family with ElastiCache or MemoryDB: the cache whose IAM token to mint
   --serverless on|off  Redis family with ElastiCache: the cache is serverless (default off)
+  --nodes LIST       Redis family: a cluster's other nodes (host[:port], comma-separated) that may get the login
   --log-mech MECH    Teradata logon mechanism: DEFAULT, TD1, TD2, LDAP, KRB5 or JWT
 
 TLS:
@@ -831,7 +832,7 @@ pub fn add_flags() -> &'static [(&'static str, &'static str)] {
         ("spreadsheet", "spreadsheet"), ("header", "header"), ("drive", "drive"), ("item", "item"),
         ("site", "site"), ("org", "org"), ("target-org", "org"), ("instance-url", "instance_url"),
         ("api-version", "api_version"), ("tenant", "tenant"), ("log-groups", "log_groups"),
-        ("ssl-ca", "ssl_ca"), ("cache-name", "cache_name"), ("sslrootcert", "sslrootcert"),
+        ("ssl-ca", "ssl_ca"), ("cache-name", "cache_name"), ("nodes", "nodes"), ("sslrootcert", "sslrootcert"),
         ("tls-server-name", "tls_server_name"), ("bucket-scope", "scope"), ("auth-level", "auth_level"),
         ("container", "container"), ("controller", "controller"), ("multistage", "multistage"),
         ("multi-stage", "multistage"), ("project-id", "project_id"), ("system", "system"),

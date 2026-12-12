@@ -984,6 +984,33 @@ mod tests {
         );
     }
 
+    /// The "get-vanilla" case of AWS's SigV4 test suite: a bare `GET /` to
+    /// example.amazonaws.com, service `service`, signing only host and date.
+    /// The whole Authorization header is asserted, final signature included.
+    #[test]
+    fn aws_sigv4_matches_the_test_suites_get_vanilla_case() {
+        let creds = AwsCredentials {
+            access_key_id: "AKIDEXAMPLE".into(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".into(),
+            session_token: None,
+        };
+        let sig = sign_aws_v4_at(
+            &creds,
+            "us-east-1",
+            "service",
+            "GET",
+            "/",
+            &[],
+            &[("Host", "example.amazonaws.com")],
+            b"",
+            "20150830T123600Z",
+        );
+        assert_eq!(
+            sig.authorization,
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+        );
+    }
+
     #[test]
     fn signing_key_matches_awss_published_derivation_example() {
         // AWS's "Examples of how to derive a signing key for Signature

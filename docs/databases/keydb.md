@@ -68,7 +68,8 @@ with `user:password@`. See [Credentials](../connections.md#credentials).
 
 `auth`, `cache_name`, `serverless`, `region` and `profile` are read too,
 for the managed Redis services' logins on the
-[Redis page](redis.md#sign-in-methods). The shared TLS rules are in
+[Redis page](redis.md#sign-in-methods), and `nodes`, for a cluster's
+[other nodes](redis.md#cluster-nodes). The shared TLS rules are in
 [TLS](../connections.md#tls).
 
 ## What you can query

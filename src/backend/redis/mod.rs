@@ -3,6 +3,7 @@
 
 mod catalog;
 mod json;
+mod redirect;
 mod resp;
 mod rows;
 mod token;
@@ -184,7 +185,7 @@ impl Backend for Redis {
                 // asking every key's type of the node that holds it. (DB-042)
                 if let Some(primaries) = self.session.primaries(CATALOG_TIMEOUT)? {
                     for primary in primaries {
-                        let mut node = wire::Session::new(&primary);
+                        let mut node = wire::Session::for_node(primary);
                         let remaining = CATALOG_TIMEOUT.saturating_sub(start.elapsed());
                         let keys = node.run(0, remaining, |conn| catalog::scan(conn, &pins, &mut budget))?;
                         // A separate run: one cut short leaves the rest of

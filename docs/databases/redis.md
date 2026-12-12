@@ -134,6 +134,35 @@ and sends the token as the password. `user` is required: the object ID of
 the identity the token is for. The token is sent only over TLS, and only
 to hosts under `redis.azure.net` or `redis.cache.windows.net`.
 
+## Cluster nodes
+
+Following a redirect, or scanning a primary, means signing in to that node
+with your password or token. A server could name any host there, so
+gridpnt goes only to:
+
+- the configured `host`, on any port;
+- a host listed in `nodes`, such as
+  `nodes = node-1.example.com:6379, node-2.example.com, 10.0.0.12`
+  (commas or spaces between them; a port is optional and, if given, must
+  match);
+- over TLS with the certificate check on, a host whose certificate
+  verifies for the configured name (`tls_server_name`, else `host`), or for
+  its own name when that is in the configured name's domain: `host =
+  cache.example.com` admits `node-3.example.com`.
+
+These hold even for a host in `nodes`:
+
+- an ElastiCache or MemoryDB token goes only to hosts under
+  `amazonaws.com`, and an Azure token only under Azure's Redis domains;
+- a Memorystore token reaches a node the configuration does not name only
+  when `ssl_ca` names the instance's CA;
+- when `host` is a public address, gridpnt never follows the cluster to a
+  private one (loopback, 10/8, 172.16/12, 192.168/16, link-local,
+  100.64/10, fc00::/7).
+
+Any other node is refused in a message that names it, and nothing is sent
+to it.
+
 ## Settings
 
 | Setting | What it does | Default |
@@ -144,6 +173,7 @@ to hosts under `redis.azure.net` or `redis.cache.windows.net`.
 | `database` | Database number; wins over one in a `rediss://` URL | 0 |
 | `user` | ACL user | `default` |
 | `auth` | `password`, `elasticache`, `memorydb`, `google` or `azure` (see [Sign-in methods](#sign-in-methods)) | `password` |
+| `nodes` | A cluster's other nodes, `host[:port]` separated by commas or spaces: redirects to them carry your credentials (see [Cluster nodes](#cluster-nodes)) | none |
 | `cache_name` | ElastiCache cache or replication group, or MemoryDB cluster, an IAM token is for | none |
 | `serverless` | `on` for an ElastiCache Serverless cache | `off` |
 | `region` | AWS region for an IAM token | `AWS_REGION`, `AWS_DEFAULT_REGION`, else the profile's region |
@@ -259,7 +289,8 @@ quick fix to `SCAN` or `SORT_RO`. See
   A command the server is already running may still finish.
 - **Redis Cluster.** A command follows `MOVED` and `ASK` redirects (up to
   five) to the node that holds the key, and the catalog scans every
-  healthy primary, using its announced host name when it has one.
+  healthy primary, using its announced host name when it has one. See
+  [Cluster nodes](#cluster-nodes) for which nodes get your credentials.
 - **Redis Sentinel** is not supported: gridpnt does not ask Sentinel for
   the primary, so point `host` at a server. (`type = sentinel` is
   Microsoft Sentinel, on the [Azure Monitor](azure-monitor.md) page.)

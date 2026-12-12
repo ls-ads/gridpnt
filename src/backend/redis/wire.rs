@@ -2,11 +2,12 @@
 //! through the last read. Cancel can close the socket even during login.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::redirect::{self, Node, Route};
 use super::resp::{self, BYTE_LIMIT, Error, Group, Reply, Result, invalid};
 use crate::backend::{Cancel, ResultSet, endpoint};
 use crate::config::{Redis, SslMode, TlsTrust};
@@ -107,17 +108,24 @@ impl Write for Stream {
     }
 }
 
-fn connect(cfg: &Redis, op: &Operation) -> Result<TcpStream> {
+/// Open a socket to `cfg`'s host, or to `pinned`, the addresses a redirect
+/// was checked against, when given.
+fn connect(cfg: &Redis, pinned: Option<&[SocketAddr]>, op: &Operation) -> Result<TcpStream> {
     let (tx, rx) = mpsc::sync_channel(1);
     let host = cfg.host.clone();
     let port = cfg.port;
+    let pinned = pinned.map(<[SocketAddr]>::to_vec);
     let dial = op.clone();
     // The platform resolver can block. Its worker only opens a socket; it
     // never receives credentials or a command if the operation has ended.
     thread::spawn(move || {
         let outcome = (|| {
             let mut last = io::Error::other("no addresses for Redis host");
-            for addr in (host.as_str(), port).to_socket_addrs()? {
+            let addrs = match pinned {
+                Some(addrs) => addrs,
+                None => (host.as_str(), port).to_socket_addrs()?.collect(),
+            };
+            for addr in addrs {
                 match TcpStream::connect_timeout(&addr, dial.remaining()?) {
                     Ok(s) => return Ok(s),
                     Err(e) => last = e,
@@ -136,7 +144,24 @@ fn connect(cfg: &Redis, op: &Operation) -> Result<TcpStream> {
     }
 }
 
-fn requires_tls(host: &str, peer: IpAddr, mode: Option<SslMode>) -> bool {
+/// Resolve `host` off this thread, giving up at `deadline`: the platform
+/// resolver can block.
+fn resolve_until(host: &str, port: u16, deadline: Instant) -> std::result::Result<Vec<SocketAddr>, String> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let name = host.to_string();
+    thread::spawn(move || {
+        let _ = tx.send((name.as_str(), port).to_socket_addrs().map(Iterator::collect::<Vec<_>>));
+    });
+    let wait = time_left(deadline).map_err(|_| "timed out".to_string())?;
+    match rx.recv_timeout(wait) {
+        Ok(Ok(addrs)) if !addrs.is_empty() => Ok(addrs),
+        Ok(Ok(_)) => Err(format!("no addresses for Redis host `{host}`")),
+        Ok(Err(e)) => Err(format!("cannot resolve Redis host `{host}`: {e}")),
+        Err(_) => Err("timed out".into()),
+    }
+}
+
+pub(super) fn requires_tls(host: &str, peer: IpAddr, mode: Option<SslMode>) -> bool {
     match mode {
         Some(SslMode::Disable) => false,
         Some(SslMode::Require) => true,
@@ -165,8 +190,8 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    fn open(cfg: &Redis, password: Option<&str>, op: &Operation) -> Result<Self> {
-        let socket = connect(cfg, op)?;
+    fn open(cfg: &Redis, pinned: Option<&[SocketAddr]>, password: Option<&str>, op: &Operation) -> Result<Self> {
+        let socket = connect(cfg, pinned, op)?;
         op.attach(&socket)?;
         socket.set_nodelay(true)?;
         let use_tls = requires_tls(&cfg.host, socket.peer_addr()?.ip(), cfg.sslmode);
@@ -305,6 +330,9 @@ fn login_error(e: Error, cfg: &Redis) -> Error {
 pub(super) struct Session {
     pub cfg: Redis,
     password: Option<String>,
+    /// The addresses a redirected node was checked against; `None` for the
+    /// configured host, which is resolved as it is dialled.
+    pinned: Option<Vec<SocketAddr>>,
     connection: Option<Connection>,
     active: Arc<Mutex<Active>>,
 }
@@ -317,9 +345,18 @@ impl Session {
         Self {
             cfg: cfg.clone(),
             password,
+            pinned: None,
             connection: None,
             active: Arc::default(),
         }
+    }
+
+    /// A session with a node `redirect::admit` let through, dialling only
+    /// the addresses it checked.
+    pub fn for_node(node: Node) -> Self {
+        let mut session = Self::new(&node.cfg);
+        session.pinned = Some(node.addrs);
+        session
     }
 
     pub fn canceller(&self) -> Cancel {
@@ -349,7 +386,12 @@ impl Session {
         };
         let outcome = (|| {
             if self.connection.is_none() {
-                self.connection = Some(Connection::open(&self.cfg, self.password.as_deref(), &op)?);
+                self.connection = Some(Connection::open(
+                    &self.cfg,
+                    self.pinned.as_deref(),
+                    self.password.as_deref(),
+                    &op,
+                )?);
             }
             let conn = self.connection.as_mut().expect("connection just opened");
             let socket = conn.io.get_mut().socket();
@@ -379,53 +421,71 @@ impl Session {
     }
 
     /// `run`, following a cluster's `MOVED` and `ASK` redirects to the node
-    /// that owns the key (at most five hops). (DB-042)
+    /// that owns the key, at most five hops, and only to nodes
+    /// `redirect::admit` lets have the credentials. (DB-042)
     pub fn run_redirected<T>(
         &mut self,
         db: u32,
         timeout: Duration,
         f: impl Fn(&mut Connection) -> Result<T>,
     ) -> crate::backend::Result<T> {
-        let start = Instant::now();
+        const HOPS: usize = 5;
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or("Redis timeout out of range")?;
         let mut outcome = self.run(db, timeout, &f);
-        for _ in 0..5 {
+        for hop in 0..=HOPS {
             let Some((ask, host, port)) = outcome.as_ref().err().and_then(|e| redirect(e)) else {
                 return outcome;
             };
-            let mut node = self.cfg.clone();
-            node.host = host;
-            node.port = port;
-            let remaining = timeout.saturating_sub(start.elapsed());
-            outcome = Session::new(&node).run(db, remaining, |conn| {
+            let shown = redirect::shown(&host, port);
+            if hop == HOPS {
+                return Err(format!(
+                    "stopped after five redirects: the cluster kept moving the key, last to `{shown}`"
+                ));
+            }
+            // Every hop is judged against the configured connection, so a
+            // chain cannot launder a host through an admitted one.
+            let node = redirect::admit(&self.cfg, &host, port, &mut |h, p| resolve_until(h, p, deadline))?;
+            let route = node.route;
+            let name = node.cfg.tls.server_name.clone().unwrap_or_default();
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            outcome = Session::for_node(node).run(db, remaining, |conn| {
                 if ask {
                     conn.command(&["ASKING"])?;
                 }
                 f(conn)
             });
+            if route == Route::Certificate
+                && let Err(e) = &outcome
+                && e.starts_with("Redis TLS handshake failed")
+            {
+                return Err(format!(
+                    "refusing to follow the Redis redirect to `{shown}`: its certificate does not verify for `{name}`, and it is not listed in the connection's `nodes` setting"
+                ));
+            }
         }
         outcome
     }
 
-    /// The primaries of a Redis Cluster, or `None` when the server is not
-    /// one. (DB-042)
-    pub fn primaries(&mut self, timeout: Duration) -> crate::backend::Result<Option<Vec<Redis>>> {
+    /// The primaries of a Redis Cluster that may have the credentials, or
+    /// `None` when the server is not one. A primary `redirect::admit`
+    /// refuses ends the listing with its reason. (DB-042)
+    pub fn primaries(&mut self, timeout: Duration) -> crate::backend::Result<Option<Vec<Node>>> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or("Redis timeout out of range")?;
         let nodes = match self.run(0, timeout, |conn| conn.command(&["CLUSTER", "NODES"])) {
             Ok(Reply::Bytes(text)) => String::from_utf8_lossy(&text).into_owned(),
             Ok(_) => return Err("unexpected CLUSTER NODES reply".into()),
             // Not a cluster, or not allowed to ask: browse this node alone.
             Err(_) => return Ok(None),
         };
-        Ok(Some(
-            cluster_primaries(&nodes)
-                .into_iter()
-                .map(|(host, port)| {
-                    let mut node = self.cfg.clone();
-                    node.host = host;
-                    node.port = port;
-                    node
-                })
-                .collect(),
-        ))
+        cluster_primaries(&nodes)
+            .into_iter()
+            .map(|(host, port)| redirect::admit(&self.cfg, &host, port, &mut |h, p| resolve_until(h, p, deadline)))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map(Some)
     }
 }
 

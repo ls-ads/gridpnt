@@ -76,6 +76,7 @@ for hosts under Azure's Redis domains.
 | `database` | Database number | 0 |
 | `user` | ACL user | `default` |
 | `auth` | `password`, `elasticache`, `memorydb`, `google` or `azure` | `password` |
+| `nodes` | A cluster's other nodes, `host[:port]` separated by commas or spaces, that redirects may reach with your credentials, as on the [Redis page](redis.md#cluster-nodes) | none |
 | `cache_name`, `serverless`, `region`, `profile` | For an IAM token, as on the [Redis page](redis.md#settings) | none |
 | `sslmode` | `require` (TLS everywhere, checked), `disable` (plain TCP) or `prefer` (the same as leaving it out); `verify-full` means `require` | TLS, except plain TCP when the host is this machine |
 | `ssl_ca` | PEM file of CA certificates to trust instead of the system store; `sslrootcert` is the same setting, so set only one | the system store |
@@ -125,7 +126,8 @@ command's arguments, and a quick fix that turns a refused `KEYS` into a
 - **Limits, results and cancel** are as on [Redis](redis.md#notes):
   10,000 rows and 16 MiB per result, and `Ctrl-c` closes the socket.
 - **Cluster.** In Valkey Cluster, commands follow `MOVED` and `ASK`
-  redirects, and the catalog scans every primary.
+  redirects, and the catalog scans every primary, but only to the nodes
+  the [Redis page](redis.md#cluster-nodes) describes.
 - **No side effects.** gridpnt asks for `CLIENT NO-TOUCH ON`, so its reads
   leave keys' LRU and LFU data alone.
 - **The catalog is remembered** between runs. Press `R` on a database to

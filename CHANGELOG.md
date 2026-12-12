@@ -360,6 +360,22 @@ This project follows [Semantic Versioning](https://semver.org/).
   engine), never a key-value or document store's keys or sampled fields,
   in the agent server and the grid alike; and a `$` key only when it is
   one of the language's own operators, such as MongoDB's `$match`.
+- **A Redis cluster cannot send your credentials anywhere it likes**
+  (DB-042): a `MOVED` or `ASK` redirect, or a primary in `CLUSTER NODES`,
+  used to be followed to whatever host it named, signing in there with the
+  password or minted token. Now only the configured host, a host listed in
+  the new `nodes` setting, or (over checked TLS) a host whose certificate
+  verifies for the configured name or for its own name in the configured
+  domain is followed. A cloud token stays inside its own cloud's domain, a
+  public server never sends the connection to a private address, and a
+  sixth redirect in a row stops with an error. Anything else is refused,
+  naming the host, before any command or credential is sent to it.
+- **Keyspaces finds its nonce between other text** (DB-041): the CQL
+  challenge's 32-character nonce may be followed by white space, as in
+  AWS's own plugin tests. The signed answer now matches AWS's published
+  Keyspaces vector exactly, and the shared signer AWS's `get-vanilla`
+  SigV4 test case.
+
 - **`gridpnt status` says what the spend gate will do** (SAFE-008,
   IFACE-024): CloudWatch Logs Insights is `billed: yes`, whatever `billed`
   says, since every query is refused until confirmed with the spend power,

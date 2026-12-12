@@ -82,6 +82,7 @@ mod tests {
             serverless: false,
             region: Some("us-east-1".into()),
             profile: None,
+            nodes: Vec::new(),
         }
     }
 

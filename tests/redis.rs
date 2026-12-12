@@ -64,6 +64,20 @@ fn settings_parse_both_flavors_and_refuse_stored_credentials() {
     );
     assert_eq!(r.pins, ["user:*", "order:*"]);
     assert!(r.trust_server_certificate);
+    assert!(r.nodes.is_empty());
+    let cfg = parse("type=redis\nhost=h\nnodes=node-1.example.com:7001, node-2.example.com [::1]:7003\n").unwrap();
+    let Kind::Redis(r) = &cfg[0].kind else { panic!() };
+    assert_eq!(
+        r.nodes,
+        [
+            ("node-1.example.com".to_string(), Some(7001)),
+            ("node-2.example.com".to_string(), None),
+            ("::1".to_string(), Some(7003)),
+        ]
+    );
+    for bad in ["nodes=h:0", "nodes=h:x", "nodes=[::1", "nodes=a@b"] {
+        assert!(parse(&format!("type=redis\nhost=h\n{bad}")).is_err(), "{bad}");
+    }
     for host in [
         "https://cache.example",
         "redis://cache.example",
@@ -351,21 +365,38 @@ fn mcp_query(server: &FakeRedis, label: &str, settings: &str, vars: &[(&str, &st
 
 /// `mcp_query` against whatever listens on `port`, such as a TLS front.
 fn mcp_query_at(port: u16, label: &str, settings: &str, vars: &[(&str, &str)]) -> String {
+    mcp_query_on("127.0.0.1", port, label, settings, vars, false)
+}
+
+/// `mcp_query_at` with the connection's `host` named, and with `content`
+/// the agent is shown error details. The child's home, config folders and
+/// PATH are the test's own empty folder, so no real credential or program
+/// on this machine can be reached.
+fn mcp_query_on(host: &str, port: u16, label: &str, settings: &str, vars: &[(&str, &str)], content: bool) -> String {
     let dir = dir::Dir::new(label);
     let cfg_dir = dir.0.join("gridpnt");
+    let bin = dir.0.join("bin");
     fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&bin).unwrap();
     fs::write(
         cfg_dir.join("connections.ini"),
-        format!("[cache]\nhost=127.0.0.1\nport={port}\nallow=queries\n{settings}\n"),
+        format!(
+            "[cache]\nhost={host}\nport={port}\nallow={}\n{settings}\n",
+            if content { "queries,content" } else { "queries" }
+        ),
     )
     .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    cmd.env("PATH", &bin);
     for var in [
+        "HOME",
+        "USERPROFILE",
         "APPDATA",
         "LOCALAPPDATA",
         "XDG_CONFIG_HOME",
         "XDG_STATE_HOME",
         "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
     ] {
         cmd.env(var, &dir.0);
     }
@@ -386,6 +417,7 @@ fn mcp_query_at(port: u16, label: &str, settings: &str, vars: &[(&str, &str)]) -
     let mut child = cmd
         .env("GRIDPNT_TEST_OWN_FOLDER", &cfg_dir)
         .args(["mcp", "cache", "--allow-queries"])
+        .args(content.then_some("--allow-content"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -618,6 +650,119 @@ fn moved_and_ask_redirects_are_followed_to_the_owning_node() {
             assert_eq!(asking, None, "MOVED needs no ASKING: {seen:?}");
         }
     }
+}
+
+/// A server that answers `PING` with a `MOVED` to `target`.
+fn redirecting_to(target: String) -> FakeRedis {
+    FakeRedis::with(move |_, a| (a[0] == b"PING").then(|| format!("-MOVED 0 {target}\r\n").into_bytes()))
+}
+
+// DB-042: a redirect to the configured host on another port is followed,
+// password and all.
+#[test]
+fn a_redirect_to_the_configured_host_on_another_port_is_followed_with_the_password() {
+    let owner = FakeRedis::start();
+    let first = redirecting_to(format!("127.0.0.1:{}", owner.port));
+    let out = mcp_query(
+        &first,
+        "redirect-same-host",
+        "type=redis",
+        &[("REDIS_PASSWORD", "pw-fixture")],
+    );
+    assert!(out.contains("row_count"), "{out}");
+    assert_eq!(trace(&owner)[0], "HELLO 3 AUTH default pw-fixture");
+}
+
+// DB-042: a redirect to a host that is neither the configured one nor
+// listed in `nodes` is refused in one sentence, and the named host is never
+// connected to, so the password cannot reach it.
+#[test]
+fn a_redirect_to_an_unlisted_host_is_refused_and_nothing_reaches_it() {
+    let stranger = FakeRedis::start();
+    let first = redirecting_to(format!("localhost:{}", stranger.port));
+    let vars = [("REDIS_PASSWORD", "pw-fixture")];
+    let out = mcp_query_on("127.0.0.1", first.port, "redirect-unlisted", "type=redis", &vars, true);
+    assert!(!out.contains("row_count"), "{out}");
+    assert!(
+        out.contains("refusing to follow the Redis redirect to ") && out.contains("`nodes`"),
+        "{out}"
+    );
+    // The agent's copy of the message has the address scrubbed; the unit
+    // tests in src/backend/redis/redirect.rs assert the host it names.
+    assert_eq!(stranger.connections(), 0, "the unlisted host was contacted");
+    assert!(!out.contains("pw-fixture"), "{out}");
+}
+
+// DB-042: a host listed in the connection's own `nodes` is followed.
+#[test]
+fn a_redirect_to_a_host_listed_in_nodes_is_followed() {
+    let owner = FakeRedis::start();
+    let first = redirecting_to(format!("localhost:{}", owner.port));
+    let settings = format!(
+        "type=redis\nnodes=cache-a.internal, localhost:{} [::1]:7000",
+        owner.port
+    );
+    let out = mcp_query(
+        &first,
+        "redirect-listed",
+        &settings,
+        &[("REDIS_PASSWORD", "pw-fixture")],
+    );
+    assert!(out.contains("row_count"), "{out}");
+    assert_eq!(trace(&owner)[0], "HELLO 3 AUTH default pw-fixture");
+}
+
+// DB-042: under TLS, a host the configuration does not name is followed
+// only when its certificate verifies for the configured server name; one
+// that does not is refused after the handshake, before any command.
+#[test]
+fn under_tls_a_redirect_is_followed_only_to_a_certificate_for_the_server_name() {
+    let settings = format!(
+        "type=redis\nsslmode=require\nssl_ca={}\ntls_server_name={}",
+        tls_front::ca_file().display(),
+        tls_front::SERVER_NAME
+    );
+    let vars = [("REDIS_PASSWORD", "pw-fixture")];
+    // The connection names `localhost`; the redirect names 127.0.0.1, which
+    // is neither the configured host nor listed.
+    let owner = FakeRedis::start();
+    let owner_front = tls_front::TlsFront::start(owner.port, tls_front::Preamble::None);
+    let first = redirecting_to(format!("127.0.0.1:{}", owner_front.port));
+    let front = tls_front::TlsFront::start(first.port, tls_front::Preamble::None);
+    let out = mcp_query_on("localhost", front.port, "redirect-tls-ok", &settings, &vars, true);
+    assert!(out.contains("row_count"), "{out}");
+    assert_eq!(trace(&owner)[0], "HELLO 3 AUTH default pw-fixture");
+
+    // A self-signed certificate proves nothing.
+    let stranger = FakeRedis::tls();
+    let first = redirecting_to(format!("127.0.0.1:{}", stranger.port));
+    let front = tls_front::TlsFront::start(first.port, tls_front::Preamble::None);
+    let out = mcp_query_on("localhost", front.port, "redirect-tls-bad", &settings, &vars, true);
+    assert!(!out.contains("row_count"), "{out}");
+    assert!(
+        out.contains("refusing to follow the Redis redirect to ") && out.contains("`nodes`"),
+        "{out}"
+    );
+    assert!(stranger.commands().is_empty(), "a command reached the stranger");
+}
+
+// DB-042: a chain of redirects stops after five hops with a clear error; the
+// sixth node named is never contacted.
+#[test]
+fn redirects_stop_after_five_hops() {
+    let last = FakeRedis::start();
+    let mut chain = vec![redirecting_to(format!("127.0.0.1:{}", last.port))];
+    for _ in 0..5 {
+        let next = chain.last().unwrap().port;
+        chain.push(redirecting_to(format!("127.0.0.1:{next}")));
+    }
+    // chain[5] is asked first, then five hops reach chain[0], whose redirect
+    // to `last` is not followed.
+    let first = chain.last().unwrap().port;
+    let out = mcp_query_on("127.0.0.1", first, "redirect-bound", "type=redis", &[], true);
+    assert!(out.contains("after five redirects"), "{out}");
+    assert!(chain.iter().all(|s| s.connections() == 1));
+    assert_eq!(last.connections(), 0);
 }
 
 // DB-042: Memorystore's IAM login. The Google token is minted (a refresh
