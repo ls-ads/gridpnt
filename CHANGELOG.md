@@ -332,6 +332,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **An allowed connection's home files come from the operating system**
+  (IFACE-009, IFACE-011, IFACE-023): for a connection with an `allow`
+  setting, `gridpnt mcp` reads `~/` paths and the default credential files
+  (`~/.pgpass`, `~/.my.cnf`, `~/.databrickscfg`, `~/.snowflake`, `~/.aws`,
+  gcloud's credentials, and `pgpass.conf` under AppData on Windows) from
+  the home folder the operating system reports, never from `HOME`,
+  `USERPROFILE` or `APPDATA`, which a project's MCP configuration could
+  set to sign the agent in elsewhere. When the system cannot say, the
+  server does not start. Other connections, and gridpnt's own folders,
+  follow the environment as before.
 - **Every billed statement passes the spend gate** (SAFE-008, IFACE-015):
   on a service that bills each statement by what it reads or scans
   (Athena, BigQuery, DynamoDB, Firestore, Cosmos DB, D1, Turso, Redshift

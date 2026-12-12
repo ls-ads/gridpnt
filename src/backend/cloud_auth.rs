@@ -699,11 +699,7 @@ fn gcloud_access_token() -> Result<String> {
 
 fn default_adc_path() -> Option<PathBuf> {
     if cfg!(windows) {
-        std::env::var("APPDATA").ok().filter(|v| !v.is_empty()).map(|p| {
-            PathBuf::from(p)
-                .join("gcloud")
-                .join("application_default_credentials.json")
-        })
+        config::app_data_dir().map(|dir| dir.join("gcloud").join("application_default_credentials.json"))
     } else {
         config::home_dir().map(|h| {
             h.join(".config")

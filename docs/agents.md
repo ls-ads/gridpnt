@@ -39,7 +39,8 @@ each connection an agent may use.
 
 The client starts the server, so the credentials gridpnt borrows must be
 visible from there: environment variables set where the client runs, or
-the files and command-line sign-ins in your home folder. The connection
+the files and command-line sign-ins in your home folder (for a connection
+that allows a power, the home folder your operating system reports). The connection
 opens when the server starts; if it cannot, the server stops with the
 error and status 1.
 
@@ -164,8 +165,18 @@ it out, such as Databricks' `host` from `DATABRICKS_HOST`, BigQuery's
 `AWS_REGION`, `gridpnt mcp` refuses to start an allowed connection until
 the definition sets it, naming the setting and the variable. An emulator
 variable such as `SPANNER_EMULATOR_HOST` is refused while it is set,
-unless `host` is set. Credentials still come from the environment as
-before.
+unless `host` is set. A `~/` path in an allowed connection, and the
+files a database's sign-in reads from your home folder by default, such
+as `~/.pgpass`, `~/.my.cnf`, `~/.databrickscfg`, `~/.snowflake`, `~/.aws`
+and, on Windows, `%APPDATA%\postgresql\pgpass.conf`, come from the home
+folder your operating system reports, never from `HOME`, `USERPROFILE`
+or `APPDATA`, which a project's MCP configuration could set; when the
+system cannot say, `gridpnt mcp` refuses to start the connection.
+Credentials still come from the environment as before, and so do the
+variables that name a credential file, such as `PGPASSFILE` or
+`AWS_SHARED_CREDENTIALS_FILE`. A database client gridpnt starts, such as
+`duckdb`, `sql`, `db2`, `hdbsql`, the mdbtools or a sign-in tool like
+`aws`, reads its own files from wherever its environment says.
 
 On a sensitive connection, grant no power: the agent keeps the catalog,
 profiling and proposal tools, but cannot run queries of its own, which

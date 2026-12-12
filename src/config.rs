@@ -62,7 +62,7 @@ mod tdengine;
 mod vector;
 pub use azuremonitor::{AzureMonitor, MonitorTarget};
 pub use azuretable::AzureTable;
-pub use bound::{Unbound, anchor_paths, refuse_unbound_target, targets_from_environment};
+pub use bound::{Unbound, allowed, anchor_paths, refuse_unbound_target, targets_from_environment};
 mod victorialogs;
 pub use cassandra::{Cassandra, CqlFlavor};
 pub use cloudwatchlogs::CloudWatchLogs;
@@ -108,6 +108,7 @@ pub use vector::{Vector, VectorEngine};
 pub use victorialogs::VictoriaLogs;
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// One `[section]` of an INI file and its `key = value` lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -568,14 +569,20 @@ pub(crate) fn tls_trust(section: &Section) -> Result<TlsTrust, String> {
     })
 }
 
-/// A path with a leading `~/` taken from the home directory.
+/// A path with a leading `~/` taken from the home directory: the one the
+/// operating system reports once it is pinned (`pin_os_home`), else HOME,
+/// then USERPROFILE.
 pub(crate) fn expand_home(path: &str) -> PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
+    let Some(rest) = path.strip_prefix("~/") else {
+        return PathBuf::from(path);
+    };
+    let home = match PINNED_HOME.get() {
+        Some(pinned) => Some(pinned.home.clone()),
+        None => std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
-            .map_or_else(|| PathBuf::from(path), |home| PathBuf::from(home).join(rest)),
-        None => PathBuf::from(path),
-    }
+            .map(PathBuf::from),
+    };
+    home.map_or_else(|| PathBuf::from(path), |home| home.join(rest))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1809,8 +1816,54 @@ fn parse_pins(raw: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// The user's home directory, from the environment.
+/// The home folder the operating system reports, once `pin_os_home` has
+/// asked for it.
+static PINNED_HOME: OnceLock<crate::os_folder::OwnHome> = OnceLock::new();
+
+/// From now on, read `~/` paths and default credential files from the home
+/// folder the operating system reports, never from HOME, USERPROFILE or
+/// APPDATA. `gridpnt mcp` calls this before it loads a connection with an
+/// agent allowance, because a project's MCP configuration can set those
+/// variables for the server it starts and so choose which `~/.pgpass` or
+/// `~/.databrickscfg` decides where the agent signs in (IFACE-011,
+/// convention A12). When the operating system cannot say, this fails and
+/// the server must not start: falling back to HOME is the hole this closes.
+///
+/// gridpnt's own config, cache and state folders do not follow it: they are
+/// bookkeeping, moved by GRIDPNT_HOME and the XDG variables by design, and
+/// the definition and allowance are already read from the operating
+/// system's folder (`own_connections_file`).
+pub fn pin_os_home() -> Result<(), String> {
+    if PINNED_HOME.get().is_some() {
+        return Ok(());
+    }
+    let own = crate::os_folder::home()
+        .map_err(|why| format!("the operating system did not say which folder is your home ({why})"))?;
+    let _ = PINNED_HOME.set(own);
+    Ok(())
+}
+
+/// The user's home folder: the operating system's once pinned
+/// (`pin_os_home`), else USERPROFILE on Windows and HOME elsewhere.
 pub fn home_dir() -> Option<PathBuf> {
+    match PINNED_HOME.get() {
+        Some(pinned) => Some(pinned.home.clone()),
+        None => environment_home(),
+    }
+}
+
+/// The Roaming AppData folder on Windows, where `postgresql\pgpass.conf`
+/// and gcloud's credentials live: the operating system's once pinned, else
+/// APPDATA.
+pub fn app_data_dir() -> Option<PathBuf> {
+    match PINNED_HOME.get() {
+        Some(pinned) => pinned.app_data.clone(),
+        None => std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from),
+    }
+}
+
+/// The home folder the environment names, for gridpnt's own folders.
+fn environment_home() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
@@ -1838,7 +1891,7 @@ pub fn config_dir() -> Option<PathBuf> {
         std::env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| home_dir().map(|home| home.join(".config")))
+            .or_else(|| environment_home().map(|home| home.join(".config")))
     };
     base.map(|dir| dir.join("gridpnt"))
 }
@@ -1855,7 +1908,7 @@ pub fn cache_dir() -> Option<PathBuf> {
         std::env::var_os("XDG_CACHE_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| home_dir().map(|home| home.join(".cache")))
+            .or_else(|| environment_home().map(|home| home.join(".cache")))
     };
     base.map(|dir| dir.join("gridpnt"))
 }
@@ -1872,7 +1925,7 @@ pub fn state_dir() -> Option<PathBuf> {
         std::env::var_os("XDG_STATE_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| home_dir().map(|home| home.join(".local").join("state")))
+            .or_else(|| environment_home().map(|home| home.join(".local").join("state")))
     };
     base.map(|dir| dir.join("gridpnt"))
 }
