@@ -420,6 +420,7 @@ fn print_status(args: &[String]) -> Result<ExitCode, Failure> {
                 queries: true,
                 spend: true,
             },
+            server_read_only_off: cache.server_read_only_off(),
             cache: &cache,
             review: &review,
         }));

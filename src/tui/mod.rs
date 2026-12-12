@@ -45,6 +45,11 @@ pub fn run(backend: Box<dyn Backend>, env: Option<String>, write_enabled: bool) 
         .with_write_enabled(write_enabled)
         .with_language(language)
         .with_review_store(ReviewStore::default_location())
+        .with_server_read_only_off(
+            backend
+                .cache_name()
+                .and_then(|name| crate::cache::CatalogCache::for_connection(&name).server_read_only_off()),
+        )
         .with_audit(crate::audit::AuditLog::default_location());
     let (sender, inbox) = mpsc::channel::<Message>();
 

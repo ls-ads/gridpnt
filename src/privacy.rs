@@ -1796,11 +1796,20 @@ impl AgentSession {
         self.confirm = confirm;
     }
 
+    /// Run one statement, then note beside the catalog whether the
+    /// server's read-only mode is in force, where `status` looks. (SAFE-004)
+    fn run_statement(&mut self, tool: &str, sql: &str) -> Result<ResultSet, Refusal> {
+        let outcome = self.run_through_warnings(tool, sql);
+        let off = self.backend.server_read_only_off();
+        self.cache.record_server_read_only_off(off.as_deref());
+        outcome
+    }
+
     /// Run one statement through the database's warnings: one that costs
     /// money needs the spend power and confirmation, one that loads the
     /// server needs confirmation, and nothing reaches a database that has
     /// warned until the caller confirms.
-    fn run_statement(&mut self, tool: &str, sql: &str) -> Result<ResultSet, Refusal> {
+    fn run_through_warnings(&mut self, tool: &str, sql: &str) -> Result<ResultSet, Refusal> {
         // Over the person's budget, where the cost can be known in advance,
         // nothing runs, confirmed or not (IFACE-015).
         if let Some(budget) = self.budget
@@ -1891,6 +1900,10 @@ impl AgentSession {
             network: self.network,
             writes: self.writes,
             powers: self.powers(),
+            server_read_only_off: self
+                .backend
+                .server_read_only_off()
+                .or_else(|| self.cache.server_read_only_off()),
             cache: &self.cache,
             review: &self.review,
         })

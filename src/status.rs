@@ -23,6 +23,9 @@ pub struct Inputs<'a> {
     /// The powers the caller holds: an agent's grant, or all of them for
     /// the person at the command line.
     pub powers: Powers,
+    /// Why the server's own read-only mode is not in force, when a query
+    /// found that it is not. (SAFE-004)
+    pub server_read_only_off: Option<String>,
     pub cache: &'a CatalogCache,
     pub review: &'a ReviewStore,
 }
@@ -59,6 +62,9 @@ pub fn overview(inputs: Inputs) -> Json {
     });
     if let Some(env) = inputs.env {
         out["env"] = json!(env);
+    }
+    if let Some(reason) = inputs.server_read_only_off {
+        out["server_read_only"] = json!({ "in_force": false, "reason": reason });
     }
     if let Some(updated) = updated.filter(|_| cached > 0) {
         out["catalog_cache"]["updated"] = json!(updated);

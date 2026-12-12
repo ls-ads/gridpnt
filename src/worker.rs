@@ -52,6 +52,9 @@ pub enum Response {
     Ran {
         result: Result<ResultSet>,
         elapsed: Duration,
+        /// Why the server's read-only mode is not in force, if it is not.
+        /// (SAFE-004)
+        server_read_only_off: Option<String>,
     },
     Exported {
         path: PathBuf,
@@ -104,9 +107,9 @@ fn handle(backend: &mut dyn Backend, cache: Option<&mut CatalogCache>, request: 
         Request::Erd { scope } => Response::Erd {
             result: draw_erd(backend, cache, &scope),
         },
-        Request::Preview { path } => timed(|| exec::preview(backend, &path)),
-        Request::Run { sql } => timed(|| exec::run(backend, &sql)),
-        Request::RunWrite { sql } => timed(|| exec::run_confirmed_write(backend, &sql)),
+        Request::Preview { path } => ran(backend, cache, |backend| exec::preview(backend, &path)),
+        Request::Run { sql } => ran(backend, cache, |backend| exec::run(backend, &sql)),
+        Request::RunWrite { sql } => ran(backend, cache, |backend| exec::run_confirmed_write(backend, &sql)),
         Request::Export { path, format, result } => {
             let written = export::write_file(&path, format, &result);
             Response::Exported { path, result: written }
@@ -176,12 +179,24 @@ fn format_column_ident(backend: &dyn Backend, name: &str) -> String {
     }
 }
 
-fn timed(query: impl FnOnce() -> Result<ResultSet>) -> Response {
+/// Run a query, timing it, and note whether the server's read-only mode
+/// is in force beside the catalog, where `status` looks. (SAFE-004)
+fn ran(
+    backend: &mut dyn Backend,
+    cache: Option<&mut CatalogCache>,
+    query: impl FnOnce(&mut dyn Backend) -> Result<ResultSet>,
+) -> Response {
     let started = Instant::now();
-    let result = query();
+    let result = query(backend);
+    let elapsed = started.elapsed();
+    let server_read_only_off = backend.server_read_only_off();
+    if let Some(cache) = cache {
+        cache.record_server_read_only_off(server_read_only_off.as_deref());
+    }
     Response::Ran {
         result,
-        elapsed: started.elapsed(),
+        elapsed,
+        server_read_only_off,
     }
 }
 

@@ -328,6 +328,16 @@ pub trait Backend: Send {
         false
     }
 
+    /// Why the server's own read-only mode is not in force on this
+    /// connection, once a query has found that the server refused it.
+    /// gridpnt's statement guard still applies; this only says the second
+    /// layer is missing, so `status` and the grid's footer can show it.
+    /// `None` while it is in force or the backend has none to turn on.
+    /// (SAFE-004)
+    fn server_read_only_off(&self) -> Option<String> {
+        None
+    }
+
     /// Where this connection's queries run, when its engine keeps things
     /// per region and the connection names one (BigQuery's `location`).
     fn location(&self) -> Option<String> {

@@ -110,3 +110,29 @@ fn an_agent_starts_with_status_and_sees_its_own_powers() {
         json!({ "content": false, "queries": false, "spend": false })
     );
 }
+
+/// When a query found that the server refused gridpnt's read-only mode,
+/// `status` says so without connecting (SAFE-004).
+#[test]
+fn status_says_when_the_server_refused_read_only() {
+    let dir = Dir::new("status-read-only-off");
+    let config = dir.0.join("gridpnt");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("connections.ini"),
+        "[lake]\ntype = postgres\nhost = 192.0.2.1\ndatabase = app\n",
+    )
+    .unwrap();
+    let out = gridpnt(&dir, &["status", "lake", "--json"]);
+    let status: Json = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(status.get("server_read_only").is_none(), "{status}");
+
+    CatalogCache::unread(config.join("catalog-lake.json"))
+        .record_server_read_only_off(Some("the server refused START TRANSACTION READ ONLY"));
+    let out = gridpnt(&dir, &["status", "lake", "--json"]);
+    let status: Json = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        status["server_read_only"],
+        json!({ "in_force": false, "reason": "the server refused START TRANSACTION READ ONLY" })
+    );
+}

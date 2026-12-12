@@ -137,6 +137,9 @@ enum Overlay {
 pub struct App {
     /// Connection name shown in the status line.
     label: String,
+    /// Why the server's own read-only mode is not in force, when it is not:
+    /// the footer says so beside the READ-ONLY badge. (SAFE-004)
+    server_read_only_off: Option<String>,
     /// Environment label such as `prod`, always shown. (SAFE-007)
     env: Option<String>,
     /// True only when `write = on` was explicitly enabled in `connections.ini`.
@@ -224,7 +227,15 @@ impl App {
             cancel_requested: false,
             clipboard: None,
             quit: false,
+            server_read_only_off: None,
         }
+    }
+
+    /// Show from the start that the server's read-only mode was found not
+    /// in force on this connection before. (SAFE-004)
+    pub fn with_server_read_only_off(mut self, reason: Option<String>) -> Self {
+        self.server_read_only_off = reason;
+        self
     }
 
     pub fn with_write_enabled(mut self, enabled: bool) -> Self {
@@ -365,8 +376,13 @@ impl App {
                     Err(error) => self.message = Some((error, true)),
                 }
             }
-            Response::Ran { result, elapsed } => {
+            Response::Ran {
+                result,
+                elapsed,
+                server_read_only_off,
+            } => {
                 self.running = false;
+                self.server_read_only_off = server_read_only_off;
                 self.record(&result, elapsed);
                 match result {
                     Ok(rows) => {
@@ -1268,6 +1284,12 @@ impl App {
         };
         let badge = self.theme.badge(mode_colour);
         let (mut x, _) = buf.set_stringn(area.x, area.y, mode_label, area.width as usize, badge);
+        if !self.write_enabled && self.server_read_only_off.is_some() {
+            // gridpnt's own check still holds, but the server's does not.
+            let room = area.right().saturating_sub(x) as usize;
+            let style = self.theme.badge(self.theme.peach);
+            (x, _) = buf.set_stringn(x, area.y, " SERVER NOT READ-ONLY ", room, style);
+        }
 
         if let Some(env) = &self.env {
             let room = area.right().saturating_sub(x) as usize;

@@ -151,6 +151,7 @@ fn the_grid_records_the_statements_it_runs_but_not_its_browsing() {
     // A result nobody asked to run, such as a preview, is not recorded.
     app.on_response(Response::Ran {
         result: Ok(rows(1)),
+        server_read_only_off: None,
         elapsed: Duration::from_millis(3),
     });
     assert!(entries(&log).is_empty());
@@ -158,6 +159,7 @@ fn the_grid_records_the_statements_it_runs_but_not_its_browsing() {
     app.on_remote("SELECT name FROM people".into());
     app.on_response(Response::Ran {
         result: Ok(rows(2)),
+        server_read_only_off: None,
         elapsed: Duration::from_millis(5),
     });
     let found = entries(&log);

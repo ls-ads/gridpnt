@@ -5,6 +5,9 @@
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
+
+use gridpnt::backend::{CatalogNode, NodeKind};
+use gridpnt::cache::CatalogCache;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -125,6 +128,67 @@ fn command(db: &Path, home: &Path) -> String {
     )
 }
 
+/// How long `command` takes to show the catalog's first entry, `t00000`,
+/// without tmux's own share: a window whose command prints at once is timed
+/// the same way, and what is left is gridpnt's. Each is the best of three,
+/// since a shared CI machine only ever adds delay. Printed, and in a release
+/// build it must be under 100 ms (PERF-001).
+fn assert_ready_at_once(tmux: &Tmux, what: &str, command: &str) {
+    let overhead = (0..3)
+        .map(|_| tmux.time_window("echo", "printf 'ready\\n'; sleep 30", "ready"))
+        .min()
+        .unwrap();
+    let launch = (0..3)
+        .map(|_| tmux.time_window("first", command, "t00000"))
+        .min()
+        .unwrap();
+    let ready = launch.saturating_sub(overhead);
+    eprintln!(
+        "{what}: launch to catalog on screen: {} ms ({} ms with tmux, which alone takes {} ms)",
+        ready.as_millis(),
+        launch.as_millis(),
+        overhead.as_millis()
+    );
+    if !cfg!(debug_assertions) {
+        assert!(
+            ready < Duration::from_millis(100),
+            "{what} took {} ms",
+            ready.as_millis()
+        );
+    }
+}
+
+/// A network database with a warm catalog cache of 20,000 entries draws its
+/// tree from the cache at once, without waiting on the network (PERF-001).
+/// The connection points at a closed local port, so nothing could come from
+/// the database itself.
+#[test]
+fn a_network_catalog_draws_from_its_warm_cache_at_once() {
+    let Some(tmux) = tmux_or_skip("warm") else { return };
+    let home = home("warm");
+    std::fs::write(
+        home.join("connections.ini"),
+        "[warm]\ntype = clickhouse\nhost = http://127.0.0.1:9\n",
+    )
+    .unwrap();
+    let nodes: Vec<CatalogNode> = (0..20_000)
+        .map(|i| CatalogNode {
+            name: format!("t{i:05}"),
+            kind: NodeKind::Schema,
+            detail: String::new(),
+            has_children: true,
+        })
+        .collect();
+    CatalogCache::at(home.join("cache").join("catalog-warm.json")).put(&[], &nodes);
+    let command = format!(
+        "GRIDPNT_HOME={} {} view warm",
+        home.display(),
+        env!("CARGO_BIN_EXE_gridpnt")
+    );
+    assert_ready_at_once(&tmux, "warm cache", &command);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// In tmux the grid draws, takes keys, runs a query and quits (DIST-004).
 /// The time from launch until the catalog's first table is on screen is
 /// printed without tmux's own share, and in a release build must be under
@@ -135,27 +199,7 @@ fn the_grid_works_in_tmux_and_is_ready_at_once() {
     let home = home("plain");
     let db = database(&home, 20_000);
 
-    // What tmux itself costs: a window whose command prints at once, timed
-    // the same way. gridpnt's own time is what is left. Each is the best of
-    // three, since a shared CI machine only ever adds delay.
-    let overhead = (0..3)
-        .map(|_| tmux.time_window("echo", "printf 'ready\\n'; sleep 30", "ready"))
-        .min()
-        .unwrap();
-    let launch = (0..3)
-        .map(|_| tmux.time_window("first", &command(&db, &home), "t00000"))
-        .min()
-        .unwrap();
-    let ready = launch.saturating_sub(overhead);
-    eprintln!(
-        "launch to catalog on screen: {} ms ({} ms with tmux, which alone takes {} ms)",
-        ready.as_millis(),
-        launch.as_millis(),
-        overhead.as_millis()
-    );
-    if !cfg!(debug_assertions) {
-        assert!(ready < Duration::from_millis(100), "took {} ms", ready.as_millis());
-    }
+    assert_ready_at_once(&tmux, "local file", &command(&db, &home));
 
     tmux.new_window("grid", &command(&db, &home));
     tmux.wait_for("t:grid", "t00000");

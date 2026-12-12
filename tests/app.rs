@@ -50,6 +50,7 @@ impl Session {
         for request in self.app.take_requests() {
             let ran = |result| Response::Ran {
                 result,
+                server_read_only_off: None,
                 elapsed: Duration::from_millis(7),
             };
             let response = match request {
@@ -112,6 +113,21 @@ impl Session {
     fn shows(&mut self, needle: &str) -> bool {
         self.screen().iter().any(|line| line.contains(needle))
     }
+}
+
+/// When the server refused gridpnt's read-only mode, the footer says so
+/// beside the READ-ONLY badge (SAFE-004).
+#[test]
+fn the_footer_says_when_the_server_is_not_read_only() {
+    let mut s = Session::new(1);
+    assert!(!s.status().contains("SERVER NOT READ-ONLY"));
+    let result = exec::run(&mut s.sqlite, "SELECT 1");
+    s.app.on_response(Response::Ran {
+        result,
+        server_read_only_off: Some("the server refused it".into()),
+        elapsed: Duration::from_millis(1),
+    });
+    assert!(s.status().contains("SERVER NOT READ-ONLY"), "{}", s.status());
 }
 
 #[test]
@@ -480,6 +496,7 @@ fn tiny_terminals_draw_without_panicking() {
     let result = exec::run(&mut sqlite, "SELECT id, name FROM people");
     app.on_response(Response::Ran {
         result,
+        server_read_only_off: None,
         elapsed: Duration::from_millis(2),
     });
 
