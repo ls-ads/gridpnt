@@ -53,6 +53,14 @@ pub fn clean_lines(text: &str, max_chars: usize) -> String {
         .collect()
 }
 
+/// About how many lines `text` takes when wrapped to `columns`: each of
+/// its lines, and one more for each time a line runs past the edge.
+pub fn wrapped_lines(text: &str, columns: usize) -> usize {
+    text.lines()
+        .map(|line| width(line).div_ceil(columns.max(1)).max(1))
+        .sum()
+}
+
 /// Whether `text` contains `pattern`. As in vim's smartcase: an all-lower
 /// pattern ignores case, and any capital letter makes the match exact.
 pub fn matches(text: &str, pattern: &str) -> bool {
