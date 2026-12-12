@@ -663,21 +663,74 @@ fn no_backend_is_named_outside_its_own_module() {
             "{place} no longer names a backend; drop its exception"
         );
     }
+}
 
-    /// The mouse is never required: the interface never asks the terminal for
-    /// mouse events and handles none, so every function has to be on a key
-    /// (NAV-001).
-    #[test]
-    fn the_interface_never_takes_the_mouse() {
-        let forbidden = ["EnableMouseCapture", "MouseEvent", "Event::Mouse", "mouse_capture"];
-        for (path, text) in rust_sources("src") {
-            for word in forbidden {
-                assert!(
-                    !text.contains(word),
-                    "{} mentions {word}; gridpnt is driven by keys alone",
-                    path.display()
-                );
-            }
+/// The mouse is never required: the interface never asks the terminal for
+/// mouse events and handles none, so every function has to be on a key
+/// (NAV-001).
+#[test]
+fn the_interface_never_takes_the_mouse() {
+    let forbidden = ["EnableMouseCapture", "MouseEvent", "Event::Mouse", "mouse_capture"];
+    for (path, text) in rust_sources("src") {
+        for word in forbidden {
+            assert!(
+                !text.contains(word),
+                "{} mentions {word}; gridpnt is driven by keys alone",
+                path.display()
+            );
+        }
+    }
+}
+
+/// Appearance is set in one small file, colors.ini, and nowhere else
+/// (LOOK-004): no connection setting is about how gridpnt looks, and the
+/// theme is read from that one file name only. The terminal's own NO_COLOR
+/// and COLORTERM say what the terminal can show; they are not a second
+/// place to choose colours.
+#[test]
+fn colours_are_set_in_one_file_only() {
+    const LOOKS: [&str; 9] = [
+        "color",
+        "colour",
+        "theme",
+        "style",
+        "font",
+        "border",
+        "accent",
+        "palette",
+        "background",
+    ];
+    let settings: Vec<&str> = gridpnt::config_cli::add_flags().iter().map(|(_, key)| *key).collect();
+    let looks: Vec<_> = settings
+        .iter()
+        .filter(|key| LOOKS.iter().any(|word| key.contains(word)))
+        .collect();
+    assert!(looks.is_empty(), "connection settings about appearance: {looks:?}");
+
+    // An appearance key in connections.ini changes nothing.
+    let ini = gridpnt::config::parse_ini("[shop]\ntype = sqlite\npath = shop.db\ntheme = nord\naccent = #ff0000\n");
+    let shop = format!("{:?}", gridpnt::config::connections(&ini).unwrap()[0]);
+    assert!(!shop.contains("nord") && !shop.contains("ff0000"), "{shop}");
+
+    // The theme is read from colors.ini alone: no other file name and no
+    // variable that names a theme or a colours file appears in the loader.
+    let source = std::fs::read_to_string("src/tui/theme.rs").unwrap();
+    // The loader itself, not its unit tests' made-up file names.
+    let theme = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+    let files: Vec<&str> = theme
+        .match_indices(".ini\"")
+        .map(|(at, _)| {
+            let start = theme[..at].rfind('"').unwrap() + 1;
+            &theme[start..at + 4]
+        })
+        .collect();
+    assert!(
+        !files.is_empty() && files.iter().all(|f| *f == "colors.ini"),
+        "{files:?}"
+    );
+    for (path, text) in rust_sources("src") {
+        for var in ["GRIDPNT_THEME", "GRIDPNT_COLORS", "GRIDPNT_COLOURS"] {
+            assert!(!text.contains(var), "{} reads {var}", path.display());
         }
     }
 }
