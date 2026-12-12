@@ -362,7 +362,9 @@ fn rust_sources(dir: &str) -> Vec<(std::path::PathBuf, String)> {
             if path.is_dir() {
                 pending.push(path);
             } else if path.extension().is_some_and(|e| e == "rs") {
-                let text = std::fs::read_to_string(&path).unwrap();
+                // A Windows checkout may have CRLF line endings; the rules
+                // below match on "\n", so read every file with LF only.
+                let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
                 files.push((path, text));
             }
         }
