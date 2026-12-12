@@ -7,6 +7,12 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`gridpnt mcp` speaks the stateless MCP version `2026-07-28`**
+  (IFACE-019): no `initialize`, each request carries its version and
+  client, and `server/discover` describes the server. A version it does not
+  speak is refused with the ones it does. What loads at connect is held
+  under about 4,000 tokens by a test (IFACE-029), and an argument a tool
+  refuses reads the same over MCP as on the command line (IFACE-033).
 - **The audit log names who acted** (IFACE-020): each entry has an `actor`,
   `mcp:CLIENTNAME` for an agent, `cli:terminal` or `cli:script` for the
   command line, `tui` for the grid. Every operation from an agent or the

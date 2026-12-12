@@ -538,3 +538,107 @@ fn arguments_outside_the_schema_are_refused() {
     let (_, is_error) = call(&mut session, "list_catalog", json!({"limit": 500}));
     assert!(!is_error);
 }
+
+/// The stateless protocol: no `initialize`, each request names its version
+/// and client, `server/discover` says what gridpnt is, and a version gridpnt
+/// does not speak is refused with the ones it does. A legacy version it does
+/// not know falls back to 2025-11-25. (IFACE-019, convention A7)
+#[test]
+fn stateless_requests_need_no_initialize() {
+    let dir = Dir::new("mcp-stateless");
+    let (_db, mut session, audit_file) = sqlite_session(0, AgentPolicy::default(), &dir);
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { "name": "Stateless Client", "version": "1" }
+    });
+    let replies = exchange(
+        &mut session,
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": { "_meta": meta }}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                   "params": { "_meta": meta, "name": "list_catalog", "arguments": {} }}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list",
+                   "params": { "_meta": { "io.modelcontextprotocol/protocolVersion": "2099-01-01" } }}),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "initialize",
+                   "params": { "protocolVersion": "1999-01-01", "capabilities": {} }}),
+        ],
+    );
+    let discover = &replies[0]["result"];
+    assert_eq!(discover["supportedVersions"], json!(["2026-07-28"]));
+    assert_eq!(discover["resultType"], "complete");
+    assert_eq!(
+        discover["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "gridpnt"
+    );
+    assert!(
+        discover["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Powers: content not granted")
+    );
+
+    assert_eq!(replies[1]["result"]["isError"], false, "{}", replies[1]);
+    assert_eq!(replies[1]["result"]["resultType"], "complete");
+    let logged = std::fs::read_to_string(&audit_file).unwrap();
+    assert!(logged.contains("\"actor\":\"mcp:Stateless Client\""), "{logged}");
+
+    assert_eq!(replies[2]["error"]["code"], -32022);
+    assert_eq!(replies[2]["error"]["data"]["supported"], json!(["2026-07-28"]));
+    assert_eq!(replies[3]["result"]["protocolVersion"], "2025-11-25");
+}
+
+/// What an agent loads at connect, the tools and the instructions, stays
+/// under 16 KB, about 4,000 tokens (IFACE-029, convention 7.3).
+#[test]
+fn what_loads_at_connect_stays_under_budget() {
+    let dir = Dir::new("mcp-budget");
+    let (_db, mut session, _) = sqlite_session(0, AgentPolicy::default(), &dir);
+    let replies = exchange(
+        &mut session,
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                   "params": { "protocolVersion": "2025-06-18", "capabilities": {} }}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        ],
+    );
+    let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "gridpnt");
+    for first in ["list_catalog", "search_catalog", "show_table"] {
+        assert!(instructions.contains(first), "{instructions}");
+    }
+    let loaded = instructions.len() + replies[1]["result"]["tools"].to_string().len();
+    assert!(loaded <= 16_000, "{loaded} bytes load at connect");
+}
+
+/// An argument that fails the schema is a tool error carrying the sentence
+/// the command line prints for the same mistake; an unknown tool is a
+/// protocol error (IFACE-033, convention A7).
+#[test]
+fn a_bad_argument_says_what_the_command_line_says() {
+    let dir = Dir::new("mcp-bad-argument");
+    let (db, mut session, _) = sqlite_session(0, AgentPolicy::default(), &dir);
+    for (args, words) in [
+        (json!({ "limit": "many" }), ["--limit", "many"]),
+        (json!({ "limit": 0 }), ["--limit", "0"]),
+    ] {
+        let (text, is_error) = call(&mut session, "list_catalog", args);
+        assert!(is_error);
+        let sentence = text.as_str().unwrap().to_string();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+            .args(["catalog", "list", db.path.to_str().unwrap()])
+            .args(words)
+            .env("XDG_STATE_HOME", &dir.0)
+            .env("LOCALAPPDATA", &dir.0)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let printed = String::from_utf8_lossy(&out.stderr);
+        assert!(printed.contains(&sentence), "{printed} lacks {sentence}");
+    }
+    let replies = exchange(
+        &mut session,
+        &[json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "nope", "arguments": {} }})],
+    );
+    assert_eq!(replies[0]["error"]["code"], -32602);
+    assert_eq!(replies[0]["error"]["message"], "there is no tool `nope`");
+}

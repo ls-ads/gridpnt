@@ -795,10 +795,9 @@ fn value_from_text(param: &Param, text: &str) -> Result<Json, String> {
                 json!(text.split(separator).collect::<Vec<_>>())
             }
         }
-        Shape::Count { .. } => json!(
-            text.parse::<u64>()
-                .map_err(|_| format!("usage: --{} takes a whole number, not `{text}`", param.name))?
-        ),
+        // Not a number stays text, so `check_arguments` refuses it with the
+        // sentence an agent gets for the same mistake (IFACE-033).
+        Shape::Count { .. } => text.parse::<u64>().map_or_else(|_| json!(text), |n| json!(n)),
         Shape::Flag => Json::Bool(true),
     })
 }

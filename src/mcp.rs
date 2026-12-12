@@ -12,9 +12,20 @@ use serde_json::{Value as Json, json};
 use crate::operations;
 use crate::privacy::{AgentSession, SafeError};
 
+/// The versions a client asks for with `initialize` (convention 7.2).
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// What an unknown version falls back to (convention A7).
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-11-25";
+/// The stateless versions: no `initialize`, each request names its version
+/// and client in `_meta`, and `server/discover` says what the server is.
+const STATELESS_VERSIONS: &[&str] = &["2026-07-28"];
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const SERVER_KEY: &str = "io.modelcontextprotocol/serverInfo";
+const CLIENT_KEY: &str = "io.modelcontextprotocol/clientInfo";
+/// How long a client may keep `server/discover` and `tools/list`: the
+/// tools never change while the server runs.
+const LIST_TTL_MS: u64 = 3_600_000;
+const UNSUPPORTED_VERSION: i64 = -32022;
 
 /// Serve MCP requests on standard input/output until stdin reaches EOF.
 pub fn run(mut session: AgentSession) -> io::Result<()> {
@@ -69,6 +80,10 @@ fn handle_request(session: &mut AgentSession, request: &Json) -> Option<Json> {
     let id = id?;
     let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
 
+    if let Some(version) = params.pointer("/_meta").and_then(|meta| meta.get(VERSION_KEY)) {
+        return Some(stateless(session, id, method, version, &params));
+    }
+
     match method {
         "initialize" => Some(rpc_ok(id, initialize(session, &params))),
         "ping" => Some(rpc_ok(id, json!({}))),
@@ -76,6 +91,56 @@ fn handle_request(session: &mut AgentSession, request: &Json) -> Option<Json> {
         "tools/call" => Some(call_tool(session, id, &params)),
         _ => Some(rpc_error(id, -32601, &format!("method not found: {method}"))),
     }
+}
+
+/// A request in a stateless version: it carries its version and client, and
+/// every result says it is complete and which server gave it.
+fn stateless(session: &mut AgentSession, id: Json, method: &str, version: &Json, params: &Json) -> Json {
+    if !version.as_str().is_some_and(|v| STATELESS_VERSIONS.contains(&v)) {
+        return json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": UNSUPPORTED_VERSION,
+                "message": format!("gridpnt does not speak protocol version {version}"),
+                "data": { "supported": STATELESS_VERSIONS, "requested": version }
+            }
+        });
+    }
+    let client = params
+        .pointer("/_meta")
+        .and_then(|meta| meta.get(CLIENT_KEY))
+        .and_then(|info| info.get("name"))
+        .and_then(Json::as_str);
+    session.set_actor(crate::audit::mcp_actor(client));
+    let mut reply = match method {
+        "server/discover" => rpc_ok(
+            id,
+            json!({
+                "supportedVersions": STATELESS_VERSIONS,
+                "capabilities": { "tools": { "listChanged": false } },
+                "instructions": instructions(session),
+                "ttlMs": LIST_TTL_MS,
+                "cacheScope": "public"
+            }),
+        ),
+        "ping" => rpc_ok(id, json!({})),
+        "tools/list" => rpc_ok(
+            id,
+            json!({ "tools": listed_tools(session), "ttlMs": LIST_TTL_MS, "cacheScope": "private" }),
+        ),
+        "tools/call" => call_tool(session, id, params),
+        _ => return rpc_error(id, -32601, &format!("method not found: {method}")),
+    };
+    if let Some(result) = reply.get_mut("result").and_then(Json::as_object_mut) {
+        result.insert("resultType".into(), json!("complete"));
+        result.insert("_meta".into(), json!({ SERVER_KEY: server_info() }));
+    }
+    reply
+}
+
+fn server_info() -> Json {
+    json!({ "name": "gridpnt", "version": env!("CARGO_PKG_VERSION") })
 }
 
 fn initialize(session: &mut AgentSession, params: &Json) -> Json {
@@ -87,18 +152,30 @@ fn initialize(session: &mut AgentSession, params: &Json) -> Json {
         .filter(|v| SUPPORTED_VERSIONS.contains(v))
         .unwrap_or(DEFAULT_PROTOCOL_VERSION);
 
+    json!({
+        "protocolVersion": version,
+        "capabilities": {
+            "tools": {}
+        },
+        "serverInfo": server_info(),
+        "instructions": instructions(session)
+    })
+}
+
+/// What gridpnt is, what to call first, and every power, granted or not,
+/// so the agent knows what it may ask the person for (IFACE-029).
+fn instructions(session: &AgentSession) -> String {
     let env_note = match session.env() {
         Some(env) => format!(" [{env}]"),
         None => String::new(),
     };
-    // Every power, granted or not, so the agent knows what it may ask the
-    // person for (IFACE-019).
     let powers = session.powers();
     let state = |held: bool| if held { "granted" } else { "not granted" };
-    let instructions = format!(
+    format!(
         "Connected read-only to '{}'{env_note}. Start with list_catalog or search_catalog, then show_table; \
          profile_table, check_key and check_duplicates count without returning values; add_proposal queues a \
-         statement for the person to review and never runs it. Powers: content {} (cell values, comments and \
+         statement for the person to review and never runs it; check_query and format_query look at a statement \
+         without running it. Powers: content {} (cell values, comments and \
          database errors; without it only names, types, keys, counts and result shapes), queries {} (run_query), \
          spend {} (operations that cost money). Only the person grants powers, with --allow-content, \
          --allow-queries or --allow-spend when starting gridpnt mcp.",
@@ -106,18 +183,7 @@ fn initialize(session: &mut AgentSession, params: &Json) -> Json {
         state(powers.content),
         state(powers.queries),
         state(powers.spend),
-    );
-    json!({
-        "protocolVersion": version,
-        "capabilities": {
-            "tools": {}
-        },
-        "serverInfo": {
-            "name": "gridpnt",
-            "version": env!("CARGO_PKG_VERSION")
-        },
-        "instructions": instructions
-    })
+    )
 }
 
 fn call_tool(session: &mut AgentSession, id: Json, params: &Json) -> Json {

@@ -169,6 +169,15 @@ records everything agents run, propose or have refused.
 The server speaks MCP over standard input and output, one JSON-RPC 2.0
 message per line, and stops when its input closes. It answers
 `initialize`, `ping`, `tools/list` and `tools/call`, and supports protocol
-versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`. When it
-starts, it tells the agent which connection it is on, its environment
-label, and which powers it holds and which it does not.
+versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`; a
+client asking for another is answered in `2025-11-25`. It also speaks the
+stateless version `2026-07-28`, where a client skips `initialize`, names
+the version and itself in each request's `_meta`, and asks
+`server/discover` what the server is. When it starts, it tells the agent
+which connection it is on, its environment label, and which powers it
+holds and which it does not; that and the tool list stay under about
+4,000 tokens.
+
+An unknown tool is a JSON-RPC error, -32602. An argument the tool does not
+accept is a tool error carrying the same sentence `gridpnt NOUN VERB`
+prints for the same mistake.
