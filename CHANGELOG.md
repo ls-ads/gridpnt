@@ -339,7 +339,20 @@ This project follows [Semantic Versioning](https://semver.org/).
   Database, Azure Table storage, MotherDuck, Aurora DSQL, Synapse
   serverless, Amazon Keyspaces, Astra DB), an agent's statement, profiling
   and key and duplicate checks included, needs the spend power and
-  `confirm: true` before anything is sent.
+  `confirm: true` before anything is sent. On the command line,
+  `gridpnt query run` and `gridpnt table profile` on these services now
+  need `--yes` each time, as CloudWatch Logs already did.
+- **The audit log keeps a statement's shape, not its values** (AGENT-006,
+  IFACE-020): each value written in a statement is logged as `?` and its
+  comments are left out; `audit_statements = full`, set at a terminal
+  with the connection's name typed, keeps whole statements. An error is
+  logged as its category only.
+- **Certificates and plain text show** (DIST-003): `gridpnt status`
+  reports `tls` as `off`, `unverified` or `verified`, and the grid's
+  footer shows TLS UNVERIFIED while `trust_server_certificate` is on.
+- **Trino's read-only mode is decided once** (SAFE-004): a statement's
+  own error never turns it off, and a server error on starting the
+  read-only transaction is retried, then refused.
 - **A warning's kind is the backend's to say** (SAFE-008): whether a
   warning is about money or load no longer depends on its wording.
 - **A warehouse that stopped is warned about again** (SAFE-008): Databricks
