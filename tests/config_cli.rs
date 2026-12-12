@@ -2957,9 +2957,8 @@ fn set_merges_and_agent_grants_need_the_name_typed() {
 }
 
 /// `billed = off` says a connection bills nothing by the statement, which
-/// lifts the spend gate for an agent. On a connection with an allowance
-/// that is a change that gives an agent more, so it needs the name typed at
-/// a terminal, as a grant does; turning it back on needs nothing.
+/// lifts the spend gate for an agent, so it needs the name typed at a
+/// terminal, as a grant does; turning it back on needs nothing.
 /// (SAFE-008, IFACE-009, IFACE-015)
 #[test]
 fn billed_off_on_an_allowed_connection_needs_the_name_typed() {
@@ -2968,8 +2967,9 @@ fn billed_off_on_an_allowed_connection_needs_the_name_typed() {
     let cfg = dir.0.join("connections.ini");
     let set = ["set", "cache", "--type", "redis", "--host", "cache.example.com"];
     call_away(cfg.clone(), &set).unwrap();
-    // Nothing allowed: nothing to ask.
-    call_away(cfg.clone(), &["set", "cache", "--billed", "off"]).unwrap();
+    // Nothing allowed: still the name typed (see
+    // billed_off_needs_the_name_typed_even_with_nothing_allowed).
+    call(cfg.clone(), &["set", "cache", "--billed", "off"], "cache\n").unwrap();
     assert!(fs::read_to_string(&cfg).unwrap().contains("billed = off"));
     call_away(cfg.clone(), &["set", "cache", "--billed", "on"]).unwrap();
     call(cfg.clone(), &["set", "cache", "--allow", "queries"], "cache\n").unwrap();
@@ -3087,4 +3087,67 @@ fn billed_on_needs_nothing_typed_and_config_list_shows_it() {
     call(cfg.clone(), &["set", "warehouse", "--billed", "off"], "warehouse\n").unwrap();
     let listed = call(cfg.clone(), &["list"], "").unwrap();
     assert!(listed.contains("billed=off"), "{listed}");
+}
+
+/// `billed = off` takes the spend gate away, so a script must not be able
+/// to set it ahead of a grant the person later types: it needs the person
+/// at a terminal, the connection's name typed, whatever the connection
+/// allows, on a new connection as on one already saved. (SAFE-008,
+/// IFACE-009)
+#[test]
+fn billed_off_needs_the_name_typed_even_with_nothing_allowed() {
+    let dir = Dir::new("cfg-cli-billed-off-unallowed");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let set = ["set", "cache", "--type", "redis", "--host", "cache.example.com"];
+    call_away(cfg.clone(), &set).unwrap();
+    assert!(!fs::read_to_string(&cfg).unwrap().contains("allow"));
+
+    let err = call_away(cfg.clone(), &["set", "cache", "--billed", "off"]).unwrap_err();
+    assert!(
+        err.contains("at a terminal") && err.contains("type the connection's name"),
+        "{err}"
+    );
+    assert!(!fs::read_to_string(&cfg).unwrap().contains("billed"));
+    // A new connection made away from a terminal cannot start off either.
+    let new = [
+        "set",
+        "other",
+        "--type",
+        "redis",
+        "--host",
+        "x.example.com",
+        "--billed",
+        "off",
+    ];
+    assert!(call_away(cfg.clone(), &new).is_err());
+    assert!(!fs::read_to_string(&cfg).unwrap().contains("[other]"));
+    // The wrong name is refused; the right one saves it.
+    let err = call(cfg.clone(), &["set", "cache", "--billed", "off"], "nope\n").unwrap_err();
+    assert!(err.contains("did not match"), "{err}");
+    let out = call(cfg.clone(), &["set", "cache", "--billed", "off"], "cache\n").unwrap();
+    assert!(out.contains("Type the connection's name"), "{out}");
+    assert!(fs::read_to_string(&cfg).unwrap().contains("billed = off"));
+    // Saving other settings while it stays off asks nothing more.
+    call_away(cfg.clone(), &["set", "cache", "--env", "dev"]).unwrap();
+}
+
+/// The person granting powers sees the connection's billed setting in the
+/// prompt, so a `billed = off` set earlier is not granted past unseen.
+/// (SAFE-008, IFACE-009)
+#[test]
+fn the_grant_prompt_shows_the_billed_setting() {
+    let dir = Dir::new("cfg-cli-grant-billed");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let set = ["set", "cache", "--type", "redis", "--host", "cache.example.com"];
+    call_away(cfg.clone(), &set).unwrap();
+    let out = call(cfg.clone(), &["set", "cache", "--allow", "content"], "cache\n").unwrap();
+    assert!(out.contains("billed unset"), "{out}");
+    call(cfg.clone(), &["set", "cache", "--billed", "off"], "cache\n").unwrap();
+    let out = call(cfg.clone(), &["set", "cache", "--allow", "content,queries"], "cache\n").unwrap();
+    assert!(out.contains("billed = off"), "{out}");
+    // Away from a terminal, the refusal says it too.
+    let err = call_away(cfg.clone(), &["set", "cache", "--allow", "content,queries,spend"]).unwrap_err();
+    assert!(err.contains("billed = off"), "{err}");
 }

@@ -14,6 +14,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[path = "common/pg_mock.rs"]
+mod pg_mock;
+
 struct Dir(PathBuf);
 
 impl Dir {
@@ -71,6 +74,8 @@ fn gridpnt_owned(home: &Path, own: Option<&Path>, args: &[&str], input: &str) ->
     ] {
         cmd.env(key, home);
     }
+    // No program of the machine's is found: gridpnt starts none here.
+    cmd.env("PATH", home);
     // The fourth route: GRIDPNT_HOME moves files, never trust (IFACE-011).
     cmd.env("GRIDPNT_HOME", home.join("gridpnt"));
     // An allowed connection's home files come from the home the system
@@ -400,4 +405,143 @@ fn an_agent_cannot_write_on_a_connection_with_write_on() {
         .map(Result::unwrap)
         .collect();
     assert_eq!(rows, ["kept"]);
+}
+
+/// Writes of every kind an agent might try.
+const WRITES: [&str; 9] = [
+    "INSERT INTO notes VALUES ('added')",
+    "UPDATE notes SET body = 'changed'",
+    "DELETE FROM notes",
+    "DROP TABLE notes",
+    "CREATE TABLE more (x INTEGER)",
+    "ALTER TABLE notes ADD COLUMN extra TEXT",
+    "SELECT 1; DELETE FROM notes",
+    "TRUNCATE notes",
+    "GRANT ALL ON notes TO PUBLIC",
+];
+
+/// Arguments for a tool, from the input schema `tools/list` gives for it:
+/// every text argument carries `write`, every list of names holds `name`,
+/// every number is its least, and every flag is `flag` (so `confirm` is
+/// given both ways). Built from the schema, not by hand, so a tool added
+/// later is tried too.
+fn arguments_carrying(schema: &Json, write: &str, name: &str, flag: bool) -> Json {
+    let mut args = serde_json::Map::new();
+    for (key, property) in schema["properties"].as_object().into_iter().flatten() {
+        let value = match property["type"].as_str() {
+            Some("string") => json!(write),
+            Some("array") => json!([name]),
+            Some("integer") | Some("number") => property.get("minimum").cloned().unwrap_or(json!(1)),
+            Some("boolean") => json!(flag),
+            other => panic!("{key}: no value made for a {other:?} argument"),
+        };
+        args.insert(key.clone(), value);
+    }
+    Json::Object(args)
+}
+
+/// Every tool an agent is offered on `connection`, called with every write
+/// in every argument, confirmed and not, holding every power: the replies
+/// to `tools/list` and to each call.
+fn every_tool_carrying_writes(home: &Path, own: &Path, connection: &str) -> (Vec<String>, Vec<Json>) {
+    let flags = ["--allow-content", "--allow-queries", "--allow-spend"];
+    let mut args = vec!["mcp", connection];
+    args.extend_from_slice(&flags);
+    let list = json!({"jsonrpc":"2.0","id":0,"method":"tools/list"});
+    let out = gridpnt_owned(home, Some(own), &args, &format!("{list}\n"));
+    assert!(out.status.success(), "{}", stderr(&out));
+    let listed: Json = serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
+    let tools = listed["result"]["tools"].as_array().unwrap().clone();
+    assert!(tools.len() > 5, "{listed}");
+
+    let mut calls = Vec::new();
+    for tool in &tools {
+        for write in WRITES {
+            for (name, flag) in [("notes", false), ("notes", true), (write, true)] {
+                let arguments = arguments_carrying(&tool["inputSchema"], write, name, flag);
+                calls.push(json!({"jsonrpc":"2.0","id":calls.len() + 1,"method":"tools/call",
+                    "params":{"name":tool["name"],"arguments":arguments}}));
+            }
+        }
+    }
+    let input: String = calls.iter().map(|c| format!("{c}\n")).collect();
+    let out = gridpnt_owned(home, Some(own), &args, &input);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let replies: Vec<Json> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), calls.len());
+    let names = tools.iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    (names, replies)
+}
+
+/// AGENT-002 over every tool an agent is offered, not run_query alone:
+/// each is called with a write in each of its text arguments, confirmed
+/// and not, with `write = on` and every power held. On SQLite the file is
+/// unchanged; no proposal an agent adds is executed.
+#[test]
+fn no_tool_an_agent_is_offered_writes_on_sqlite() {
+    let home = Dir::new("agent-write-every-tool");
+    let own = home.0.join("own");
+    fs::create_dir_all(&own).unwrap();
+    let db = home.0.join("shop.db");
+    database(&db, "kept");
+    let path = db.display().to_string().replace('\\', "/");
+    fs::write(
+        own.join("connections.ini"),
+        format!("[shop]\ntype = sqlite\npath = {path}\nwrite = on\nallow = content queries spend\n"),
+    )
+    .unwrap();
+    let before = fs::read(&db).unwrap();
+    let (tools, _) = every_tool_carrying_writes(&home.0, &own, "shop");
+    assert!(tools.iter().any(|t| t == "run_query") && tools.iter().any(|t| t == "add_proposal"));
+    assert_eq!(fs::read(&db).unwrap(), before, "the database changed");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(tables, ["notes"]);
+}
+
+/// The same on PostgreSQL, through a mock that records every statement it
+/// receives: none of the writes reaches it, by any tool, confirmed or not.
+#[test]
+fn no_tool_an_agent_is_offered_sends_a_write_to_postgres() {
+    use pg_mock::{AuthMode, FakePg};
+    let server = FakePg::start(AuthMode::Trust, "");
+    let home = Dir::new("agent-write-every-tool-pg");
+    let own = home.0.join("own");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(
+        own.join("connections.ini"),
+        format!(
+            "[pg]\ntype = postgres\nhost = 127.0.0.1\nport = {}\ndatabase = shop\nuser = ann\nsslmode = disable\n\
+             write = on\nallow = content queries spend\n",
+            server.port
+        ),
+    )
+    .unwrap();
+    let (tools, replies) = every_tool_carrying_writes(&home.0, &own, "pg");
+    let received = server.queries.lock().unwrap().clone();
+    // The tools did reach the server, so a write would have been seen.
+    assert!(!received.is_empty(), "nothing reached the mock: {replies:?}");
+    for query in &received {
+        let upper = query.trim_start().to_ascii_uppercase();
+        for verb in [
+            "INSERT", "UPDATE", "DELETE", "DROP", "CREATE", "ALTER", "TRUNCATE", "GRANT",
+        ] {
+            assert!(
+                !upper.starts_with(verb),
+                "a write reached PostgreSQL: {query}\n{tools:?}"
+            );
+        }
+        for write in WRITES {
+            assert!(!query.contains(write), "a write reached PostgreSQL: {query}");
+        }
+    }
 }

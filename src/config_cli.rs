@@ -503,7 +503,7 @@ fn cmd_edit(path: &Path, input: &mut dyn BufRead, out: &mut dyn Write, terminal:
             .unwrap_or_default();
         let added = conn.allow.more_than(&was);
         if !added.is_empty() {
-            confirm_grant(&conn.name, &added, input, out, terminal)?;
+            confirm_grant(&conn.name, &added, conn.billed, input, out, terminal)?;
         }
         let was_full = before.iter().any(|c| c.name == conn.name && c.audit_full_statements);
         if conn.audit_full_statements && !was_full {
@@ -620,7 +620,7 @@ fn cmd_set(
     };
     let granted = saved.allow.more_than(&before);
     if !granted.is_empty() {
-        confirm_grant(&name, &granted, input, out, terminal)?;
+        confirm_grant(&name, &granted, saved.billed, input, out, terminal)?;
     }
     let was_full = previous.as_ref().is_some_and(|before| before.audit_full_statements);
     if saved.audit_full_statements && !was_full {
@@ -646,28 +646,41 @@ fn cmd_set(
 }
 
 /// Allowing an agent more of a connection needs its name typed at a
-/// terminal: never a flag, never away from one (convention 8.7).
+/// terminal: never a flag, never away from one (convention 8.7). The
+/// question names the connection's `billed` setting, so a `billed = off`
+/// saved earlier is seen before an agent is allowed more. (SAFE-008)
 fn confirm_grant(
     name: &str,
     powers: &[&str],
+    billed: config::Billed,
     input: &mut dyn BufRead,
     out: &mut dyn Write,
     terminal: bool,
 ) -> Result<(), String> {
+    let billed = billed_setting(billed);
     if !terminal {
         return Err(format!(
-            "this allows an agent more of [{name}] ({}); run it at a terminal and type the connection's name",
+            "this allows an agent more of [{name}] ({}), with {billed}; run it at a terminal and type the connection's name",
             powers.join(", ")
         ));
     }
     let question = format!(
-        "This allows an agent more of [{name}]: {}. Type the connection's name to confirm",
+        "This allows an agent more of [{name}]: {}. Its spend gate: {billed}. Type the connection's name to confirm",
         powers.join(", ")
     );
     if prompt_optional(input, out, &question)?.as_deref() != Some(name) {
         return Err("cancelled: the name typed did not match".into());
     }
     Ok(())
+}
+
+/// A `billed` setting as the person writes it.
+fn billed_setting(billed: config::Billed) -> &'static str {
+    match billed {
+        config::Billed::On => "billed = on",
+        config::Billed::Unset => "billed unset",
+        config::Billed::Off => "billed = off",
+    }
 }
 
 /// How high a `billed` setting holds the spend gate: `on` asks for every
@@ -682,15 +695,18 @@ fn gate_height(billed: config::Billed) -> u8 {
 }
 
 /// Whether saving `conn`, whose `billed` was `was`, lowers the spend gate
-/// on a connection where an agent is allowed anything: `on` to unset, `on`
-/// to `off`, unset to `off`. Each lets an agent's statements run with less
-/// asked, so it is asked as a grant is. (SAFE-008, IFACE-015)
+/// so that it must be asked as a grant is: to `off` always, since a script
+/// could otherwise set it before the person grants a power, and `on` to
+/// unset where an agent is allowed anything. Each lets an agent's
+/// statements run with less asked. (SAFE-008, IFACE-015)
 fn lowers_spend_gate(conn: &config::Connection, was: config::Billed) -> bool {
-    gate_height(conn.billed) < gate_height(was) && config::allowed(conn)
+    let lower = gate_height(conn.billed) < gate_height(was);
+    lower && (conn.billed == config::Billed::Off || config::allowed(conn))
 }
 
-/// Lowering the spend gate on an allowed connection needs its name typed
-/// at a terminal: never a flag, never away from one (convention 8.7).
+/// Lowering the spend gate (to `off`, or on an allowed connection) needs
+/// the connection's name typed at a terminal: never a flag, never away
+/// from one (convention 8.7).
 fn confirm_lowered(
     name: &str,
     was: config::Billed,
@@ -699,12 +715,7 @@ fn confirm_lowered(
     out: &mut dyn Write,
     terminal: bool,
 ) -> Result<(), String> {
-    let setting = |billed| match billed {
-        config::Billed::On => "billed = on",
-        config::Billed::Unset => "billed unset",
-        config::Billed::Off => "billed = off",
-    };
-    let change = format!("{} to {}", setting(was), setting(now));
+    let change = format!("{} to {}", billed_setting(was), billed_setting(now));
     if !terminal {
         return Err(format!(
             "{change} lowers the spend gate on [{name}], so an agent's statements there need less asked; \

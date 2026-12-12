@@ -55,6 +55,27 @@ fn session(backend: Box<dyn Backend>, spend: bool) -> AgentSession {
     .with_spend(spend)
 }
 
+/// A session whose catalog cache already holds the listings at `paths`,
+/// as the person's own earlier listings leave it: on a billed connection
+/// an agent's first listing of a path is gated, a cached one is not.
+fn session_listed(mut backend: Box<dyn Backend>, spend: bool, paths: &[&[&str]]) -> AgentSession {
+    let mut cache = CatalogCache::default();
+    for path in paths {
+        let owned: Vec<String> = path.iter().map(|s| s.to_string()).collect();
+        let nodes = backend.children(&owned).unwrap();
+        cache.put(&owned, &nodes);
+    }
+    AgentSession::with_cache(
+        backend,
+        "billed".into(),
+        None,
+        AgentPolicy::default(),
+        cache,
+        AuditLog::disabled(),
+    )
+    .with_spend(spend)
+}
+
 /// The three cases every billed service must pass. `open` makes a fresh
 /// backend on the mock; `billed` counts the billed requests the mock has
 /// seen so far.
@@ -394,10 +415,11 @@ fn elasticache_serverless_bills_each_command() {
 }
 
 /// Listing the catalog sends commands too: a Redis key scan alone can be
-/// a thousand of them. The first listing and the cached one stay as they
-/// are, but on a billed or may-be-billed connection a refresh needs the
-/// spend power and confirmation, as a billed statement does, over every
-/// catalog tool that refreshes; nothing is sent until both are given.
+/// a thousand of them. The cached listing costs nothing, but on a billed
+/// or may-be-billed connection a refresh needs the spend power and
+/// confirmation, as a billed statement does, over every catalog tool that
+/// refreshes; nothing is sent until both are given. (The first listing is
+/// gated too: the_first_listing_of_a_billed_connection_needs_spend_and_confirm.)
 /// `billed = off` lifts it, and the person at the command line is asked
 /// only for a recognised billed service. (SAFE-008, IFACE-015)
 #[test]
@@ -425,9 +447,8 @@ fn refreshing_the_catalog_of_a_billed_connection_needs_spend_and_confirm() {
     };
     for (spend, confirm) in [(false, false), (false, true), (true, false)] {
         let what = format!("spend {spend}, confirm {confirm}");
-        let mut agent = session(open(), spend);
-        // The first listing, then the cached one: neither is gated.
-        call(&mut agent, "list_catalog", json!({}));
+        // Listed before: the cached listing is not gated.
+        let mut agent = session_listed(open(), spend, &[&[]]);
         call(&mut agent, "list_catalog", json!({}));
         let sent = server.commands().len();
         gated(refresh("list_catalog", &mut agent, confirm).unwrap_err(), &what);
@@ -435,7 +456,7 @@ fn refreshing_the_catalog_of_a_billed_connection_needs_spend_and_confirm() {
 
         // `show_table` refreshes too.
         let (_db, billed) = priced(Some(Cost::Billed(billing::REDSHIFT_SERVERLESS)));
-        let mut agent = session(billed, spend);
+        let mut agent = session_listed(billed, spend, &[&["people"]]);
         call(&mut agent, "show_table", json!({ "path": ["people"] }));
         gated(
             refresh_at("show_table", &["people"], &mut agent, confirm).unwrap_err(),
@@ -443,8 +464,7 @@ fn refreshing_the_catalog_of_a_billed_connection_needs_spend_and_confirm() {
         );
     }
     // With both, the refresh is sent.
-    let mut agent = session(open(), true);
-    call(&mut agent, "list_catalog", json!({}));
+    let mut agent = session_listed(open(), true, &[&[]]);
     let sent = server.commands().len();
     refresh("list_catalog", &mut agent, true).unwrap();
     assert!(server.commands().len() > sent, "the confirmed refresh was sent");
@@ -456,8 +476,7 @@ fn refreshing_the_catalog_of_a_billed_connection_needs_spend_and_confirm() {
 
     // A host gridpnt does not recognise stops an agent, not the person.
     let (_db, maybe) = priced(Some(Cost::MayBe(billing::MAY_BE_POSTGRES)));
-    let mut agent = session(maybe, false);
-    call(&mut agent, "list_catalog", json!({}));
+    let mut agent = session_listed(maybe, false, &[&[]]);
     assert!(refresh("list_catalog", &mut agent, true).is_err());
     let (_db, maybe) = priced(Some(Cost::MayBe(billing::MAY_BE_POSTGRES)));
     let mut person = session(maybe, false).as_the_person();
@@ -506,12 +525,15 @@ fn assert_sampling_is_gated(
         "the backend says listing the table's fields is billed"
     );
     let (_, parent) = path.split_last().unwrap();
+    // The person listed the tables before: the first listing of a path is
+    // gated on a billed connection, and this is about the fields.
+    let above: Vec<&[&str]> = (0..path.len()).map(|depth| &path[..depth]).collect();
 
     // Without the spend power, confirmed or not, and with it unconfirmed,
     // nothing billed is read: the answer is what needs no billed read, and
     // says the fields were not sampled.
     for (spend, confirm) in [(false, false), (false, true), (true, false)] {
-        let mut gated = session(open(), spend);
+        let mut gated = session_listed(open(), spend, &above);
         let extra = json!({ "confirm": confirm });
         let (columns, note) = shown_columns(&mut gated, path, extra.clone());
         assert_eq!(columns, declared, "spend {spend}, confirm {confirm}");
@@ -539,7 +561,7 @@ fn assert_sampling_is_gated(
     assert_eq!(samples(), 0, "no sample was read without the spend power and confirm");
 
     // With both, the sample is read and its fields appear.
-    let mut allowed = session(open(), true);
+    let mut allowed = session_listed(open(), true, &above);
     let (columns, note) = shown_columns(&mut allowed, path, json!({ "confirm": true }));
     assert!(columns > declared, "{columns} columns, sampled");
     assert_eq!(note, None);
@@ -899,4 +921,82 @@ fn billed_on_gates_a_connection_on_ones_own_host_at_the_command_line() {
     let ran = run(&["--yes"]);
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The first listing of a path never cached sends the listing's commands,
+/// so an agent could list paths it has not opened, one after another, for
+/// free: on a billed connection it is asked for as a refresh is. An agent
+/// needs the spend power and confirmation, and nothing is sent until it
+/// has both; the person, `--yes`, for a recognised billed service only;
+/// a host gridpnt does not recognise stops an agent alone; `billed = off`
+/// lifts it, and a listing already cached costs nothing. (SAFE-008,
+/// IFACE-015)
+#[test]
+fn the_first_listing_of_a_billed_connection_needs_spend_and_confirm() {
+    use gridpnt::backend::redis::Redis;
+    let server = redis_mock::FakeRedis::start();
+    let open = || {
+        let mut settings = server.settings();
+        settings.serverless = true;
+        Box::new(Redis::from_config("cache".into(), &settings)) as Box<dyn Backend>
+    };
+    let list = |session: &mut AgentSession, tool: &str, args: Json| {
+        let op = operations::by_tool(tool).unwrap();
+        operations::check_arguments(op, &args).unwrap();
+        operations::run(session, op, &args)
+    };
+    let calls = [
+        ("list_catalog", json!({})),
+        ("search_catalog", json!({ "pattern": "greeting" })),
+    ];
+    for (tool, args) in &calls {
+        for (spend, confirm) in [(false, false), (false, true), (true, false)] {
+            let what = format!("{tool}: spend {spend}, confirm {confirm}");
+            let mut agent = session(open(), spend);
+            let sent = server.commands().len();
+            let mut args = args.clone();
+            args["confirm"] = json!(confirm);
+            let refused = list(&mut agent, tool, args).unwrap_err();
+            let text = refused.as_str();
+            assert!(
+                text.contains("--allow-spend") || text.contains("confirm: true"),
+                "{what}: {text}"
+            );
+            assert_eq!(server.commands().len(), sent, "{what}: nothing sent");
+        }
+        // With both, it goes; once cached, it costs nothing to read again.
+        let mut agent = session(open(), true);
+        let mut confirmed = args.clone();
+        confirmed["confirm"] = json!(true);
+        let sent = server.commands().len();
+        list(&mut agent, tool, confirmed).unwrap();
+        assert!(server.commands().len() > sent, "{tool}: the confirmed listing was sent");
+        list(&mut agent, "list_catalog", json!({})).unwrap();
+    }
+
+    // `show_table` on a path never listed is gated too.
+    let (_db, billed) = priced(Some(Cost::Billed(billing::REDSHIFT_SERVERLESS)));
+    let mut agent = session(billed, false);
+    let refused = list(&mut agent, "show_table", json!({ "path": ["people"] })).unwrap_err();
+    assert!(refused.as_str().contains("--allow-spend"), "{refused}");
+
+    // `billed = off` lifts it.
+    let mut unbilled = session(open(), false).with_billed(Billed::Off);
+    list(&mut unbilled, "list_catalog", json!({})).unwrap();
+
+    // The person: `--yes` for a recognised billed service, nothing for a
+    // host gridpnt does not recognise, which stops an agent.
+    let mut person = session(open(), false).as_the_person();
+    let refused = list(&mut person, "list_catalog", json!({})).unwrap_err();
+    assert!(refused.as_str().contains("--yes"), "{refused}");
+    list(&mut person, "list_catalog", json!({ "confirm": true })).unwrap();
+    let (_db, maybe) = priced(Some(Cost::MayBe(billing::MAY_BE_POSTGRES)));
+    let mut person = session(maybe, false).as_the_person();
+    list(&mut person, "list_catalog", json!({})).unwrap();
+    let (_db, maybe) = priced(Some(Cost::MayBe(billing::MAY_BE_POSTGRES)));
+    let mut agent = session(maybe, false);
+    assert!(list(&mut agent, "list_catalog", json!({})).is_err());
+    // A free database lists freely.
+    let (_db, free) = priced(None);
+    list(&mut session(free, false), "list_catalog", json!({})).unwrap();
 }

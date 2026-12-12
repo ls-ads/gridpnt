@@ -453,6 +453,24 @@ fn extension_hint(extension: &str, error: String) -> String {
 }
 
 impl DuckDb {
+    /// A MotherDuck connection that has started nothing, the installed
+    /// DuckDB included: for tests of what it says it costs, which send it
+    /// nothing.
+    #[cfg(test)]
+    pub(crate) fn unconnected(path: &Path) -> Self {
+        let uri = path.to_string_lossy().into_owned();
+        DuckDb {
+            source: Source::MotherDuck {
+                uri: uri.clone(),
+                db_name: String::new(),
+            },
+            version: version::MINIMUM,
+            label: uri,
+            cancelled: Arc::default(),
+            outer: None,
+        }
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let version = version::check()?;
         if let Some(raw) = path.to_str() {

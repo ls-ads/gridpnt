@@ -342,6 +342,29 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The first listing on a billed connection is gated** (SAFE-008,
+  IFACE-015): on a connection that is billed, or may be, any listing the
+  catalog cache does not hold, not only a refresh, needs the spend power
+  and `confirm: true` from an agent, by every tool that lists, and `--yes`
+  from the person for a recognised billed service; before, an agent could
+  list path after path never opened for free. A cached listing still costs
+  nothing, and a document store's field sample keeps its own gate.
+- **`billed = off` needs the person at a terminal** (SAFE-008, IFACE-009):
+  setting it, through `config set` or `config edit`, asks for the
+  connection's name typed whatever the connection allows, so a script
+  cannot set it ahead of a grant; and the question that allows an agent
+  more shows the connection's `billed` setting.
+- **Every billed service is held to `status`** (SAFE-008, IFACE-024): the
+  test that compares `gridpnt status` with the gate now finds the billed
+  types itself, from every name `type =` accepts and every reason gridpnt
+  gives, so Athena, BigQuery, DynamoDB, Firestore, Cosmos DB, D1, Azure
+  Table storage, the Firebase Realtime Database, MotherDuck and Redshift
+  Serverless are covered, and checks the gate for each: refused without
+  the spend power where status says billed, sent where it says no.
+- **No tool an agent is offered writes** (AGENT-002): a test calls every
+  tool `tools/list` gives with writes in its arguments, confirmed and not,
+  with every power and `write = on`, on SQLite and on a PostgreSQL mock
+  that records what it receives.
 - **`gridpnt status` says what the spend gate will do** (SAFE-008,
   IFACE-024): CloudWatch Logs Insights is `billed: yes`, whatever `billed`
   says, since every query is refused until confirmed with the spend power,

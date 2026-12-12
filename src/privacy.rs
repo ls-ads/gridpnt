@@ -2309,8 +2309,7 @@ impl AgentSession {
         cursor: Option<&str>,
     ) -> Result<CatalogPage, SafeError> {
         let limit = checked_limit(limit, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT)?;
-        self.refresh_may_go_ahead("list_catalog", path, refresh)?;
-        let (nodes, unsampled) = self.load_listing(path, refresh)?;
+        let (nodes, unsampled) = self.load_listing("list_catalog", path, refresh)?;
         let nodes = self.agent_view(path, nodes);
         let total = nodes.len();
         // The cursor belongs to this listing as it is now: its path and
@@ -2356,10 +2355,10 @@ impl AgentSession {
         // loaded. Fields listed without their billed sample are not
         // remembered, so are not searched; the answer says so.
         let unsampled = if let Some(prefix) = scope {
-            self.refuse_unlisted(prefix)?;
-            self.load_listing(prefix, false)?.1
+            self.refuse_unlisted("search_catalog", prefix)?;
+            self.load_listing("search_catalog", prefix, false)?.1
         } else if self.cache.is_empty() {
-            self.load_listing(&[], false)?.1
+            self.load_listing("search_catalog", &[], false)?.1
         } else {
             false
         };
@@ -2422,8 +2421,7 @@ impl AgentSession {
         if self.backend.relation_sql(path).is_none() {
             return Err(SafeError::own("path does not name a table or view for this backend"));
         }
-        self.refresh_may_go_ahead("show_table", path, refresh)?;
-        let (nodes, unsampled) = self.load_listing(path, refresh)?;
+        let (nodes, unsampled) = self.load_listing("show_table", path, refresh)?;
         let allow_comments = self.policy.comments;
         let columns: Vec<ColumnDescription> = self
             .agent_view(path, nodes)
@@ -2653,7 +2651,7 @@ impl AgentSession {
         let mut own_error = None;
         let mut unsampled = false;
         let mut children = |path: &[String]| -> crate::backend::Result<Vec<CatalogNode>> {
-            match self.load_listing(path, false) {
+            match self.load_listing("show_erd", path, false) {
                 Ok((nodes, unread)) => {
                     unsampled |= unread;
                     Ok(self.agent_view(path, nodes))
@@ -2843,7 +2841,7 @@ impl AgentSession {
             .backend
             .relation_sql(path)
             .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
-        let catalog_columns = self.column_types(path)?;
+        let catalog_columns = self.column_types("profile_table", path)?;
         let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
         let comparable_map: std::collections::HashMap<String, bool> = catalog_columns
             .iter()
@@ -2881,7 +2879,7 @@ impl AgentSession {
             .backend
             .relation_sql(path)
             .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
-        let catalog_columns = self.column_types(path)?;
+        let catalog_columns = self.column_types("check_key", path)?;
         let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
         let comparable_map: std::collections::HashMap<String, bool> = catalog_columns
             .iter()
@@ -2919,7 +2917,7 @@ impl AgentSession {
             .backend
             .relation_sql(path)
             .ok_or_else(|| SafeError::own("path does not name a table or view for this backend"))?;
-        let catalog_columns = self.column_types(path)?;
+        let catalog_columns = self.column_types("check_duplicates", path)?;
         let quoted = prequote_columns(self.backend.as_ref(), &catalog_columns);
         let comparable_map: std::collections::HashMap<String, bool> = catalog_columns
             .iter()
@@ -2989,22 +2987,26 @@ impl AgentSession {
         }
     }
 
-    /// Whether `tool` may read `path` again from the database rather than
-    /// the cache. The first listing, and the cached one, cost nothing to
-    /// ask for; a refresh, which an agent could repeat at will, sends the
-    /// listing's commands again, so on a connection that is billed, or may
-    /// be, it is asked for as a billed statement is: the spend power and
-    /// confirmation from an agent, `--yes` from the person for a known
-    /// cost. (SAFE-008, IFACE-015)
-    fn refresh_may_go_ahead(&self, tool: &str, path: &[String], refresh: bool) -> Result<(), SafeError> {
-        if !refresh || self.cache.get(path).is_none() {
+    /// Whether `tool` may read `path` from the database rather than the
+    /// cache. A listing already cached costs nothing to read again; any
+    /// other sends the listing's commands, which an agent could repeat at
+    /// will over paths never opened or by refreshing, so on a connection
+    /// that is billed, or may be, it is asked for as a billed statement is:
+    /// the spend power and confirmation from an agent, `--yes` from the
+    /// person for a known cost. Where listing `path` reads a billed sample
+    /// of documents, the sample has a gate of its own (`load_listing`), and
+    /// what is listed without it reads nothing billed. (SAFE-008, IFACE-015)
+    fn listing_may_go_ahead(&self, tool: &str, path: &[String], refresh: bool) -> Result<(), SafeError> {
+        if (!refresh && self.cache.get(path).is_some()) || self.backend.sampling_cost(path).is_some() {
             return Ok(());
         }
         let asked = match self.statement_cost() {
             Some(Cost::Billed(reason)) => self.go_ahead(
                 tool,
                 Warning::Money,
-                Some(format!("a refresh sends the listing's commands again, and {reason}")),
+                Some(format!(
+                    "listing the catalog sends commands to the database, and {reason}"
+                )),
             ),
             Some(Cost::MayBe(reason)) if !self.person => self.go_ahead_unrecognised(tool, reason),
             Some(Cost::MayBe(_)) | None => Ok(()),
@@ -3015,8 +3017,8 @@ impl AgentSession {
         })
     }
 
-    fn load_children(&mut self, path: &[String], refresh: bool) -> Result<Vec<CatalogNode>, SafeError> {
-        self.load_listing(path, refresh).map(|(nodes, _)| nodes)
+    fn load_children(&mut self, tool: &str, path: &[String], refresh: bool) -> Result<Vec<CatalogNode>, SafeError> {
+        self.load_listing(tool, path, refresh).map(|(nodes, _)| nodes)
     }
 
     /// The listing at `path`, and whether its fields were left unsampled.
@@ -3030,9 +3032,9 @@ impl AgentSession {
     /// `path` must be among the entries listed under the part before it.
     /// A connection with pins lists only what they name, so a scope
     /// outside them is refused rather than fetched (CAT-002).
-    fn refuse_unlisted(&mut self, path: &[String]) -> Result<(), SafeError> {
+    fn refuse_unlisted(&mut self, tool: &str, path: &[String]) -> Result<(), SafeError> {
         for depth in 0..path.len() {
-            let (listed, _) = self.load_listing(&path[..depth], false)?;
+            let (listed, _) = self.load_listing(tool, &path[..depth], false)?;
             if !listed.iter().any(|node| node.name == path[depth]) {
                 return Err(SafeError::own(format!(
                     "{} is not in this connection's catalog; a connection with pins lists and \
@@ -3044,7 +3046,13 @@ impl AgentSession {
         Ok(())
     }
 
-    fn load_listing(&mut self, path: &[String], refresh: bool) -> Result<(Vec<CatalogNode>, bool), SafeError> {
+    fn load_listing(
+        &mut self,
+        tool: &str,
+        path: &[String],
+        refresh: bool,
+    ) -> Result<(Vec<CatalogNode>, bool), SafeError> {
+        self.listing_may_go_ahead(tool, path, refresh)?;
         let gated =
             self.billed != Billed::Off && self.backend.sampling_cost(path).is_some() && !(self.spend && self.confirm);
         let listed = if !gated {
@@ -3067,8 +3075,8 @@ impl AgentSession {
     /// A table's columns with their types and marks only, no comments:
     /// profiling reads the type to decide what it can compare, and
     /// reports it, so a comment must neither steer nor reach it. (CAT-001)
-    fn column_types(&mut self, path: &[String]) -> Result<Vec<CatalogNode>, SafeError> {
-        let mut nodes = self.load_children(path, false)?;
+    fn column_types(&mut self, tool: &str, path: &[String]) -> Result<Vec<CatalogNode>, SafeError> {
+        let mut nodes = self.load_children(tool, path, false)?;
         for node in nodes.iter_mut().filter(|n| n.kind == NodeKind::Column) {
             node.detail = crate::backend::without_comment(&node.detail).to_string();
         }
