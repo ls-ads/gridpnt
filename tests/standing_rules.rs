@@ -739,7 +739,8 @@ fn colours_are_set_in_one_file_only() {
     }
 }
 
-/// Every `GRIDPNT_TEST_` variable a test build reads is read only under
+/// Every `GRIDPNT_TEST_` variable a test build reads, and the name of the
+/// sandbox its folder lookups fall into, appear only under
 /// `cfg(debug_assertions)`, and the release check in CI and in the release
 /// workflow looks for every one of them in the release binary, so no
 /// release takes a test's folder or home in place of the person's own
@@ -770,9 +771,30 @@ fn no_release_binary_reads_a_test_variable() {
             );
             names.insert(name);
         }
+        // The sandbox a test build's folder lookups fall into
+        // (src/env_folder.rs) is named only under the same guard.
+        for (i, line) in lines.iter().enumerate() {
+            if !line.contains("\"gridpnt-test-sandbox\"") {
+                continue;
+            }
+            let guarded = lines[..i]
+                .iter()
+                .rev()
+                .take(3)
+                .any(|before| before.contains("#[cfg(debug_assertions)]"));
+            assert!(
+                guarded,
+                "{}:{} names the sandbox outside cfg(debug_assertions)",
+                path.display(),
+                i + 1
+            );
+            names.insert("gridpnt-test-sandbox".to_string());
+        }
     }
     assert!(
-        names.contains("GRIDPNT_TEST_OWN_FOLDER") && names.contains("GRIDPNT_TEST_OWN_HOME"),
+        names.contains("GRIDPNT_TEST_OWN_FOLDER")
+            && names.contains("GRIDPNT_TEST_OWN_HOME")
+            && names.contains("gridpnt-test-sandbox"),
         "{names:?}"
     );
     for workflow in [".github/workflows/ci.yml", ".github/workflows/release.yml"] {

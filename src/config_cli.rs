@@ -2791,10 +2791,7 @@ fn write_config_file(path: &Path, content: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn discover_databricks_profiles() -> Vec<String> {
-    let file = std::env::var("DATABRICKS_CONFIG_FILE")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    let file = crate::env_folder::var("DATABRICKS_CONFIG_FILE")
         .or_else(|| config::home_dir().map(|h| h.join(".databrickscfg")));
     let Some(text) = file.and_then(|p| fs::read_to_string(p).ok()) else {
         return Vec::new();
@@ -2803,11 +2800,7 @@ fn discover_databricks_profiles() -> Vec<String> {
 }
 
 fn discover_snowflake_profiles() -> Vec<String> {
-    let dir = std::env::var("SNOWFLAKE_HOME")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| config::home_dir().map(|h| h.join(".snowflake")));
+    let dir = crate::env_folder::var("SNOWFLAKE_HOME").or_else(|| config::home_dir().map(|h| h.join(".snowflake")));
     let Some(dir) = dir else {
         return Vec::new();
     };

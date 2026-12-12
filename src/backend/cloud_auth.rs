@@ -282,12 +282,10 @@ pub fn presign_aws_v4(
 pub fn resolve_aws_from_system(profile: Option<&str>, region: Option<&str>) -> Result<(AwsCredentials, String)> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let home = config::home_dir();
-    let creds_file = var("AWS_SHARED_CREDENTIALS_FILE")
-        .map(PathBuf::from)
+    let creds_file = crate::env_folder::var("AWS_SHARED_CREDENTIALS_FILE")
         .or_else(|| home.as_ref().map(|h| h.join(".aws").join("credentials")));
-    let config_file = var("AWS_CONFIG_FILE")
-        .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|h| h.join(".aws").join("config")));
+    let config_file =
+        crate::env_folder::var("AWS_CONFIG_FILE").or_else(|| home.as_ref().map(|h| h.join(".aws").join("config")));
 
     let creds_text = creds_file.and_then(|p| std::fs::read_to_string(p).ok());
     let config_text = config_file.and_then(|p| std::fs::read_to_string(p).ok());
@@ -511,11 +509,7 @@ pub fn resolve_gcp_from_system(
         return Ok((GcpTokenSource::Bearer(tok.trim().to_string()), None));
     }
 
-    let candidate_file = std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(default_adc_path);
+    let candidate_file = crate::env_folder::var("GOOGLE_APPLICATION_CREDENTIALS").or_else(default_adc_path);
 
     if let Some(path) = candidate_file
         && path.exists()

@@ -40,10 +40,10 @@ impl Drop for Listener {
 }
 
 /// Where instance files are kept. Private to the user.
-fn instance_dir() -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty());
+pub(crate) fn instance_dir() -> Option<PathBuf> {
+    let runtime = crate::env_folder::var("XDG_RUNTIME_DIR");
     match runtime {
-        Some(dir) if cfg!(unix) => Some(PathBuf::from(dir).join("gridpnt")),
+        Some(dir) if cfg!(unix) => Some(dir.join("gridpnt")),
         _ => config::cache_dir().map(|dir| dir.join("run")),
     }
 }
