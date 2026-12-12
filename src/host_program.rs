@@ -65,6 +65,15 @@ pub fn allow_for_tests(entry: impl Into<PathBuf>) {
     let _ = entry;
 }
 
+/// Whether this test build's guard is on: `GRIDPNT_TEST_STANDINS` set, or
+/// an entry allowed by `allow_for_tests`. `env_folder` keeps the folders
+/// the environment names inside the test's own areas on the same switch,
+/// so a manual debug run without the variable is not confined.
+#[cfg(debug_assertions)]
+pub(crate) fn confined() -> bool {
+    test_guard::on()
+}
+
 #[cfg(debug_assertions)]
 mod test_guard {
     use std::ffi::{OsStr, OsString};
@@ -91,13 +100,19 @@ mod test_guard {
         }
     }
 
+    /// Whether the guard is on: the variable is set, or a test allowed an
+    /// entry itself.
+    pub(super) fn on() -> bool {
+        std::env::var_os(VARIABLE).is_some() || !ALLOWED.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
     /// Where `program` may start from: `None` when the guard is off,
     /// `Some(stand-in)` when it is one, else the refusal.
     pub(super) fn resolve(program: &OsStr) -> io::Result<Option<PathBuf>> {
         let named = std::env::var_os(VARIABLE);
         let mut entries: Vec<PathBuf> = named.iter().flat_map(std::env::split_paths).collect();
         entries.extend(ALLOWED.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
-        if named.is_none() && entries.is_empty() {
+        if !on() {
             return Ok(None);
         }
         let path = Path::new(program);

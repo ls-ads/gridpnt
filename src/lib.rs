@@ -6,6 +6,8 @@
 //! - `backend` — one module per database, all behind the `Backend` trait.
 //! - `cache`   — the catalog remembered on disk between runs.
 //! - `config`  — the user's connections.
+//! - `env_folder` — the folders the environment names (HOME, APPDATA, the
+//!   XDG folders); a test build keeps them inside the test's own areas.
 //! - `os_folder` — the person's own config folder, as the system reports it.
 //! - `host_program` — the one door for starting a program of the person's
 //!   (a cloud CLI, DuckDB, an editor); a test build starts only stand-ins.
@@ -32,6 +34,7 @@ pub mod backend;
 pub mod cache;
 pub mod config;
 pub mod config_cli;
+mod env_folder;
 pub mod erd;
 pub mod exec;
 pub mod export;

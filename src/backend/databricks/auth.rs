@@ -56,8 +56,7 @@ pub struct Credentials {
 /// Work out credentials from the real environment and `~/.databrickscfg`.
 pub fn from_system(connection: &config::Databricks) -> Result<Credentials> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-    let file = var("DATABRICKS_CONFIG_FILE")
-        .map(Into::into)
+    let file = crate::env_folder::var("DATABRICKS_CONFIG_FILE")
         .or_else(|| config::home_dir().map(|home| home.join(".databrickscfg")));
     let text = file.and_then(|path| std::fs::read_to_string(path).ok());
     let profiles = config::parse_ini(text.as_deref().unwrap_or(""));

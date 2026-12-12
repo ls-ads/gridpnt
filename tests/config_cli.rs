@@ -213,6 +213,10 @@ fn binary_subcommand_honours_xdg_config_home_and_appdata() {
     assert!(p.status.success(), "{}", String::from_utf8_lossy(&p.stderr));
     let path_str = String::from_utf8(p.stdout).unwrap();
     assert!(path_str.trim().ends_with("connections.ini"), "{path_str}");
+    // A test build keeps a folder the test gives it, in the temporary
+    // folder, rather than moving it into its sandbox (src/env_folder.rs).
+    let file = dir.0.join("gridpnt").join("connections.ini");
+    assert_eq!(path_str.trim(), file.display().to_string());
 
     let add = run(&[
         "config",
@@ -228,6 +232,7 @@ fn binary_subcommand_honours_xdg_config_home_and_appdata() {
     let check = run(&["config", "check"]);
     assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
     assert!(String::from_utf8_lossy(&check.stdout).contains("1 connection"));
+    assert!(fs::read_to_string(&file).unwrap().contains("[demo]"));
 }
 
 #[test]

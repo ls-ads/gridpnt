@@ -375,6 +375,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Tests no longer reach your own folders in their own process**
+  (IFACE-011): a test build with `GRIDPNT_TEST_STANDINS` set takes HOME,
+  USERPROFILE, APPDATA, LOCALAPPDATA, the XDG folders, GRIDPNT_HOME and
+  the credential-file variables only when they point inside the
+  temporary folder or the repository; anything else, such as your profile
+  as the shell gave it, becomes a folder of the test process's own
+  sandbox (`src/env_folder.rs`). Before, a test calling the library
+  directly found your real settings folder, catalog cache, audit log and
+  proposals. Release builds have none of this, which CI checks.
+
 - **The audit log keeps no setting's value and no key read from data**
   (AGENT-006, IFACE-020, IFACE-023): `SET`, `PRAGMA`, `ATTACH`, `CONNECT`,
   `ALTER SESSION` and `ALTER SYSTEM`, and the `CREATE` or `ALTER` of a
