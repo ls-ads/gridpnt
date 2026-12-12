@@ -2,7 +2,10 @@
 //!
 //! `START TRANSACTION READ ONLY` hands out a transaction id in the
 //! `{prefix}-Started-Transaction-Id` header; `refuse_transactions` makes it
-//! fail with `NOT_SUPPORTED` instead. (SAFE-004)
+//! fail with `NOT_SUPPORTED` instead, and `fail_starts` answers the next
+//! few with HTTP 503 as an overloaded coordinator or proxy would. Statements
+//! naming `not_supported_canary` or `transaction_canary` fail with errors
+//! that look like a transaction refusal but are the statement's own. (SAFE-004)
 
 #![allow(dead_code)]
 
@@ -34,6 +37,7 @@ pub struct FakeTrino {
     pub requests: Arc<Mutex<Vec<RecordedRequest>>>,
     pub cancelled: Arc<Mutex<Vec<String>>>,
     refuse_transactions: Arc<AtomicBool>,
+    start_failures: Arc<Mutex<usize>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -47,8 +51,10 @@ impl FakeTrino {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let cancelled = Arc::new(Mutex::new(Vec::new()));
         let refuse_transactions = Arc::new(AtomicBool::new(false));
+        let start_failures = Arc::new(Mutex::new(0));
 
         let s_refuse = Arc::clone(&refuse_transactions);
+        let s_failures = Arc::clone(&start_failures);
         let s_stop = Arc::clone(&stop);
         let s_reqs = Arc::clone(&requests);
         let s_canc = Arc::clone(&cancelled);
@@ -65,9 +71,12 @@ impl FakeTrino {
                         let qmap = Arc::clone(&queries);
                         let ids = Arc::clone(&next_id);
                         let bu = s_url.clone();
-                        let refuse = Arc::clone(&s_refuse);
+                        let faults = Faults {
+                            refuse_transactions: Arc::clone(&s_refuse),
+                            start_failures: Arc::clone(&s_failures),
+                        };
                         thread::spawn(move || {
-                            let _ = handle_conn(stream, &bu, &reqs, &canc, &qmap, &ids, &refuse);
+                            let _ = handle_conn(stream, &bu, &reqs, &canc, &qmap, &ids, &faults);
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -84,6 +93,7 @@ impl FakeTrino {
             requests,
             cancelled,
             refuse_transactions,
+            start_failures,
             handle: Some(handle),
         }
     }
@@ -92,6 +102,17 @@ impl FakeTrino {
     pub fn refuse_transactions(&self) {
         self.refuse_transactions.store(true, Ordering::SeqCst);
     }
+
+    /// Answer the next `count` `START TRANSACTION` posts with HTTP 503.
+    pub fn fail_starts(&self, count: usize) {
+        *self.start_failures.lock().unwrap() = count;
+    }
+}
+
+/// Failures a test asked for, shared with every connection.
+struct Faults {
+    refuse_transactions: Arc<AtomicBool>,
+    start_failures: Arc<Mutex<usize>>,
 }
 
 impl Drop for FakeTrino {
@@ -110,7 +131,7 @@ fn handle_conn(
     cancelled: &Mutex<Vec<String>>,
     queries: &Mutex<HashMap<String, String>>,
     next_id: &AtomicUsize,
-    refuse_transactions: &AtomicBool,
+    faults: &Faults,
 ) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -186,7 +207,11 @@ fn handle_conn(
         let id = format!("q{}", next_id.fetch_add(1, Ordering::SeqCst));
         queries.lock().unwrap().insert(id.clone(), sql.clone());
 
-        if sql.starts_with("START TRANSACTION") && refuse_transactions.load(Ordering::SeqCst) {
+        if sql.starts_with("START TRANSACTION") && take_start_failure(&faults.start_failures) {
+            return write_json(&mut stream, 503, &json!({}));
+        }
+
+        if sql.starts_with("START TRANSACTION") && faults.refuse_transactions.load(Ordering::SeqCst) {
             return write_json(
                 &mut stream,
                 200,
@@ -207,6 +232,34 @@ fn handle_conn(
                 &json!({
                     "id": id,
                     "nextUri": "http://evil.example.com:8080/v1/statement/steal"
+                }),
+            );
+        }
+
+        if sql.contains("not_supported_canary") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "id": id,
+                    "error": {
+                        "errorName": "NOT_SUPPORTED",
+                        "message": "Unsupported function in this read"
+                    }
+                }),
+            );
+        }
+
+        if sql.contains("transaction_canary") {
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "id": id,
+                    "error": {
+                        "errorName": "GENERIC_INTERNAL_ERROR",
+                        "message": "This read cannot run inside a transaction"
+                    }
                 }),
             );
         }
@@ -397,6 +450,16 @@ fn handle_conn(
     )
 }
 
+/// Use up one of the `START` failures a test asked for, if any are left.
+fn take_start_failure(failures: &Mutex<usize>) -> bool {
+    let mut left = failures.lock().unwrap();
+    if *left == 0 {
+        return false;
+    }
+    *left -= 1;
+    true
+}
+
 fn write_json(stream: &mut TcpStream, status: u16, body: &Json) -> std::io::Result<()> {
     write_json_with(stream, status, body, &[])
 }
@@ -410,9 +473,14 @@ fn write_json_with(
     let reason = match status {
         200 => "OK",
         204 => "No Content",
+        503 => "Service Unavailable",
         _ => "Not Found",
     };
-    let raw = if status == 204 { String::new() } else { body.to_string() };
+    // A 503 comes from a proxy or an overloaded coordinator: no JSON.
+    let raw = match status {
+        204 | 503 => String::new(),
+        _ => body.to_string(),
+    };
     let extra: String = extra_headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
     let header = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
