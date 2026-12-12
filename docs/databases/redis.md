@@ -145,10 +145,25 @@ gridpnt goes only to:
   `nodes = node-1.example.com:6379, node-2.example.com, 10.0.0.12`
   (commas or spaces between them; a port is optional and, if given, must
   match);
-- over TLS with the certificate check on, a host whose certificate
-  verifies for the configured name (`tls_server_name`, else `host`), or for
-  its own name when that is in the configured name's domain: `host =
-  cache.example.com` admits `node-3.example.com`.
+- over TLS with the certificate check on, an IP address whose certificate
+  verifies for the configured name (`tls_server_name`, else `host`), or a
+  host whose certificate verifies for its own name when that is in the
+  configured name's own domain.
+
+The configured name's own domain is the part after its first dot, and
+counts only when it has at least three labels and is not a provider's
+shared domain: `host = cache.prod.example.com` admits
+`node-3.prod.example.com`, but `host = cache.example.com` admits no other
+name, and neither does `redis.co.uk`. The shared domains are those of the
+clouds and hosts gridpnt knows: `amazonaws.com`, `amazonaws.com.cn`,
+`api.aws`, `on.aws`, `azure.com`, `azure.net`, `azure.cn`, `windows.net`,
+`chinacloudapi.cn`, `azuresynapse.net`, `azuredatabricks.net`,
+`googleapis.com`, `snowflakecomputing.com`, `snowflakecomputing.cn`,
+`datastax.com`, `clickhouse.cloud`, `turso.io`, `upstash.io`,
+`redis-cloud.com`, `redislabs.com`, `aivencloud.com` and
+`ondigitalocean.com`. Under one of those, where another customer's
+certificate or the provider's wildcard would verify too, no certificate
+vouches for a node: list the nodes in `nodes`.
 
 These hold even for a host in `nodes`:
 

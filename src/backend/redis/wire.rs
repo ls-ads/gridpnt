@@ -447,7 +447,7 @@ impl Session {
             // Every hop is judged against the configured connection, so a
             // chain cannot launder a host through an admitted one.
             let node = redirect::admit(&self.cfg, &host, port, &mut |h, p| resolve_until(h, p, deadline))?;
-            let route = node.route;
+            let by_certificate = matches!(node.route, Route::Certificate(_));
             let name = node.cfg.tls.server_name.clone().unwrap_or_default();
             let remaining = deadline.saturating_duration_since(Instant::now());
             outcome = Session::for_node(node).run(db, remaining, |conn| {
@@ -456,7 +456,7 @@ impl Session {
                 }
                 f(conn)
             });
-            if route == Route::Certificate
+            if by_certificate
                 && let Err(e) = &outcome
                 && e.starts_with("Redis TLS handshake failed")
             {
