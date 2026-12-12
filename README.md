@@ -1,32 +1,26 @@
 # gridpnt
 
-gridpnt is one safe, fast door to every database: in your terminal, in your
-editor, and for your AI agent.
+gridpnt is one safe, fast door to every database, for the person at a
+terminal, in an editor, and for an AI agent.
+
+Part of datapnt, with [specpnt](https://github.com/ls-ads/specpnt), [storypnt](https://github.com/ls-ads/storypnt), [filepnt](https://github.com/ls-ads/filepnt) and [modelpnt](https://github.com/ls-ads/modelpnt).
 
 ![gridpnt demo](docs/demo.gif)
 
-- **In your terminal**: a keyboard-driven grid. Browse the catalog, preview
+## What it does
+
+- A keyboard-driven grid in the terminal: browse the catalog, preview
   tables and run queries, then sort, filter, copy and export the results.
-- **In your editor**: `gridpnt lsp` checks and completes queries in every
-  query language gridpnt speaks, and runs them in the gridpnt beside it.
-  The [Neovim plugin](docs/editor.md#the-neovim-plugin) adds keys and pickers.
-- **For your AI agent**: `gridpnt mcp` lets an agent explore the catalog,
-  profile tables and run read-only queries. By default it sees the shape of
-  each result, never a cell value. A remote PostgreSQL, MySQL, SQL Server,
-  CQL, MongoDB, Redis or libSQL connection may be a service that bills each
-  statement, so it needs marking once (`gridpnt config set NAME --billed
-  off`) before an agent without the spend power can query it;
-  `gridpnt status` says `billed: unknown` for those.
-
-Every connection is read-only unless you turn on write mode for it, and even
-then each write waits for you to type the connection's name. gridpnt stores
-no passwords or tokens. It is one program, driven from the keyboard with vim
-keys, for Linux, macOS and Windows.
-
-Least-privilege credentials are the real guarantee: connect as a user or
-with a token that can reach only what you mean to expose. gridpnt's own
-checks are defence in depth, a second line behind the database's
-permissions, not a replacement for them ([SECURITY.md](SECURITY.md)).
+- Every connection is read-only unless the person turns on write mode for
+  it, and even then each write waits for them to type the connection's name.
+- `gridpnt lsp` checks and completes queries in every query language
+  gridpnt speaks, and sends them to the gridpnt beside it; the
+  [Neovim plugin](docs/editor.md#the-neovim-plugin) adds keys and pickers.
+- `gridpnt mcp` lets an agent explore the catalog, profile tables and run
+  read-only queries, seeing the shape of each result and never a cell value
+  unless the person grants more.
+- One program, driven with vim keys, for Linux, macOS and Windows. It stores
+  no passwords or tokens.
 
 ## Install
 
@@ -72,6 +66,45 @@ query, `?` shows every key and `q` quits.
 
 The [support grid](docs/databases/README.md) lists every database, with its
 query language, its ways to sign in and whether it can write.
+
+## SQL language server
+
+`gridpnt lsp` speaks the Language Server Protocol to any editor: it checks
+queries as you type, completes table and column names from the catalog,
+and sends a query to the gridpnt beside it.
+
+```sh
+gridpnt lsp           # each document chooses its own connection
+gridpnt lsp work      # documents use work unless they choose another
+```
+
+[Your editor](docs/editor.md) covers setup for Neovim, VS Code and others.
+
+## For agents
+
+```sh
+gridpnt install mcp-claude-code work    # prints the registration and the allowance to add
+```
+
+An agent with no powers gets the catalog, profiling, proposals and the
+shape of each result. Each power is allowed for the connection with
+`gridpnt config set NAME --allow ...` and granted with a flag on
+`gridpnt mcp`:
+
+- content: up to 200 rows of each result, comments and errors (`--allow-content`)
+- queries: run read-only queries (`--allow-queries`)
+- spend: operations that cost money, such as statements on a billed service (`--allow-spend`)
+
+The command line and the MCP server offer the same operations.
+[AI agents](docs/agents.md) covers billed services and the review queue.
+
+## Security and privacy
+
+Every connection is read-only by default, and an agent sees no data until
+the person grants the content power. gridpnt stores no passwords or tokens.
+Its checks are defence in depth, a second line behind the
+database's own permissions, not a replacement for them: least-privilege
+credentials are the real guarantee. See [SECURITY.md](SECURITY.md).
 
 ## Documentation
 
