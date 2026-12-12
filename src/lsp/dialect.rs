@@ -181,6 +181,12 @@ pub fn generic() -> &'static Dialect {
     &DIALECTS[0]
 }
 
+/// The first profile that speaks `language`, for a connection whose
+/// dialect is not known: for SQL that is the generic one.
+pub fn for_language(language: QueryLanguage) -> &'static Dialect {
+    DIALECTS.iter().find(|d| d.language == language).unwrap_or_else(generic)
+}
+
 /// A profile by its name or one of its other names, in any case.
 pub fn by_name(name: &str) -> Option<&'static Dialect> {
     let name = name.trim().to_ascii_lowercase();

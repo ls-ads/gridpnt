@@ -61,6 +61,13 @@ fn agent(db: &TempDb, log: &std::path::Path) -> AgentSession {
         CatalogCache::default(),
         AuditLog::at(log.to_path_buf()),
     )
+    // The dialect `gridpnt mcp` gives a SQLite connection, which the audit
+    // log reads statements in.
+    .with_dialect(sqlite_dialect(), false)
+}
+
+fn sqlite_dialect() -> &'static gridpnt::lsp::dialect::Dialect {
+    gridpnt::lsp::dialect::by_name("sqlite").unwrap()
 }
 
 #[test]
@@ -145,7 +152,9 @@ fn rows(n: usize) -> ResultSet {
 fn the_grid_records_the_statements_it_runs_but_not_its_browsing() {
     let dir = Dir::new("tui");
     let log = dir.0.join("audit.jsonl");
-    let mut app = App::new("testdb".into(), None).with_audit(AuditLog::at(log.clone()));
+    let mut app = App::new("testdb".into(), None)
+        .with_dialect(sqlite_dialect())
+        .with_audit(AuditLog::at(log.clone()));
     let _ = app.take_requests();
 
     // A result nobody asked to run, such as a preview, is not recorded.

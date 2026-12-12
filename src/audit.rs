@@ -25,6 +25,7 @@ use serde::Serialize;
 
 use crate::config;
 use crate::guard;
+use crate::lsp::dialect::Dialect;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuditEntry {
@@ -43,126 +44,20 @@ pub struct AuditEntry {
     pub error: Option<String>,
 }
 
-/// A statement as the audit log keeps it: its shape, with every literal
-/// value replaced by `?`, so a value written in a filter is not stored
+mod literals;
+
+pub use literals::MASKED_SQL;
+
+/// A statement as the audit log keeps it for a connection in `dialect`:
+/// its shape, with every literal value replaced by `?`, where gridpnt can
+/// read that dialect's literals for certain; otherwise only its kind, the
+/// first keyword or command word and its length, such as
+/// `SELECT (63 characters)`. So a value written in a filter is not stored
 /// beside the database. The person may keep full statements instead, with
 /// `audit_statements = full`, which only they can turn on at a terminal.
 /// (AGENT-006, IFACE-020)
-pub fn without_literals(language: guard::QueryLanguage, text: &str) -> String {
-    use guard::QueryLanguage as L;
-    match language {
-        // Double quotes name things; single quotes hold values.
-        L::Sql | L::Cql | L::PartiQl | L::Soql | L::InfluxQl => mask(text, Quotes::Single, true),
-        // One JSON object: keys stay, values go.
-        L::Firestore | L::Mango | L::Vector | L::Etcd | L::AzureTable | L::Meilisearch | L::Rtdb | L::Mql => {
-            mask(text, Quotes::JsonValues, false)
-        }
-        // A command word, then keys and values alike.
-        L::Redis => {
-            let mut words = text.split_whitespace();
-            let command = words.next().unwrap_or_default();
-            let rest = words.map(|_| "?").collect::<Vec<_>>().join(" ");
-            format!("{command} {rest}").trim_end().to_string()
-        }
-        // A cell range holds no value.
-        L::A1 => text.to_string(),
-        // Solr takes SQL or a JSON request.
-        L::Solr if text.trim_start().starts_with('{') => mask(text, Quotes::JsonValues, false),
-        L::Solr => mask(text, Quotes::Single, true),
-        _ => mask(text, Quotes::Both, false),
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Quotes {
-    /// '...' is a value; "..." and `...` are names.
-    Single,
-    /// '...' and "..." are values.
-    Both,
-    /// "..." is a value unless a `:` follows it (then it is a key).
-    JsonValues,
-}
-
-fn mask(text: &str, quotes: Quotes, sql_comments: bool) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-        if sql_comments && c == '-' && next == Some('-') {
-            // A comment may hold anything: it is left out.
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if sql_comments && c == '/' && next == Some('*') {
-            i += 2;
-            while i < chars.len() && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
-                i += 1;
-            }
-            i += 2;
-            continue;
-        }
-        if c == '"' || c == '\'' || c == '`' {
-            let end = closing(&chars, i);
-            let value = match (quotes, c) {
-                (_, '`') => false,
-                (Quotes::Single, '"') => false,
-                (Quotes::JsonValues, '"') => !followed_by_colon(&chars, end),
-                (Quotes::JsonValues, _) => true,
-                _ => true,
-            };
-            if value {
-                out.push_str(if quotes == Quotes::JsonValues { "\"?\"" } else { "?" });
-            } else {
-                out.extend(&chars[i..end]);
-            }
-            i = end;
-            continue;
-        }
-        let after_name = i > 0 && (chars[i - 1].is_alphanumeric() || matches!(chars[i - 1], '_' | '$' | '.'));
-        if c.is_ascii_digit() && !after_name {
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '.' || chars[i] == '_') {
-                i += 1;
-            }
-            out.push('?');
-            continue;
-        }
-        out.push(c);
-        i += 1;
-    }
-    out
-}
-
-/// One past the quote that closes the one at `start` (a doubled quote or a
-/// backslash escapes it); the end of the text if it is never closed.
-fn closing(chars: &[char], start: usize) -> usize {
-    let quote = chars[start];
-    let mut i = start + 1;
-    while i < chars.len() {
-        if chars[i] == '\\' {
-            i += 2;
-            continue;
-        }
-        if chars[i] == quote {
-            if chars.get(i + 1) == Some(&quote) {
-                i += 2;
-                continue;
-            }
-            return i + 1;
-        }
-        i += 1;
-    }
-    chars.len()
-}
-
-fn followed_by_colon(chars: &[char], from: usize) -> bool {
-    chars[from.min(chars.len())..]
-        .iter()
-        .find(|c| !c.is_whitespace())
-        .is_some_and(|c| *c == ':')
+pub fn without_literals(dialect: &Dialect, text: &str) -> String {
+    literals::shape(dialect, text)
 }
 
 /// How large the log grows before it is moved aside.
@@ -321,28 +216,30 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use crate::guard::QueryLanguage;
+    use crate::lsp::dialect::by_name;
 
     #[test]
     fn a_statement_is_kept_without_its_literals() {
-        let sql = |s| super::without_literals(QueryLanguage::Sql, s);
+        let log = |id: &str, s: &str| super::without_literals(by_name(id).unwrap(), s);
         assert_eq!(
-            sql("SELECT \"name\", t2.col FROM t2 WHERE ssn = '123-45-6789' AND age > 42 -- ann's\nLIMIT 10"),
-            "SELECT \"name\", t2.col FROM t2 WHERE ssn = ? AND age > ? \nLIMIT ?"
-        );
-        assert_eq!(sql("SELECT 'it''s' /* secret 7 */ FROM x1"), "SELECT ?  FROM x1");
-        let json = |s| super::without_literals(QueryLanguage::Mango, s);
-        assert_eq!(
-            json(r#"{"selector": {"email": "a@b.c", "n": 5}}"#),
-            r#"{"selector": {"email": "?", "n": ?}}"#
+            log(
+                "postgres",
+                "SELECT \"name\", t2.col FROM t2 WHERE ssn = '123-45-6789' AND age > 42 -- ann's\nLIMIT 10"
+            ),
+            "SELECT \"name\", t2.col FROM t2 WHERE ssn = ? AND age > ?  \nLIMIT ?"
         );
         assert_eq!(
-            super::without_literals(QueryLanguage::Redis, "GET user:42:ssn"),
-            "GET ?"
+            log("sqlite", "SELECT 'it''s' /* secret 7 */ FROM x1"),
+            "SELECT ?   FROM x1"
         );
         assert_eq!(
-            super::without_literals(QueryLanguage::Spl, r#"index=main user="ann" | head 5"#),
-            "index=main user=? | head ?"
+            log("mango", r#"{"selector": {"email": "a@b.c", "n": 5}}"#),
+            r#"{"selector":{"email":"?","n":?}}"#
+        );
+        assert_eq!(log("redis", "GET user:42:ssn"), "GET ?");
+        assert_eq!(
+            log("spl", r#"index=main user="ann" | head 5"#),
+            "search (30 characters)"
         );
     }
 

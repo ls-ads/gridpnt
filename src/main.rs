@@ -631,13 +631,16 @@ fn write_as_the_person(target: &str, sql: &str) -> Result<(), String> {
 
 /// Open a target in the grid.
 fn view(target: &str) -> Result<ExitCode, Failure> {
-    let opened = open(resolve(target)?, true)?;
+    let connection = resolve(target)?;
+    let dialect = lsp_dialect::for_connection(&connection.kind);
+    let opened = open(connection, true)?;
     tui::run(
         opened.backend,
         opened.env,
         opened.write_enabled,
         opened.tls_unverified,
         opened.full_statements,
+        dialect,
     )
     .map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)

@@ -3700,7 +3700,9 @@ fn the_audit_log_keeps_only_an_errors_category_even_with_content() {
         content,
         CatalogCache::default(),
         AuditLog::at(audit_file.clone()),
-    );
+    )
+    // A Databricks connection: its statements are read as Spark SQL.
+    .with_dialect(gridpnt::lsp::dialect::by_name("spark").unwrap(), false);
     let output = run_mcp(
         &mut session,
         &[

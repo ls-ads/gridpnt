@@ -105,23 +105,30 @@ impl fmt::Display for SafeError {
 /// words, but not where the database is. Clients name the server they
 /// could not reach, and a server's address is machine-setup detail, not
 /// the person's data (IFACE-023). The connection's own host, port,
-/// database and path (`known`) are replaced wherever they appear, and so
-/// is any word that holds a URL, an IP address, a `host:port` (with or
-/// without a `/database` after it) or an absolute file path.
+/// database and path (`known`) are replaced wherever they appear, in any
+/// case, and so is any word that holds a URL, an IP address (IPv4 or
+/// IPv6), a `host:port` (with or without a `/database` after it), a host
+/// name (see [`is_host_name`]) or an absolute file path, even glued to
+/// other text as in `tcp(host:port)` or `user@host`.
 fn without_addresses(raw: &str, known: &[String]) -> String {
     let mut text = raw.to_string();
     // Longest first, so a path is replaced before a folder inside it.
-    let mut known: Vec<&String> = known.iter().filter(|value| value.len() >= 2).collect();
-    known.sort_by_key(|value| std::cmp::Reverse(value.len()));
-    for value in known {
+    let mut values: Vec<&String> = known.iter().filter(|value| value.len() >= 2).collect();
+    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    for value in values {
         text = replace_whole(&text, value);
     }
+    let domains = known_domains(known);
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
     while !rest.is_empty() {
         let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
         let (word, tail) = rest.split_at(end);
-        out.push_str(if names_an_address(word) { "[address]" } else { word });
+        out.push_str(if names_an_address(word, &domains) {
+            "[address]"
+        } else {
+            word
+        });
         let space = tail.len() - tail.trim_start().len();
         out.push_str(&tail[..space]);
         rest = &tail[space..];
@@ -129,31 +136,46 @@ fn without_addresses(raw: &str, known: &[String]) -> String {
     out
 }
 
-/// `text` with each occurrence of `value` that stands on its own (not
-/// inside a longer name or number) replaced by `[address]`.
+/// `text` with each occurrence of `value`, in any case, that stands on
+/// its own (not inside a longer name or number) replaced by `[address]`.
 fn replace_whole(text: &str, value: &str) -> String {
     let part_of_name = |c: char| c.is_alphanumeric() || c == '_';
+    // ASCII case folding keeps every byte where it was.
+    let folded = text.to_ascii_lowercase();
+    let value_folded = value.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
-    while let Some(found) = text[from..].find(value) {
+    while let Some(found) = folded[from..].find(&value_folded) {
         let at = from + found;
         let after = at + value.len();
         let alone = !text[..at].chars().next_back().is_some_and(part_of_name)
             && !text[after..].chars().next().is_some_and(part_of_name);
         out.push_str(&text[from..at]);
-        out.push_str(if alone { "[address]" } else { value });
+        out.push_str(if alone { "[address]" } else { &text[at..after] });
         from = after;
     }
     out.push_str(&text[from..]);
     out
 }
 
+/// The domains of the connection's own host names, such as `corp.acme`
+/// for `db1.corp.acme`: another host in one is the connection's too.
+fn known_domains(known: &[String]) -> Vec<String> {
+    known
+        .iter()
+        .filter_map(|value| {
+            let labels: Vec<&str> = value.split('.').collect();
+            (labels.len() >= 3 && labels.iter().all(|l| is_host_label(l)))
+                .then(|| labels[labels.len() - 2..].join(".").to_ascii_lowercase())
+        })
+        .collect()
+}
+
 /// Whether `word` (with any quotes or punctuation round it) is a URL, an
-/// IP address, a `host:port[/...]` or an absolute file path.
-fn names_an_address(word: &str) -> bool {
-    let word = word
-        .trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '/' | '\\' | '[' | ']' | '.' | ':' | '_' | '-'));
-    let word = word.trim_end_matches([':', '.', ',']);
+/// IP address, a `host:port[/...]`, a host name or an absolute file path,
+/// or holds one glued to other text by `(`, `@`, `=` and the like.
+fn names_an_address(word: &str, domains: &[String]) -> bool {
+    let word = trim_address(word);
     if word.contains("://") || word.starts_with("\\\\") {
         return true;
     }
@@ -166,9 +188,24 @@ fn names_an_address(word: &str) -> bool {
     if word.len() > 3 && word.starts_with('/') && word[1..].contains('/') {
         return true;
     }
+    // A MySQL DSN's `tcp(host:port)`, `user@host` (or with the full-width
+    // at sign), `host=name`.
+    word.split([
+        '(', ')', '@', '\u{ff20}', '=', ',', ';', '\'', '"', '`', '<', '>', '{', '}', '|',
+    ])
+    .any(|piece| is_address(trim_address(piece), domains))
+}
+
+/// `word` without the quotes and punctuation round it.
+fn trim_address(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '/' | '\\' | '[' | ']' | '.' | ':' | '_' | '-'))
+        .trim_end_matches([':', '.', ','])
+}
+
+fn is_address(piece: &str, domains: &[String]) -> bool {
     // Drop a `/database` after a host, then look at host and port.
-    let address = word.split('/').next().unwrap_or(word);
-    if is_ip(address) {
+    let address = piece.split('/').next().unwrap_or(piece);
+    if is_ip(address) || is_ipv6(address) || is_host_name(address, domains) {
         return true;
     }
     let Some((host, port)) = address.rsplit_once(':') else {
@@ -193,6 +230,58 @@ fn is_ip(text: &str) -> bool {
         && parts
             .iter()
             .all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u8>().is_ok())
+}
+
+/// An IPv6 address, bare or in brackets, with or without a `%zone`. One
+/// with no digit at all, such as `c::bad`, is more likely a cast or a
+/// path in a message than an address, and stays.
+fn is_ipv6(text: &str) -> bool {
+    let text = text.strip_prefix('[').and_then(|t| t.strip_suffix(']')).unwrap_or(text);
+    let text = text.split('%').next().unwrap_or(text);
+    text.contains(':') && text.chars().any(|c| c.is_ascii_digit()) && text.parse::<std::net::Ipv6Addr>().is_ok()
+}
+
+/// Suffixes that end a host name and hardly ever a table's or column's
+/// name: a dotted name of two labels or more ending in one is a host.
+const HOST_SUFFIXES: &[&str] = &["arpa", "com", "internal", "intranet", "localdomain"];
+
+/// Suffixes that end host names but also ordinary names (`orders.net`,
+/// `users.org`): a dotted name ending in one is a host only with three
+/// labels or more, as `replica.example.org`.
+const SHARED_SUFFIXES: &[&str] = &[
+    "ai", "app", "au", "biz", "ca", "ch", "cloud", "co", "corp", "de", "dev", "edu", "eu", "fr", "gov", "home", "info",
+    "io", "jp", "lan", "local", "mil", "net", "nl", "org", "uk", "us",
+];
+
+/// Whether `text` is a host name written with no port, such as
+/// `db.internal.example.com`. Agents need dotted names such as
+/// `main.hr.salaries` and `schema.table`, so a dotted name counts as a host
+/// only when every label could be a host's (letters, digits and `-`, no
+/// `_`), its last is a suffix above, or it ends in one of the connection's
+/// own domains. The cost: a three-part name ending in a word like `net`
+/// (`sales.orders.net`) is taken for a host and hidden, and a host in a
+/// private domain with an uncommon suffix and no port is not.
+fn is_host_name(text: &str, domains: &[String]) -> bool {
+    let labels: Vec<&str> = text.split('.').collect();
+    if labels.len() < 2 || !labels.iter().all(|l| is_host_label(l)) {
+        return false;
+    }
+    let last = labels[labels.len() - 1].to_ascii_lowercase();
+    if !last.chars().all(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    let domain = labels[labels.len() - 2..].join(".").to_ascii_lowercase();
+    domains.contains(&domain)
+        || HOST_SUFFIXES.contains(&last.as_str())
+        || (labels.len() >= 3 && SHARED_SUFFIXES.contains(&last.as_str()))
+}
+
+fn is_host_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// Map a raw backend error to a fixed static message. Never copies any slice of
@@ -2506,13 +2595,7 @@ impl AgentSession {
     }
 
     fn headless_statement<'a>(&mut self, sql: &'a str) -> headless::Statement<'a> {
-        let language = self.backend.query_language();
-        let dialect = self.dialect.unwrap_or_else(|| {
-            lsp_dialect::DIALECTS
-                .iter()
-                .find(|d| d.language == language)
-                .unwrap_or_else(lsp_dialect::generic)
-        });
+        let dialect = self.dialect_or_language();
         headless::Statement {
             text: sql,
             dialect,
@@ -2923,6 +3006,13 @@ impl AgentSession {
         })
     }
 
+    /// The connection's dialect, or when it is not set the first that
+    /// speaks the backend's language.
+    fn dialect_or_language(&self) -> &'static Dialect {
+        self.dialect
+            .unwrap_or_else(|| lsp_dialect::for_language(self.backend.query_language()))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record_audit(
         &self,
@@ -2943,7 +3033,7 @@ impl AgentSession {
             statement: if self.full_statements {
                 statement.to_string()
             } else {
-                audit::without_literals(self.backend.query_language(), statement)
+                audit::without_literals(self.dialect_or_language(), statement)
             },
             classification: audit::kind_name(kind),
             row_count,
@@ -3353,6 +3443,37 @@ mod tests {
             super::without_addresses("database \"salesdb\" on warehouse-7 port 5432; salesdb_2 stays", &known),
             "database \"[address]\" on [address] port [address]; salesdb_2 stays"
         );
+        // Known values match in any case: Snowflake upper-cases names.
+        let known = ["myaccount.snowflakecomputing.com".to_string(), "salesdb".to_string()];
+        assert_eq!(
+            super::without_addresses("cannot reach MYACCOUNT.SNOWFLAKECOMPUTING.COM for SalesDB", &known),
+            "cannot reach [address] for [address]"
+        );
+        // A MySQL DSN, a full-width at sign, and an address glued to a key.
+        assert_eq!(
+            without_addresses("dial tcp(10.0.0.5:3306)/app failed; user\u{ff20}host:5432 and host=db7:5432 refused"),
+            "dial [address] failed; [address] and [address] refused"
+        );
+        assert_eq!(without_addresses("ann@pg.internal:5432 refused"), "[address] refused");
+        // IPv6, bare, bracketed, with a port or a zone.
+        assert_eq!(
+            without_addresses("at fe80::1 or 2001:db8::5, [2001:db8::5]:5432, [fe80::1] and fe80::1%eth0 refused"),
+            "at [address] or [address] [address] [address] and [address] refused"
+        );
+        // A host name with no port, its own or one in the connection's domain.
+        assert_eq!(
+            without_addresses("cannot resolve db.internal.example.com; try replica.example.org or pg.internal"),
+            "cannot resolve [address] try [address] or [address]"
+        );
+        let known = ["db1.corp.acme".to_string()];
+        assert_eq!(
+            super::without_addresses("failover to DB2.corp.acme failed", &known),
+            "failover to [address] failed"
+        );
+        // Dotted names an agent needs stay, as do casts, times and ratios.
+        let kept = "relation main.hr.salaries, schema.table, sales.orders.net_total, orders.net, users.org, \
+                    t.id, x::int, c::bad, 12:30, ratio 3:2, v1.2.3 and ns::type";
+        assert_eq!(without_addresses(kept), kept);
     }
 
     use super::*;
