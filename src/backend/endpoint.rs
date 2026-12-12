@@ -78,6 +78,42 @@ pub fn base_url_by_scheme(
     Ok(format!("{scheme}://{authority}{path}"))
 }
 
+/// Whether `err` is the server's certificate being refused: unknown
+/// issuer, expired, wrong name and the like. ureq hands the platform
+/// verifier's refusal over as an I/O error wrapping rustls's, not as its
+/// own TLS error, and gives that I/O error as no `source`, so it is
+/// opened by hand. A refusal is no network
+/// failure: retrying cannot change it, and the person needs to hear that
+/// it was the certificate. (DIST-003)
+pub fn certificate_refused(err: &ureq::Error) -> bool {
+    fn is_refusal(err: &(dyn std::error::Error + 'static)) -> bool {
+        matches!(
+            err.downcast_ref::<rustls::Error>(),
+            Some(rustls::Error::InvalidCertificate(_))
+        ) || err
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+            .is_some_and(|inner| is_refusal(inner))
+    }
+    if let ureq::Error::Io(io) = err
+        && is_refusal(io)
+    {
+        return true;
+    }
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(err) = source {
+        if is_refusal(err) {
+            return true;
+        }
+        source = err.source();
+    }
+    false
+}
+
+/// What every backend says when a server's certificate is refused; the
+/// agent-facing categoriser knows it by this start.
+pub const CERTIFICATE_REFUSED: &str = "certificate refused";
+
 /// An HTTP client that checks certificates against the operating system's
 /// trust store (unless `trust_server_certificate` says not to) and never
 /// follows a redirect, which could carry credentials to another host.

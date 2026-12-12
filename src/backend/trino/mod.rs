@@ -545,6 +545,15 @@ impl Trino {
     ) -> Result<StatementReply> {
         let mut resp = match sent {
             Ok(resp) => resp,
+            // A refused certificate is not transient: asking again gets the
+            // same certificate.
+            Err(e) if crate::backend::endpoint::certificate_refused(&e) => {
+                return Err(format!(
+                    "{} by Trino at {}: {e}; the operating system's trust store does not trust it",
+                    crate::backend::endpoint::CERTIFICATE_REFUSED,
+                    self.creds.base_url
+                ));
+            }
             Err(e) => {
                 self.running.transient_failure.store(true, Ordering::SeqCst);
                 return Err(format!("cannot reach Trino at {}: {e}", self.creds.base_url));

@@ -2,6 +2,8 @@
 
 #[path = "common/trino_mock.rs"]
 mod trino_mock;
+#[path = "common/untrusted_tls.rs"]
+mod untrusted_tls;
 
 use std::io::Cursor;
 
@@ -467,4 +469,20 @@ fn only_a_not_supported_start_turns_read_only_off() {
         tr.query("SELECT exact_five", &exec::LIMITS).unwrap();
         assert_eq!(tr.server_read_only_off(), None);
     }
+}
+
+#[test]
+fn a_refused_certificate_is_reported_as_one_and_never_retried() {
+    // SAFE-004, DIST-003: a server whose certificate the trust store does
+    // not know is refused. That is no transient failure to retry, and the
+    // person is told it was the certificate, not that the server is down.
+    let server = untrusted_tls::UntrustedTls::start();
+    let mut tr = Trino::new("tr-untrusted".into(), creds(&server.url, HeaderDialect::Trino), &[]);
+    let err = tr.query("SELECT 1", &exec::LIMITS).unwrap_err();
+    assert!(err.contains("certificate"), "{err}");
+    assert!(!err.contains("cannot reach"), "{err}");
+    assert_eq!(server.handshakes(), 1, "retried: {err}");
+    assert_eq!(tr.server_read_only_off(), None);
+    let safe = gridpnt::privacy::SafeError::from_backend(&err, true);
+    assert!(safe.as_str().contains("certificate"), "{}", safe.as_str());
 }

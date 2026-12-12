@@ -291,6 +291,11 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     if raw == "cancelled" {
         return "cancelled";
     }
+    // A refused certificate, from any backend: gridpnt's own wording, or
+    // rustls's where a backend passes the transport error on as it came.
+    if raw.starts_with(crate::backend::endpoint::CERTIFICATE_REFUSED) || raw.contains("invalid peer certificate") {
+        return "certificate refused: the server's certificate is not trusted on this machine";
+    }
     if raw.starts_with("timed out after ") {
         return "query timed out and was cancelled";
     }
@@ -3464,6 +3469,27 @@ mod warning_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_certificate_is_named_as_one_from_any_backend() {
+        // DIST-003: ureq passes the platform verifier's refusal on as an
+        // I/O error; a backend that quotes it as it came, or gridpnt's own
+        // wording, must reach an agent as a certificate failure, never as
+        // a database or network error.
+        for raw in [
+            "cannot reach Loki at https://10.0.0.5:3100: io: invalid peer certificate: UnknownIssuer",
+            "request failed: io: invalid peer certificate: NotValidForName",
+            "certificate refused by Trino at https://db.example.com: io: invalid peer certificate: Expired",
+        ] {
+            let safe = SafeError::from_backend(raw, true);
+            assert!(
+                safe.as_str().starts_with("certificate refused"),
+                "{raw} -> {}",
+                safe.as_str()
+            );
+            assert!(!safe.as_str().contains("10.0.0.5"), "{}", safe.as_str());
+        }
+    }
+
     #[test]
     fn an_error_read_with_content_names_no_address() {
         let without_addresses = |raw: &str| super::without_addresses(raw, &[]);

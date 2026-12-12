@@ -332,6 +332,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A server certificate the operating system's trust store refuses is reported as a certificate failure, to the person and to an agent, from every HTTP backend; Trino no longer takes it for a network failure and retries it.
 - **The audit log keeps no literal a dialect writes its own way**
   (AGENT-006, IFACE-020): a statement keeps its shape with `?` for each
   value only in a dialect gridpnt has a tokenizer for and tests literal by

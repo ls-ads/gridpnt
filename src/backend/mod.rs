@@ -25,7 +25,7 @@ pub mod dremio;
 pub mod druid;
 pub mod duckdb;
 pub mod dynamodb;
-mod endpoint;
+pub(crate) mod endpoint;
 pub mod enterprise;
 pub mod etcd;
 pub mod excelonline;
