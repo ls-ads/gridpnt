@@ -117,6 +117,21 @@ pub fn postgres(host: &str, dsql_login: bool) -> Option<Cost> {
     }
 }
 
+/// A PostgreSQL, MySQL or SQL Server connection's cost from its
+/// settings: one function each, which both the backend's gate and
+/// `status` call, so the two cannot drift apart.
+pub fn of_postgres(cfg: &crate::config::Postgres) -> Option<Cost> {
+    postgres(&cfg.host, cfg.auth == crate::config::PostgresAuth::Dsql)
+}
+
+pub fn of_mysql(cfg: &crate::config::Mysql) -> Option<Cost> {
+    may_bill(&cfg.host, MAY_BE_MYSQL)
+}
+
+pub fn of_mssql(cfg: &crate::config::Mssql) -> Option<Cost> {
+    may_bill(&cfg.host, MAY_BE_MSSQL)
+}
+
 /// A Redis connection's cost: one the person marked `serverless = on` is
 /// ElastiCache Serverless, whatever its host.
 pub fn redis(host: &str, serverless: bool) -> Option<Cost> {
@@ -136,7 +151,7 @@ pub fn mongodb<'a>(seeds: impl IntoIterator<Item = &'a str>) -> Option<Cost> {
 /// opening it, for `status`: what its backend's `statement_cost` says once
 /// opened, from the same settings.
 pub fn of_kind(kind: &crate::config::Kind) -> Option<Cost> {
-    use crate::config::{Kind, PostgresAuth, VectorEngine};
+    use crate::config::{Kind, VectorEngine};
     let billed = |reason| Some(Cost::Billed(reason));
     match kind {
         Kind::Athena(_) => billed(ATHENA),
@@ -157,9 +172,9 @@ pub fn of_kind(kind: &crate::config::Kind) -> Option<Cost> {
             VectorEngine::Zilliz => billed(ZILLIZ),
             _ => by_host(&c.host).map(Cost::Billed),
         },
-        Kind::Postgres(c) => postgres(&c.host, c.auth == PostgresAuth::Dsql),
-        Kind::Mysql(c) => may_bill(&c.host, MAY_BE_MYSQL),
-        Kind::Mssql(c) => may_bill(&c.host, MAY_BE_MSSQL),
+        Kind::Postgres(c) => of_postgres(c),
+        Kind::Mysql(c) => of_mysql(c),
+        Kind::Mssql(c) => of_mssql(c),
         Kind::Cassandra(c) => may_bill(c.host.trim().trim_start_matches('[').trim_end_matches(']'), MAY_BE_CQL),
         Kind::MongoDb(c) => mongodb(c.seeds.iter().map(|(host, _)| host.as_str())),
         Kind::Redis(c) => redis(&c.host, c.serverless),
@@ -291,6 +306,105 @@ fn host_of(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `status` says of a connection (`of_kind`, from its definition)
+    /// and what its backend's gate says once built from the same
+    /// definition must agree, for every type a billed service speaks, on a
+    /// recognised, an unrecognised and a private host. (SAFE-008)
+    #[test]
+    fn status_and_the_gate_agree_on_every_billable_type_and_host() {
+        use crate::backend::Backend;
+        use crate::config::{Kind, connection, parse_ini};
+        let gate = |kind: &Kind| -> Option<Cost> {
+            match kind {
+                Kind::Postgres(c) => of_postgres(c),
+                Kind::Mysql(c) => of_mysql(c),
+                Kind::Mssql(c) => of_mssql(c),
+                Kind::Cassandra(c) => crate::backend::cassandra::Cassandra::from_config("t".into(), c)
+                    .unwrap()
+                    .statement_cost(),
+                Kind::MongoDb(c) => crate::backend::mongodb::MongoDb::from_config("t".into(), c)
+                    .unwrap()
+                    .statement_cost(),
+                Kind::Redis(c) => crate::backend::redis::Redis::from_config("t".into(), c).statement_cost(),
+                Kind::LibSql(c) => crate::backend::libsql::LibSql::new(
+                    "t".into(),
+                    crate::backend::libsql::Credentials::from_config(c).unwrap(),
+                    &[],
+                )
+                .statement_cost(),
+                Kind::Vector(c) => crate::backend::vector::VectorStore::from_config("t".into(), c)
+                    .unwrap()
+                    .statement_cost(),
+                other => panic!("no gate for {other:?}"),
+            }
+        };
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "type = postgres\ndatabase = d",
+                &[
+                    "abc.dsql.us-east-1.on.aws",
+                    "wg.123.us-east-1.redshift-serverless.amazonaws.com",
+                    "db.example.com",
+                    "10.0.0.5",
+                    "localhost",
+                ],
+            ),
+            (
+                "type = mysql\ndatabase = d",
+                &["x.upstash.io", "db.example.com", "192.168.1.9", "localhost"],
+            ),
+            (
+                "type = mssql\ndatabase = d",
+                &[
+                    "ws-ondemand.sql.azuresynapse.net",
+                    "db.example.com",
+                    "172.16.0.2",
+                    "localhost",
+                ],
+            ),
+            (
+                "type = cassandra",
+                &[
+                    "cassandra.us-east-1.amazonaws.com",
+                    "acct.cassandra.cosmos.azure.com",
+                    "db.example.com",
+                    "10.1.2.3",
+                    "localhost",
+                ],
+            ),
+            (
+                "type = mongodb",
+                &["acct.mongo.cosmos.azure.com", "db.example.com", "10.1.2.3", "localhost"],
+            ),
+            (
+                "type = redis",
+                &[
+                    "x.upstash.io",
+                    "c-1.serverless.use1.cache.amazonaws.com",
+                    "cache.example.com",
+                    "10.1.2.3",
+                    "localhost",
+                ],
+            ),
+            (
+                "type = libsql",
+                &["mydb-org.turso.io", "db.example.com", "10.1.2.3", "localhost"],
+            ),
+            (
+                "type = chroma",
+                &["api.trychroma.com", "db.example.com", "10.1.2.3", "localhost"],
+            ),
+        ];
+        for (settings, hosts) in cases {
+            for host in *hosts {
+                let text = format!("[t]\n{settings}\nhost = {host}\n");
+                let section = parse_ini(&text).remove(0);
+                let kind = connection(&section).unwrap_or_else(|e| panic!("{text}: {e}")).kind;
+                assert_eq!(of_kind(&kind), gate(&kind), "status and the gate differ for\n{text}");
+            }
+        }
+    }
 
     #[test]
     fn hosts_that_bill_each_statement_are_known_by_name() {

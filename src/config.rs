@@ -997,7 +997,7 @@ pub fn connections(sections: &[Section]) -> Result<Vec<Connection>, String> {
     sections.iter().map(connection).collect()
 }
 
-fn connection(section: &Section) -> Result<Connection, String> {
+pub(crate) fn connection(section: &Section) -> Result<Connection, String> {
     let name = &section.name;
     check_not_a_command(name)?;
     let required = |key: &str| {

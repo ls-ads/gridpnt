@@ -125,7 +125,7 @@ impl Mysql {
             write_enabled,
             pins: parse_pins(&cfg.pins),
             cancel_requested: Arc::new(AtomicBool::new(false)),
-            statement_cost: crate::backend::billing::may_bill(&cfg.host, crate::backend::billing::MAY_BE_MYSQL),
+            statement_cost: crate::backend::billing::of_mysql(cfg),
             tls,
         })
     }

@@ -106,7 +106,7 @@ impl Postgres {
             // by its own login. Any other host not one's own may be a
             // service that bills too (see `billing`).
             tls,
-            statement_cost: billing::postgres(&settings.host, settings.auth == PostgresAuth::Dsql),
+            statement_cost: billing::of_postgres(settings),
         })
     }
 
