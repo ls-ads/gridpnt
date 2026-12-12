@@ -389,6 +389,24 @@ fn handle_conn(
         }
 
         // Catalog queries
+        if sql.contains("FROM sys.extended_properties") {
+            let mut resp = Vec::new();
+            push_colmeta(&mut resp, &[ColDef::nvarchar("name"), ColDef::nvarchar("comment")]);
+            let mut rows = 0;
+            if sql.contains("N'people'") {
+                push_row(
+                    &mut resp,
+                    &[
+                        Cell::Nvarchar(Some("name")),
+                        Cell::Nvarchar(Some("As printed\r\non the badge")),
+                    ],
+                );
+                rows = 1;
+            }
+            push_done(&mut resp, 0, 0x00C1, rows);
+            write_tds_message(&mut s, PKT_TABULAR, &resp, 4096)?;
+            continue;
+        }
         if sql.contains("FROM sys.foreign_key_columns") {
             let mut resp = Vec::new();
             push_colmeta(

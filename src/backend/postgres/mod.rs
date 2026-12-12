@@ -226,6 +226,26 @@ impl Postgres {
 
     fn list_columns(&mut self, schema: &str, table: &str) -> Result<Vec<CatalogNode>> {
         let fks = self.list_foreign_keys(schema, table).unwrap_or_default();
+        // With each column's comment; servers that emulate the catalog
+        // without `col_description` fall back to the query below. (CAT-001)
+        let with_comments = "SELECT a.attname, \
+                                    pg_catalog.format_type(a.atttypid, a.atttypmod), \
+                                    a.attnotnull, \
+                                    EXISTS ( \
+                                        SELECT 1 FROM pg_catalog.pg_index i \
+                                        WHERE i.indrelid = c.oid \
+                                          AND i.indisprimary \
+                                          AND a.attnum = ANY(i.indkey) \
+                                    ) AS is_pk, \
+                                    pg_catalog.col_description(a.attrelid, a.attnum) \
+                             FROM pg_catalog.pg_attribute a \
+                             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                             WHERE n.nspname = $1 \
+                               AND c.relname = $2 \
+                               AND a.attnum > 0 \
+                               AND NOT a.attisdropped \
+                             ORDER BY a.attnum";
         let sql = "SELECT a.attname, \
                           pg_catalog.format_type(a.atttypid, a.atttypmod), \
                           a.attnotnull, \
@@ -273,7 +293,7 @@ impl Postgres {
                             AND NOT a.attisdropped \
                           ORDER BY a.attnum";
         let mut outcome = Err(String::new());
-        for attempt in [sql, without_keys, type_names] {
+        for attempt in [with_comments, sql, without_keys, type_names] {
             outcome = self.client.query(
                 attempt,
                 &[schema, table],
@@ -305,10 +325,11 @@ impl Postgres {
                     detail.push_str(" fk -> ");
                     detail.push_str(&targets.join(", "));
                 }
+                let comment = row.get(4).and_then(as_text);
                 Some(CatalogNode {
                     name,
                     kind: NodeKind::Column,
-                    detail: detail.trim().to_string(),
+                    detail: super::with_comment(detail.trim().to_string(), comment.as_deref()),
                     has_children: false,
                 })
             })

@@ -7,6 +7,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Column comments in the catalog** (CAT-001): a column's comment follows
+  its type after `--` on PostgreSQL, MySQL, SQL Server, Snowflake,
+  BigQuery, Databricks, DuckDB and ClickHouse.
 - **Selecting and copying in the result** (NAV-006): `v` selects a block of
   cells and `y` copies it, a line per row with tabs between cells; `c`
   copies the column's name. Inside tmux the clipboard sequence is also sent

@@ -123,6 +123,17 @@ pub struct CatalogNode {
     pub has_children: bool,
 }
 
+/// A column's detail with its comment after it, SQL's way: `bigint not
+/// null -- the customer's id`. The comment is kept to one line. (CAT-001)
+pub fn with_comment(detail: String, comment: Option<&str>) -> String {
+    let comment = comment.map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "));
+    match comment {
+        Some(comment) if !comment.is_empty() && detail.is_empty() => format!("-- {comment}"),
+        Some(comment) if !comment.is_empty() => format!("{detail} -- {comment}"),
+        _ => detail,
+    }
+}
+
 /// The limits every query runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -397,5 +408,21 @@ mod tests {
                 assert!(verdict.allowed_read_only(), "{family}: {statement}\n{}", verdict.reason);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::with_comment;
+
+    #[test]
+    fn a_comment_follows_the_detail_on_one_line() {
+        assert_eq!(
+            with_comment("int not null".into(), Some("the\n  id\t")),
+            "int not null -- the id"
+        );
+        assert_eq!(with_comment("int".into(), Some("   ")), "int");
+        assert_eq!(with_comment("int".into(), None), "int");
+        assert_eq!(with_comment(String::new(), Some("only a note")), "-- only a note");
     }
 }

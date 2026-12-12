@@ -239,6 +239,9 @@ fn catalog_browsing_pk_fk_pins_and_backtick_quoting() {
             ("loc", "point"),
         ]
     );
+    // A column's comment follows its type (CAT-001).
+    let people = my.children(&["app".into(), "people".into()]).unwrap();
+    assert_eq!(people[1].detail, "varchar(100) not null -- Display name");
 
     // Backtick quoting escapes embedded backticks.
     assert_eq!(

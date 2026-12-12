@@ -126,6 +126,8 @@ fn catalog_browsing_pins_and_identifier_quoting() {
     let cols = pg.children(&["public".into(), "people".into()]).unwrap();
     assert_eq!(cols[0].name, "id");
     assert_eq!(cols[0].detail, "integer pk not null");
+    // A column's comment follows its type, on one line (CAT-001).
+    assert_eq!(cols[1].detail, "text not null -- Full name, as given");
     assert_eq!(cols[4].name, "raw_json");
     assert_eq!(cols[4].detail, "json");
 

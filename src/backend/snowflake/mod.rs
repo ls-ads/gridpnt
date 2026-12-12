@@ -524,6 +524,7 @@ impl Snowflake {
         let type_idx = col_index(&rs, "type").ok_or("DESCRIBE TABLE reply missing `type` column")?;
         let null_idx = col_index(&rs, "null?");
         let pk_idx = col_index(&rs, "primary key");
+        let comment_idx = col_index(&rs, "comment");
 
         // Best-effort PK/FK metadata via Cloud Services SHOW commands (views or
         // shared datasets may return empty or insufficient privileges). (CAT-004)
@@ -593,10 +594,11 @@ impl Snowflake {
                 detail.push_str(" fk -> ");
                 detail.push_str(&targets.join(", "));
             }
+            let comment = comment_idx.and_then(|i| cell_str(row, i));
             cols.push(CatalogNode {
                 name: name.to_string(),
                 kind: NodeKind::Column,
-                detail,
+                detail: super::with_comment(detail, comment),
                 has_children: false,
             });
         }

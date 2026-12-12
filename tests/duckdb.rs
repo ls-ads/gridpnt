@@ -31,7 +31,9 @@ fn catalog_and_lock_lifetime() {
         CREATE TABLE parent ("key,1" INT, b INT, PRIMARY KEY ("key,1", b));
         CREATE TABLE "team's data" (id INTEGER PRIMARY KEY, x INT NOT NULL, y INT,
                                     FOREIGN KEY (x,y) REFERENCES parent ("key,1",b));
-        CREATE VIEW reports."my ""view" AS SELECT id FROM "team's data";"#,
+        CREATE VIEW reports."my ""view" AS SELECT id FROM "team's data";
+        COMMENT ON COLUMN "team's data".y IS 'the second half
+          of the key';"#,
     );
     let mut backend = DuckDb::open(&db).unwrap();
     assert!(backend.cache_name().is_none());
@@ -51,7 +53,7 @@ fn catalog_and_lock_lifetime() {
         [
             ("id", "integer pk not null"),
             ("x", "integer not null fk -> parent.key,1"),
-            ("y", "integer fk -> parent.b")
+            ("y", "integer fk -> parent.b -- the second half of the key")
         ]
     );
     let views = backend.children(&["reports".into()]).unwrap();

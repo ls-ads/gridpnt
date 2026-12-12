@@ -55,6 +55,8 @@ fn catalog_pk_fk_dry_run_cost_warning_and_writes_work() {
     let cols = bq.children(&["analytics".into(), "people".into()]).unwrap();
     assert_eq!(cols[0].detail, "int64 pk not null");
     assert_eq!(cols[1].detail, "int64 not null fk -> orgs.id");
+    // A column's description follows its type (CAT-001).
+    assert_eq!(cols[2].detail, "string -- Shown on badges");
     assert_eq!(cols[3].detail, "array<string>");
 
     // Catalog browsing never submits a query job (zero query cost, SAFE-008).

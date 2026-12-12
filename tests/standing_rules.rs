@@ -232,3 +232,36 @@ fn tls_trusts_the_operating_systems_store() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+/// The public basics stay in place (ENG-007): a README showing the demo and
+/// linking the install guide, which covers every platform released; the
+/// licence, contributing guide and security policy; and a changelog that
+/// follows semantic versioning, as the version does.
+#[test]
+fn the_public_basics_are_in_place() {
+    let readme = std::fs::read_to_string("README.md").unwrap();
+    assert!(readme.contains("](docs/demo.gif)") && Path::new("docs/demo.gif").exists());
+    assert!(readme.contains("docs/install.md"));
+    let install = std::fs::read_to_string("docs/install.md").unwrap();
+    for platform in [
+        "Linux, x86-64",
+        "Linux, arm64",
+        "macOS, Apple silicon",
+        "macOS, Intel",
+        "Windows, x86-64",
+        "Windows, arm64",
+    ] {
+        assert!(install.contains(platform), "docs/install.md lacks {platform}");
+    }
+    for file in ["LICENSE", "CONTRIBUTING.md", "SECURITY.md"] {
+        assert!(Path::new(file).exists(), "{file} is missing");
+    }
+    let changelog = std::fs::read_to_string("CHANGELOG.md").unwrap();
+    assert!(changelog.contains("[Semantic Versioning](https://semver.org/)"));
+    let version = env!("CARGO_PKG_VERSION");
+    let parts: Vec<&str> = version.split(['.', '-']).collect();
+    assert!(
+        parts.len() >= 3 && parts[..3].iter().all(|p| p.parse::<u64>().is_ok()),
+        "{version}"
+    );
+}

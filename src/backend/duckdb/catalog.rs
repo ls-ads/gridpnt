@@ -100,6 +100,7 @@ fn columns(database: &str, schema: &str, table: &str) -> String {
         literal(schema),
         literal(table)
     );
+    // A column's comment follows its type, on one line (CAT-001).
     // Side-by-side unnest pairs each member of a composite foreign key with
     // its own referenced column. Identifiers can themselves contain commas.
     format!(
@@ -115,7 +116,8 @@ fn columns(database: &str, schema: &str, table: &str) -> String {
              SELECT column_name, 'column',
                     lower(data_type) || CASE WHEN pk THEN ' pk' ELSE '' END ||
                     CASE WHEN is_nullable THEN '' ELSE ' not null' END ||
-                    coalesce(' fk -> ' || targets, '')
+                    coalesce(' fk -> ' || targets, '') ||
+                    coalesce(' -- ' || nullif(regexp_replace(trim(comment), '\\s+', ' ', 'g'), ''), '')
              FROM system.main.duckdb_columns() LEFT JOIN notes ON column_name = col
              WHERE {filter} AND NOT internal ORDER BY column_index"
     )

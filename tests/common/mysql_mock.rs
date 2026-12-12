@@ -516,21 +516,34 @@ fn handle_client<S: Read + Write>(mut stream: S, state: Arc<SharedState>) -> std
                 col_def("COLUMN_TYPE", types::TYPE_VAR_STRING, 45, 0),
                 col_def("IS_NULLABLE", types::TYPE_VAR_STRING, 45, 0),
                 col_def("COLUMN_KEY", types::TYPE_VAR_STRING, 45, 0),
+                col_def("COLUMN_COMMENT", types::TYPE_VAR_STRING, 45, 0),
             ];
             let rows: Vec<Vec<Option<&[u8]>>> = if sql.contains("'orders'") {
                 vec![
-                    vec![Some(b"id"), Some(b"bigint unsigned"), Some(b"NO"), Some(b"PRI")],
-                    vec![Some(b"person_id"), Some(b"int"), Some(b"NO"), Some(b"MUL")],
-                    vec![Some(b"account_id"), Some(b"int"), Some(b"YES"), Some(b"MUL")],
-                    vec![Some(b"meta"), Some(b"json"), Some(b"YES"), Some(b"")],
-                    vec![Some(b"loc"), Some(b"point"), Some(b"YES"), Some(b"")],
+                    vec![
+                        Some(b"id"),
+                        Some(b"bigint unsigned"),
+                        Some(b"NO"),
+                        Some(b"PRI"),
+                        Some(b""),
+                    ],
+                    vec![Some(b"person_id"), Some(b"int"), Some(b"NO"), Some(b"MUL"), Some(b"")],
+                    vec![Some(b"account_id"), Some(b"int"), Some(b"YES"), Some(b"MUL"), Some(b"")],
+                    vec![Some(b"meta"), Some(b"json"), Some(b"YES"), Some(b""), Some(b"")],
+                    vec![Some(b"loc"), Some(b"point"), Some(b"YES"), Some(b""), Some(b"")],
                 ]
             } else {
                 vec![
-                    vec![Some(b"id"), Some(b"int"), Some(b"NO"), Some(b"PRI")],
-                    vec![Some(b"name"), Some(b"varchar(100)"), Some(b"NO"), Some(b"")],
-                    vec![Some(b"score"), Some(b"double"), Some(b"YES"), Some(b"")],
-                    vec![Some(b"photo"), Some(b"blob"), Some(b"YES"), Some(b"")],
+                    vec![Some(b"id"), Some(b"int"), Some(b"NO"), Some(b"PRI"), Some(b"")],
+                    vec![
+                        Some(b"name"),
+                        Some(b"varchar(100)"),
+                        Some(b"NO"),
+                        Some(b""),
+                        Some(b"Display name"),
+                    ],
+                    vec![Some(b"score"), Some(b"double"), Some(b"YES"), Some(b""), Some(b"")],
+                    vec![Some(b"photo"), Some(b"blob"), Some(b"YES"), Some(b""), Some(b"")],
                 ]
             };
             write_resultset(&mut stream, cmd_seq + 1, &cols, &rows)?;

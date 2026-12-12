@@ -376,7 +376,7 @@ fn handle_conn(
                     "fields": [
                         {"name": "id", "type": "INT64", "mode": "REQUIRED"},
                         {"name": "org_id", "type": "INT64", "mode": "REQUIRED"},
-                        {"name": "name", "type": "STRING", "mode": "NULLABLE"},
+                        {"name": "name", "type": "STRING", "mode": "NULLABLE", "description": "Shown on badges"},
                         {"name": "tags", "type": "STRING", "mode": "REPEATED"},
                         {"name": "meta", "type": "RECORD", "fields": [{"name": "k", "type": "STRING"}]}
                     ]

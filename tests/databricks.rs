@@ -171,7 +171,7 @@ fn browsing_follows_pages_and_sends_the_token() {
             (
                 200,
                 json!({"columns": [
-                    {"name": "total", "type_text": "decimal(10,2)", "position": 1},
+                    {"name": "total", "type_text": "decimal(10,2)", "position": 1, "comment": "Order total, tax included"},
                     {"name": "id", "type_text": "bigint", "position": 0, "nullable": false},
                 ]}),
             )
@@ -198,7 +198,14 @@ fn browsing_follows_pages_and_sends_the_token() {
 
     let columns = databricks.children(&path(&["main", "sales", "odd name"])).unwrap();
     let described: Vec<(&str, &str)> = columns.iter().map(|c| (c.name.as_str(), c.detail.as_str())).collect();
-    assert_eq!(described, [("id", "bigint not null"), ("total", "decimal(10,2)")]);
+    // A column's comment follows its type (CAT-001).
+    assert_eq!(
+        described,
+        [
+            ("id", "bigint not null"),
+            ("total", "decimal(10,2) -- Order total, tax included")
+        ]
+    );
 
     assert!(
         workspace

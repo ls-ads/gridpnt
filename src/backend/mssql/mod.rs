@@ -230,6 +230,7 @@ impl Mssql {
 
     fn list_columns(&mut self, schema: &str, table: &str) -> Result<Vec<CatalogNode>> {
         let fks = self.list_foreign_keys(schema, table).unwrap_or_default();
+        let comments = self.list_column_comments(schema, table).unwrap_or_default();
         let schema_lit = quote_tsql_literal(schema)?;
         let table_lit = quote_tsql_literal(table)?;
         let sql = format!(
@@ -291,13 +292,39 @@ impl Mssql {
                     detail.push_str(" fk -> ");
                     detail.push_str(&targets.join(", "));
                 }
+                let detail = super::with_comment(detail.trim().to_string(), comments.get(&name).map(String::as_str));
                 Some(CatalogNode {
                     name,
                     kind: NodeKind::Column,
-                    detail: detail.trim().to_string(),
+                    detail,
                     has_children: false,
                 })
             })
+            .collect())
+    }
+
+    /// Each column's comment, kept as the MS_Description extended property.
+    /// Asked separately, so a server that restricts extended properties
+    /// still lists its columns. (CAT-001)
+    fn list_column_comments(&mut self, schema: &str, table: &str) -> Result<BTreeMap<String, String>> {
+        let schema_lit = quote_tsql_literal(schema)?;
+        let table_lit = quote_tsql_literal(table)?;
+        let sql = format!(
+            "SELECT c.name, CAST(ep.value AS nvarchar(4000)) \
+             FROM sys.extended_properties ep \
+             JOIN sys.columns c ON c.object_id = ep.major_id AND c.column_id = ep.minor_id \
+             JOIN sys.objects o ON o.object_id = c.object_id \
+             JOIN sys.schemas s ON s.schema_id = o.schema_id \
+             WHERE ep.class = 1 AND ep.name = N'MS_Description' \
+               AND s.name = {schema_lit} AND o.name = {table_lit}"
+        );
+        let rs = self
+            .client
+            .query_metadata(&sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
+        Ok(rs
+            .rows
+            .into_iter()
+            .filter_map(|row| Some((as_text(row.first()?)?, as_text(row.get(1)?)?)))
             .collect())
     }
 

@@ -387,10 +387,18 @@ impl ClickHouse {
     fn columns(&self, database: &str, table: &str) -> Result<Vec<CatalogNode>> {
         let db_lit = escape_literal(database);
         let tbl_lit = escape_literal(table);
-        let rs = self.run_metadata(&format!(
-            "SELECT name, type, is_in_primary_key FROM system.columns \
-             WHERE database = '{db_lit}' AND table = '{tbl_lit}' ORDER BY position"
-        ))?;
+        // With each column's comment (CAT-001); a server without the
+        // `comment` column gets the same list without it.
+        let query = |comment: &str| {
+            format!(
+                "SELECT name, type, is_in_primary_key{comment} FROM system.columns \
+                 WHERE database = '{db_lit}' AND table = '{tbl_lit}' ORDER BY position"
+            )
+        };
+        let rs = match self.run_metadata(&query(", comment")) {
+            Ok(rs) => rs,
+            Err(_) => self.run_metadata(&query(""))?,
+        };
         Ok(rs
             .rows
             .iter()
@@ -410,7 +418,7 @@ impl ClickHouse {
                 Some(CatalogNode {
                     name,
                     kind: NodeKind::Column,
-                    detail,
+                    detail: super::with_comment(detail, cell_str(row, 3)),
                     has_children: false,
                 })
             })

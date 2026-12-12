@@ -406,19 +406,33 @@ fn execute_fake(
     if sql.contains("pg_catalog.pg_attribute") {
         let table = params.get(1).map(String::as_str).unwrap_or("");
         if table == "people" {
-            return send_result(
-                s,
-                &[("attname", 25), ("type", 25), ("attnotnull", 16), ("is_pk", 16)],
-                &[
-                    vec![Some("id"), Some("integer"), Some("t"), Some("t")],
-                    vec![Some("name"), Some("text"), Some("t"), Some("f")],
-                    vec![Some("score"), Some("double precision"), Some("f"), Some("f")],
-                    vec![Some("photo"), Some("bytea"), Some("f"), Some("f")],
-                    vec![Some("raw_json"), Some("json"), Some("f"), Some("f")],
-                    vec![Some("meta"), Some("jsonb"), Some("f"), Some("f")],
+            // With comments when asked for them (CAT-001).
+            let comments = sql.contains("col_description");
+            let comment = |text: &'static str| comments.then_some(text);
+            let mut columns = vec![("attname", 25), ("type", 25), ("attnotnull", 16), ("is_pk", 16)];
+            if comments {
+                columns.push(("col_description", 25));
+            }
+            let mut rows = vec![
+                vec![Some("id"), Some("integer"), Some("t"), Some("t"), None],
+                vec![
+                    Some("name"),
+                    Some("text"),
+                    Some("t"),
+                    Some("f"),
+                    comment("Full name,\n as given"),
                 ],
-                max_rows,
-            );
+                vec![Some("score"), Some("double precision"), Some("f"), Some("f"), None],
+                vec![Some("photo"), Some("bytea"), Some("f"), Some("f"), None],
+                vec![Some("raw_json"), Some("json"), Some("f"), Some("f"), None],
+                vec![Some("meta"), Some("jsonb"), Some("f"), Some("f"), None],
+            ];
+            if !comments {
+                rows.iter_mut().for_each(|row| {
+                    row.pop();
+                });
+            }
+            return send_result(s, &columns, &rows, max_rows);
         }
         if table == "orders" {
             return send_result(

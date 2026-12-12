@@ -113,7 +113,8 @@ fn catalog_browsing_pk_fk_pins_and_quoting() {
         described,
         [
             ("id", "int pk not null"),
-            ("name", "nvarchar(100) not null"),
+            // A column's comment follows its type, on one line (CAT-001).
+            ("name", "nvarchar(100) not null -- As printed on the badge"),
             ("score", "float"),
             ("payload", "xml"),
             ("notes", "nvarchar(max)"),

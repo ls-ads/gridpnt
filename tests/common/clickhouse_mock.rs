@@ -268,13 +268,14 @@ fn handle_conn(
                 "meta": [
                     {"name": "name", "type": "String"},
                     {"name": "type", "type": "String"},
-                    {"name": "is_in_primary_key", "type": "UInt8"}
+                    {"name": "is_in_primary_key", "type": "UInt8"},
+                    {"name": "comment", "type": "String"}
                 ],
                 "data": [
-                    ["id", "UInt64", 1],
-                    ["name", "Nullable(String)", 0],
-                    ["tags", "Array(String)", 0],
-                    ["attrs", "Map(String, String)", 0]
+                    ["id", "UInt64", 1, ""],
+                    ["name", "Nullable(String)", 0, "Nickname if set"],
+                    ["tags", "Array(String)", 0, ""],
+                    ["attrs", "Map(String, String)", 0, ""]
                 ]
             }),
         );

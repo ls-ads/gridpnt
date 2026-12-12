@@ -63,8 +63,10 @@ the columns of each of its tables, so it runs like a query: `Ctrl-c` stops
 it.
 
 Columns show their type and marks such as `pk`, `not null` and
-`fk -> other_table`. When the entry under the cursor has a comment, the
-status line shows it; `g<` shows the whole of it.
+`fk -> other_table`, then their comment after `--` where the database keeps
+one (PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery, Databricks, DuckDB
+and ClickHouse). When the entry under the cursor has a comment, the status
+line shows it; `g<` shows the whole of it.
 
 gridpnt remembers the catalog of most network databases between runs, so
 the tree appears at once. `R` brings a part of it up to date.

@@ -453,17 +453,17 @@ fn handle_conn(
         if sql.starts_with("DESCRIBE TABLE") {
             let rows = if sql.contains("cross_fk") {
                 json!([
-                    ["ID", "NUMBER(38,0)", "COLUMN", "N", "Y"],
-                    ["org_id", "NUMBER(38,0)", "COLUMN", "N", "N"],
-                    ["tenant_id", "NUMBER(38,0)", "COLUMN", "Y", "N"]
+                    ["ID", "NUMBER(38,0)", "COLUMN", "N", "Y", null],
+                    ["org_id", "NUMBER(38,0)", "COLUMN", "N", "N", null],
+                    ["tenant_id", "NUMBER(38,0)", "COLUMN", "Y", "N", null]
                 ])
             } else {
                 json!([
-                    ["id", "NUMBER(38,0)", "COLUMN", "N", "Y"],
-                    ["org_id", "NUMBER(38,0)", "COLUMN", "N", "N"],
-                    ["name", "VARCHAR(16777216)", "COLUMN", "Y", "N"],
-                    ["payload", "VARIANT", "COLUMN", "Y", "N"],
-                    ["embedding", "VECTOR(FLOAT, 3)", "COLUMN", "Y", "N"]
+                    ["id", "NUMBER(38,0)", "COLUMN", "N", "Y", null],
+                    ["org_id", "NUMBER(38,0)", "COLUMN", "N", "N", null],
+                    ["name", "VARCHAR(16777216)", "COLUMN", "Y", "N", "Legal name"],
+                    ["payload", "VARIANT", "COLUMN", "Y", "N", null],
+                    ["embedding", "VECTOR(FLOAT, 3)", "COLUMN", "Y", "N", null]
                 ])
             };
             return write_json(
@@ -477,7 +477,8 @@ fn handle_conn(
                             { "name": "type", "type": "text" },
                             { "name": "kind", "type": "text" },
                             { "name": "null?", "type": "text" },
-                            { "name": "primary key", "type": "text" }
+                            { "name": "primary key", "type": "text" },
+                            { "name": "comment", "type": "text" }
                         ]
                     },
                     "data": rows

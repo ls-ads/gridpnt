@@ -226,16 +226,28 @@ impl Mysql {
         let fks = self.list_foreign_keys(schema, table).unwrap_or_default();
         let schema_lit = quote_mysql_literal(schema)?;
         let table_lit = quote_mysql_literal(table)?;
-        let sql = format!(
-            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY \
-             FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA = {schema_lit} \
-               AND TABLE_NAME = {table_lit} \
-             ORDER BY ORDINAL_POSITION"
-        );
-        let rs = self
-            .client
-            .query(&sql, METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?;
+        // With each column's comment (CAT-001); a server speaking MySQL's
+        // protocol without COLUMN_COMMENT gets the same list without it.
+        let query = |comment: &str| {
+            format!(
+                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY{comment} \
+                 FROM information_schema.COLUMNS \
+                 WHERE TABLE_SCHEMA = {schema_lit} \
+                   AND TABLE_NAME = {table_lit} \
+                 ORDER BY ORDINAL_POSITION"
+            )
+        };
+        let rs = match self.client.query(
+            &query(", COLUMN_COMMENT"),
+            METADATA_ROW_CAP,
+            METADATA_TIMEOUT,
+            &self.cancel_requested,
+        ) {
+            Ok(rs) => rs,
+            Err(_) => self
+                .client
+                .query(&query(""), METADATA_ROW_CAP, METADATA_TIMEOUT, &self.cancel_requested)?,
+        };
 
         Ok(rs
             .rows
@@ -261,10 +273,11 @@ impl Mysql {
                     detail.push_str(" fk -> ");
                     detail.push_str(&targets.join(", "));
                 }
+                let comment = row.get(4).and_then(as_text);
                 Some(CatalogNode {
                     name,
                     kind: NodeKind::Column,
-                    detail: detail.trim().to_string(),
+                    detail: super::with_comment(detail.trim().to_string(), comment.as_deref()),
                     has_children: false,
                 })
             })

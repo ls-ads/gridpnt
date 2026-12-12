@@ -73,6 +73,8 @@ fn catalog_browsing_omits_warehouse_and_reports_pk_fk_and_pins() {
     assert_eq!(cols[0].detail, "number(38,0) pk not null");
     assert_eq!(cols[1].name, "org_id");
     assert_eq!(cols[1].detail, "number(38,0) not null fk -> orgs.id");
+    // A column's comment follows its type (CAT-001).
+    assert_eq!(cols[2].detail, "varchar(16777216) -- Legal name");
 
     // No metadata SHOW/DESCRIBE call may ever send a `warehouse` field! (SAFE-008)
     for req in server.requests.lock().unwrap().iter() {

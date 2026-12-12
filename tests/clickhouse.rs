@@ -54,7 +54,8 @@ fn catalog_pins_readonly_fallback_and_guarded_writes_work() {
     assert_eq!(cols[0].name, "id");
     assert_eq!(cols[0].detail, "UInt64 pk not null");
     assert_eq!(cols[1].name, "name");
-    assert_eq!(cols[1].detail, "Nullable(String)");
+    // A column's comment follows its type (CAT-001).
+    assert_eq!(cols[1].detail, "Nullable(String) -- Nickname if set");
 
     // Credentials travel via X-ClickHouse-User / X-ClickHouse-Key headers, never in URLs.
     for req in server.requests.lock().unwrap().iter() {

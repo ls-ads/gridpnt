@@ -128,6 +128,7 @@ struct Column {
     type_text: String,
     nullable: Option<bool>,
     position: i64,
+    comment: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -338,7 +339,7 @@ impl Databricks {
                 CatalogNode {
                     name: column.name,
                     kind: NodeKind::Column,
-                    detail: detail.trim().to_string(),
+                    detail: super::with_comment(detail.trim().to_string(), column.comment.as_deref()),
                     has_children: false,
                 }
             })

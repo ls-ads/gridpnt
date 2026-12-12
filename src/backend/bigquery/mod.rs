@@ -295,6 +295,8 @@ struct SchemaField {
     field_type: String,
     mode: Option<String>,
     fields: Vec<SchemaField>,
+    /// The column's comment. (CAT-001)
+    description: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -840,7 +842,7 @@ impl BigQuery {
                 CatalogNode {
                     name: f.name.clone(),
                     kind: NodeKind::Column,
-                    detail,
+                    detail: super::with_comment(detail, f.description.as_deref()),
                     has_children: false,
                 }
             })
@@ -1295,6 +1297,7 @@ mod tests {
             field_type: "BYTES".into(),
             mode: None,
             fields: vec![],
+            description: None,
         };
         assert_eq!(
             decode_bq_value(&json!("3q0="), &bytes_field),
@@ -1310,14 +1313,17 @@ mod tests {
                     field_type: "STRING".into(),
                     mode: None,
                     fields: vec![],
+                    description: None,
                 },
                 SchemaField {
                     name: "n".into(),
                     field_type: "INT64".into(),
                     mode: None,
                     fields: vec![],
+                    description: None,
                 },
             ],
+            description: None,
         };
         assert_eq!(
             decode_bq_value(&json!({"f": [{"v": "hi"}, {"v": "7"}]}), &struct_field),
