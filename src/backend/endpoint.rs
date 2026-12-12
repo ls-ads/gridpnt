@@ -79,61 +79,32 @@ pub fn base_url_by_scheme(
 }
 
 /// Whether `err` is the server's certificate being refused: unknown
-/// issuer, expired, wrong name and the like. ureq hands the platform
-/// verifier's refusal over as an I/O error wrapping rustls's, not as its
-/// own TLS error, and gives that I/O error as no `source`, so it is
-/// opened by hand. A refusal is no network
-/// failure: retrying cannot change it, and the person needs to hear that
-/// it was the certificate. (DIST-003)
-pub fn certificate_refused(err: &ureq::Error) -> bool {
-    fn is_refusal(err: &(dyn std::error::Error + 'static)) -> bool {
-        matches!(
-            err.downcast_ref::<rustls::Error>(),
-            Some(rustls::Error::InvalidCertificate(_))
-        ) || err
-            .downcast_ref::<std::io::Error>()
-            .and_then(|io| io.get_ref())
-            .is_some_and(|inner| is_refusal(inner))
+/// issuer, expired, wrong name and the like, read from rustls's error type
+/// (`tls::refusal`). ureq hands an I/O error over with no `source`, so it
+/// is opened by hand. A refusal is no network failure: retrying cannot
+/// change it, and the person needs to hear that it was the certificate.
+/// (DIST-003)
+pub fn certificate_refused(err: &ureq::Error) -> Option<super::tls::Refusal> {
+    match err {
+        ureq::Error::Io(io) => super::tls::refusal(io),
+        other => super::tls::refusal(other),
     }
-    if let ureq::Error::Io(io) = err
-        && is_refusal(io)
-    {
-        return true;
-    }
-    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
-    while let Some(err) = source {
-        if is_refusal(err) {
-            return true;
-        }
-        source = err.source();
-    }
-    false
 }
 
-/// What every backend says when a server's certificate is refused; the
-/// agent-facing categoriser knows it by this start.
-pub const CERTIFICATE_REFUSED: &str = "certificate refused";
-
-/// An HTTP client that checks certificates against the operating system's
-/// trust store (unless `trust_server_certificate` says not to) and never
-/// follows a redirect, which could carry credentials to another host.
-pub fn agent(trust_server_certificate: bool) -> ureq::Agent {
-    use ureq::tls::{RootCerts, TlsConfig};
-    let tls = TlsConfig::builder()
-        .root_certs(RootCerts::PlatformVerifier)
-        .disable_verification(trust_server_certificate)
-        .build();
-    ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            // The proxy the definition names, never one an allowed
-            // connection's environment would choose (IFACE-023).
-            .proxy(crate::backend::proxy::for_agent())
-            .tls_config(tls)
-            .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .build(),
-    )
+/// An HTTP client that checks certificates against the connection's own
+/// CA file and server name when `trust` sets them, else the operating
+/// system's trust store (unless `trust_server_certificate` says not to),
+/// and never follows a redirect, which could carry credentials to another
+/// host. (DB-039, DIST-003)
+pub fn agent(trust_server_certificate: bool, trust: &crate::config::TlsTrust) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        // The proxy the definition names, never one an allowed
+        // connection's environment would choose (IFACE-023).
+        .proxy(crate::backend::proxy::for_agent())
+        .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
+        .max_redirects(0)
+        .http_status_as_error(false);
+    super::tls::http::agent(config, trust_server_certificate, trust)
 }
 
 /// The `Authorization` header for an HTTP database: a bearer token from the

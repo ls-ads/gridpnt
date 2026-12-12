@@ -14,7 +14,7 @@
 //! (`az login`). The local emulator on this machine needs none. Plain HTTP
 //! goes only to this machine unless `sslmode = disable`.
 
-use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
+use super::{Kind, Section, SslMode, TlsTrust, optional_bool, parse_pins, parse_sslmode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kusto {
@@ -27,6 +27,8 @@ pub struct Kusto {
     pub database: String,
     pub sslmode: Option<SslMode>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
     /// The Entra ID resource to ask the Azure CLI for, when the default
     /// (the cluster URI, or the Kusto service for Fabric) is not right.
     pub resource: Option<String>,
@@ -70,6 +72,7 @@ pub(super) fn connection(section: &Section) -> Result<Kind, String> {
         database,
         sslmode: parse_sslmode(name, setting("sslmode"))?,
         trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+        tls: super::tls_trust(section)?,
         resource: setting("oauth_resource").or_else(|| setting("resource")),
         pins: parse_pins(section.get("pin")),
     }))

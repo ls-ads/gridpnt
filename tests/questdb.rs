@@ -16,6 +16,7 @@ use questdb_mock::{AUTH, FakeQuestDb};
 
 fn open_with(server: &FakeQuestDb, auth: &str, pins: &[&str]) -> QuestDb {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(auth.to_string()),
         trust_server_certificate: false,

@@ -33,6 +33,8 @@ pub struct Credentials {
     /// `Bearer <token>`.
     pub authorization: String,
     pub share: String,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -68,6 +70,7 @@ impl Credentials {
             endpoint: endpoint::base_url("Delta Sharing", &endpoint, None, cfg.sslmode, 443)?,
             authorization: format!("Bearer {token}"),
             share: cfg.share.clone(),
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -105,7 +108,7 @@ pub struct Files {
 impl Client {
     pub fn new(creds: Credentials) -> Self {
         Client {
-            agent: endpoint::agent(false),
+            agent: endpoint::agent(false, &creds.tls),
             creds: Arc::new(creds),
         }
     }

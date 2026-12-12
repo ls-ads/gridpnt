@@ -19,6 +19,7 @@ use serde_json::{Value as Json, json};
 
 fn creds(url: &str) -> Credentials {
     Credentials {
+        tls: Default::default(),
         base_url: url.to_string(),
         auth_token: Some("turso-test-jwt".into()),
         trust_server_certificate: false,

@@ -62,13 +62,14 @@ impl Firestore {
     }
 
     pub fn from_config(label: String, cfg: &config::Firestore) -> Result<Self> {
-        let (access, file_project) = Access::resolve(
+        let (mut access, file_project) = Access::resolve(
             &gcp::FIRESTORE,
             cfg.host.as_deref(),
             cfg.sslmode,
             cfg.trust_server_certificate,
             cfg.credentials_file.as_deref(),
         )?;
+        access.tls = cfg.tls.clone();
         let project = gcp::project(&gcp::FIRESTORE, cfg.project.as_deref(), file_project)?;
         Firestore::new(label, access, &project, &cfg.database, &cfg.pins)
     }
@@ -276,6 +277,7 @@ mod tests {
 
     fn backend() -> Firestore {
         let access = Access {
+            tls: Default::default(),
             base_url: "http://127.0.0.1:1".into(),
             auth: gcp::Auth::Emulator(Some("Bearer owner")),
             trust_server_certificate: false,

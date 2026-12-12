@@ -37,6 +37,8 @@ pub struct Credentials {
     /// The read consistency level: none, weak, linearizable or strong.
     pub level: String,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -63,6 +65,7 @@ impl Credentials {
             authorization,
             level: cfg.level.clone(),
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -76,7 +79,7 @@ pub(super) struct Client {
 impl Client {
     pub fn new(creds: Credentials) -> Self {
         Client {
-            agent: endpoint::agent(creds.trust_server_certificate),
+            agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
             creds: Arc::new(creds),
         }
     }

@@ -15,6 +15,7 @@ use sparql_mock::{FakeSparql, TOKEN};
 
 fn open(server: &FakeSparql) -> Sparql {
     let creds = Credentials {
+        tls: Default::default(),
         endpoint: server.endpoint(),
         authorization: Some(format!("Bearer {TOKEN}")),
         aws: None,

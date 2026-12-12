@@ -73,6 +73,8 @@ pub struct Credentials {
     pub item: String,
     pub auth: Auth,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -104,6 +106,7 @@ impl Credentials {
             item: item_path(&cfg.workbook),
             auth,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -263,7 +266,7 @@ impl ExcelOnline {
         ExcelOnline {
             label,
             client: Arc::new(Client {
-                agent: endpoint::agent(creds.trust_server_certificate),
+                agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
                 creds,
                 token: Mutex::new(None),
             }),
@@ -478,6 +481,7 @@ mod tests {
     #[test]
     fn a_graph_token_goes_only_to_graph() {
         let settings = |host: &str| config::ExcelOnline {
+            tls: Default::default(),
             workbook: Workbook::OneDrive { path: "/a.xlsx".into() },
             header: true,
             host: Some(host.into()),

@@ -54,6 +54,8 @@ pub struct Credentials {
     /// AWS credentials and region to sign with (Neptune IAM).
     pub aws: Option<(AwsCredentials, String)>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -80,6 +82,7 @@ impl Credentials {
             authorization,
             aws,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -173,7 +176,7 @@ impl Sparql {
     pub fn new(label: String, creds: Credentials, pins: &[String]) -> Self {
         Sparql {
             client: Client {
-                agent: endpoint::agent(creds.trust_server_certificate),
+                agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
                 creds: Arc::new(creds),
             },
             label,

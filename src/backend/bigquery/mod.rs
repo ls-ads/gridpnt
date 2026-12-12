@@ -24,7 +24,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json, json};
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig};
 
 use super::cloud_auth::{BIGQUERY_OAUTH_SCOPE, GcpTokenSource, aws_uri_encode, is_google_api, resolve_gcp_from_system};
 use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, Warning, billing};
@@ -51,6 +50,8 @@ pub struct Credentials {
     pub max_bytes_billed: Option<u64>,
     pub warn_bytes: u64,
     pub source: GcpTokenSource,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -82,6 +83,7 @@ impl Credentials {
                 "no BigQuery project ID configured: set `project = <gcp-project-id>` on the connection or GOOGLE_CLOUD_PROJECT",
             )?;
         Ok(Credentials {
+            tls: cfg.tls.clone(),
             base_url,
             project,
             location: cfg.location.clone(),
@@ -105,18 +107,17 @@ struct Client {
 }
 
 impl Client {
-    fn new(base_url: String, source: GcpTokenSource) -> Self {
-        let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
-        let agent = Agent::new_with_config(
+    fn new(base_url: String, source: GcpTokenSource, tls: &crate::config::TlsTrust) -> Self {
+        let agent = crate::backend::tls::http::agent(
             Agent::config_builder()
                 // The proxy the definition names, never one an allowed
                 // connection's environment would choose (IFACE-023).
                 .proxy(crate::backend::proxy::for_agent())
-                .tls_config(tls)
                 .timeout_global(Some(Duration::from_secs(60)))
                 .http_status_as_error(false)
-                .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
-                .build(),
+                .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION"))),
+            false,
+            tls,
         );
         Client {
             agent,
@@ -448,7 +449,7 @@ impl BigQuery {
             })
             .collect();
         BigQuery {
-            client: Arc::new(Client::new(creds.base_url, creds.source)),
+            client: Arc::new(Client::new(creds.base_url, creds.source, &creds.tls)),
             label,
             project: creds.project,
             location: creds.location,

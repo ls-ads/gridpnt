@@ -38,10 +38,17 @@ pub struct FakeTrino {
     pub cancelled: Arc<Mutex<Vec<String>>>,
     refuse_transactions: Arc<AtomicBool>,
     start_failures: Arc<Mutex<StartFailure>>,
+    /// The URL `nextUri` points at: the mock's own, or a front's.
+    public_url: Arc<Mutex<String>>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl FakeTrino {
+    /// Point every `nextUri` at `url`, such as a TLS front relaying here.
+    pub fn set_public_url(&self, url: &str) {
+        *self.public_url.lock().unwrap() = url.to_string();
+    }
+
     pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -58,7 +65,8 @@ impl FakeTrino {
         let s_stop = Arc::clone(&stop);
         let s_reqs = Arc::clone(&requests);
         let s_canc = Arc::clone(&cancelled);
-        let s_url = base_url.clone();
+        let public_url = Arc::new(Mutex::new(base_url.clone()));
+        let s_url = Arc::clone(&public_url);
 
         let handle = thread::spawn(move || {
             let queries: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -70,7 +78,7 @@ impl FakeTrino {
                         let canc = Arc::clone(&s_canc);
                         let qmap = Arc::clone(&queries);
                         let ids = Arc::clone(&next_id);
-                        let bu = s_url.clone();
+                        let bu = s_url.lock().unwrap().clone();
                         let faults = Faults {
                             refuse_transactions: Arc::clone(&s_refuse),
                             start_failures: Arc::clone(&s_failures),
@@ -94,6 +102,7 @@ impl FakeTrino {
             cancelled,
             refuse_transactions,
             start_failures,
+            public_url,
             handle: Some(handle),
         }
     }

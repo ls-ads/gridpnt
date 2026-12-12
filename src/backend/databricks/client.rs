@@ -9,7 +9,6 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig};
 
 use super::auth::{Credentials, TokenSource};
 use crate::backend::Result;
@@ -37,19 +36,16 @@ struct ErrorBody {
 
 impl Client {
     pub fn new(credentials: Credentials) -> Self {
-        let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
         let config = Agent::config_builder()
             // The proxy the definition names, never one an allowed
             // connection's environment would choose (IFACE-023).
             .proxy(crate::backend::proxy::for_agent())
-            .tls_config(tls)
             .timeout_global(Some(REQUEST_TIMEOUT))
             // Error statuses are read here so their message can be shown.
             .http_status_as_error(false)
-            .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
-            .build();
+            .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")));
         Client {
-            agent: Agent::new_with_config(config),
+            agent: crate::backend::tls::http::agent(config, false, &credentials.tls),
             host: credentials.host,
             source: credentials.source,
             token: Mutex::new(None),

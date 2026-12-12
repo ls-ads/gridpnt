@@ -20,6 +20,7 @@ use serde_json::{Value as Json, json};
 fn creds(url: &str) -> Credentials {
     let host_header = url.trim_start_matches("http://").to_string();
     Credentials {
+        tls: Default::default(),
         base_url: url.to_string(),
         host_header,
         region: "us-east-1".into(),

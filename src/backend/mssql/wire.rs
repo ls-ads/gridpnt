@@ -1175,7 +1175,7 @@ fn handshake_tls_over_prelogin(
     };
     while conn.is_handshaking() {
         conn.complete_io(&mut bridge)
-            .map_err(|e| format!("SQL Server TLS handshake failed: {e}"))?;
+            .map_err(|e| tls::handshake_failed("SQL Server", &e))?;
     }
     while conn.wants_write() {
         conn.write_tls(&mut bridge)

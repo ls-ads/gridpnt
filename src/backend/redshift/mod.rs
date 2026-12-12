@@ -30,7 +30,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json, json};
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig};
 
 use super::cloud_auth::{AwsCredentials, resolve_aws_from_system, sign_aws_v4};
 use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, billing};
@@ -56,6 +55,8 @@ pub struct Credentials {
     pub cluster: Option<String>,
     pub db_user: Option<String>,
     pub secret_arn: Option<String>,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -67,6 +68,7 @@ impl Credentials {
         };
         let host_header = extract_host_header(&base_url);
         Ok(Credentials {
+            tls: cfg.tls.clone(),
             base_url,
             host_header,
             region,
@@ -253,16 +255,15 @@ pub struct Redshift {
 
 impl Redshift {
     pub fn new(label: String, creds: Credentials, pins: &[String]) -> Self {
-        let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
-        let agent = Agent::new_with_config(
+        let agent = crate::backend::tls::http::agent(
             Agent::config_builder()
                 // The proxy the definition names, never one an allowed
                 // connection's environment would choose (IFACE-023).
                 .proxy(crate::backend::proxy::for_agent())
-                .tls_config(tls)
                 .http_status_as_error(false)
-                .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
-                .build(),
+                .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION"))),
+            false,
+            &creds.tls,
         );
         Redshift {
             agent,

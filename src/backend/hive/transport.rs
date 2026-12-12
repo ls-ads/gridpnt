@@ -9,12 +9,9 @@ use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustls::pki_types::ServerName;
-use rustls_platform_verifier::BuilderVerifierExt;
 use ureq::Agent;
 
 use super::thrift::{self, Message};
-use crate::backend::auth_ext::TrustAnyServerCert;
 use crate::backend::{Result, cloud_auth, endpoint};
 
 /// The largest reply read, in bytes.
@@ -44,6 +41,9 @@ pub struct Endpoint {
     pub port: u16,
     pub tls: bool,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against, over
+    /// HTTPS or the binary transport's TLS alike. (DB-039)
+    pub trust: crate::config::TlsTrust,
     pub kind: Kind,
     pub user: String,
     pub password: String,
@@ -79,7 +79,7 @@ impl Transport {
     pub fn open(endpoint: &Endpoint, timeout: Duration) -> Result<Self> {
         match &endpoint.kind {
             Kind::Http { url } => Ok(Transport::Http {
-                agent: endpoint::agent(endpoint.trust_server_certificate),
+                agent: endpoint::agent(endpoint.trust_server_certificate, &endpoint.trust),
                 url: url.clone(),
                 authorization: endpoint.basic()?,
                 engine: endpoint.engine,
@@ -327,28 +327,17 @@ fn tls(
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TimedSocket>> {
     let engine = endpoint.engine;
     let setup = |e: &dyn std::fmt::Display| format!("{engine} TLS setup failed: {e}");
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let base = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| setup(&e))?;
-    let config = if endpoint.trust_server_certificate {
-        base.dangerous()
-            .with_custom_certificate_verifier(Arc::new(TrustAnyServerCert))
-            .with_no_client_auth()
-    } else {
-        base.with_platform_verifier()
-            .map_err(|e| setup(&e))?
-            .with_no_client_auth()
-    };
-    let server_name = ServerName::try_from(endpoint.host.clone()).map_err(|e| setup(&e))?;
+    // The setup every TLS client shares: the connection's CA file and
+    // server name, else the OS trust store. (DB-039, DIST-003)
+    let config = crate::backend::tls::verifier(endpoint.trust_server_certificate, &endpoint.trust)
+        .map_err(|e| setup(&e))?
+        .with_no_client_auth();
+    let server_name = crate::backend::tls::server_name(&endpoint.host, &endpoint.trust).map_err(|e| setup(&e))?;
     let mut conn = rustls::ClientConnection::new(Arc::new(config), server_name).map_err(|e| setup(&e))?;
     // Finish the handshake now, so a bad certificate fails before any password is sent.
     while conn.is_handshaking() {
-        conn.complete_io(&mut socket).map_err(|e| {
-            format!(
-                "{engine} TLS handshake failed: {e} (for a self-signed test server set `trust_server_certificate = on`)"
-            )
-        })?;
+        conn.complete_io(&mut socket)
+            .map_err(|e| crate::backend::tls::handshake_failed(engine, &e))?;
     }
     Ok(rustls::StreamOwned::new(conn, socket))
 }

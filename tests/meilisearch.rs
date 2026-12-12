@@ -197,6 +197,7 @@ fn errors_carry_a_fixed_prefix() {
         "the raw message is kept outside privacy mode"
     );
     let wrong = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         api_key: Some("wrong".into()),
         trust_server_certificate: false,
@@ -205,6 +206,7 @@ fn errors_carry_a_fixed_prefix() {
     let error = exec::run_within(&mut stranger, "{}", &limits(5)).unwrap_err();
     assert!(error.starts_with("[Meilisearch invalid_api_key] "), "{error}");
     let anonymous = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         api_key: None,
         trust_server_certificate: false,

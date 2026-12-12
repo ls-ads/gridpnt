@@ -20,7 +20,7 @@ pub fn open(label: String, config: Enterprise<Hana>, creds: Credentials, write: 
     let sql: Box<dyn Sql> = match config.transport {
         Hana::Rest { url } => Box::new(Rest {
             url,
-            http: Http::new(config.trust_server_certificate),
+            http: Http::new(config.trust_server_certificate, &config.tls),
             auth: creds.authorization(
                 config.user.as_deref(),
                 "HANA REST needs HANA_TOKEN or user and HANA_PASSWORD",

@@ -271,6 +271,7 @@ mod tests {
 
     fn backend(database: Option<&str>, container: Option<&str>) -> Cosmos {
         let cfg = config::Cosmos {
+            tls: Default::default(),
             host: "localhost".into(),
             port: Some(1),
             database: database.map(str::to_string),

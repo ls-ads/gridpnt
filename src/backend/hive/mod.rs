@@ -110,6 +110,7 @@ impl Hive {
             port,
             tls,
             trust_server_certificate: cfg.trust_server_certificate,
+            trust: cfg.tls.clone(),
             kind,
             user,
             password,
@@ -443,6 +444,7 @@ mod tests {
     #[test]
     fn names_are_quoted_with_backticks_and_lost_sessions_are_recognised() {
         let endpoint = Endpoint {
+            trust: Default::default(),
             engine: "Hive",
             host: "localhost".into(),
             port: 1,

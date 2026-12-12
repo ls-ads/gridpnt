@@ -504,6 +504,30 @@ fn text_that_databases_read_differently_is_unknown() {
     );
 }
 
+/// Apache AGE takes Cypher only as a dollar-quoted string inside `cypher()`.
+/// The guard refuses it as it refuses every dollar quote, and says why in
+/// AGE's own terms; a dollar quote elsewhere keeps the plain refusal.
+#[test]
+fn age_cypher_calls_are_refused_with_their_own_reason() {
+    const AGE: &str =
+        "gridpnt runs Apache AGE for browsing and plain SQL only, and does not run cypher() graph queries";
+    for sql in [
+        "SELECT * FROM cypher('social', $$ MATCH (n:Person) RETURN n $$) AS (n agtype)",
+        "select * from ag_catalog.cypher('g', $q$ MATCH (n) RETURN n $q$) as (n agtype)",
+        "SELECT * FROM CYPHER ( 'g' , $$ CREATE (n) $$ ) AS (n agtype)",
+    ] {
+        let verdict = classify(sql);
+        assert_eq!(verdict.kind, Kind::Unknown, "{sql}");
+        assert!(!verdict.allowed_read_only() && !verdict.is_confirmed_write(), "{sql}");
+        assert_eq!(verdict.reason, AGE, "{sql}");
+    }
+    for sql in ["SELECT $$ cypher( $$", "SELECT cypher('g'); SELECT $$ x $$"] {
+        let verdict = classify(sql);
+        assert_eq!(verdict.kind, Kind::Unknown, "{sql}");
+        assert!(verdict.reason.contains("dollar-quoted"), "{sql}: {}", verdict.reason);
+    }
+}
+
 #[test]
 fn malformed_text_is_unknown() {
     check(

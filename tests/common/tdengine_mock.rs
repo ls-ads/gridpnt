@@ -47,6 +47,7 @@ impl FakeTdengine {
 
     pub fn credentials(&self) -> Credentials {
         Credentials {
+            tls: Default::default(),
             base_url: self.url(),
             authorization: Some(format!(
                 "Basic {}",

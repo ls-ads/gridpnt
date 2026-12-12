@@ -47,6 +47,7 @@ impl FakeRqlite {
 
     pub fn credentials(&self, level: &str) -> Credentials {
         Credentials {
+            tls: Default::default(),
             base_url: self.url(),
             authorization: Some(format!(
                 "Basic {}",

@@ -16,6 +16,7 @@ use gridpnt::exec;
 
 fn open_with(server: &FakeDruid, auth: &str, pins: &[&str]) -> Druid {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(auth.to_string()),
         trust_server_certificate: false,

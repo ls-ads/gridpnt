@@ -15,6 +15,7 @@ use prometheus_mock::{FakePrometheus, TOKEN};
 
 fn open_with(server: &FakePrometheus, auth: &str, series_limit: bool, pins: &[&str]) -> Prometheus {
     let creds = Credentials {
+        tls: Default::default(),
         engine: if series_limit { "Prometheus" } else { "VictoriaMetrics" },
         base_url: server.url(),
         authorization: Some(auth.to_string()),
@@ -173,6 +174,7 @@ fn a_tenant_header_and_sigv4_for_managed_prometheus_ride_on_each_request() {
     let mut prom = Prometheus::new(
         "mimir".into(),
         Credentials {
+            tls: Default::default(),
             engine: "Prometheus",
             base_url: server.url(),
             authorization: Some(prometheus_mock::TOKEN.into()),
@@ -190,6 +192,7 @@ fn a_tenant_header_and_sigv4_for_managed_prometheus_ride_on_each_request() {
     let mut amp = Prometheus::new(
         "amp".into(),
         Credentials {
+            tls: Default::default(),
             engine: "Prometheus",
             base_url: server.url(),
             authorization: None,
@@ -269,6 +272,7 @@ fn thanos_and_cortex_browse_and_query_through_the_prometheus_backend() {
         let mut prom = Prometheus::new(
             engine.into(),
             Credentials {
+                tls: Default::default(),
                 engine: "Prometheus",
                 base_url: format!("{}{prefix}", server.url()),
                 authorization: Some(TOKEN.into()),
@@ -298,6 +302,7 @@ fn thanos_and_cortex_browse_and_query_through_the_prometheus_backend() {
     let mut prom = Prometheus::new(
         "cortex".into(),
         Credentials {
+            tls: Default::default(),
             engine: "Prometheus",
             base_url: format!("{}/prometheus", cortex.url()),
             authorization: Some(TOKEN.into()),

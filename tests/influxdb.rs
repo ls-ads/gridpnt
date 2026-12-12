@@ -15,6 +15,7 @@ use influxdb_mock::{AUTH, FakeInflux};
 
 fn open(server: &FakeInflux, sql: bool) -> InfluxDb {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(AUTH.into()),
         trust_server_certificate: false,
@@ -111,6 +112,7 @@ fn sql_reads_json_lines_and_the_information_schema() {
 fn a_wrong_token_is_an_authentication_error() {
     let server = FakeInflux::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some("Token wrong".into()),
         trust_server_certificate: false,

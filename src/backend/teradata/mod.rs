@@ -39,7 +39,7 @@ pub fn open(label: String, config: Enterprise<Teradata>, creds: Credentials, wri
     let Teradata::QueryService { url, system, log_mech } = config.transport;
     let service = QueryService {
         system_url: format!("{url}/systems/{system}"),
-        agent: endpoint::agent(config.trust_server_certificate),
+        agent: endpoint::agent(config.trust_server_certificate, &config.tls),
         auth: Arc::new(creds.authorization(
             config.user.as_deref(),
             "Teradata needs TERADATA_TOKEN, or user and TERADATA_PASSWORD",
@@ -69,7 +69,7 @@ impl QueryService {
     pub fn new(url: &str, system: &str, authorization: &str) -> Self {
         QueryService {
             system_url: format!("{}/systems/{system}", url.trim_end_matches('/')),
-            agent: endpoint::agent(false),
+            agent: endpoint::agent(false, &crate::config::TlsTrust::default()),
             auth: Arc::new(authorization.to_string()),
             log_mech: None,
         }

@@ -68,6 +68,7 @@ pub fn access(cfg: &config::Sheets) -> Result<Access> {
             base_url,
             auth: Auth::Emulator(None),
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         });
     }
     if !is_google_api(&base_url) {
@@ -80,6 +81,7 @@ pub fn access(cfg: &config::Sheets) -> Result<Access> {
         base_url,
         auth: Auth::Google(source),
         trust_server_certificate: cfg.trust_server_certificate,
+        tls: cfg.tls.clone(),
     })
 }
 
@@ -342,6 +344,7 @@ mod tests {
                 .starts_with("/v4/spreadsheets/abc?fields=sheets.properties(sheetId%2Ctitle")
         );
         let access = Access {
+            tls: Default::default(),
             base_url: "http://127.0.0.1:1".into(),
             auth: Auth::Emulator(None),
             trust_server_certificate: false,
@@ -352,6 +355,7 @@ mod tests {
     #[test]
     fn a_google_token_goes_only_to_googleapis() {
         let settings = |host: &str| config::Sheets {
+            tls: Default::default(),
             spreadsheet: "abc".into(),
             header: true,
             credentials_file: None,

@@ -249,7 +249,7 @@ fn tls(
     while client.is_handshaking() {
         client
             .complete_io(&mut socket)
-            .map_err(|e| format!("MongoDB TLS handshake failed: {e}"))?;
+            .map_err(|e| crate::backend::tls::handshake_failed("MongoDB", &e))?;
     }
     Ok(rustls::StreamOwned::new(client, socket))
 }

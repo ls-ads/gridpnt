@@ -755,8 +755,14 @@ fn negotiate_tls(mut tcp: TcpStream, cfg: &ConnectConfig) -> Result<Transport, S
             };
 
             let server_name = tls::server_name(host, &cfg.tls)?;
-            let conn = rustls::ClientConnection::new(Arc::new(tls_config), server_name)
+            let mut conn = rustls::ClientConnection::new(Arc::new(tls_config), server_name)
                 .map_err(|e| format!("TLS handshake setup failed: {e}"))?;
+            // Finish the handshake now, so a refused certificate stops the
+            // connection before the startup message, and says why.
+            while conn.is_handshaking() {
+                conn.complete_io(&mut tcp)
+                    .map_err(|e| tls::handshake_failed("PostgreSQL", &e))?;
+            }
             Ok(Transport::Tls(Box::new(rustls::StreamOwned::new(conn, tcp))))
         }
         b'N' => {

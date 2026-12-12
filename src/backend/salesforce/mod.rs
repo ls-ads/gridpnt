@@ -266,6 +266,7 @@ mod tests {
     #[test]
     fn previews_and_skeletons_pass_the_guard() {
         let creds = Credentials {
+            tls: Default::default(),
             instance_url: "http://127.0.0.1:1".into(),
             api_version: DEFAULT_API_VERSION.into(),
             source: TokenSource::Fixed("t".into()),

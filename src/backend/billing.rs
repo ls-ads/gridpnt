@@ -230,6 +230,41 @@ pub enum Warns {
 /// What `status` says when only a warehouse starting costs money.
 pub const WHEN_A_WAREHOUSE_STARTS: &str = "when a warehouse starts";
 
+/// Every value `status` gives for `billed`, and no other: docs/cli.md,
+/// docs/agents.md and the `status` tool's description list exactly these,
+/// and tests/docs.rs holds them to it. (SAFE-008, IFACE-024)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BilledStatus {
+    /// Every statement is asked for as costing money.
+    Yes,
+    /// Only a statement that would start a warehouse is.
+    WhenAWarehouseStarts,
+    /// A type a billed service speaks, on a host gridpnt does not
+    /// recognise: only an agent is stopped for it.
+    Unknown,
+    /// Nothing is.
+    No,
+}
+
+impl BilledStatus {
+    /// The whole list, in the order the docs give it.
+    pub const ALL: [BilledStatus; 4] = [
+        BilledStatus::Yes,
+        BilledStatus::WhenAWarehouseStarts,
+        BilledStatus::Unknown,
+        BilledStatus::No,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BilledStatus::Yes => "yes",
+            BilledStatus::WhenAWarehouseStarts => WHEN_A_WAREHOUSE_STARTS,
+            BilledStatus::Unknown => "unknown",
+            BilledStatus::No => "no",
+        }
+    }
+}
+
 /// The warning a connection's backend gives of its own accord, from its
 /// type, without opening it: what its `Backend::warns_of_cost` says once
 /// opened.
@@ -252,12 +287,13 @@ pub fn warns_of_kind(kind: &crate::config::Kind) -> Option<Warns> {
 /// person's `billed` setting leaves it (`as_set`); a backend's own warning
 /// stands whatever that setting says. (SAFE-008)
 pub fn word(cost: Option<Cost>, warns: Option<Warns>) -> &'static str {
-    match (cost, warns) {
-        (Some(Cost::Billed(_)), _) | (_, Some(Warns::EveryQuery)) => "yes",
-        (_, Some(Warns::WarehouseStart)) => WHEN_A_WAREHOUSE_STARTS,
-        (Some(Cost::MayBe(_)), None) => "unknown",
-        (None, None) => "no",
-    }
+    let status = match (cost, warns) {
+        (Some(Cost::Billed(_)), _) | (_, Some(Warns::EveryQuery)) => BilledStatus::Yes,
+        (_, Some(Warns::WarehouseStart)) => BilledStatus::WhenAWarehouseStarts,
+        (Some(Cost::MayBe(_)), None) => BilledStatus::Unknown,
+        (None, None) => BilledStatus::No,
+    };
+    status.as_str()
 }
 
 /// What `gridpnt status` says of a connection as configured, without
@@ -389,6 +425,7 @@ mod tests {
             Kind::Snowflake(c) => Box::new(snowflake::Snowflake::new(
                 "t".into(),
                 snowflake::auth::Credentials {
+                    tls: Default::default(),
                     host: nowhere.clone(),
                     source: snowflake::auth::TokenSource::Pat("test-only".into()),
                     warehouse: c.warehouse.clone(),
@@ -401,6 +438,7 @@ mod tests {
             Kind::Databricks(c) => Box::new(databricks::Databricks::new(
                 "t".into(),
                 databricks::auth::Credentials {
+                    tls: Default::default(),
                     host: stopped_warehouse().0.clone(),
                     source: databricks::auth::TokenSource::Fixed("test-only".into()),
                 },
@@ -410,6 +448,7 @@ mod tests {
             Kind::CloudWatchLogs(c) => Box::new(cloudwatchlogs::CloudWatchLogs::new(
                 "t".into(),
                 cloudwatchlogs::Credentials {
+                    tls: Default::default(),
                     base_url: nowhere.clone(),
                     region: "us-east-1".into(),
                     aws: AwsCredentials {
@@ -425,6 +464,7 @@ mod tests {
             Kind::Athena(_) => Box::new(crate::backend::athena::Athena::new(
                 "t".into(),
                 crate::backend::athena::Credentials {
+                    tls: Default::default(),
                     base_url: nowhere.clone(),
                     host_header: "127.0.0.1:9".into(),
                     region: "us-east-1".into(),
@@ -439,6 +479,7 @@ mod tests {
             Kind::Redshift(c) => Box::new(crate::backend::redshift::Redshift::new(
                 "t".into(),
                 crate::backend::redshift::Credentials {
+                    tls: Default::default(),
                     base_url: nowhere.clone(),
                     host_header: "127.0.0.1:9".into(),
                     region: "us-east-1".into(),
@@ -454,6 +495,7 @@ mod tests {
             Kind::BigQuery(_) => Box::new(crate::backend::bigquery::BigQuery::new(
                 "t".into(),
                 crate::backend::bigquery::Credentials {
+                    tls: Default::default(),
                     base_url: nowhere,
                     project: "p".into(),
                     location: None,
@@ -466,6 +508,7 @@ mod tests {
             Kind::DynamoDb(_) => Box::new(crate::backend::dynamodb::DynamoDb::new(
                 "t".into(),
                 crate::backend::dynamodb::Credentials {
+                    tls: Default::default(),
                     base_url: nowhere,
                     region: "us-east-1".into(),
                     aws: aws(),
@@ -477,6 +520,7 @@ mod tests {
                 crate::backend::firestore::Firestore::new(
                     "t".into(),
                     crate::backend::firestore::Access {
+                        tls: Default::default(),
                         base_url: nowhere,
                         auth: crate::backend::firestore::Auth::Emulator(None),
                         trust_server_certificate: false,
@@ -490,6 +534,7 @@ mod tests {
             Kind::Cosmos(c) => Box::new(crate::backend::cosmos::Cosmos::new(
                 "t".into(),
                 crate::backend::cosmos::Credentials {
+                    tls: Default::default(),
                     base_url: nowhere,
                     auth: crate::backend::cosmos::Auth::Key(vec![0; 32]),
                     trust_server_certificate: false,
@@ -499,6 +544,7 @@ mod tests {
             Kind::D1(_) => Box::new(crate::backend::d1::D1::new(
                 "t".into(),
                 crate::backend::d1::Credentials {
+                    tls: Default::default(),
                     database_url: nowhere,
                     authorization: None,
                     trust_server_certificate: false,
@@ -508,6 +554,7 @@ mod tests {
             Kind::AzureTable(_) => Box::new(crate::backend::azuretable::AzureTable::new(
                 "t".into(),
                 crate::backend::azuretable::Credentials {
+                    tls: Default::default(),
                     base_url: nowhere,
                     auth: crate::backend::azuretable::Auth::None,
                     trust_server_certificate: false,
@@ -518,6 +565,7 @@ mod tests {
             Kind::Firebase(_) => Box::new(crate::backend::firebase::Firebase::new(
                 "t".into(),
                 crate::backend::firebase::Credentials {
+                    tls: Default::default(),
                     base_url: nowhere,
                     namespace: None,
                     auth: crate::backend::firebase::Auth::Emulator(None),
@@ -871,6 +919,28 @@ mod tests {
         );
         for warns in [Warns::EveryQuery, Warns::WarehouseStart] {
             assert!(warnings_met.contains(&format!("{warns:?}")), "{warns:?} is never met");
+        }
+        // Every value status can give is among the cases, `when a
+        // warehouse starts` included.
+        for status in BilledStatus::ALL {
+            assert!(
+                gated.iter().any(|(_, word, _)| *word == status.as_str()),
+                "no case gives `{}`",
+                status.as_str()
+            );
+        }
+    }
+
+    /// Whatever the cost and the backend's own warning, `status` says one
+    /// of the listed values. (SAFE-008)
+    #[test]
+    fn every_billed_word_is_a_listed_value() {
+        let listed: Vec<&str> = BilledStatus::ALL.iter().map(|s| s.as_str()).collect();
+        for cost in [None, Some(Cost::Billed(MARKED)), Some(Cost::MayBe(MAY_BE_POSTGRES))] {
+            for warns in [None, Some(Warns::EveryQuery), Some(Warns::WarehouseStart)] {
+                let said = word(cost, warns);
+                assert!(listed.contains(&said), "{cost:?} {warns:?} says {said}");
+            }
         }
     }
 

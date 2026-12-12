@@ -25,6 +25,7 @@ use snowflake_mock::FakeSnowflake;
 
 fn creds(url: &str) -> Credentials {
     Credentials {
+        tls: Default::default(),
         host: url.to_string(),
         source: TokenSource::Pat("pat-test-token".into()),
         warehouse: Some("COMPUTE_WH".into()),
@@ -408,6 +409,7 @@ fn keypair_jwt_matches_openssl_fingerprint_and_refreshes_on_401() {
     let server = FakeSnowflake::start();
     server.fail_first_auth.store(true, Ordering::SeqCst);
     let kp_creds = Credentials {
+        tls: Default::default(),
         host: server.url.clone(),
         source: TokenSource::KeyPair {
             jwt_account: "MYORG-ACCT".into(),

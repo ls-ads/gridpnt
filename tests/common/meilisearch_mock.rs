@@ -62,6 +62,7 @@ impl FakeMeili {
 
     pub fn credentials(&self) -> Credentials {
         Credentials {
+            tls: Default::default(),
             base_url: self.url(),
             api_key: Some(KEY.into()),
             trust_server_certificate: false,

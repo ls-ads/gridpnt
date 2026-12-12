@@ -12,7 +12,7 @@
 //! (a bearer token) come from the environment. Plain HTTP goes only to this
 //! machine unless `sslmode = disable`.
 
-use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
+use super::{Kind, Section, SslMode, TlsTrust, optional_bool, parse_pins, parse_sslmode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Druid {
@@ -25,6 +25,8 @@ pub struct Druid {
     pub user: Option<String>,
     pub sslmode: Option<SslMode>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
     /// Schema names, or `schema.table`, to list instead of everything.
     pub pins: Vec<String>,
 }
@@ -44,6 +46,7 @@ pub(super) fn connection(section: &Section) -> Result<Kind, String> {
         user: setting("user"),
         sslmode: parse_sslmode(name, setting("sslmode"))?,
         trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+        tls: super::tls_trust(section)?,
         pins: parse_pins(section.get("pin")),
     }))
 }

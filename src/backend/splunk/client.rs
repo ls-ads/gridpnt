@@ -34,6 +34,8 @@ pub struct Credentials {
     /// `Bearer <token>`, or HTTP Basic for a user and password.
     pub authorization: String,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -45,6 +47,7 @@ impl Credentials {
             base_url,
             authorization,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 
@@ -114,7 +117,7 @@ pub(super) struct Client {
 impl Client {
     pub fn new(creds: Credentials) -> Self {
         Client {
-            agent: endpoint::agent(creds.trust_server_certificate),
+            agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
             creds: Arc::new(creds),
         }
     }

@@ -17,6 +17,7 @@ use vector_mock::{FakeVector, KEY};
 
 fn open(server: &FakeVector, engine: VectorEngine, key: &str) -> VectorStore {
     let creds = Credentials {
+        tls: Default::default(),
         engine,
         base_url: server.url(),
         key: Some(key.into()),
@@ -284,6 +285,7 @@ fn backend_offers_sql(store: &VectorStore) -> bool {
 fn a_query_without_a_collection_uses_the_connections() {
     let server = FakeVector::start();
     let creds = Credentials {
+        tls: Default::default(),
         engine: VectorEngine::Qdrant,
         base_url: server.url(),
         key: Some(KEY.into()),

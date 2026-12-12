@@ -17,7 +17,7 @@ pub fn open(label: String, config: Enterprise<Oracle>, creds: Credentials, write
     let sql: Box<dyn Sql> = match config.transport {
         Oracle::Ords { url } => Box::new(Ords {
             url,
-            http: Http::new(config.trust_server_certificate),
+            http: Http::new(config.trust_server_certificate, &config.tls),
             auth: creds.authorization(
                 config.user.as_deref(),
                 "ORDS needs ORACLE_TOKEN or user and ORACLE_PASSWORD",

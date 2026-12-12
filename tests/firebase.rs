@@ -16,6 +16,7 @@ use gridpnt::exec;
 
 fn credentials(server: &FakeFirebase, token: &str) -> Credentials {
     Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         namespace: Some(NAMESPACE.into()),
         auth: Auth::Google(GcpTokenSource::Bearer(token.into())),

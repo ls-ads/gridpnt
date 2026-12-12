@@ -361,6 +361,7 @@ fn settings_parse_and_refuse_secrets_and_writes() {
 fn addresses_follow_the_plain_http_rules() {
     use gridpnt::config;
     let settings = |host: &str, resource: Option<&str>| config::Kusto {
+        tls: Default::default(),
         host: host.into(),
         port: None,
         database: "Samples".into(),

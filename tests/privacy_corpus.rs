@@ -702,6 +702,7 @@ fn elasticsearch_agent_sessions_are_shape_only_and_never_profile() {
     let dir = Dir::new("privacy-search");
     let audit_file = dir.0.join("audit.jsonl");
     let creds = Credentials {
+        tls: Default::default(),
         engine: SearchEngine::Elasticsearch,
         base_url: server.url.clone(),
         auth: Auth::None,
@@ -1057,6 +1058,7 @@ fn neo4j_agent_sessions_are_shape_only_and_never_profile() {
     let dir = Dir::new("privacy-neo4j");
     let audit_file = dir.0.join("audit.jsonl");
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         database: "neo4j".into(),
         authorization: None,
@@ -1210,6 +1212,7 @@ fn dynamodb_agent_sessions_are_shape_only_and_never_profile() {
     let dir = Dir::new("privacy-dynamodb");
     let audit_file = dir.0.join("audit.jsonl");
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         region: "us-east-1".into(),
         aws: AwsCredentials {
@@ -1290,6 +1293,7 @@ fn d1_agent_sessions_are_shape_only() {
     let dir = Dir::new("privacy-d1");
     let audit_file = dir.0.join("audit.jsonl");
     let creds = Credentials {
+        tls: Default::default(),
         database_url: server.database_url(),
         authorization: Some(format!("Bearer {}", d1_mock::TOKEN)),
         trust_server_certificate: false,
@@ -1529,6 +1533,7 @@ fn spanner_and_firestore_agent_sessions_are_shape_only() {
 
     let server = gcp_mock::FakeGcp::start();
     let access = |auth| Access {
+        tls: Default::default(),
         base_url: server.url.clone(),
         auth,
         trust_server_certificate: false,
@@ -1722,6 +1727,7 @@ fn druid_agent_sessions_are_shape_only() {
     use gridpnt::backend::druid::{Credentials, Druid};
     let server = druid_mock::FakeDruid::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(druid_mock::AUTH.into()),
         trust_server_certificate: false,
@@ -1735,6 +1741,7 @@ fn pinot_agent_sessions_are_shape_only() {
     use gridpnt::backend::pinot::{Credentials, Pinot};
     let server = pinot_mock::FakePinot::start();
     let creds = Credentials {
+        tls: Default::default(),
         broker_url: server.url(),
         controller_url: Some(server.url()),
         authorization: Some(pinot_mock::AUTH.into()),
@@ -1787,6 +1794,7 @@ fn dremio_agent_sessions_are_shape_only() {
     use gridpnt::backend::dremio::{Credentials, Dremio};
     let server = dremio_mock::FakeDremio::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         project_id: None,
         token: Some(dremio_mock::PAT.into()),
@@ -1943,6 +1951,7 @@ fn prometheus_agent_sessions_are_shape_only() {
     use gridpnt::backend::prometheus::{Credentials, Prometheus};
     let server = prometheus_mock::FakePrometheus::start();
     let creds = Credentials {
+        tls: Default::default(),
         engine: "Prometheus",
         base_url: server.url(),
         authorization: Some(prometheus_mock::TOKEN.into()),
@@ -2026,6 +2035,7 @@ fn questdb_agent_sessions_are_shape_only() {
     use gridpnt::backend::questdb::{Credentials, QuestDb};
     let server = questdb_mock::FakeQuestDb::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(questdb_mock::AUTH.into()),
         trust_server_certificate: false,
@@ -2067,6 +2077,7 @@ fn influxdb_agent_sessions_are_shape_only() {
     use gridpnt::backend::influxdb::{Credentials, InfluxDb};
     let server = influxdb_mock::FakeInflux::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(influxdb_mock::AUTH.into()),
         trust_server_certificate: false,
@@ -2218,6 +2229,7 @@ fn document_store(store: gridpnt::config::DocumentStore, url: String, auth: &str
     use gridpnt::backend::docstore::{Credentials, DocStore};
     use gridpnt::config::{DocumentStore, SurrealAuthLevel};
     let creds = Credentials {
+        tls: Default::default(),
         store,
         base_url: url,
         namespace: (store == DocumentStore::SurrealDb).then(|| "test".into()),
@@ -2405,6 +2417,7 @@ fn couchbase_errors_depend_only_on_the_code() {
 fn couchbase(server: &couchbase_mock::FakeCouchbase) -> Box<dyn Backend> {
     use gridpnt::backend::couchbase::{Couchbase, Credentials};
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(couchbase_mock::AUTH.into()),
         query_context: None,
@@ -2493,6 +2506,7 @@ fn neptune_agent_sessions_are_shape_only() {
     use gridpnt::backend::neptune::{Credentials, Neptune};
     let server = neptune_mock::FakeNeptune::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         aws: None,
         trust_server_certificate: false,
@@ -2563,6 +2577,7 @@ fn vector_store_agent_sessions_are_shape_only() {
     for engine in [VectorEngine::Qdrant, VectorEngine::Chroma, VectorEngine::Pinecone] {
         let server = vector_mock::FakeVector::start();
         let creds = Credentials {
+            tls: Default::default(),
             engine,
             base_url: server.url(),
             key: Some(vector_mock::KEY.into()),
@@ -2675,6 +2690,7 @@ fn loki_agent_sessions_are_shape_only() {
     use gridpnt::backend::loki::{Credentials, Loki};
     let server = loki_mock::FakeLoki::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(loki_mock::TOKEN.into()),
         tenant: None,
@@ -2696,6 +2712,7 @@ fn victorialogs_agent_sessions_are_shape_only() {
     use gridpnt::backend::victorialogs::{Credentials, VictoriaLogs};
     let server = victorialogs_mock::FakeVictoriaLogs::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(victorialogs_mock::TOKEN.into()),
         tenant: None,
@@ -2723,6 +2740,7 @@ fn log_fields_named_by_the_logs_themselves_become_positional() {
     use gridpnt::backend::loki::{Credentials, Loki};
     let server = loki_mock::FakeLoki::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(loki_mock::TOKEN.into()),
         tenant: None,
@@ -2754,6 +2772,7 @@ fn cloudwatch_agents_need_spend_and_confirm_then_get_shape_only() {
     use gridpnt::backend::cloudwatchlogs::{CloudWatchLogs, Credentials};
     let server = cloudwatchlogs_mock::FakeCloudWatch::start();
     let creds = || Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         region: "us-east-1".into(),
         aws: AwsCredentials {
@@ -2888,6 +2907,7 @@ fn splunk_errors_depend_only_on_the_code() {
 fn splunk_backend(server: &splunk_mock::FakeSplunk) -> Box<dyn Backend> {
     use gridpnt::backend::splunk::{Credentials, Splunk};
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: splunk_mock::TOKEN.into(),
         trust_server_certificate: false,
@@ -3095,6 +3115,7 @@ fn solr_agent_sessions_are_shape_only() {
     use gridpnt::backend::solr::{Credentials, Solr};
     let server = solr_mock::FakeSolr::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(solr_mock::TOKEN.into()),
         trust_server_certificate: false,
@@ -3252,6 +3273,7 @@ fn google_sheets_header_cells_never_reach_an_agent() {
     let server = spreadsheet_mock::FakeSheets::start();
     let open = |header: bool| {
         let access = Access {
+            tls: Default::default(),
             base_url: server.url(),
             auth: Auth::Google(GcpTokenSource::Bearer(spreadsheet_mock::TOKEN.into())),
             trust_server_certificate: false,
@@ -3288,6 +3310,7 @@ fn excel_online_header_cells_never_reach_an_agent() {
     use gridpnt::backend::excelonline::{Auth, Credentials, ExcelOnline};
     let server = spreadsheet_mock::FakeExcel::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         item: spreadsheet_mock::WORKBOOK.into(),
         auth: Auth::Token(spreadsheet_mock::TOKEN.into()),
@@ -3301,6 +3324,7 @@ fn salesforce_agent_sessions_are_shape_only() {
     use gridpnt::backend::salesforce::{Credentials, DEFAULT_API_VERSION, Salesforce, TokenSource};
     let server = salesforce_mock::FakeSalesforce::start();
     let creds = Credentials {
+        tls: Default::default(),
         instance_url: server.url(),
         api_version: DEFAULT_API_VERSION.into(),
         source: TokenSource::Fixed(salesforce_mock::TOKEN.into()),
@@ -3329,6 +3353,7 @@ fn firebase_keys_and_field_names_never_reach_an_agent() {
     use gridpnt::backend::firebase::{Auth, Credentials, Firebase};
     let server = firebase_mock::FakeFirebase::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         namespace: Some(firebase_mock::NAMESPACE.into()),
         auth: Auth::Google(GcpTokenSource::Bearer(firebase_mock::TOKEN.into())),
@@ -3667,6 +3692,7 @@ fn sparql_agent_sessions_are_shape_only() {
     use gridpnt::backend::sparql::{Credentials, Sparql};
     let server = sparql_mock::FakeSparql::start();
     let creds = Credentials {
+        tls: Default::default(),
         endpoint: server.endpoint(),
         authorization: Some(format!("Bearer {}", sparql_mock::TOKEN)),
         aws: None,

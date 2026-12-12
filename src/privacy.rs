@@ -310,10 +310,26 @@ fn scrub_backend_error(raw: &str) -> &'static str {
     if raw == "cancelled" {
         return "cancelled";
     }
-    // A refused certificate, from any backend: gridpnt's own wording, or
-    // rustls's where a backend passes the transport error on as it came.
-    if raw.starts_with(crate::backend::endpoint::CERTIFICATE_REFUSED) || raw.contains("invalid peer certificate") {
-        return "certificate refused: the server's certificate is not trusted on this machine";
+    // A refused certificate, from any backend, with its reason. The reason
+    // is read from rustls's error type where the TLS session failed, and
+    // reaches here only as the words `tls::Refusal::message` wrote
+    // (`tls::certificate_refusal`).
+    if let Some(refused) = crate::backend::tls::certificate_refusal(raw) {
+        use crate::backend::tls::Refusal;
+        return match refused {
+            Refusal::UnknownIssuer => {
+                "certificate refused: unknown issuer: the server's certificate is signed by no CA this connection trusts"
+            }
+            Refusal::NameMismatch => {
+                "certificate refused: name mismatch: the server's certificate is not for the name this connection expects"
+            }
+            Refusal::Expired => "certificate refused: expired: the server's certificate has expired",
+            Refusal::NotYetValid => "certificate refused: not yet valid: the server's certificate is not valid yet",
+            Refusal::Revoked => "certificate refused: revoked: the server's certificate was revoked",
+            Refusal::Untrusted => {
+                "certificate refused: not trusted: the server's certificate is not trusted on this machine"
+            }
+        };
     }
     if raw.starts_with("timed out after ") {
         return "query timed out and was cancelled";
@@ -3636,23 +3652,47 @@ mod audit_field_tests {
 mod tests {
     #[test]
     fn a_refused_certificate_is_named_as_one_from_any_backend() {
-        // DIST-003: ureq passes the platform verifier's refusal on as an
-        // I/O error; a backend that quotes it as it came, or gridpnt's own
-        // wording, must reach an agent as a certificate failure, never as
-        // a database or network error.
-        for raw in [
-            "cannot reach Loki at https://10.0.0.5:3100: io: invalid peer certificate: UnknownIssuer",
-            "request failed: io: invalid peer certificate: NotValidForName",
-            "certificate refused by Trino at https://db.example.com: io: invalid peer certificate: Expired",
+        // DIST-003: a refusal reaches an agent as a certificate failure
+        // with its reason, never as a database or network error. The
+        // reason is the one gridpnt's own wording names, which comes from
+        // rustls's error type; rustls's wording alone, from a path that
+        // passed it on as it came, is only `not trusted`.
+        for (raw, reason) in [
+            (
+                "cannot reach Loki at https://10.0.0.5:3100: io: certificate refused: unknown issuer",
+                "unknown issuer",
+            ),
+            (
+                "request failed: io: certificate refused: name mismatch",
+                "name mismatch",
+            ),
+            (
+                "certificate refused: expired (Trino at https://db.example.com); this connection does not trust its certificate",
+                "expired",
+            ),
+            (
+                "certificate refused: unknown issuer (PostgreSQL server certificate; set `ssl_ca` ...)",
+                "unknown issuer",
+            ),
+            (
+                "request failed: io: invalid peer certificate: UnknownIssuer",
+                "not trusted",
+            ),
         ] {
             let safe = SafeError::from_backend(raw, true);
             assert!(
-                safe.as_str().starts_with("certificate refused"),
+                safe.as_str().starts_with(&format!("certificate refused: {reason}:")),
                 "{raw} -> {}",
                 safe.as_str()
             );
             assert!(!safe.as_str().contains("10.0.0.5"), "{}", safe.as_str());
         }
+        // A failure that is not the certificate is not called one.
+        let other = SafeError::from_backend(
+            "cannot reach Loki at https://10.0.0.5:3100: io: connection refused",
+            true,
+        );
+        assert!(!other.as_str().contains("certificate"), "{}", other.as_str());
     }
 
     #[test]

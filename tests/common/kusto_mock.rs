@@ -108,6 +108,7 @@ impl FakeKusto {
 
     pub fn credentials(&self, auth: Auth) -> Credentials {
         Credentials {
+            tls: Default::default(),
             base_url: self.url.clone(),
             database: DATABASE.into(),
             auth,

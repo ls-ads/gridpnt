@@ -111,8 +111,11 @@ adds a gate), and it is asked for as a recognised one is, everywhere.
 `gridpnt status` says, for each connection, what the gate will do:
 `billed: yes` where every statement is asked for, `no` where none is,
 `unknown` for a host that needs marking, and `when a warehouse starts`
-for Snowflake and Databricks. CloudWatch Logs Insights is `yes` even with
-`billed = off`, since every query it runs is billed.
+for Snowflake and Databricks, where an agent without the `spend` power
+is refused any statement that would start a stopped warehouse.
+CloudWatch Logs Insights is `yes` even with `billed = off`, since every
+query it runs is billed. `billed` is always one of `yes`, `when a
+warehouse starts`, `unknown` and `no`.
 
 Firestore, Cosmos DB, DynamoDB, Azure Table storage and the Firebase
 Realtime Database declare no fields, so gridpnt learns a table's fields

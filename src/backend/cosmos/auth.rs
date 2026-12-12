@@ -35,6 +35,8 @@ pub struct Credentials {
     pub base_url: String,
     pub auth: Auth,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -70,6 +72,7 @@ impl Credentials {
             base_url,
             auth,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -203,6 +206,7 @@ mod tests {
         assert_eq!(default_port("[::1]"), 8081);
         assert_eq!(default_port("myaccount.documents.azure.com"), 443);
         let cfg = |host: &str| config::Cosmos {
+            tls: Default::default(),
             host: host.into(),
             port: None,
             database: None,

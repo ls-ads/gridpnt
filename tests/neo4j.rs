@@ -13,6 +13,7 @@ use neo4j_mock::{FakeNeo4j, GOOD_AUTH, SERVER_SECRET};
 
 fn open_with(server: &FakeNeo4j, authorization: Option<&str>, pins: &[String]) -> Neo4j {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         database: "neo4j".into(),
         authorization: authorization.map(str::to_string),
@@ -204,6 +205,7 @@ fn errors_carry_the_neo4j_status_code() {
     let mut missing = Neo4j::new(
         "graph".into(),
         Credentials {
+            tls: Default::default(),
             base_url: server.url.clone(),
             database: "nope".into(),
             authorization: None,
@@ -337,6 +339,7 @@ fn addresses_follow_the_plain_http_and_port_rules() {
     use gridpnt::config;
     let creds = |host: &str, port: Option<u16>, sslmode: Option<config::SslMode>| {
         let cfg = config::Neo4j {
+            tls: Default::default(),
             host: host.into(),
             port,
             user: None,

@@ -105,6 +105,7 @@ impl FakeCosmos {
 
     pub fn settings(&self, database: Option<&str>, container: Option<&str>, pins: &[&str]) -> config::Cosmos {
         config::Cosmos {
+            tls: Default::default(),
             host: self.url.clone(),
             port: None,
             database: database.map(str::to_string),
@@ -126,6 +127,7 @@ impl FakeCosmos {
     pub fn backend_with_tokens(&self, source: impl Fn() -> Result<String, String> + Send + Sync + 'static) -> Cosmos {
         let cfg = self.settings(Some("shop"), Some("people"), &[]);
         let creds = Credentials {
+            tls: Default::default(),
             base_url: self.url.clone(),
             auth: Auth::Entra(Box::new(source)),
             trust_server_certificate: false,

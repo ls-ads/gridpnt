@@ -14,6 +14,7 @@ use gridpnt::exec;
 
 fn open_pinned(server: &FakeGcp, pins: &[String]) -> Spanner {
     let access = Access {
+        tls: Default::default(),
         base_url: server.url.clone(),
         auth: Auth::Emulator(None),
         trust_server_certificate: false,

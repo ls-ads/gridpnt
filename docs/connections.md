@@ -210,8 +210,11 @@ Unless a database's page says otherwise:
 MySQL uses no TLS over a Unix socket, and Firebird has its own wire
 encryption (`wire_crypt`). Their pages explain.
 
-The PostgreSQL, MySQL, SQL Server, Cassandra, MongoDB and Redis
-connections also take:
+Every connection that uses TLS also takes these two: the ones over a
+database's own protocol (PostgreSQL, MySQL, SQL Server, Cassandra,
+MongoDB, Redis, Hive) and every one over HTTPS (ClickHouse, Trino,
+Elasticsearch and OpenSearch, Druid, the warehouses, the cloud services
+and the rest):
 
 | Setting | What it does |
 |---|---|
@@ -220,6 +223,13 @@ connections also take:
 
 PostgreSQL and MySQL take client certificates as well, in `sslcert` and
 `sslkey`; see their pages.
+
+A certificate that is refused stops the connection during the TLS
+handshake, before any password or query is sent, and is not retried. The
+error says `certificate refused:` and why: `unknown issuer` (no CA you
+trust signed it; name its CA in `ssl_ca`), `name mismatch` (it is for
+another name; set `tls_server_name`), `expired`, `not yet valid`,
+`revoked`, or `not trusted`.
 
 ## Proxies
 
@@ -234,7 +244,7 @@ and the other HTTP APIs.
 
 The proxy must be an HTTP proxy; SOCKS proxies are not supported. A proxy
 that inspects TLS works when its root certificate is in your operating
-system's trust store.
+system's trust store, or in the connection's `ssl_ca`.
 
 A connection can name its own proxy instead, in `proxy`:
 

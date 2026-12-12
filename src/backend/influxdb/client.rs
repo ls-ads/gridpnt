@@ -31,6 +31,8 @@ pub struct Credentials {
     pub base_url: String,
     pub authorization: Option<String>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -49,6 +51,7 @@ impl Credentials {
             base_url: endpoint::base_url("InfluxDB", &cfg.host, cfg.port, cfg.sslmode, port)?,
             authorization,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -62,7 +65,7 @@ pub(super) struct Client {
 impl Client {
     pub fn new(creds: Credentials) -> Self {
         Client {
-            agent: endpoint::agent(creds.trust_server_certificate),
+            agent: endpoint::agent(creds.trust_server_certificate, &creds.tls),
             creds: Arc::new(creds),
         }
     }

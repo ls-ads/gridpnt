@@ -254,7 +254,9 @@ remote host gridpnt does not recognise, which an agent cannot query
 without the `spend` power until you mark it `billed = off`. CloudWatch
 Logs Insights is `yes` whatever `billed` says, since its backend warns
 before every query, and Snowflake and Databricks say `when a warehouse
-starts`: what `status` says is what the gate does. Without `TARGET` it covers every connection. With `--json` it
+starts`: what `status` says is what the gate does. `billed` is always
+one of `yes`, `when a warehouse starts`, `unknown` and `no`. Without
+`TARGET` it covers every connection. With `--json` it
 prints what the MCP tool `status` returns; an agent gets its own powers
 there, and you, at the command line, hold them all.
 ### `gridpnt erd show`

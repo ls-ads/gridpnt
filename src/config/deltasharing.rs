@@ -15,7 +15,7 @@
 
 use std::path::PathBuf;
 
-use super::{Kind, Section, SslMode, expand_home, parse_sslmode};
+use super::{Kind, Section, SslMode, TlsTrust, expand_home, parse_sslmode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeltaSharing {
@@ -26,6 +26,8 @@ pub struct DeltaSharing {
     /// The share to read.
     pub share: String,
     pub sslmode: Option<SslMode>,
+    /// The CA file and server name to check the sharing server against. (DB-039)
+    pub tls: TlsTrust,
 }
 
 pub(super) fn connection(section: &Section) -> Result<Kind, String> {
@@ -51,5 +53,6 @@ pub(super) fn connection(section: &Section) -> Result<Kind, String> {
         endpoint,
         share: setting("share").ok_or_else(|| format!("connection [{name}] needs `share = <name>`"))?,
         sslmode: parse_sslmode(name, setting("sslmode"))?,
+        tls: super::tls_trust(section)?,
     }))
 }

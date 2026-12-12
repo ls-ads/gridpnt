@@ -299,3 +299,79 @@ fn status_says_whether_each_connection_is_billed() {
         String::from_utf8_lossy(&text.stdout)
     );
 }
+
+/// `billed` is always one of the listed values (`BilledStatus::ALL`), for
+/// every kind of connection and every `billed` setting, and each listed
+/// value is one some connection gets. Nothing is opened; the run is kept
+/// to the test's own folder, with no program on PATH. (SAFE-008, IFACE-024)
+#[test]
+fn status_billed_is_only_ever_a_listed_value() {
+    use gridpnt::backend::billing::BilledStatus;
+    let dir = Dir::new("status-billed-values");
+    let config = dir.0.join("gridpnt");
+    let empty_path = dir.0.join("bin");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&empty_path).unwrap();
+    let kinds = [
+        "type = postgres\nhost = 10.0.0.5\ndatabase = app",
+        "type = postgres\nhost = db.example.com\ndatabase = app",
+        "type = postgres\nhost = abc.dsql.us-east-1.on.aws\ndatabase = app",
+        "type = mysql\nhost = db.example.com",
+        "type = mssql\nhost = ws-ondemand.sql.azuresynapse.net\ndatabase = d",
+        "type = redis\nhost = cache.example.com",
+        "type = mongodb\nhost = db.example.com",
+        "type = cassandra\nhost = cassandra.us-east-1.amazonaws.com",
+        "type = libsql\nhost = mydb-org.turso.io",
+        "type = sqlite\npath = /nowhere/app.db",
+        "type = cloudwatchlogs\nregion = us-east-1",
+        "type = snowflake\naccount = acct\nwarehouse = WH",
+        "type = databricks\nhost = https://adb-1.azuredatabricks.net\nwarehouse = wh1",
+        "type = bigquery\nproject = p",
+        "type = athena\nregion = us-east-1",
+        "type = clickhouse\nhost = https://ch.example.com",
+        "type = trino\nhost = https://trino.example.com",
+    ];
+    let mut ini = String::new();
+    for (n, kind) in kinds.iter().enumerate() {
+        for (m, billed) in ["", "billed = on\n", "billed = off\n"].iter().enumerate() {
+            ini.push_str(&format!("[c{n}_{m}]\n{kind}\n{billed}"));
+        }
+    }
+    fs::write(config.join("connections.ini"), ini).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    command.env_clear();
+    // Windows needs its own folder named to start a program at all.
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    let out = command
+        .args(["status", "--json"])
+        .env("PATH", &empty_path)
+        .env("HOME", &dir.0)
+        .env("USERPROFILE", &dir.0)
+        .env("APPDATA", &dir.0)
+        .env("LOCALAPPDATA", &dir.0)
+        .env("XDG_CONFIG_HOME", &dir.0)
+        .env("XDG_CACHE_HOME", &dir.0)
+        .env("XDG_STATE_HOME", &dir.0)
+        .env("XDG_DATA_HOME", &dir.0)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let all: Json = serde_json::from_slice(&out.stdout).unwrap();
+    let listed: Vec<&str> = BilledStatus::ALL.iter().map(|s| s.as_str()).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let connections = all["connections"].as_array().unwrap();
+    assert_eq!(connections.len(), kinds.len() * 3, "{all}");
+    for connection in connections {
+        let billed = connection["billed"].as_str().unwrap_or_else(|| panic!("{connection}"));
+        assert!(
+            listed.contains(&billed),
+            "`billed: {billed}` is not a listed value: {connection}"
+        );
+        seen.insert(billed);
+    }
+    for value in listed {
+        assert!(seen.contains(value), "no connection says `billed: {value}`");
+    }
+}

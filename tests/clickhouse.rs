@@ -20,6 +20,7 @@ use serde_json::{Value as Json, json};
 
 fn creds(url: &str) -> Credentials {
     Credentials {
+        tls: Default::default(),
         base_url: url.to_string(),
         user: "analyst".into(),
         password: Some("ch-test-key".into()),

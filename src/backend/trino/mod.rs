@@ -30,7 +30,6 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::Value as Json;
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig};
 
 use super::cloud_auth::base64_encode;
 use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
@@ -92,6 +91,8 @@ pub struct Credentials {
     pub role: Option<String>,
     pub dialect: HeaderDialect,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -137,6 +138,7 @@ impl Credentials {
             role: cfg.role.clone(),
             dialect,
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -252,21 +254,16 @@ pub struct Trino {
 
 impl Trino {
     pub fn new(label: String, creds: Credentials, pins: &[String]) -> Self {
-        let tls = if creds.trust_server_certificate {
-            TlsConfig::builder().disable_verification(true).build()
-        } else {
-            TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build()
-        };
-        let agent = Agent::new_with_config(
+        let agent = crate::backend::tls::http::agent(
             Agent::config_builder()
                 // The proxy the definition names, never one an allowed
                 // connection's environment would choose (IFACE-023).
                 .proxy(crate::backend::proxy::for_agent())
-                .tls_config(tls)
                 .timeout_global(Some(Duration::from_secs(60)))
                 .http_status_as_error(false)
-                .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
-                .build(),
+                .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION"))),
+            creds.trust_server_certificate,
+            &creds.tls,
         );
         let pins = pins
             .iter()
@@ -547,14 +544,14 @@ impl Trino {
             Ok(resp) => resp,
             // A refused certificate is not transient: asking again gets the
             // same certificate.
-            Err(e) if crate::backend::endpoint::certificate_refused(&e) => {
-                return Err(format!(
-                    "{} by Trino at {}: {e}; the operating system's trust store does not trust it",
-                    crate::backend::endpoint::CERTIFICATE_REFUSED,
-                    self.creds.base_url
-                ));
-            }
             Err(e) => {
+                if let Some(refused) = crate::backend::endpoint::certificate_refused(&e) {
+                    return Err(format!(
+                        "{} (Trino at {}); this connection does not trust its certificate",
+                        refused.message(),
+                        self.creds.base_url
+                    ));
+                }
                 self.running.transient_failure.store(true, Ordering::SeqCst);
                 return Err(format!("cannot reach Trino at {}: {e}", self.creds.base_url));
             }

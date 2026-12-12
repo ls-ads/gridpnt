@@ -101,6 +101,7 @@ fn no_mcp_error_carries_a_remote_address() {
     use gridpnt::backend::firebase::{Auth, Credentials, Firebase};
     let dir = Dir::new("credentials-remote");
     let creds = Credentials {
+        tls: Default::default(),
         base_url: "http://127.0.0.1:9".into(),
         namespace: Some("unreachable-ns".into()),
         auth: Auth::Google(GcpTokenSource::Bearer("unused".into())),
@@ -133,6 +134,7 @@ fn no_mcp_error_carries_a_remote_address() {
     // says where it could not reach) is reported without it.
     use gridpnt::backend::clickhouse::{ClickHouse, Credentials as ClickHouseCredentials};
     let creds = ClickHouseCredentials {
+        tls: Default::default(),
         base_url: "http://127.0.0.1:9".into(),
         user: "default".into(),
         password: None,

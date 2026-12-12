@@ -16,6 +16,7 @@ use solr_mock::{FakeSolr, SERVER_SECRET, TOKEN, pairs, params};
 
 fn open_with(server: &FakeSolr, collection: Option<&str>, pins: &[&str]) -> Solr {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(TOKEN.to_string()),
         trust_server_certificate: false,
@@ -204,6 +205,7 @@ fn errors_carry_a_fixed_prefix() {
     let error = exec::run_within(&mut solr, "SELECT * FROM nope", &limits(4)).unwrap_err();
     assert!(error.starts_with("[Solr not_found] "), "{error}");
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some("Bearer wrong".into()),
         trust_server_certificate: false,

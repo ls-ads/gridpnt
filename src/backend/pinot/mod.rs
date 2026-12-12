@@ -243,6 +243,7 @@ mod tests {
     #[test]
     fn previews_always_say_how_many_rows_they_want() {
         let creds = Credentials {
+            tls: Default::default(),
             broker_url: "http://127.0.0.1:1".into(),
             controller_url: None,
             authorization: None,

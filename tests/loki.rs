@@ -15,6 +15,7 @@ use loki_mock::{FakeLoki, TOKEN};
 
 fn open_with(server: &FakeLoki, auth: &str, tenant: Option<&str>, pins: &[&str]) -> Loki {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(auth.to_string()),
         tenant: tenant.map(str::to_string),

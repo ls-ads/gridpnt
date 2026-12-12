@@ -14,6 +14,7 @@ use search_mock::{FakeSearch, SERVER_SECRET};
 
 fn open(server: &FakeSearch, engine: SearchEngine, auth: Auth, pins: &[String]) -> Search {
     let creds = Credentials {
+        tls: Default::default(),
         engine,
         base_url: server.url.clone(),
         auth,

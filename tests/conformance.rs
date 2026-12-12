@@ -556,6 +556,7 @@ fn databricks_passes_conformance() {
     });
 
     let creds = Credentials {
+        tls: Default::default(),
         host: format!("http://127.0.0.1:{port}"),
         source: TokenSource::Fixed("test-token".into()),
     };
@@ -804,6 +805,7 @@ impl ConformanceFixture for SnowflakeFixture {
 fn snowflake_passes_conformance() {
     let server = FakeSnowflake::start();
     let creds = SfCredentials {
+        tls: Default::default(),
         host: server.url.clone(),
         source: SfTokenSource::Pat("sf-conf-pat".into()),
         warehouse: Some("COMPUTE_WH".into()),
@@ -859,6 +861,7 @@ impl ConformanceFixture for ClickHouseFixture {
 fn clickhouse_passes_conformance() {
     let server = FakeClickHouse::start();
     let creds = ChCredentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         user: "default".into(),
         password: None,
@@ -913,6 +916,7 @@ impl ConformanceFixture for BigQueryFixture {
 fn bigquery_passes_conformance() {
     let server = FakeBigQuery::start();
     let creds = BqCredentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         project: "demo-proj".into(),
         location: Some("US".into()),
@@ -968,6 +972,7 @@ impl ConformanceFixture for TrinoFixture {
 fn trino_passes_conformance() {
     let server = FakeTrino::start();
     let creds = TrinoCredentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         user: "analyst".into(),
         auth: TrinoAuth::None,
@@ -1026,6 +1031,7 @@ fn athena_passes_conformance() {
     let server = FakeAthena::start();
     let host_header = server.url.trim_start_matches("http://").to_string();
     let creds = AthenaCredentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         host_header,
         region: "us-east-1".into(),
@@ -1090,6 +1096,7 @@ impl ConformanceFixture for LibSqlFixture {
 fn libsql_passes_conformance() {
     let server = FakeLibSql::start();
     let creds = LibSqlCredentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         auth_token: Some("turso-conf-token".into()),
         trust_server_certificate: false,
@@ -1146,6 +1153,7 @@ fn redshift_passes_conformance() {
     let server = FakeRedshift::start();
     let host_header = server.url.trim_start_matches("http://").to_string();
     let creds = RedshiftCredentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         host_header,
         region: "us-east-1".into(),
@@ -1244,6 +1252,7 @@ impl SearchFixture {
     fn start(engine: SearchEngine) -> Self {
         let server = FakeSearch::start();
         let creds = SearchCredentials {
+            tls: Default::default(),
             engine,
             base_url: server.url.clone(),
             auth: SearchAuth::None,
@@ -1575,6 +1584,7 @@ impl ConformanceFixture for Neo4jFixture {
 fn neo4j_passes_conformance() {
     let server = neo4j_mock::FakeNeo4j::start();
     let creds = Neo4jCredentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         database: "neo4j".into(),
         authorization: None,
@@ -1684,6 +1694,7 @@ fn dynamodb_passes_conformance() {
 
     let server = dynamodb_mock::FakeDynamo::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url.clone(),
         region: "us-east-1".into(),
         aws: AwsCredentials {
@@ -1743,6 +1754,7 @@ fn d1_passes_conformance() {
 
     let server = d1_mock::FakeD1::start();
     let creds = Credentials {
+        tls: Default::default(),
         database_url: server.database_url(),
         authorization: Some(format!("Bearer {}", d1_mock::TOKEN)),
         trust_server_certificate: false,
@@ -1981,6 +1993,7 @@ fn spanner_passes_conformance() {
 
     let server = gcp_mock::FakeGcp::start();
     let access = Access {
+        tls: Default::default(),
         base_url: server.url.clone(),
         auth: Auth::Emulator(None),
         trust_server_certificate: false,
@@ -2063,6 +2076,7 @@ fn firestore_passes_conformance() {
 
     let server = gcp_mock::FakeGcp::start();
     let access = Access {
+        tls: Default::default(),
         base_url: server.url.clone(),
         auth: Auth::Emulator(Some("Bearer owner")),
         trust_server_certificate: false,
@@ -2123,6 +2137,7 @@ fn druid_passes_conformance() {
 
     let server = druid_mock::FakeDruid::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(druid_mock::AUTH.into()),
         trust_server_certificate: false,
@@ -2177,6 +2192,7 @@ fn pinot_passes_conformance() {
 
     let server = pinot_mock::FakePinot::start();
     let creds = Credentials {
+        tls: Default::default(),
         broker_url: server.url(),
         controller_url: Some(server.url()),
         authorization: Some(pinot_mock::AUTH.into()),
@@ -2233,6 +2249,7 @@ fn dremio_passes_conformance() {
 
     let server = dremio_mock::FakeDremio::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         project_id: None,
         token: Some(dremio_mock::PAT.into()),
@@ -2404,6 +2421,7 @@ fn prometheus_passes_conformance() {
 
     let server = prometheus_mock::FakePrometheus::start();
     let creds = Credentials {
+        tls: Default::default(),
         engine: "Prometheus",
         base_url: server.url(),
         authorization: Some(prometheus_mock::TOKEN.into()),
@@ -2481,6 +2499,7 @@ fn loki_passes_conformance() {
 
     let server = loki_mock::FakeLoki::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(loki_mock::TOKEN.into()),
         tenant: None,
@@ -2554,6 +2573,7 @@ fn victorialogs_passes_conformance() {
 
     let server = victorialogs_mock::FakeVictoriaLogs::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(victorialogs_mock::TOKEN.into()),
         tenant: None,
@@ -2661,6 +2681,7 @@ fn cloudwatch_logs_passes_conformance() {
 
     let server = cloudwatchlogs_mock::FakeCloudWatch::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         region: "us-east-1".into(),
         aws: AwsCredentials {
@@ -2742,6 +2763,7 @@ fn splunk_passes_conformance() {
 
     let server = splunk_mock::FakeSplunk::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: splunk_mock::TOKEN.into(),
         trust_server_certificate: false,
@@ -2802,6 +2824,7 @@ fn questdb_passes_conformance() {
 
     let server = questdb_mock::FakeQuestDb::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(questdb_mock::AUTH.into()),
         trust_server_certificate: false,
@@ -2862,6 +2885,7 @@ fn influxdb_passes_conformance() {
 
     let server = influxdb_mock::FakeInflux::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(influxdb_mock::AUTH.into()),
         trust_server_certificate: false,
@@ -2972,6 +2996,7 @@ fn document_store(
     use gridpnt::backend::docstore::{Credentials, DocStore};
     use gridpnt::config::{DocumentStore, SurrealAuthLevel};
     let creds = Credentials {
+        tls: Default::default(),
         store,
         base_url: url,
         namespace: (store == DocumentStore::SurrealDb).then(|| "test".into()),
@@ -3073,6 +3098,7 @@ fn couchbase_passes_conformance() {
     use gridpnt::backend::couchbase::{Couchbase, Credentials};
     let server = couchbase_mock::FakeCouchbase::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(couchbase_mock::AUTH.into()),
         query_context: None,
@@ -3103,6 +3129,7 @@ fn neptune_passes_conformance() {
     use gridpnt::backend::neptune::{Credentials, Neptune};
     let server = neptune_mock::FakeNeptune::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         aws: None,
         trust_server_certificate: false,
@@ -3134,6 +3161,7 @@ fn vector_stores_pass_conformance() {
     use gridpnt::config::VectorEngine;
     let server = vector_mock::FakeVector::start();
     let creds = Credentials {
+        tls: Default::default(),
         engine: VectorEngine::Qdrant,
         base_url: server.url(),
         key: Some(vector_mock::KEY.into()),
@@ -3223,6 +3251,7 @@ fn solr_passes_conformance() {
 
     let server = solr_mock::FakeSolr::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(solr_mock::TOKEN.into()),
         trust_server_certificate: false,
@@ -3552,6 +3581,7 @@ fn google_sheets_passes_conformance() {
 
     let server = spreadsheet_mock::FakeSheets::start();
     let access = Access {
+        tls: Default::default(),
         base_url: server.url(),
         auth: Auth::Google(GcpTokenSource::Bearer(spreadsheet_mock::TOKEN.into())),
         trust_server_certificate: false,
@@ -3567,6 +3597,7 @@ fn excel_online_passes_conformance() {
 
     let server = spreadsheet_mock::FakeExcel::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         item: spreadsheet_mock::WORKBOOK.into(),
         auth: Auth::Token(spreadsheet_mock::TOKEN.into()),
@@ -3637,6 +3668,7 @@ fn salesforce_passes_conformance() {
 
     let server = salesforce_mock::FakeSalesforce::start();
     let creds = Credentials {
+        tls: Default::default(),
         instance_url: server.url(),
         api_version: DEFAULT_API_VERSION.into(),
         source: TokenSource::Fixed(salesforce_mock::TOKEN.into()),
@@ -3714,6 +3746,7 @@ fn firebase_realtime_database_passes_conformance() {
 
     let server = firebase_mock::FakeFirebase::start();
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         namespace: Some(firebase_mock::NAMESPACE.into()),
         auth: Auth::Google(GcpTokenSource::Bearer(firebase_mock::TOKEN.into())),
@@ -3813,6 +3846,7 @@ fn delta_sharing_passes_conformance() {
     let files = std::collections::HashMap::from([("people".to_string(), std::fs::read(&file).unwrap())]);
     let server = deltasharing_mock::FakeSharing::start(files);
     let creds = Credentials {
+        tls: Default::default(),
         endpoint: server.endpoint(),
         authorization: format!("Bearer {}", deltasharing_mock::TOKEN),
         share: "sales".into(),
@@ -3935,6 +3969,7 @@ fn sparql_passes_conformance() {
 
     let server = sparql_mock::FakeSparql::start();
     let creds = Credentials {
+        tls: Default::default(),
         endpoint: server.endpoint(),
         authorization: Some(format!("Bearer {}", sparql_mock::TOKEN)),
         aws: None,

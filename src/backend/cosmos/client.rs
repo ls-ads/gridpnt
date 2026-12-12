@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value as Json, json};
 use ureq::Agent;
 use ureq::http::Response;
-use ureq::tls::{RootCerts, TlsConfig};
 
 use super::auth::{self, Auth, Credentials};
 use super::rows::{self, Grid};
@@ -95,21 +94,17 @@ pub(super) struct Client {
 
 impl Client {
     pub fn new(creds: Credentials) -> Self {
-        let tls = TlsConfig::builder()
-            .root_certs(RootCerts::PlatformVerifier)
-            .disable_verification(creds.trust_server_certificate)
-            .build();
-        let agent = Agent::new_with_config(
+        let agent = crate::backend::tls::http::agent(
             Agent::config_builder()
                 // The proxy the definition names, never one an allowed
                 // connection's environment would choose (IFACE-023).
                 .proxy(crate::backend::proxy::for_agent())
-                .tls_config(tls)
                 .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
                 // A redirect could carry a signature or token to another host.
                 .max_redirects(0)
-                .http_status_as_error(false)
-                .build(),
+                .http_status_as_error(false),
+            creds.trust_server_certificate,
+            &creds.tls,
         );
         Client {
             agent,

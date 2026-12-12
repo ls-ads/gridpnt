@@ -535,7 +535,8 @@ fn postgresql_protocol_engines_browse_and_query_with_their_own_catalogs() {
 // DB-040: ParadeDB's `@@@` search is a read, and AGE's graph schema lists
 // its label tables. AGE takes Cypher only as a dollar-quoted string, which
 // the guard refuses (dollar quotes read differently across databases), so
-// Cypher through `cypher()` is refused before it reaches the server.
+// Cypher through `cypher()` is refused before it reaches the server, with
+// one sentence saying gridpnt does not run AGE's graph queries.
 #[test]
 fn paradedb_search_and_age_cypher_are_reads() {
     let (_server, mut parade) = open_shaped("paradedb", pg_mock::Shape::ParadeDb);
@@ -555,7 +556,12 @@ fn paradedb_search_and_age_cypher_are_reads() {
         "SELECT * FROM cypher('social', $$ MATCH (n:Person) RETURN n $$) AS (n agtype)",
     )
     .unwrap_err();
-    assert!(error.contains("dollar-quoted"), "{error}");
+    assert!(
+        error.contains(
+            "gridpnt runs Apache AGE for browsing and plain SQL only, and does not run cypher() graph queries"
+        ),
+        "{error}"
+    );
     // A label's rows still read as plain SQL.
     assert_eq!(exec::run(&mut age, "SELECT 1").unwrap().rows.len(), 1);
 }

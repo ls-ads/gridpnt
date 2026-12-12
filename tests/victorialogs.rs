@@ -15,6 +15,7 @@ use victorialogs_mock::{FakeVictoriaLogs, TOKEN};
 
 fn open_with(server: &FakeVictoriaLogs, auth: &str, tenant: Option<(u32, u32)>, pins: &[&str]) -> VictoriaLogs {
     let creds = Credentials {
+        tls: Default::default(),
         base_url: server.url(),
         authorization: Some(auth.to_string()),
         tenant,

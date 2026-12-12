@@ -22,7 +22,6 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::Value as Json;
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig};
 
 use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
 use crate::config::{self, SslMode};
@@ -46,6 +45,8 @@ pub struct Credentials {
     pub password: Option<String>,
     pub database: Option<String>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: crate::config::TlsTrust,
 }
 
 impl Credentials {
@@ -66,6 +67,7 @@ impl Credentials {
             password,
             database: cfg.database.clone(),
             trust_server_certificate: cfg.trust_server_certificate,
+            tls: cfg.tls.clone(),
         })
     }
 }
@@ -116,20 +118,15 @@ pub struct ClickHouse {
 
 impl ClickHouse {
     pub fn new(label: String, creds: Credentials, pins: &[String]) -> Self {
-        let tls = if creds.trust_server_certificate {
-            TlsConfig::builder().disable_verification(true).build()
-        } else {
-            TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build()
-        };
-        let agent = Agent::new_with_config(
+        let agent = crate::backend::tls::http::agent(
             Agent::config_builder()
                 // The proxy the definition names, never one an allowed
                 // connection's environment would choose (IFACE-023).
                 .proxy(crate::backend::proxy::for_agent())
-                .tls_config(tls)
                 .http_status_as_error(false)
-                .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
-                .build(),
+                .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION"))),
+            creds.trust_server_certificate,
+            &creds.tls,
         );
         let pins = pins
             .iter()

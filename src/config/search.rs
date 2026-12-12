@@ -13,7 +13,7 @@
 //! `OPENSEARCH_` equivalents) or, for OpenSearch with `auth = aws`, from AWS.
 //! Elasticsearch has no `auth = aws`: Amazon's managed service has no ES|QL.
 
-use super::{Kind, Section, SslMode, optional_bool, parse_pins, parse_sslmode};
+use super::{Kind, Section, SslMode, TlsTrust, optional_bool, parse_pins, parse_sslmode};
 
 /// The two engines share the REST API for browsing but query in different
 /// languages: ES|QL for Elasticsearch, SQL for OpenSearch.
@@ -69,6 +69,8 @@ pub struct Search {
     pub aws_service: String,
     pub sslmode: Option<SslMode>,
     pub trust_server_certificate: bool,
+    /// The CA file and server name to check the server against. (DB-039)
+    pub tls: TlsTrust,
     /// Index, alias or data stream names (patterns allowed) to list instead
     /// of everything in the cluster.
     pub pins: Vec<String>,
@@ -132,6 +134,7 @@ pub(super) fn connection(section: &Section, engine: SearchEngine) -> Result<Kind
         aws_service,
         sslmode: parse_sslmode(name, setting("sslmode"))?,
         trust_server_certificate: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+        tls: super::tls_trust(section)?,
         pins: parse_pins(section.get("pin")),
     }))
 }
