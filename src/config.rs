@@ -20,6 +20,7 @@
 
 mod azuremonitor;
 mod azuretable;
+mod bound;
 mod cassandra;
 mod cloudwatchlogs;
 mod cosmos;
@@ -61,6 +62,7 @@ mod tdengine;
 mod vector;
 pub use azuremonitor::{AzureMonitor, MonitorTarget};
 pub use azuretable::AzureTable;
+pub use bound::{Unbound, anchor_paths, refuse_unbound_target, targets_from_environment};
 mod victorialogs;
 pub use cassandra::{Cassandra, CqlFlavor};
 pub use cloudwatchlogs::CloudWatchLogs;
@@ -1893,10 +1895,19 @@ pub fn own_connections_file() -> Result<PathBuf, String> {
         .map_err(|why| format!("the operating system did not say where your own connections.ini is ({why})"))
 }
 
-/// The connections in `path`; none if it does not exist.
+/// The connections in `path`; none if it does not exist. An allowed
+/// connection's relative file paths are read from the folder `path` is in,
+/// not the one gridpnt was started in (`bound::anchor_paths`).
 pub fn load_connections_from(path: &Path) -> Result<Vec<Connection>, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => connections(&parse_ini(&text)).map_err(|e| format!("{}: {e}", path.display())),
+        Ok(text) => {
+            let mut found = connections(&parse_ini(&text)).map_err(|e| format!("{}: {e}", path.display()))?;
+            let folder = path.parent().unwrap_or(Path::new(""));
+            for connection in &mut found {
+                anchor_paths(connection, folder);
+            }
+            Ok(found)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(format!("cannot read {}: {error}", path.display())),
     }

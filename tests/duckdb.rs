@@ -553,10 +553,12 @@ fn mcp_and_lsp_open_paths_and_named_connections() {
     fs::write(&csv, "id\n17\n").unwrap();
     let config = dir.0.join("gridpnt");
     fs::create_dir(&config).unwrap();
+    // An allowed connection's relative path is read from the folder its
+    // connections.ini is in (IFACE-009).
     fs::write(
         config.join("connections.ini"),
-        "[named-db]\ntype = duckdb\npath = unexpected.ext\nallow = queries\n\
-         [named-csv]\ntype = duckdb\npath = people.csv\nallow = queries\n",
+        "[named-db]\ntype = duckdb\npath = ../unexpected.ext\nallow = queries\n\
+         [named-csv]\ntype = duckdb\npath = ../people.csv\nallow = queries\n",
     )
     .unwrap();
 
