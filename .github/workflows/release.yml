@@ -44,7 +44,7 @@ jobs:
             rustflags: -C target-feature=+crt-static
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install Rust
         run: rustup update stable && rustup default stable && rustup component add rustfmt clippy
       - name: Format
@@ -93,7 +93,7 @@ jobs:
           Copy-Item "${{ matrix.binary }}", "LICENSE", "README.md", "man\gridpnt.1" "dist\$name\"
           Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
       - name: Upload archive
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-${{ matrix.target }}
           path: dist/gridpnt-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.ext }}
@@ -109,9 +109,9 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Download release archives
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: release-*
           merge-multiple: true
@@ -122,7 +122,7 @@ jobs:
           sha256sum gridpnt-* | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: dist/gridpnt-*
       - name: Create GitHub Release
