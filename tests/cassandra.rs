@@ -267,3 +267,29 @@ fn the_command_line_confirms_with_yes() {
     assert_eq!(server.queries().len(), 1);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// DB-036: a `type = ycql` connection reaches YugabyteDB's YCQL through the
+// CQL backend, against YugabyteDB-shaped replies (its release version and
+// its own `system_platform` keyspace, hidden like Cassandra's system ones).
+#[test]
+fn yugabytedb_ycql_runs_through_the_cql_backend() {
+    let server = FakeCql::start();
+    server.as_yugabyte();
+    let parsed = config::connections(&config::parse_ini(&format!(
+        "[ycql]\ntype = ycql\nhost = 127.0.0.1\nport = {}\nsslmode = disable\n",
+        server.port
+    )))
+    .unwrap();
+    let config::Kind::Cassandra(cfg) = &parsed[0].kind else {
+        panic!("ycql is not a CQL connection")
+    };
+    assert_eq!(cfg.flavor, CqlFlavor::Ycql);
+    let mut ycql = Cassandra::from_config("ycql".into(), cfg).unwrap();
+    let release = exec::run(&mut ycql, "SELECT release_version FROM system.local").unwrap();
+    assert_eq!(release.rows[0][0], gridpnt::backend::Value::Text("3.9-SNAPSHOT".into()));
+    let keyspaces: Vec<String> = ycql.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
+    assert_eq!(keyspaces, ["sales", "shop"]);
+    let tables = ycql.children(&["shop".into()]).unwrap();
+    assert!(tables.iter().any(|n| n.name == "people"));
+    assert!(exec::run(&mut ycql, "DELETE FROM shop.people WHERE id = 1").is_err());
+}

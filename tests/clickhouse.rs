@@ -155,3 +155,68 @@ fn mcp_privacy_scrubs_clickhouse_errors_profiles_safely_and_lsp_completes() {
         .collect();
     assert!(labels.contains(&"id") && labels.contains(&"name"), "{labels:?}");
 }
+
+/// The `query_id` the backend gave the most recent slow query.
+fn slow_query_id(server: &FakeClickHouse, before: usize) -> String {
+    let reqs = server.requests.lock().unwrap();
+    let req = reqs[before..]
+        .iter()
+        .rev()
+        .find(|r| r.sql.contains("slow_query"))
+        .expect("slow query reached the server");
+    let qs = req.target.split_once('?').map(|(_, q)| q).unwrap_or("");
+    qs.split('&')
+        .find_map(|kv| kv.strip_prefix("query_id="))
+        .expect("slow query carries a query_id")
+        .to_string()
+}
+
+// DB-011, SAFE-005: cancel and timeout both send KILL QUERY for the running
+// query's own id, not just stop waiting for it.
+#[test]
+fn cancel_and_timeout_send_kill_query_for_the_running_id() {
+    use gridpnt::backend::Limits;
+    use std::time::Duration;
+
+    let server = FakeClickHouse::start();
+    let mut ch = ClickHouse::new("ch-kill".into(), creds(&server.url), &[]);
+
+    // Cancel once the slow query has reached the server.
+    let cancel = ch.canceller();
+    let seen = std::sync::Arc::clone(&server.requests);
+    let killer = std::thread::spawn(move || {
+        while !seen.lock().unwrap().iter().any(|r| r.sql.contains("slow_query")) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        cancel();
+    });
+    let err = exec::run(&mut ch, "SELECT slow_query").unwrap_err();
+    killer.join().unwrap();
+    assert_eq!(err, "cancelled");
+    let cancelled_id = slow_query_id(&server, 0);
+    assert!(
+        server.killed_ids.lock().unwrap().contains(&cancelled_id),
+        "cancel must KILL QUERY {cancelled_id}"
+    );
+
+    let short = Limits {
+        row_cap: 10,
+        timeout: Duration::from_millis(600),
+    };
+    let before = server.requests.lock().unwrap().len();
+    let err = exec::run_within(&mut ch, "SELECT slow_query", &short).unwrap_err();
+    assert!(err.starts_with("timed out"), "{err}");
+    let timed_out_id = slow_query_id(&server, before);
+    assert_ne!(timed_out_id, cancelled_id, "each query gets its own id");
+    // The kill is sent before the error returns, but give the mock a moment
+    // to record it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !server.killed_ids.lock().unwrap().contains(&timed_out_id) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timeout must KILL QUERY {timed_out_id}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

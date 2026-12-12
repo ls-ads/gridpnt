@@ -486,3 +486,97 @@ fn a_refused_certificate_is_reported_as_one_and_never_retried() {
     let safe = gridpnt::privacy::SafeError::from_backend(&err, true);
     assert!(safe.as_str().contains("certificate"), "{}", safe.as_str());
 }
+
+/// The id of the slow query: the first nextUri touched after its POST.
+fn slow_query_id(server: &FakeTrino, before: usize) -> String {
+    let reqs = requests_since(server, before);
+    let post = reqs
+        .iter()
+        .position(|r| r.method == "POST" && r.sql.contains("slow_query"))
+        .unwrap_or_else(|| panic!("the slow query was posted: {reqs:?}"));
+    let next = reqs[post + 1..]
+        .iter()
+        .find(|r| r.path.starts_with("/v1/statement/executing/"))
+        .expect("the slow query's nextUri was touched");
+    next.path.split('/').nth(4).unwrap_or("").to_string()
+}
+
+/// Waits briefly for a DELETE of the given query's nextUri, and returns it.
+fn delete_for(server: &FakeTrino, before: usize, id: &str) -> RecordedRequest {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let found = requests_since(server, before)
+            .into_iter()
+            .find(|r| r.method == "DELETE" && r.path.starts_with(&format!("/v1/statement/executing/{id}/")));
+        if let Some(r) = found {
+            return r;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "DELETE of {id}'s nextUri never reached the server: {:?}",
+            requests_since(server, before)
+                .iter()
+                .map(|r| (&r.method, &r.path, &r.sql))
+                .collect::<Vec<_>>()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Cancel and timeout both DELETE the running query's nextUri, speaking
+/// the connection's own header dialect. (DB-013, SAFE-005)
+fn assert_cancel_and_timeout_delete_next_uri(dialect: HeaderDialect) {
+    use gridpnt::backend::Limits;
+    use std::time::Duration;
+
+    let server = FakeTrino::start();
+    let mut tr = Trino::new("tr-cancel".into(), creds(&server.url, dialect), &[]);
+    let user_of = |r: &RecordedRequest| match dialect {
+        HeaderDialect::Trino => r.user_header.clone(),
+        HeaderDialect::Presto => r.presto_user_header.clone(),
+    };
+
+    let before = server.requests.lock().unwrap().len();
+    // Cancel once the slow query itself is running, not while the read-only
+    // transaction is still starting.
+    let cancel = tr.canceller();
+    let seen = std::sync::Arc::clone(&server.requests);
+    let killer = std::thread::spawn(move || {
+        while !seen.lock().unwrap()[before..]
+            .iter()
+            .any(|r| r.method == "POST" && r.sql.contains("slow_query"))
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        cancel();
+    });
+    let err = exec::run(&mut tr, "SELECT slow_query").unwrap_err();
+    killer.join().unwrap();
+    assert_eq!(err, "cancelled");
+    let cancelled = slow_query_id(&server, before);
+    let delete = delete_for(&server, before, &cancelled);
+    assert_eq!(user_of(&delete).as_deref(), Some("analyst"));
+
+    let before = server.requests.lock().unwrap().len();
+    let short = Limits {
+        row_cap: 10,
+        timeout: Duration::from_millis(1000),
+    };
+    let err = exec::run_within(&mut tr, "SELECT slow_query", &short).unwrap_err();
+    assert!(err.starts_with("timed out"), "{err}");
+    let timed_out = slow_query_id(&server, before);
+    assert_ne!(timed_out, cancelled);
+    let delete = delete_for(&server, before, &timed_out);
+    assert_eq!(user_of(&delete).as_deref(), Some("analyst"));
+}
+
+#[test]
+fn trino_cancel_and_timeout_delete_the_next_uri() {
+    assert_cancel_and_timeout_delete_next_uri(HeaderDialect::Trino);
+}
+
+#[test]
+fn presto_cancel_and_timeout_delete_the_next_uri() {
+    assert_cancel_and_timeout_delete_next_uri(HeaderDialect::Presto);
+}

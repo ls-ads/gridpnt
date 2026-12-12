@@ -3,7 +3,8 @@
 //!
 //! Serves `POST /v1/workspaces/<id>/query` (the documented `{"tables": [{
 //! "name", "columns": [{"name", "type"}], "rows"}]}` reply) and `GET
-//! /v1/workspaces/<id>/metadata`, answering a fixed set of KQL queries and
+//! /v1/workspaces/<id>/metadata`, and the same under `/v1/apps/<id>` for an
+//! Application Insights app, answering a fixed set of KQL queries and
 //! honouring the `| take N` gridpnt appends. Errors use the API's nested
 //! `{"error": {"code", "message", "innererror"}}` shape, with a value only
 //! the server knows in every message. It requires `Bearer test-token`.
@@ -17,6 +18,9 @@ use gridpnt::backend::azuremonitor::{Auth, AzureMonitor, Credentials};
 use serde_json::{Value as Json, json};
 
 pub const WORKSPACE: &str = "ws-0001";
+/// An Application Insights app, served at `/v1/apps/<id>` alongside the
+/// workspace with the same tables.
+pub const APP: &str = "app-0001";
 pub const SERVER_SECRET: &str = "CANARY_AZURE_MONITOR_SERVER_SIDE_42";
 pub const CELL_SECRET: &str = "CANARY_AZURE_MONITOR_CELL_77";
 pub const TOKEN: &str = "test-token";
@@ -84,7 +88,11 @@ fn answer(request: &Request) -> Response {
     if request.header("authorization") != Some(&format!("Bearer {TOKEN}")) {
         return error(401, "AuthorizationRequiredError", "InvalidTokenError");
     }
-    let base = format!("/v1/workspaces/{WORKSPACE}");
+    let base = if request.path.starts_with("/v1/apps/") {
+        format!("/v1/apps/{APP}")
+    } else {
+        format!("/v1/workspaces/{WORKSPACE}")
+    };
     if request.method == "GET" && request.path == format!("{base}/metadata") {
         let people: Vec<Json> = PEOPLE.iter().map(|(n, t)| json!({"name": n, "type": t})).collect();
         return Response::json(

@@ -29,6 +29,8 @@ struct State {
     logins: Mutex<Vec<Vec<u8>>>,
     password: Mutex<Option<String>>,
     connections: AtomicUsize,
+    /// Answer like YugabyteDB's YCQL: see `FakeCql::as_yugabyte`.
+    yugabyte: AtomicBool,
 }
 
 pub struct FakeCql {
@@ -72,6 +74,12 @@ impl FakeCql {
     /// Ask for this password (user `reader`) before anything else.
     pub fn require_password(&self, password: &str) {
         *self.state.password.lock().unwrap() = Some(password.into());
+    }
+
+    /// Answer like YugabyteDB's YCQL: its Cassandra-compatible release
+    /// version and its own `system_platform` keyspace beside the others.
+    pub fn as_yugabyte(&self) {
+        self.state.yugabyte.store(true, Ordering::SeqCst);
     }
 
     pub fn queries(&self) -> Vec<Query> {
@@ -133,7 +141,12 @@ fn serve(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
             0x07 => {
                 let query = parse_query(&body);
                 state.queries.lock().unwrap().push(query.clone());
-                match answer(&query) {
+                let special = if state.yugabyte.load(Ordering::SeqCst) {
+                    yugabyte_answer(&query)
+                } else {
+                    None
+                };
+                match special.or_else(|| answer(&query)) {
                     Some(reply) => reply,
                     // Never answer: only cancel or a timeout ends this.
                     None => {
@@ -256,6 +269,28 @@ fn paged(query: &Query, n: i32) -> (u8, Vec<u8>) {
     let data: Vec<_> = (start..end).map(|i| vec![int(i)]).collect();
     let next = (end < n).then(|| end.to_be_bytes());
     rows(&[("i", INT)], &data, next.as_ref().map(|s| s.as_slice()))
+}
+
+/// YugabyteDB's own replies, where they differ from Cassandra's.
+fn yugabyte_answer(query: &Query) -> Option<(u8, Vec<u8>)> {
+    Some(match query.cql.trim() {
+        "SELECT release_version FROM system.local" => {
+            rows(&[("release_version", TEXT)], &[vec![text("3.9-SNAPSHOT")]], None)
+        }
+        "SELECT keyspace_name FROM system_schema.keyspaces" => rows(
+            &[("keyspace_name", TEXT)],
+            &[
+                vec![text("system_platform")],
+                vec![text("shop")],
+                vec![text("system")],
+                vec![text("system_schema")],
+                vec![text("system_auth")],
+                vec![text("sales")],
+            ],
+            None,
+        ),
+        _ => return None,
+    })
 }
 
 fn answer(query: &Query) -> Option<(u8, Vec<u8>)> {

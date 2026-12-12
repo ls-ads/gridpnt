@@ -162,6 +162,17 @@ fn presets_build_each_stores_endpoint() {
         endpoint("[k]\ntype = oxigraph\nhost = 127.0.0.1\n"),
         "http://127.0.0.1:7878/query"
     );
+    // AllegroGraph names its repository in the path (DB-053).
+    assert_eq!(
+        endpoint("[k]\ntype = allegrograph\nhost = localhost\nrepository = kg\n"),
+        "http://localhost:10035/repositories/kg"
+    );
+    // QLever answers on its own port at the root path, which the URL
+    // carries as no path at all (DB-053).
+    assert_eq!(
+        endpoint("[k]\ntype = qlever\nhost = localhost\n"),
+        "http://localhost:7001"
+    );
     assert_eq!(
         endpoint("[k]\ntype = sparql\nendpoint = https://query.example.org/sparql\n"),
         "https://query.example.org/sparql"

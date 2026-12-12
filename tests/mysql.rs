@@ -434,3 +434,80 @@ fn wide_results_stop_at_the_byte_budget() {
     );
     assert_eq!(exec::run(&mut db, "SELECT 1").unwrap().rows, [[Value::Integer(1)]]);
 }
+
+// DB-006: a MariaDB 10.x-shaped server (`5.5.5-10.x-MariaDB` version, the
+// CLIENT_MYSQL bit cleared, `mysql_native_password`, `tx_read_only` only)
+// takes a read-only login, answers a query, refuses a write at the engine,
+// and cancels with an out-of-band KILL QUERY.
+#[test]
+fn mariadb_logs_in_read_only_queries_and_cancels() {
+    let server = FakeMysql::start_mariadb("pw");
+    let mut maria = connect_mock(server.port, Some("pw"), Some(SslMode::Disable), Vec::new(), false).unwrap();
+    assert!(
+        server.saw_tx_read_only_fallback(),
+        "MariaDB has no transaction_read_only before 11.1: the session must fall back to tx_read_only"
+    );
+    assert_eq!(exec::run(&mut maria, "SELECT 1").unwrap().rows, [[Value::Integer(1)]]);
+    let limits = gridpnt::backend::Limits {
+        row_cap: 10,
+        timeout: Duration::from_secs(5),
+    };
+    assert!(
+        maria.query("DELETE FROM people", &limits).is_err(),
+        "a write must be refused by the read-only session itself"
+    );
+
+    let cancel = maria.canceller();
+    let handle = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(80));
+        cancel();
+    });
+    let err = exec::run(&mut maria, "SELECT slow_query").unwrap_err();
+    handle.join().unwrap();
+    assert_eq!(err, "cancelled");
+    assert!(server.saw_kill_query(), "expected out-of-band KILL QUERY");
+    assert_eq!(exec::run(&mut maria, "SELECT 1").unwrap().rows, [[Value::Integer(1)]]);
+}
+
+// DB-015: TiDB, StarRocks and Doris through the MySQL backend, against
+// servers shaped like each: TiDB refuses READ ONLY as a no-op feature,
+// StarRocks and Doris know no read-only variable and run reads outside a
+// transaction. Each still logs in, answers, and has writes refused.
+#[test]
+fn tidb_starrocks_and_doris_log_in_and_answer_through_the_mysql_backend() {
+    use mysql_mock::Flavor;
+    for (ty, flavor) in [
+        ("tidb", Flavor::TiDb),
+        ("starrocks", Flavor::StarRocks),
+        ("doris", Flavor::Doris),
+    ] {
+        let server = FakeMysql::start_as(flavor, "pw");
+        let parsed = gridpnt::config::connections(&gridpnt::config::parse_ini(&format!(
+            "[w]\ntype = {ty}\nhost = 127.0.0.1\nport = {}\ndatabase = app\nuser = readonly\nsslmode = disable\n",
+            server.port
+        )))
+        .unwrap();
+        let gridpnt::config::Kind::Mysql(cfg) = &parsed[0].kind else {
+            panic!("{ty} is not a MySQL connection")
+        };
+        let mut db = Mysql::connect_with_password(ty.into(), cfg, Some("pw".into())).unwrap();
+        assert_eq!(
+            exec::run(&mut db, "SELECT 1").unwrap().rows,
+            [[Value::Integer(1)]],
+            "{ty}"
+        );
+        assert_eq!(
+            exec::run(&mut db, "SELECT 1").unwrap().rows,
+            [[Value::Integer(1)]],
+            "{ty}"
+        );
+        let schemas = db.children(&[]).unwrap();
+        assert!(schemas.iter().any(|n| n.name == "app"), "{ty}: {schemas:?}");
+        assert!(
+            exec::run(&mut db, "DELETE FROM people")
+                .unwrap_err()
+                .starts_with("refused"),
+            "{ty}"
+        );
+    }
+}

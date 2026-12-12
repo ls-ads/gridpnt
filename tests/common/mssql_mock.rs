@@ -43,26 +43,33 @@ pub struct FakeMssql {
 
 impl FakeMssql {
     pub fn start(password: &'static str) -> Self {
-        Self::start_with_options(MockAuth::Sql(password), 0x02, None)
+        Self::start_with_options(MockAuth::Sql(password), 0x02, None, false)
     }
 
     pub fn start_requiring_tls(password: &'static str) -> Self {
-        Self::start_with_options(MockAuth::Sql(password), 0x03, None)
+        Self::start_with_options(MockAuth::Sql(password), 0x03, None, false)
     }
 
     pub fn start_redirecting(password: &'static str, target_port: u16) -> Self {
-        Self::start_with_options(MockAuth::Sql(password), 0x02, Some(target_port))
+        Self::start_with_options(MockAuth::Sql(password), 0x02, Some(target_port), false)
     }
 
     pub fn start_ntlm(domain: &'static str, user: &'static str) -> Self {
-        Self::start_with_options(MockAuth::Ntlm { domain, user }, 0x02, None)
+        Self::start_with_options(MockAuth::Ntlm { domain, user }, 0x02, None, false)
     }
 
     pub fn start_entra(expected_token: &'static str) -> Self {
-        Self::start_with_options(MockAuth::Entra(expected_token), 0x02, None)
+        Self::start_with_options(MockAuth::Entra(expected_token), 0x02, None, false)
     }
 
-    fn start_with_options(auth: MockAuth, server_enc: u8, redirect_port: Option<u16>) -> Self {
+    /// A server shaped like Microsoft Fabric's SQL analytics endpoint or an
+    /// Azure Synapse serverless pool: `sys.extended_properties` and
+    /// `sys.indexes` are not there to query.
+    pub fn start_fabric(password: &'static str) -> Self {
+        Self::start_with_options(MockAuth::Sql(password), 0x02, None, true)
+    }
+
+    fn start_with_options(auth: MockAuth, server_enc: u8, redirect_port: Option<u16>, fabric: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -88,7 +95,17 @@ impl FakeMssql {
                         let attn = Arc::clone(&attn);
                         let rbs = Arc::clone(&rbs);
                         thread::spawn(move || {
-                            let _ = handle_conn(stream, auth, server_enc, redirect_port, &qlog, &roi, &attn, &rbs);
+                            let _ = handle_conn(
+                                stream,
+                                auth,
+                                server_enc,
+                                redirect_port,
+                                fabric,
+                                &qlog,
+                                &roi,
+                                &attn,
+                                &rbs,
+                            );
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -122,6 +139,7 @@ fn handle_conn(
     auth: MockAuth,
     server_enc: u8,
     redirect_port: Option<u16>,
+    fabric: bool,
     queries: &Mutex<Vec<String>>,
     saw_readonly_intent: &AtomicBool,
     saw_attention: &AtomicBool,
@@ -389,6 +407,17 @@ fn handle_conn(
         }
 
         // Catalog queries
+        if fabric
+            && let Some(view) = ["sys.extended_properties", "sys.indexes"]
+                .into_iter()
+                .find(|view| sql.contains(view))
+        {
+            let mut resp = Vec::new();
+            push_error(&mut resp, 208, &format!("Invalid object name '{view}'."));
+            push_done(&mut resp, 0x0002, 0x00C1, 0);
+            write_tds_message(&mut s, PKT_TABULAR, &resp, 4096)?;
+            continue;
+        }
         if sql.contains("FROM sys.extended_properties") {
             let mut resp = Vec::new();
             push_colmeta(&mut resp, &[ColDef::nvarchar("name"), ColDef::nvarchar("comment")]);
