@@ -285,3 +285,26 @@ fn the_grid_works_over_ssh_in_tmux() {
     }
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A command run by the person at a terminal is recorded as `cli:terminal`
+/// in the audit log; tests/audit_actor.rs covers `cli:script`.
+#[test]
+fn the_command_line_is_named_cli_terminal_at_a_terminal() {
+    let Some(tmux) = tmux_or_skip("actor") else { return };
+    let home = home("actor");
+    let db = database(&home, 1);
+    tmux.new_window(
+        "actor",
+        &format!(
+            "GRIDPNT_HOME={} {} catalog list {}; echo FINISHED; sleep 30",
+            home.display(),
+            env!("CARGO_BIN_EXE_gridpnt"),
+            db.display()
+        ),
+    );
+    tmux.wait_for("t:actor", "FINISHED");
+    let log = std::fs::read_to_string(home.join("state").join("audit.jsonl")).unwrap();
+    assert!(log.contains("\"actor\":\"cli:terminal\""), "{log}");
+    assert!(!log.contains("cli:script"), "{log}");
+    let _ = std::fs::remove_dir_all(&home);
+}

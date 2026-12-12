@@ -112,5 +112,5 @@ fn binary_borrows_environment_credentials_and_keeps_mcp_read_only() {
 #[cfg(unix)]
 #[test]
 fn a_child_never_gets_another_connections_credential() {
-    cli::each_child_gets_only_its_own_credential("oracle");
+    cli::each_child_gets_only_its_own_credential("oracle", false);
 }

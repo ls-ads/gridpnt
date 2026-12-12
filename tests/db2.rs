@@ -172,3 +172,12 @@ fn direct_bearer_byte_cap_stop_on_timeout_and_late_submission_cancel() {
 fn binary_borrows_environment_credentials_and_keeps_mcp_read_only() {
     checks::binary("db2", &db2_mock::start());
 }
+
+/// One connection's credential never reaches another connection's child
+/// process, through either Db2 client (IFACE-023).
+#[cfg(unix)]
+#[test]
+fn a_child_never_gets_another_connections_credential() {
+    cli::each_child_gets_only_its_own_credential("db2", false);
+    cli::each_child_gets_only_its_own_credential("db2", true);
+}

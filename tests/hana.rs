@@ -122,3 +122,11 @@ fn byte_cap_and_timeout_deletes_an_async_statement() {
 fn binary_borrows_environment_credentials_and_keeps_mcp_read_only() {
     checks::binary("hana", &hana_mock::start());
 }
+
+/// One connection's credential never reaches another connection's child
+/// process (IFACE-023).
+#[cfg(unix)]
+#[test]
+fn a_child_never_gets_another_connections_credential() {
+    cli::each_child_gets_only_its_own_credential("hana", false);
+}

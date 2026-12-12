@@ -10,16 +10,17 @@ use std::os::unix::fs::PermissionsExt;
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub fn check(kind: &str, classic: bool) {
-    let dir = Dir::new(if classic { "classic" } else { kind });
-    fs::create_dir_all(&dir.0).unwrap();
-    let fake = dir.0.join("vendor client");
+/// A stand-in for every vendor client in `dir`: it keeps its arguments,
+/// standard input, environment and any batch file beside itself.
+fn install_fake(dir: &std::path::Path) -> std::path::PathBuf {
+    let fake = dir.join("vendor client");
     fs::write(
         &fake,
         r#"#!/bin/sh
 base=$(dirname "$0")
 printf '%s\n' "$@" > "$base/args"
 cat > "$base/input"
+env > "$base/env"
 if [ -e "$base/stall" ]; then
   sleep 30 &
   child=$!
@@ -51,7 +52,12 @@ esac
     )
     .unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-    let settings = match kind {
+    fake
+}
+
+/// The connection settings that point `kind` at the stand-in client.
+fn client_settings(kind: &str, classic: bool, fake: &std::path::Path) -> String {
+    match kind {
         "oracle" => format!("connect=//db.example:1521/demo\nsqlcl_path={}", fake.display()),
         "db2" if classic => format!("cli=db2\ndatabase=SAMPLE\ncli_path={}", fake.display()),
         "db2" => format!(
@@ -59,7 +65,14 @@ esac
             fake.display()
         ),
         _ => format!("host=db.example:30015\ndatabase=TENANT\nhdbsql_path={}", fake.display()),
-    };
+    }
+}
+
+pub fn check(kind: &str, classic: bool) {
+    let dir = Dir::new(if classic { "classic" } else { kind });
+    fs::create_dir_all(&dir.0).unwrap();
+    let fake = install_fake(&dir.0);
+    let settings = client_settings(kind, classic, &fake);
     let ini = format!("[fake]\ntype={kind}\nuser=reader\nwrite=on\n{settings}");
     let pw = "fixture-stdin-only";
     let creds = || Credentials {
@@ -145,29 +158,16 @@ esac
     assert!(db.query("SELECT 1", &caps).is_ok());
 }
 
-/// Two connections of one kind, each with its own password: each child is
-/// handed only its own connection's credential, on its standard input,
-/// never the other's and never in its arguments (IFACE-023). Its settings
-/// are Oracle's, so only oracle.rs calls it; db2.rs and hana.rs include
-/// this file for `check`.
-#[allow(dead_code)]
-pub fn each_child_gets_only_its_own_credential(kind: &str) {
-    let dir = Dir::new(&format!("{kind}-two-connections"));
+/// One connection's credential never reaches another connection's child
+/// process, for every vendor client (IFACE-023): the second child holds
+/// only its own password, on its input or in its private batch file, and
+/// never in its arguments or environment.
+pub fn each_child_gets_only_its_own_credential(kind: &str, classic: bool) {
+    let dir = Dir::new(&format!("{kind}-{classic}-two-connections"));
     fs::create_dir_all(&dir.0).unwrap();
-    let fake = dir.0.join("client");
-    fs::write(
-        &fake,
-        "#!/bin/sh\nbase=$(dirname \"$0\")\nprintf '%s\\n' \"$@\" > \"$base/args\"\ncat > \"$base/input\"\n\
-         env > \"$base/env\"\necho 'GRIDPNT_RESULT_BEGIN'\nprintf '\"ID\"\\r\\n1\\r\\n'\n",
-    )
-    .unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-    let ini = |name: &str| {
-        format!(
-            "[{name}]\ntype={kind}\nuser=reader\nconnect=//db.example:1521/{name}\nsqlcl_path={}",
-            fake.display()
-        )
-    };
+    let fake = install_fake(&dir.0);
+    let settings = client_settings(kind, classic, &fake);
+    let ini = |name: &str| format!("[{name}]\ntype={kind}\nuser=reader\n{settings}");
     let caps = Limits {
         row_cap: 10,
         timeout: Duration::from_secs(4),
@@ -178,15 +178,21 @@ pub fn each_child_gets_only_its_own_credential(kind: &str) {
     };
     let mut first = backend(&ini("first"), with("first-secret"));
     let mut second = backend(&ini("second"), with("second-secret"));
-    first.query("SELECT 1 FROM dual", &caps).unwrap();
-    second.query("SELECT 1 FROM dual", &caps).unwrap();
-    let seen = |file: &str| fs::read_to_string(dir.0.join(file)).unwrap();
-    assert!(seen("input").contains("second-secret"));
-    for file in ["input", "args", "env"] {
+    first.query("SELECT 1 FROM SYSIBM.SYSDUMMY1", &caps).unwrap();
+    second.query("SELECT 1 FROM SYSIBM.SYSDUMMY1", &caps).unwrap();
+    let seen = |file: &str| fs::read_to_string(dir.0.join(file)).unwrap_or_default();
+    assert!(
+        seen("input").contains("second-secret") || seen("batch").contains("second-secret"),
+        "{kind}: the child never got its own password"
+    );
+    for file in ["input", "batch", "args", "env"] {
         assert!(
             !seen(file).contains("first-secret"),
-            "{file} holds the other connection's password"
+            "{kind}: {file} holds the other connection's password"
         );
     }
-    assert!(!seen("args").contains("second-secret") && !seen("env").contains("second-secret"));
+    assert!(
+        !seen("args").contains("second-secret") && !seen("env").contains("second-secret"),
+        "{kind}: the password is in the arguments or environment"
+    );
 }
