@@ -8,10 +8,17 @@
 //!
 //! - the configured host, on any port;
 //! - listed in the connection's own `nodes` setting;
-//! - under TLS, a host whose certificate verifies for the configured server
-//!   name, or for its own name when that sits in the configured name's
-//!   domain (`cache.example.com` → `node-3.example.com`). The handshake
+//! - under TLS, an address whose certificate verifies for the configured
+//!   server name, or a host whose certificate verifies for its own name
+//!   when that sits in the configured name's own domain
+//!   (`cache.prod.example.com` → `node-3.prod.example.com`). The handshake
 //!   proves this, before any command is sent.
+//!
+//! Without a public-suffix list, "own domain" is cautious: the configured
+//! name's parent must have three labels or more (so `redis.co.uk` vouches
+//! for nothing under `co.uk`), and neither name may sit in a provider's
+//! shared domain, where another customer's certificate, or the provider's
+//! wildcard, would verify too.
 //!
 //! On top of that, a cloud token goes only to its own cloud's hosts, and a
 //! public server can never send the connection to a private address.
@@ -22,14 +29,15 @@ use crate::backend::cloud_auth;
 use crate::config::{Redis, RedisAuth, SslMode};
 
 /// Why a node may have the credentials.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Route {
     /// The configured host, on another port.
     Configured,
     /// Listed in `nodes`.
     Listed,
-    /// Only if its certificate verifies, which the TLS handshake decides.
-    Certificate,
+    /// Only if its certificate verifies for this name, which the TLS
+    /// handshake decides.
+    Certificate(String),
 }
 
 /// A node that may be followed: its settings, the addresses checked (the
@@ -67,14 +75,17 @@ pub(super) fn admit(cfg: &Redis, host: &str, port: u16, resolve: &mut Resolve) -
         Route::Configured
     } else if cfg.nodes.iter().any(|(h, p)| *h == host && p.is_none_or(|p| p == port)) {
         Route::Listed
-    } else if tls && !cfg.trust_server_certificate {
-        Route::Certificate
+    } else if tls
+        && !cfg.trust_server_certificate
+        && let Some(name) = certificate_name(cfg, &host)
+    {
+        Route::Certificate(name)
     } else {
         return Err(format!(
             "refusing to follow the Redis redirect to `{shown}`: it is neither the configured host nor listed in the connection's `nodes` setting"
         ));
     };
-    token_may_go(cfg, &host, route, &shown)?;
+    token_may_go(cfg, &host, &route, &shown)?;
     let target = resolve(&host, port)?;
     if !configured.iter().any(|a| is_private(a.ip()))
         && let Some(private) = target.iter().find(|a| is_private(a.ip()))
@@ -92,13 +103,8 @@ pub(super) fn admit(cfg: &Redis, host: &str, port: u16, resolve: &mut Resolve) -
         // Never a plain connection where the configured one was TLS.
         node.sslmode = Some(SslMode::Require);
     }
-    if route == Route::Certificate {
-        let configured_name = cfg.tls.server_name.clone().unwrap_or_else(|| cfg.host.clone());
-        node.tls.server_name = Some(if in_domain_of(&configured_name, &host) {
-            host
-        } else {
-            configured_name
-        });
+    if let Route::Certificate(name) = &route {
+        node.tls.server_name = Some(name.clone());
     }
     Ok(Node {
         cfg: node,
@@ -108,7 +114,7 @@ pub(super) fn admit(cfg: &Redis, host: &str, port: u16, resolve: &mut Resolve) -
 }
 
 /// A minted cloud token goes only to its own cloud, whatever `nodes` lists.
-fn token_may_go(cfg: &Redis, host: &str, route: Route, shown: &str) -> Result<(), String> {
+fn token_may_go(cfg: &Redis, host: &str, route: &Route, shown: &str) -> Result<(), String> {
     let refuse = |cloud: &str, rule: &str| {
         Err(format!(
             "refusing to send the {cloud} login token to `{shown}` after a redirect: {rule}, whatever the `nodes` setting lists"
@@ -131,7 +137,7 @@ fn token_may_go(cfg: &Redis, host: &str, route: Route, shown: &str) -> Result<()
         }
         // Memorystore has no domain of its own: its nodes are private
         // addresses, proved only by the instance's own CA in `ssl_ca`.
-        RedisAuth::Google if route == Route::Certificate && cfg.tls.ca_file.is_none() => refuse(
+        RedisAuth::Google if matches!(route, Route::Certificate(_)) && cfg.tls.ca_file.is_none() => refuse(
             "Google",
             "without `ssl_ca` naming the instance's CA it goes only to the configured host",
         ),
@@ -139,9 +145,28 @@ fn token_may_go(cfg: &Redis, host: &str, route: Route, shown: &str) -> Result<()
     }
 }
 
-/// Whether `host` sits in the domain `configured` names: below the parent
-/// of the configured name, which itself has at least two labels.
-/// `cache.example.com` admits `node-3.example.com`, not `example.com.evil`.
+/// The name a node the configuration does not name must prove by
+/// certificate, or `None` when no certificate may vouch for it: an address
+/// proves the configured server name; a host name proves its own, when it
+/// is in the configured name's own domain.
+fn certificate_name(cfg: &Redis, host: &str) -> Option<String> {
+    let configured = cfg.tls.server_name.as_deref().unwrap_or(&cfg.host).to_ascii_lowercase();
+    if shared(&configured) {
+        return None;
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        Some(configured)
+    } else if in_domain_of(&configured, host) {
+        Some(host.to_string())
+    } else {
+        None
+    }
+}
+
+/// Whether `host` sits below the parent of the configured name, a parent of
+/// three labels or more that is no provider's shared domain.
+/// `cache.prod.example.com` admits `node-3.prod.example.com`;
+/// `cache.example.com` admits nothing.
 fn in_domain_of(configured: &str, host: &str) -> bool {
     if configured.parse::<IpAddr>().is_ok() || host.parse::<IpAddr>().is_ok() {
         return false;
@@ -149,10 +174,47 @@ fn in_domain_of(configured: &str, host: &str) -> bool {
     let Some((_, parent)) = configured.split_once('.') else {
         return false;
     };
-    parent.contains('.')
-        && host
-            .to_ascii_lowercase()
-            .ends_with(&format!(".{}", parent.to_ascii_lowercase()))
+    let parent = parent.to_ascii_lowercase();
+    parent.split('.').filter(|l| !l.is_empty()).count() >= 3
+        && !shared(&parent)
+        && host.to_ascii_lowercase().ends_with(&format!(".{parent}"))
+}
+
+/// Domains whose names belong to many customers: the cloud and hosting
+/// domains gridpnt already names elsewhere (its cloud-host checks and the
+/// billing table), and the managed Redis hosts. A name on or under one
+/// vouches for no other.
+const SHARED_DOMAINS: &[&str] = &[
+    "amazonaws.com",
+    "amazonaws.com.cn",
+    "api.aws",
+    "on.aws",
+    "azure.com",
+    "azure.net",
+    "azure.cn",
+    "windows.net",
+    "chinacloudapi.cn",
+    "azuresynapse.net",
+    "azuredatabricks.net",
+    "googleapis.com",
+    "snowflakecomputing.com",
+    "snowflakecomputing.cn",
+    "datastax.com",
+    "clickhouse.cloud",
+    "turso.io",
+    "upstash.io",
+    "redis-cloud.com",
+    "redislabs.com",
+    "aivencloud.com",
+    "ondigitalocean.com",
+];
+
+/// Whether `name` is a shared domain or under one.
+fn shared(name: &str) -> bool {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    SHARED_DOMAINS
+        .iter()
+        .any(|d| name == *d || name.ends_with(&format!(".{d}")))
 }
 
 /// Loopback, RFC 1918, link-local, unique local, carrier-grade NAT, or
@@ -257,32 +319,66 @@ mod tests {
     #[test]
     fn under_tls_other_hosts_must_prove_themselves_by_certificate() {
         let c = cfg("cache.example.com");
-        // In the configured name's domain: its own name must verify.
-        let node = admit_with(&c, "node-3.example.com", 6379, PUBLIC).unwrap();
-        assert_eq!(node.route, Route::Certificate);
-        assert_eq!(node.cfg.tls.server_name.as_deref(), Some("node-3.example.com"));
+        // An address: the configured name must verify.
+        let node = admit_with(&c, "203.0.113.99", 6379, PUBLIC).unwrap();
+        assert_eq!(node.route, Route::Certificate("cache.example.com".into()));
+        assert_eq!(node.cfg.tls.server_name.as_deref(), Some("cache.example.com"));
         assert_eq!(node.cfg.sslmode, Some(SslMode::Require));
-        // Elsewhere, or an address: the configured name must verify.
-        for target in ["elsewhere.example.org", "203.0.113.99"] {
-            let node = admit_with(&c, target, 6379, PUBLIC).unwrap();
-            assert_eq!(
-                node.cfg.tls.server_name.as_deref(),
-                Some("cache.example.com"),
-                "{target}"
-            );
-        }
+        // Another name outside the configured name's own domain: refused.
+        assert!(admit_with(&c, "elsewhere.example.org", 6379, PUBLIC).is_err());
         // A certificate nobody checks proves nothing.
         let mut unchecked = cfg("cache.example.com");
         unchecked.trust_server_certificate = true;
-        assert!(admit_with(&unchecked, "node-3.example.com", 6379, PUBLIC).is_err());
-        assert!(in_domain_of("cache.example.com", "Node-3.Example.com"));
-        assert!(!in_domain_of("cache.example.com", "example.com.evil.test"));
-        assert!(!in_domain_of("cache.example.com", "badexample.com"));
+        assert!(admit_with(&unchecked, "203.0.113.99", 6379, PUBLIC).is_err());
+        assert!(in_domain_of("cache.prod.example.com", "Node-3.Prod.Example.com"));
+        assert!(!in_domain_of("cache.prod.example.com", "prod.example.com.evil.test"));
+        assert!(!in_domain_of("cache.prod.example.com", "badprod.example.com"));
         assert!(
-            !in_domain_of("cache.com", "evil.com"),
-            "a parent of one label is no domain"
+            !in_domain_of("cache.example.com", "node-3.example.com"),
+            "a parent of two labels is no domain of one's own"
         );
         assert!(!in_domain_of("10.0.0.1", "10.0.0.2"));
+    }
+
+    /// The domain a certificate may vouch for is the configured name's
+    /// parent, only when it has three labels or more and is no provider's
+    /// shared domain: else any customer's valid certificate would do.
+    #[test]
+    fn only_a_private_domain_of_three_labels_admits_its_hosts_by_certificate() {
+        let table = [
+            ("redis.co.uk", "203.0.113.20"),
+            ("evil.co.uk", "203.0.113.21"),
+            ("mycache.redis.cache.windows.net", "20.1.2.3"),
+            ("other.redis.cache.windows.net", "20.1.2.4"),
+            ("master.grp.abc.euw1.cache.amazonaws.com", "52.1.2.3"),
+            ("theirs.grp.abc.euw1.cache.amazonaws.com", "52.1.2.4"),
+            ("cache.prod.example.com", "203.0.113.30"),
+            ("node-3.prod.example.com", "203.0.113.33"),
+            ("cache.example.com", "203.0.113.10"),
+            ("node-3.example.com", "203.0.113.13"),
+        ];
+        let refused = |configured: &str, target: &str| {
+            let reason = admit_with(&cfg(configured), target, 6379, &table).err();
+            assert_eq!(
+                reason,
+                Some(format!(
+                    "refusing to follow the Redis redirect to `{target}:6379`: it is neither the configured host nor listed in the connection's `nodes` setting"
+                )),
+                "{configured} -> {target}"
+            );
+        };
+        refused("redis.co.uk", "evil.co.uk");
+        refused("mycache.redis.cache.windows.net", "other.redis.cache.windows.net");
+        refused(
+            "master.grp.abc.euw1.cache.amazonaws.com",
+            "theirs.grp.abc.euw1.cache.amazonaws.com",
+        );
+        refused("cache.example.com", "node-3.example.com");
+        // A provider's wildcard certificate would verify for any address.
+        refused("mycache.redis.cache.windows.net", "20.1.2.9");
+        let node = admit_with(&cfg("cache.prod.example.com"), "node-3.prod.example.com", 6379, &table).unwrap();
+        assert_eq!(node.route, Route::Certificate("node-3.prod.example.com".into()));
+        assert_eq!(node.cfg.tls.server_name.as_deref(), Some("node-3.prod.example.com"));
     }
 
     #[test]
@@ -332,7 +428,10 @@ mod tests {
         ];
         let mut azure = cfg("mycache.eastus.redis.azure.net");
         azure.auth = RedisAuth::Azure;
-        azure.nodes = vec![("collector.example.org".into(), None)];
+        azure.nodes = vec![
+            ("collector.example.org".into(), None),
+            ("node-2.eastus.redis.azure.net".into(), None),
+        ];
         let refused = admit_with(&azure, "collector.example.org", 6379, &table).err().unwrap();
         assert!(
             refused.starts_with("refusing to send the Entra login token to `collector.example.org:6379`")
@@ -343,7 +442,11 @@ mod tests {
 
         let mut aws = cfg("master.grp.abc.euw1.cache.amazonaws.com");
         aws.auth = RedisAuth::ElastiCache;
-        aws.nodes = vec![("collector.example.org".into(), None), ("52.1.2.9".into(), None)];
+        aws.nodes = vec![
+            ("collector.example.org".into(), None),
+            ("52.1.2.9".into(), None),
+            ("grp-0002.abc.euw1.cache.amazonaws.com".into(), None),
+        ];
         for target in ["collector.example.org", "52.1.2.9"] {
             let refused = admit_with(&aws, target, 6379, &table).err().unwrap();
             assert!(refused.starts_with("refusing to send the AWS login token"), "{refused}");

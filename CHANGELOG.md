@@ -258,6 +258,17 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **A Redis cluster's other nodes may need `nodes`** (DB-042): gridpnt now
+  follows a redirect, or scans a primary, with your credentials only to
+  the configured host, a host listed in the new `nodes` setting, or over
+  checked TLS. So a plain-TCP cluster whose nodes announce other names or
+  addresses than `host` now needs them in `nodes`; so does a TLS cluster
+  whose node names are not under the configured name's own domain of
+  three labels or more (`cache.prod.example.com` covers
+  `node-3.prod.example.com`; `cache.example.com` covers nothing), or whose
+  name sits in a cloud's shared domain such as `amazonaws.com` or
+  `redis.cache.windows.net`.
+
 - **`gridpnt run` is gone** (IFACE-008): `run` means executing in every
   datapnt tool, so the old name of `gridpnt send` is now a usage error that
   names `gridpnt send`. The language server's `gridpnt.run` command, the
@@ -364,9 +375,10 @@ This project follows [Semantic Versioning](https://semver.org/).
   (DB-042): a `MOVED` or `ASK` redirect, or a primary in `CLUSTER NODES`,
   used to be followed to whatever host it named, signing in there with the
   password or minted token. Now only the configured host, a host listed in
-  the new `nodes` setting, or (over checked TLS) a host whose certificate
-  verifies for the configured name or for its own name in the configured
-  domain is followed. A cloud token stays inside its own cloud's domain, a
+  the new `nodes` setting, or (over checked TLS) an address whose
+  certificate verifies for the configured name or a host whose
+  certificate verifies for its own name in the configured name's own,
+  non-shared domain of three labels or more is followed. A cloud token stays inside its own cloud's domain, a
   public server never sends the connection to a private address, and a
   sixth redirect in a row stops with an error. Anything else is refused,
   naming the host, before any command or credential is sent to it.
