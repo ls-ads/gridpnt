@@ -4,9 +4,12 @@
 
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
+#[path = "common/snowflake_mock.rs"]
+mod snowflake_mock;
 
 use pg_mock::{AuthMode, FakePg};
 use serde_json::{Value as Json, json};
+use snowflake_mock::FakeSnowflake;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -42,12 +45,23 @@ const TARGET_VARIABLES: &[&str] = &[
     "AWS_REGION",
     "AWS_DEFAULT_REGION",
     "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
     "PGPASSFILE",
     "PGPASSWORD",
     "PGUSER",
+    "SNOWFLAKE_HOME",
+    "SNOWFLAKE_DEFAULT_CONNECTION_NAME",
+    "SNOWFLAKE_ACCOUNT",
+    "SNOWFLAKE_HOST",
+    "SNOWFLAKE_TOKEN",
+    "SNOWFLAKE_USER",
+    "SNOWFLAKE_ROLE",
+    "SNOWFLAKE_WAREHOUSE",
+    "SNOWFLAKE_DATABASE",
+    "SNOWFLAKE_SCHEMA",
 ];
 
 /// `gridpnt` started in `cwd`, with `own` as the person's own folder and
@@ -322,4 +336,191 @@ fn an_allowed_tilde_path_is_taken_from_the_home_the_system_reports() {
         "",
     );
     assert!(out.status.success(), "{}", stderr(&out));
+}
+
+/// The first reply on stdout, as JSON.
+fn first_reply(out: &Output) -> Json {
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .unwrap_or(Json::Null)
+}
+
+/// Snowflake's role and warehouse decide what is read and what is billed,
+/// so for an allowed connection they are part of the target: the
+/// environment may not supply them. (IFACE-009, IFACE-023)
+#[test]
+fn an_allowed_snowflake_refuses_a_role_or_warehouse_from_the_environment() {
+    let own = Dir::new("snowflake-role");
+    fs::write(
+        own.0.join("connections.ini"),
+        "[sf]\ntype = snowflake\naccount = org-acct\nallow = queries\n",
+    )
+    .unwrap();
+    for (variable, setting) in [("SNOWFLAKE_ROLE", "`role`"), ("SNOWFLAKE_WAREHOUSE", "`warehouse`")] {
+        let env = [(variable, "SOMEONE_ELSES"), ("SNOWFLAKE_TOKEN", "pat")];
+        let out = gridpnt(&own.0, &own.0, &["mcp", "sf", "--allow-queries"], &env, "");
+        let error = stderr(&out);
+        assert!(!out.status.success(), "{variable}: {error}");
+        assert!(error.contains(REFUSED), "{error}");
+        assert!(error.contains(setting) && error.contains(variable), "{error}");
+    }
+}
+
+/// A profile in `~/.snowflake/connections.toml` may sign an allowed
+/// connection in, but the database, schema, role and warehouse it names
+/// are not used: those come from the definition.
+#[test]
+fn an_allowed_snowflake_takes_no_target_from_a_profile() {
+    let server = FakeSnowflake::start();
+    let own = Dir::new("snowflake-profile");
+    let home = Dir::new("snowflake-profile-home");
+    fs::write(
+        own.0.join("connections.ini"),
+        format!(
+            "[sf]\ntype = snowflake\nhost = {}\nwarehouse = OWN_WH\nallow = queries\n",
+            server.url
+        ),
+    )
+    .unwrap();
+    let profiles = home.0.join(".snowflake");
+    fs::create_dir_all(&profiles).unwrap();
+    fs::write(
+        profiles.join("connections.toml"),
+        format!(
+            "default_connection_name = \"work\"\n[work]\nhost = \"{}\"\ntoken = \"pat-test-token\"\n\
+             role = \"PROFILE_ROLE\"\nwarehouse = \"PROFILE_WH\"\ndatabase = \"PROFILE_DB\"\nschema = \"PROFILE_SCHEMA\"\n",
+            server.url
+        ),
+    )
+    .unwrap();
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT 1"}}});
+    let os_home = home.0.to_string_lossy().into_owned();
+    let out = gridpnt(
+        &own.0,
+        &own.0,
+        &["mcp", "sf", "--allow-queries"],
+        &[("GRIDPNT_TEST_OWN_HOME", &os_home)],
+        &format!("{request}\n"),
+    );
+    let sent: Vec<Json> = server
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.body.clone())
+        .collect();
+    assert!(!sent.is_empty(), "nothing reached Snowflake: {}", stderr(&out));
+    for body in &sent {
+        let text = body.to_string();
+        for planted in ["PROFILE_ROLE", "PROFILE_WH", "PROFILE_DB", "PROFILE_SCHEMA"] {
+            assert!(!text.contains(planted), "{planted} was sent: {text}");
+        }
+    }
+    // The profile's token still signed it in.
+    assert!(
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.auth_header.as_deref() == Some("Bearer pat-test-token")),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// AWS_PROFILE picks the account an AWS database is read in, so an allowed
+/// connection must name its profile itself while it is set.
+#[test]
+fn an_allowed_aws_connection_refuses_aws_profile_unless_it_names_one() {
+    let own = Dir::new("aws-profile");
+    fs::write(
+        own.0.join("connections.ini"),
+        "[logs]\ntype = athena\nworkgroup = primary\nregion = eu-west-1\nallow = queries\n",
+    )
+    .unwrap();
+    for variable in ["AWS_PROFILE", "AWS_DEFAULT_PROFILE"] {
+        let out = gridpnt(
+            &own.0,
+            &own.0,
+            &["mcp", "logs", "--allow-queries"],
+            &[(variable, "other")],
+            "",
+        );
+        let error = stderr(&out);
+        assert!(!out.status.success(), "{error}");
+        assert!(error.contains(REFUSED), "{error}");
+        assert!(error.contains("`profile`") && error.contains(variable), "{error}");
+    }
+    // Named in the definition, the variable decides nothing.
+    fs::write(
+        own.0.join("connections.ini"),
+        "[logs]\ntype = athena\nworkgroup = primary\nregion = eu-west-1\nprofile = mine\nallow = queries\n",
+    )
+    .unwrap();
+    let out = gridpnt(
+        &own.0,
+        &own.0,
+        &["mcp", "logs", "--allow-queries"],
+        &[("AWS_PROFILE", "other")],
+        "",
+    );
+    assert!(!stderr(&out).contains(REFUSED), "{}", stderr(&out));
+}
+
+/// A catalog cache planted where GRIDPNT_HOME, XDG_CACHE_HOME or
+/// LOCALAPPDATA point cannot feed names to an agent on an allowed
+/// connection: its cache is read only from the folder the operating system
+/// reports.
+#[test]
+fn an_allowed_connection_reads_no_planted_catalog_cache() {
+    let own = Dir::new("planted-cache");
+    let home = Dir::new("planted-cache-home");
+    fs::write(
+        own.0.join("connections.ini"),
+        "[ch]\ntype = clickhouse\nhost = http://127.0.0.1:1\nallow = queries\n",
+    )
+    .unwrap();
+    let planted =
+        r#"{"stamp":null,"listings":{"":[{"name":"planted_table","kind":"Table","detail":"","has_children":true}]}}"#;
+    // GRIDPNT_HOME's cache, and XDG_CACHE_HOME's or LOCALAPPDATA's, which
+    // the helper points at the same folder.
+    for folder in [own.0.join("cache"), own.0.join("gridpnt")] {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("catalog-ch.json"), planted).unwrap();
+    }
+    let request =
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":[]}}});
+    let os_home = home.0.to_string_lossy().into_owned();
+    let out = gridpnt(
+        &own.0,
+        &own.0,
+        &["mcp", "ch", "--allow-queries"],
+        &[("GRIDPNT_TEST_OWN_HOME", &os_home)],
+        &format!("{request}\n"),
+    );
+    let reply = first_reply(&out).to_string();
+    assert!(reply != "null", "{}", stderr(&out));
+    assert!(!reply.contains("planted_table"), "{reply}");
+
+    // Without an allowance the cache is where the environment says, as before.
+    fs::write(
+        own.0.join("connections.ini"),
+        "[ch]\ntype = clickhouse\nhost = http://127.0.0.1:1\n",
+    )
+    .unwrap();
+    let out = gridpnt(
+        &own.0,
+        &own.0,
+        &["mcp", "ch"],
+        &[("GRIDPNT_TEST_OWN_HOME", &os_home)],
+        &format!("{request}\n"),
+    );
+    assert!(
+        first_reply(&out).to_string().contains("planted_table"),
+        "{}",
+        stderr(&out)
+    );
 }

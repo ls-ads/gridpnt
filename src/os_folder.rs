@@ -15,6 +15,9 @@
 //! The home folder is asked for the same way: an allowed connection's
 //! `~/` paths and default credential files (`~/.pgpass`, `~/.aws/...`) are
 //! read from it, never from HOME or USERPROFILE (`config::pin_os_home`).
+//! So is the folder an allowed connection's catalog cache is kept in
+//! (`config::pin_os_cache`), so a catalog planted where GRIDPNT_HOME or
+//! XDG_CACHE_HOME point cannot feed an agent names.
 //!
 //! A test build alone takes the folder from GRIDPNT_TEST_OWN_FOLDER, and
 //! the home from GRIDPNT_TEST_OWN_HOME, so the tests can grant a power end
@@ -32,6 +35,24 @@ pub fn config_dir() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(folder));
     }
     home_config().map(|base| base.join("gridpnt"))
+}
+
+/// The folder for the person's own catalog cache: on Windows the Local
+/// AppData folder the registry gives, elsewhere `.cache` in the home folder
+/// the system reports (on macOS too, where gridpnt has always kept it).
+/// An allowed connection's cache is read only from here (`config::pin_os_cache`).
+pub fn cache_dir() -> Result<PathBuf, String> {
+    #[cfg(debug_assertions)]
+    if let Some(home) = std::env::var_os("GRIDPNT_TEST_OWN_HOME") {
+        let home = PathBuf::from(home);
+        let base = if cfg!(windows) {
+            home.join("AppData").join("Local")
+        } else {
+            home.join(".cache")
+        };
+        return Ok(base.join("gridpnt"));
+    }
+    home_cache().map(|base| base.join("gridpnt"))
 }
 
 /// The person's home folder and, on Windows, their Roaming AppData folder:
@@ -57,14 +78,25 @@ pub fn home() -> Result<OwnHome, String> {
 #[cfg(windows)]
 const REG: &str = r"C:\Windows\System32\reg.exe";
 
+/// Explorer's key of the person's folders, already expanded.
+#[cfg(windows)]
+const SHELL_FOLDERS: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders";
+
 #[cfg(windows)]
 fn home_config() -> Result<PathBuf, String> {
     // Explorer's "Shell Folders" key holds the Roaming AppData folder
     // already expanded. "User Shell Folders" would need %USERPROFILE%
     // expanded, which is an environment variable.
-    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders";
-    let text = run(REG, &["query", KEY, "/v", "AppData"])?;
+    let text = run(REG, &["query", SHELL_FOLDERS, "/v", "AppData"])?;
     let folder = registry_value(&text, "AppData").ok_or("the registry gave no AppData folder")?;
+    absolute(folder)
+}
+
+/// The Local AppData folder, from the same registry key as `home_config`.
+#[cfg(windows)]
+fn home_cache() -> Result<PathBuf, String> {
+    let text = run(REG, &["query", SHELL_FOLDERS, "/v", "Local AppData"])?;
+    let folder = registry_value(&text, "Local AppData").ok_or("the registry gave no Local AppData folder")?;
     absolute(folder)
 }
 
@@ -121,6 +153,11 @@ fn registry_value(text: &str, name: &str) -> Option<String> {
 #[cfg(target_os = "macos")]
 fn home_config() -> Result<PathBuf, String> {
     user_home().map(|home| home.join(".config"))
+}
+
+#[cfg(unix)]
+fn home_cache() -> Result<PathBuf, String> {
+    user_home().map(|home| home.join(".cache"))
 }
 
 #[cfg(unix)]
@@ -240,11 +277,23 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_folder_is_absolute_and_ends_in_gridpnt() {
+        let dir = cache_dir().expect("the test machine reports a cache folder");
+        assert!(dir.is_absolute(), "{}", dir.display());
+        assert!(dir.ends_with("gridpnt"), "{}", dir.display());
+    }
+
+    #[test]
     fn registry_answers_are_read_with_their_spaces() {
         let text = "\r\nHKEY_LOCAL_MACHINE\\...\r\n    ProfileImagePath    REG_EXPAND_SZ    C:\\Users\\Ann Lee\r\n";
         assert_eq!(
             registry_value(text, "ProfileImagePath").as_deref(),
             Some("C:\\Users\\Ann Lee")
+        );
+        let shell = "\r\n    Local AppData    REG_SZ    C:\\Users\\Ann Lee\\AppData\\Local\r\n";
+        assert_eq!(
+            registry_value(shell, "Local AppData").as_deref(),
+            Some("C:\\Users\\Ann Lee\\AppData\\Local")
         );
         assert_eq!(registry_value(text, "Profile"), None);
         assert_eq!(system_drive("%SystemDrive%\\Users\\ann"), "C:\\Users\\ann");

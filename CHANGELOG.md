@@ -355,6 +355,26 @@ This project follows [Semantic Versioning](https://semver.org/).
   one of three or more labels ending in another common suffix such as
   `.net`, `.org` or `.io`, or one in the connection's own domain. Dotted
   names such as `main.hr.salaries`, `orders.net` or `t.id` stay.
+- **An allowed connection takes no proxy, target or catalog from the
+  environment** (IFACE-009, IFACE-011, IFACE-023, CAT-003): under
+  `gridpnt mcp`, a connection with an `allow` setting ignores
+  `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` (either case),
+  and starts programs without them, and uses only the proxy
+  its new `proxy` setting names (`--proxy URL`; changing it on an allowed
+  connection needs the name typed). A definition's `proxy` is followed by
+  every connection. An allowed Snowflake connection refuses
+  `SNOWFLAKE_ROLE` and `SNOWFLAKE_WAREHOUSE` as it refused
+  `SNOWFLAKE_DATABASE`, and no longer takes a database, schema, role or
+  warehouse from a profile in `~/.snowflake`; an allowed Athena, Redshift,
+  DynamoDB or CloudWatch Logs connection with no `profile` refuses
+  `AWS_PROFILE` and `AWS_DEFAULT_PROFILE`. Its catalog cache is read and
+  written only in the cache folder the operating system reports, never
+  where `GRIDPNT_HOME`, `XDG_CACHE_HOME` or `LOCALAPPDATA` point, so a
+  planted catalog cannot feed the agent names.
+- **The catalog cache holds no comments** (CAT-001, CAT-003): every
+  connection's cache keeps names and types only, and comments in a cache
+  written before are dropped when it is read. The grid shows comments from
+  the database's own listing; after a restart, `R` brings them back.
 - **An allowed connection's home files come from the operating system**
   (IFACE-009, IFACE-011, IFACE-023): for a connection with an `allow`
   setting, `gridpnt mcp` reads `~/` paths and the default credential files

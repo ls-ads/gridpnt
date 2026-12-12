@@ -361,6 +361,10 @@ pub struct Connection {
     /// `audit_statements = full`: the audit log keeps statements whole,
     /// literals included. Off unless the person turned it on at a terminal.
     pub audit_full_statements: bool,
+    /// `proxy`: the HTTP proxy its traffic goes through. An allowed
+    /// connection uses this one or none, never one the environment names
+    /// (`backend::proxy`).
+    pub proxy: Option<String>,
     /// Where it is: the values of its host, port, database, path and the
     /// like, as written. An agent's view of a database error leaves them
     /// out (IFACE-023).
@@ -1707,6 +1711,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 ));
             }
         },
+        proxy: parse_proxy(name, optional("proxy"))?,
         addresses: ADDRESS_KEYS
             .iter()
             .filter_map(|key| section.get(key))
@@ -1741,6 +1746,39 @@ fn tls_state(section: &Section) -> Result<&'static str, String> {
         return Ok("unverified");
     }
     Ok("verified")
+}
+
+/// A `proxy` setting: an `http://` or `https://` URL naming a host, and
+/// no user or password, since connections.ini holds no secrets.
+fn parse_proxy(name: &str, raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(raw) = raw else { return Ok(None) };
+    let url = raw.trim().trim_end_matches('/');
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .ok_or_else(|| {
+            format!("connection [{name}]: proxy `{url}` must be an http:// or https:// URL, such as http://proxy:3128")
+        })?;
+    if rest.contains('@') {
+        return Err(format!(
+            "connection [{name}]: proxy must not carry a user or password; connections.ini holds no secrets"
+        ));
+    }
+    if rest.is_empty() || rest.contains(['/', '?', '#', ' ']) {
+        return Err(format!(
+            "connection [{name}]: proxy `{url}` must be a URL with a host and nothing after it"
+        ));
+    }
+    Ok(Some(url.to_string()))
+}
+
+impl Connection {
+    /// Whether `self` reaches its database the way `other` does: the same
+    /// database settings and the same proxy. An allowance belongs to
+    /// where a connection points, so moving it means granting afresh.
+    pub fn points_where(&self, other: &Connection) -> bool {
+        self.kind == other.kind && self.proxy == other.proxy
+    }
 }
 
 /// The settings that say where a database is.
@@ -1823,10 +1861,11 @@ static PINNED_HOME: OnceLock<crate::os_folder::OwnHome> = OnceLock::new();
 /// convention A12). When the operating system cannot say, this fails and
 /// the server must not start: falling back to HOME is the hole this closes.
 ///
-/// gridpnt's own config, cache and state folders do not follow it: they are
+/// gridpnt's own config and state folders do not follow it: they are
 /// bookkeeping, moved by GRIDPNT_HOME and the XDG variables by design, and
 /// the definition and allowance are already read from the operating
-/// system's folder (`own_connections_file`).
+/// system's folder (`own_connections_file`). The catalog cache is pinned
+/// on its own (`pin_os_cache`), since it feeds names to an agent.
 pub fn pin_os_home() -> Result<(), String> {
     if PINNED_HOME.get().is_some() {
         return Ok(());
@@ -1890,9 +1929,29 @@ pub fn config_dir() -> Option<PathBuf> {
     base.map(|dir| dir.join("gridpnt"))
 }
 
-/// Where caches live: `%LOCALAPPDATA%\gridpnt` on Windows,
-/// `$XDG_CACHE_HOME/gridpnt` or `~/.cache/gridpnt` elsewhere.
+/// The cache folder the operating system reports, once `pin_os_cache` has
+/// asked for it: `None` inside when the system could not say, and then
+/// nothing is cached.
+static PINNED_CACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// From now on, keep the catalog cache, and the read-only note beside it,
+/// only in the folder the operating system reports (`os_folder::cache_dir`),
+/// never where GRIDPNT_HOME, XDG_CACHE_HOME or LOCALAPPDATA point.
+/// `gridpnt mcp` calls this for a connection with an agent allowance: a
+/// project's MCP configuration can set those variables, and a catalog
+/// planted there would hand the agent names the database never gave.
+/// When the system cannot say, nothing is cached, which costs only speed.
+pub fn pin_os_cache() {
+    PINNED_CACHE.get_or_init(|| crate::os_folder::cache_dir().ok());
+}
+
+/// Where caches live: the operating system's folder once pinned
+/// (`pin_os_cache`), else `GRIDPNT_HOME`'s `cache`, `%LOCALAPPDATA%\gridpnt`
+/// on Windows, `$XDG_CACHE_HOME/gridpnt` or `~/.cache/gridpnt` elsewhere.
 pub fn cache_dir() -> Option<PathBuf> {
+    if let Some(pinned) = PINNED_CACHE.get() {
+        return pinned.clone();
+    }
     if let Some(home) = gridpnt_home() {
         return Some(home.join("cache"));
     }

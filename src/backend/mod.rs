@@ -52,6 +52,7 @@ pub mod pinot;
 pub mod postgres;
 mod process;
 pub mod prometheus;
+pub mod proxy;
 pub mod questdb;
 pub mod redis;
 pub mod redshift;

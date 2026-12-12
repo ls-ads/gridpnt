@@ -331,6 +331,7 @@ read each setting; each database's page in the
 | `--write on\|off` | Write mode in the grid, for the SQL databases that offer it. Off unless set. |
 | `--allow LIST` | The powers `gridpnt mcp` may grant an agent here, the whole list: `content`, `queries`, `spend`, separated by commas, or `none`. |
 | `--audit-statements placeholders\|full` | How the audit log keeps this connection's statements: with each value written in them as `?` (the default), or whole. `full` asks you to type the connection's name at a terminal. |
+| `--proxy URL` | The `http://` or `https://` proxy for this connection's HTTP traffic, in place of the one `HTTPS_PROXY` and the like name. A connection with an allowance uses this one or none. See [Proxies](connections.md#proxies). |
 | `-f`, `--force` | Replace an existing connection without asking. Takes no value. |
 
 **Where the database is**
@@ -492,7 +493,7 @@ them; see [Environment](#environment).
 |---|---|
 | `GRIDPNT_HOME` | One folder for all of gridpnt's files, on every system: `connections.ini` and `colors.ini` in it, the catalog cache in `cache` and the audit log and proposals in `state` inside it. It moves files, never trust: an agent's power is granted only from the `connections.ini` in the folder your operating system gives as yours, and a connection a power is granted for is defined only there. |
 | `XDG_CONFIG_HOME` | The folder for `connections.ini` and `colors.ini` (Linux, macOS). |
-| `XDG_CACHE_HOME` | The folder for the catalog cache (Linux, macOS). |
+| `XDG_CACHE_HOME` | The folder for the catalog cache (Linux, macOS). A connection that allows an agent a power keeps its cache in the folder your operating system reports instead, whatever this, `GRIDPNT_HOME` or `LOCALAPPDATA` say. |
 | `XDG_STATE_HOME` | The folder for the audit log and proposals (Linux, macOS). |
 | `XDG_RUNTIME_DIR` | The folder for running-grid files (Linux, macOS). |
 | `HOME` | The base of the default folders, and of `~` in settings. |

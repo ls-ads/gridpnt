@@ -11,6 +11,12 @@
 //! environment are a different matter and still work: they decide who
 //! signs in, not where.
 //!
+//! Where the line falls: a token, key, user or password, AWS keys
+//! included, is a credential. An account, host, project, region,
+//! database, schema, Snowflake role or warehouse (what may be read, and
+//! what is billed), and an AWS profile (which account is read), are the
+//! target.
+//!
 //! A connection with no allowance is left exactly as written, so the
 //! person's own use of it at a terminal is unchanged.
 
@@ -153,6 +159,15 @@ pub fn targets_from_environment(connection: &Connection, var: &dyn Fn(&str) -> O
             if c.schema.is_none() && in_environment("SNOWFLAKE_SCHEMA") {
                 unbound.push(Unbound::setting("schema", &["SNOWFLAKE_SCHEMA"]));
             }
+            // The role decides what may be read, the warehouse what is
+            // billed: target, not credential. A profile's values for all
+            // four are not used at all (`snowflake::auth::resolve`).
+            if c.role.is_none() && in_environment("SNOWFLAKE_ROLE") {
+                unbound.push(Unbound::setting("role", &["SNOWFLAKE_ROLE"]));
+            }
+            if c.warehouse.is_none() && in_environment("SNOWFLAKE_WAREHOUSE") {
+                unbound.push(Unbound::setting("warehouse", &["SNOWFLAKE_WAREHOUSE"]));
+            }
         }
         Kind::BigQuery(c) if c.project.is_none() => unbound.push(Unbound::setting("project", GOOGLE_PROJECT)),
         Kind::Spanner(c) => {
@@ -174,19 +189,10 @@ pub fn targets_from_environment(connection: &Connection, var: &dyn Fn(&str) -> O
         Kind::Firebase(c) if c.host.is_none() && in_environment("FIREBASE_DATABASE_EMULATOR_HOST") => {
             unbound.push(Unbound::setting("host", &["FIREBASE_DATABASE_EMULATOR_HOST"]));
         }
-        // The region picks the endpoint unless `host` names one.
-        Kind::Athena(c) if c.region.is_none() && c.host.is_none() => {
-            unbound.push(Unbound::setting("region", AWS_REGION))
-        }
-        Kind::Redshift(c) if c.region.is_none() && c.host.is_none() => {
-            unbound.push(Unbound::setting("region", AWS_REGION))
-        }
-        Kind::DynamoDb(c) if c.region.is_none() && c.host.is_none() => {
-            unbound.push(Unbound::setting("region", AWS_REGION))
-        }
-        Kind::CloudWatchLogs(c) if c.region.is_none() && c.host.is_none() => {
-            unbound.push(Unbound::setting("region", AWS_REGION))
-        }
+        Kind::Athena(c) => unbound.extend(aws_target(&c.region, &c.host, &c.profile, &in_environment)),
+        Kind::Redshift(c) => unbound.extend(aws_target(&c.region, &c.host, &c.profile, &in_environment)),
+        Kind::DynamoDb(c) => unbound.extend(aws_target(&c.region, &c.host, &c.profile, &in_environment)),
+        Kind::CloudWatchLogs(c) => unbound.extend(aws_target(&c.region, &c.host, &c.profile, &in_environment)),
         Kind::DuckDb { path } => {
             let path = path.to_string_lossy();
             if is_azure(&path) {
@@ -274,6 +280,28 @@ pub fn refuse_unbound_target(connection: &Connection) -> Result<(), String> {
          back with `gridpnt config set {name} --allow none`.",
         what.join("; ")
     ))
+}
+
+/// What an AWS database whose endpoint does not name the account leaves to
+/// the environment. The region picks the endpoint unless `host` names one.
+/// The account is the signed-in one's: keys in AWS_ACCESS_KEY_ID say who
+/// signs in, a credential like any other, but AWS_PROFILE picks one of the
+/// person's profiles, and so the account read, so it may not decide for a
+/// definition that names no `profile` of its own.
+fn aws_target(
+    region: &Option<String>,
+    host: &Option<String>,
+    profile: &Option<String>,
+    in_environment: &dyn Fn(&str) -> bool,
+) -> Vec<Unbound> {
+    let mut unbound = Vec::new();
+    if region.is_none() && host.is_none() {
+        unbound.push(Unbound::setting("region", AWS_REGION));
+    }
+    if profile.is_none() && (in_environment("AWS_PROFILE") || in_environment("AWS_DEFAULT_PROFILE")) {
+        unbound.push(Unbound::setting("profile", &["AWS_PROFILE", "AWS_DEFAULT_PROFILE"]));
+    }
+    unbound
 }
 
 /// An Azure storage URL.
@@ -397,6 +425,40 @@ mod tests {
     }
 
     #[test]
+    fn snowflake_refuses_a_role_or_warehouse_from_the_environment() {
+        let c = allowed("[s]\ntype = snowflake\naccount = org-acct\n");
+        assert_eq!(
+            unbound(&c, &["SNOWFLAKE_ROLE", "SNOWFLAKE_WAREHOUSE"]),
+            [Some("role"), Some("warehouse")]
+        );
+        // Credentials and the profile that holds them are not the target.
+        assert!(unbound(&c, &["SNOWFLAKE_USER", "SNOWFLAKE_TOKEN", "SNOWFLAKE_HOME"]).is_empty());
+        let c = allowed("[s]\ntype = snowflake\naccount = org-acct\nrole = r\nwarehouse = w\n");
+        assert!(unbound(&c, &["SNOWFLAKE_ROLE", "SNOWFLAKE_WAREHOUSE"]).is_empty());
+    }
+
+    #[test]
+    fn aws_databases_refuse_aws_profile_unless_they_name_a_profile() {
+        for ini in [
+            "[a]\ntype = athena\nregion = r\n",
+            "[a]\ntype = redshift\ndatabase = d\nworkgroup = w\nregion = r\n",
+            "[a]\ntype = dynamodb\nregion = r\n",
+            "[a]\ntype = cloudwatchlogs\nlog_group = g\nregion = r\n",
+        ] {
+            let c = allowed(ini);
+            assert_eq!(unbound(&c, &["AWS_PROFILE"]), [Some("profile")], "{ini}");
+            assert_eq!(unbound(&c, &["AWS_DEFAULT_PROFILE"]), [Some("profile")], "{ini}");
+            // Keys are credentials: they say who signs in.
+            assert!(
+                unbound(&c, &["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]).is_empty(),
+                "{ini}"
+            );
+            let c = allowed(&format!("{ini}profile = mine\n"));
+            assert!(unbound(&c, &["AWS_PROFILE", "AWS_DEFAULT_PROFILE"]).is_empty(), "{ini}");
+        }
+    }
+
+    #[test]
     fn google_databases_need_their_project_and_refuse_an_emulator_variable() {
         let c = allowed("[b]\ntype = bigquery\n");
         assert_eq!(unbound(&c, &[]), [Some("project")]);
@@ -434,7 +496,7 @@ mod tests {
             let c = allowed(ini);
             assert_eq!(unbound(&c, &[]), [Some("region")], "{ini}");
             let c = allowed(&format!("{ini}region = eu-west-1\n"));
-            assert!(unbound(&c, &["AWS_REGION", "AWS_PROFILE"]).is_empty(), "{ini}");
+            assert!(unbound(&c, &["AWS_REGION", "AWS_DEFAULT_REGION"]).is_empty(), "{ini}");
             let c = allowed(&format!("{ini}host = http://127.0.0.1:8000\n"));
             assert!(unbound(&c, &["AWS_REGION"]).is_empty(), "{ini}");
         }

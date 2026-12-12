@@ -588,6 +588,11 @@ The powers \fBgridpnt mcp\fR may grant an agent here, the whole list:
 \fBcontent\fR, \fBqueries\fR, \fBspend\fR, separated by commas, or
 \fBnone\fR. None unless set.
 .TP
+\fB\-\-proxy\fR \fIurl\fR
+The \fBhttp://\fR or \fBhttps://\fR proxy for this connection's HTTP
+traffic, in place of the one the proxy variables name. A connection with an
+allowance uses this one or none.
+.TP
 \fB\-f\fR, \fB\-\-force\fR
 Replace an existing connection without asking. Takes no value.
 .PP
@@ -1104,6 +1109,11 @@ in your tmux window.
 The proxy for connections over HTTP, and the hosts to reach without it.
 Lower-case names work too.
 Connections over a database's own protocol do not use a proxy.
+A connection's own
+.B proxy
+setting takes their place, and a connection with an agent allowance
+ignores them under
+.BR "gridpnt mcp" .
 .TP
 .BR DATABRICKS_CONFIG_FILE ", " SNOWFLAKE_HOME
 Where Databricks and Snowflake profiles are, for those connections and

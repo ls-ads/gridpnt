@@ -218,6 +218,9 @@ impl Client {
             .build();
         let agent = Agent::new_with_config(
             Agent::config_builder()
+                // The proxy the definition names, never one an allowed
+                // connection's environment would choose (IFACE-023).
+                .proxy(crate::backend::proxy::for_agent())
                 .tls_config(tls)
                 .user_agent(concat!("gridpnt/", env!("CARGO_PKG_VERSION")))
                 // A redirect could carry the token to another host.

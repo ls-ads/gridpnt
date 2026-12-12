@@ -227,8 +227,12 @@ Besides your settings, gridpnt writes a few files of its own:
 
 - **The catalog cache**, one file per connection for most databases
   reached over the network, and one per SQLite file, so the catalog
-  appears at once the next time. It holds names, types and comments, never
-  query results, and on Linux and macOS is readable only by you. A SQLite
+  appears at once the next time. It holds names and types, never comments
+  or query results; the grid shows comments from the database itself. On
+  Linux and macOS it is readable only by you; on Windows it takes the
+  permissions of your profile folder. A connection that allows an agent a
+  power reads and writes it only in the folder your operating system
+  reports, never one an environment variable names. A SQLite
   file's copy is used only while the file is unchanged (see
   [SQLite](databases/sqlite.md#notes)). DuckDB and Access files have none.
 - **Function lists**, which the language server keeps beside a

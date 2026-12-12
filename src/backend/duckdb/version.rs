@@ -1,6 +1,5 @@
 //! Which DuckDB is installed. gridpnt's arguments depend on it.
 
-use std::process::Command;
 use std::time::Duration;
 
 use super::process;
@@ -21,7 +20,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) fn check() -> Result<Version> {
     // `-init` keeps a ~/.duckdbrc from running; every release accepts it.
-    let mut cmd = Command::new("duckdb");
+    let mut cmd = crate::backend::proxy::command("duckdb");
     cmd.args(["-init", NULL_DEVICE, "-version"]);
     let (status, stdout, stderr) =
         process::run_bounded(cmd, CHECK_TIMEOUT).map_err(|e| format!("cannot run duckdb -version: {e}. {INSTALL}"))?;

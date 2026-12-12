@@ -171,7 +171,32 @@ it out, such as Databricks' `host` from `DATABRICKS_HOST`, BigQuery's
 `AWS_REGION`, `gridpnt mcp` refuses to start an allowed connection until
 the definition sets it, naming the setting and the variable. An emulator
 variable such as `SPANNER_EMULATOR_HOST` is refused while it is set,
-unless `host` is set. A `~/` path in an allowed connection, and the
+unless `host` is set.
+
+Credentials may come from the environment; the target may not. A token,
+key, user or password, AWS keys included, is a credential: it says who
+signs in. An account, host, project, region, database and schema are the
+target, and so are a Snowflake role and warehouse, which decide what may
+be read and what is billed, and an AWS profile, which decides which
+account is read. So an allowed Snowflake connection refuses
+`SNOWFLAKE_DATABASE`, `SNOWFLAKE_SCHEMA`, `SNOWFLAKE_ROLE` and
+`SNOWFLAKE_WAREHOUSE` while they are set and the definition leaves the
+setting out, and a profile in `~/.snowflake/connections.toml` may sign it
+in but its database, schema, role and warehouse are not used. An allowed
+Athena, Redshift, DynamoDB or CloudWatch Logs connection that names no
+`profile` refuses `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` while they are
+set; with `profile` set, they decide nothing.
+
+An allowed connection's HTTP traffic goes through the proxy its `proxy`
+setting names, or straight to the server: `HTTPS_PROXY`, `HTTP_PROXY`,
+`ALL_PROXY` and `NO_PROXY`, in either case, are ignored, and the programs
+gridpnt starts for it get none of those variables. Its catalog cache is read
+and written only in the folder your operating system reports (your Local
+AppData folder on Windows, `~/.cache/gridpnt` in your home folder
+elsewhere), never where `GRIDPNT_HOME`, `XDG_CACHE_HOME` or `LOCALAPPDATA`
+point, so a catalog planted there cannot give the agent names. No catalog
+cache holds comments, for any connection: the grid shows them from the
+database, so after a restart they come back when you refresh with `R`. A `~/` path in an allowed connection, and the
 files a database's sign-in reads from your home folder by default, such
 as `~/.pgpass`, `~/.my.cnf`, `~/.databrickscfg`, `~/.snowflake`, `~/.aws`
 and, on Windows, `%APPDATA%\postgresql\pgpass.conf`, come from the home
@@ -179,10 +204,15 @@ folder your operating system reports, never from `HOME`, `USERPROFILE`
 or `APPDATA`, which a project's MCP configuration could set; when the
 system cannot say, `gridpnt mcp` refuses to start the connection.
 Credentials still come from the environment as before, and so do the
-variables that name a credential file, such as `PGPASSFILE` or
-`AWS_SHARED_CREDENTIALS_FILE`. A database client gridpnt starts, such as
-`duckdb`, `sql`, `db2`, `hdbsql`, the mdbtools or a sign-in tool like
-`aws`, reads its own files from wherever its environment says.
+variables that name a credential file: `PGPASSFILE`, `MYSQL_CNF`,
+`GOOGLE_APPLICATION_CREDENTIALS`, `AWS_SHARED_CREDENTIALS_FILE`,
+`AWS_CONFIG_FILE`, `DATABRICKS_CONFIG_FILE` and `SNOWFLAKE_HOME`. A
+credential found that way is sent only to the target the definition
+names. A program gridpnt starts reads its own files from wherever its
+environment says, its home folder included: the `aws`, `az`, `gcloud`,
+`databricks` and `sf` sign-in tools, the `duckdb` command line, SQLcl
+(`sql`), `db2` and `clpplus`, `hdbsql` and `hdbuserstore`, and the
+mdbtools.
 
 On a sensitive connection, grant no power: the agent keeps the catalog,
 profiling and proposal tools, but cannot run queries of its own, which

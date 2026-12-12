@@ -2860,6 +2860,21 @@ fn set_merges_and_agent_grants_need_the_name_typed() {
     assert!(fs::read_to_string(&cfg).unwrap().contains("path = shop.db"));
     call(cfg.clone(), &["set", "shop", "--path", "other.db"], "shop\n").unwrap();
     assert!(fs::read_to_string(&cfg).unwrap().contains("path = other.db"));
+    // So does giving it a proxy, which sees where every request goes.
+    let err = call_away(cfg.clone(), &["set", "shop", "--proxy", "http://127.0.0.1:3128"]).unwrap_err();
+    assert!(err.contains("type the connection's name"), "{err}");
+    assert!(!fs::read_to_string(&cfg).unwrap().contains("proxy"));
+    call(
+        cfg.clone(),
+        &["set", "shop", "--proxy", "http://127.0.0.1:3128"],
+        "shop\n",
+    )
+    .unwrap();
+    assert!(
+        fs::read_to_string(&cfg)
+            .unwrap()
+            .contains("proxy = http://127.0.0.1:3128")
+    );
     // A change that keeps where it points needs nothing.
     call_away(cfg.clone(), &["set", "shop", "--env", "dev"]).unwrap();
     call_away(cfg.clone(), &["set", "shop", "--allow", "none"]).unwrap();

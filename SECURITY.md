@@ -58,5 +58,41 @@ replacement for database access controls:
   calls, which these services bill at metadata rates, and a Redis listing
   sends a fixed number of `SCAN` calls at most. See
   [AI agents](docs/agents.md).
+- **An allowance is bound to the database its definition names.** A
+  project's MCP configuration can set the environment of the `gridpnt mcp`
+  it starts, so for a connection that allows an agent any power:
+  - The target comes from the definition alone. Credentials (a token, key,
+    user or password, AWS keys included) may still come from the
+    environment or a profile; the account, host, project, region,
+    database, schema, Snowflake role and warehouse, and the AWS profile
+    (which picks the account) may not. A variable that would set one is
+    refused at start-up, naming the setting to write instead, and a
+    Snowflake profile's database, schema, role and warehouse are not used.
+  - HTTP traffic goes through the proxy the definition names in `proxy`,
+    or none. `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` (either
+    case) are ignored, and programs gridpnt starts get none of them. Changing `proxy` on such a connection needs its name typed at
+    a terminal, as pointing it at another database does.
+  - The definition, the allowance, `~/` paths and the default credential
+    files are read from the folders the operating system reports, never
+    from `HOME`, `USERPROFILE`, `APPDATA` or `XDG_CONFIG_HOME`.
+  - The catalog cache is read and written only in the cache folder the
+    operating system reports: the Local AppData folder the registry gives
+    on Windows, `~/.cache/gridpnt` under the reported home on Linux and
+    macOS, never where `GRIDPNT_HOME`, `XDG_CACHE_HOME` or `LOCALAPPDATA`
+    point. No catalog cache, for any connection, stores comments: names
+    and types only. On Linux and macOS the file is `0600`; on Windows it
+    takes the permissions of the user's profile folder, which by default
+    give access to the user, `SYSTEM` and the Administrators group only.
+
+  Known limits: programs gridpnt starts read their own configuration from
+  their own environment, `HOME` included: the `aws`, `az`, `gcloud`,
+  `databricks` and `sf` command lines, the `duckdb` command line, SQLcl,
+  `db2` and `clpplus`, `hdbsql` and `hdbuserstore`, and the mdbtools. And
+  the variables that name a credential file are still honoured:
+  `PGPASSFILE`, `MYSQL_CNF`, `GOOGLE_APPLICATION_CREDENTIALS`,
+  `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`,
+  `DATABRICKS_CONFIG_FILE` and `SNOWFLAKE_HOME`. A credential found that
+  way is still sent only to the target the definition names. See
+  [AI agents](docs/agents.md#privacy-mode).
 - **Hardening.** No `unsafe` code (`#![forbid(unsafe_code)]`), OS trust-store
   TLS verification (`rustls-platform-verifier`), and zero telemetry.

@@ -11,8 +11,6 @@
 //!   to the org's own host, and never printed or written to a log: neither
 //!   the CLI's output nor a parser's message about it ends up in an error.
 
-use std::process::Command;
-
 use serde_json::Value as Json;
 
 use crate::backend::Result;
@@ -59,7 +57,7 @@ pub fn show_access_token(program: &str, org: &str) -> Result<String> {
 }
 
 fn run(program: &str, args: &[&str]) -> Result<Vec<u8>> {
-    let output = Command::new(program).args(args).output().map_err(|e| {
+    let output = crate::backend::proxy::command(program).args(args).output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "the Salesforce CLI (`sf`) was not found on PATH; install it and run `sf org login web`, or set SF_ACCESS_TOKEN with `instance_url`".to_string()
         } else {

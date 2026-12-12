@@ -45,6 +45,8 @@ Every connection:
   --audit-statements placeholders|full
                      keep statements in the audit log with values as ? (default) or
                      whole; full is asked at a terminal with the name typed
+  --proxy URL        the http(s):// proxy for its HTTP traffic, in place of HTTPS_PROXY and
+                     the like; an allowed connection uses this one or none
   -f, --force        replace an existing connection's settings rather than change them
   --type TYPE        the kind of database, one of:";
 
@@ -488,7 +490,7 @@ fn cmd_edit(path: &Path, input: &mut dyn BufRead, out: &mut dyn Write, terminal:
         // An allowed connection pointed somewhere else is granted afresh.
         let was = before
             .iter()
-            .find(|c| c.name == conn.name && c.kind == conn.kind)
+            .find(|c| c.name == conn.name && c.points_where(conn))
             .map(|c| c.allow)
             .unwrap_or_default();
         let added = conn.allow.more_than(&was);
@@ -595,7 +597,7 @@ fn cmd_set(
         .and_then(|conns| conns.into_iter().find(|c| c.name == name));
     // The allowance belongs to what the connection points at: pointing an
     // allowed connection somewhere else grants its powers there afresh.
-    let moved = previous.as_ref().is_some_and(|before| before.kind != saved.kind);
+    let moved = previous.as_ref().is_some_and(|before| !before.points_where(saved));
     let before = match &previous {
         Some(before) if !moved => before.allow,
         _ => config::Powers::default(),
@@ -770,7 +772,7 @@ pub fn add_flags() -> &'static [(&'static str, &'static str)] {
         ("client-id", "client_id"), ("sslmode", "sslmode"), ("sslcert", "sslcert"),
         ("sslkey", "sslkey"), ("spn", "spn"), ("trust-server-certificate", "trust_server_certificate"),
         ("pin", "pin"), ("env", "env"), ("write", "write"), ("allow", "allow"),
-        ("audit-statements", "audit_statements"),
+        ("audit-statements", "audit_statements"), ("proxy", "proxy"),
         ("workspace", "workspace"), ("app", "app"), ("timespan", "timespan"),
         ("oauth2-server-uri", "oauth2_server_uri"), ("oauth2-scope", "oauth2_scope"), ("name", "name"),
         ("protocol", "protocol"), ("version", "version"), ("language", "language"), ("dialect", "dialect"),

@@ -233,6 +233,9 @@ impl Trino {
         };
         let agent = Agent::new_with_config(
             Agent::config_builder()
+                // The proxy the definition names, never one an allowed
+                // connection's environment would choose (IFACE-023).
+                .proxy(crate::backend::proxy::for_agent())
                 .tls_config(tls)
                 .timeout_global(Some(Duration::from_secs(60)))
                 .http_status_as_error(false)
