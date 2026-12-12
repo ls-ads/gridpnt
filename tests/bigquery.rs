@@ -238,10 +238,15 @@ fn no_file_gridpnt_writes_holds_the_credential() {
     )
     .with_review(gridpnt::review::ReviewStore::in_dir(dir.join("state")))
     .as_the_person();
+    // BigQuery bills its listings, so the person says yes to each first
+    // listing, as `--yes` does on the command line (SAFE-008).
     let calls = [
-        ("list_catalog", json!({})),
-        ("list_catalog", json!({ "path": ["analytics"] })),
-        ("show_table", json!({ "path": ["analytics", "people"] })),
+        ("list_catalog", json!({ "confirm": true })),
+        ("list_catalog", json!({ "path": ["analytics"], "confirm": true })),
+        (
+            "show_table",
+            json!({ "path": ["analytics", "people"], "confirm": true }),
+        ),
         ("run_query", json!({ "sql": "SELECT 1" })),
         ("add_proposal", json!({ "sql": "SELECT 2", "reason": "check" })),
     ];
