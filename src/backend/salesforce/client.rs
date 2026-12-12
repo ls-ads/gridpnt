@@ -27,7 +27,7 @@ use ureq::Agent;
 
 use super::auth;
 use super::rows::{self, Page};
-use crate::backend::prometheus::encode;
+use crate::backend::endpoint::encode;
 use crate::backend::{Result, endpoint};
 use crate::config;
 

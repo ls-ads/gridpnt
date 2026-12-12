@@ -351,3 +351,310 @@ fn every_http_reply_is_read_with_a_size_limit() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+/// Every `.rs` file under `dir`, with its text.
+fn rust_sources(dir: &str) -> Vec<(std::path::PathBuf, String)> {
+    let mut files = Vec::new();
+    let mut pending = vec![Path::new(dir).to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                files.push((path, text));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// gridpnt has no SQL editor of its own and embeds no vim or Neovim
+/// (EDIT-001). What it checks, plainly:
+///
+/// - no package in Cargo.lock is a text-editing widget, a line editor, a
+///   text buffer for editors, or a vim/Neovim binding (by name);
+/// - no source starts Neovim embedded (`--embed`) or speaks its RPC;
+/// - the grid's only place to type is the one-line prompt: `Prompt` holds a
+///   single `line: String`, and nothing in the interface inserts a line
+///   break into typed text. A long statement goes to the person's own
+///   `$EDITOR` (`src/tui/editor.rs`), which runs as a separate program.
+#[test]
+fn no_sql_editor_and_no_embedded_vim() {
+    const EDITORS: [&str; 22] = [
+        "tui-textarea",
+        "ratatui-textarea",
+        "edtui",
+        "tui-input",
+        "tui-prompts",
+        "rustyline",
+        "reedline",
+        "linefeed",
+        "liner",
+        "ropey",
+        "xi-rope",
+        "crop",
+        "helix-core",
+        "helix-view",
+        "nvim-rs",
+        "nvim-oxi",
+        "neovim-lib",
+        "neovim",
+        "nvim",
+        "vim",
+        "vimrs",
+        "kibi",
+    ];
+    let found: Vec<_> = locked_packages()
+        .into_iter()
+        .filter(|package| {
+            EDITORS.contains(&package.as_str())
+                || ["vim", "nvim", "neovim"]
+                    .iter()
+                    .any(|word| package.starts_with(&format!("{word}-")) || package.starts_with(&format!("{word}_")))
+        })
+        .collect();
+    assert!(found.is_empty(), "the build holds an editor or vim binding: {found:?}");
+
+    let mut problems = Vec::new();
+    for (path, text) in rust_sources("src") {
+        for marker in ["\"--embed\"", "nvim_buf_", "nvim_input", "msgpack"] {
+            if text.contains(marker) {
+                problems.push(format!("{} names {marker}", path.display()));
+            }
+        }
+        let in_interface = path.components().any(|part| part.as_os_str() == "tui");
+        if in_interface && (text.contains("push('\\n')") || text.contains("insert('\\n'")) {
+            problems.push(format!("{} puts a line break into typed text", path.display()));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+
+    let app = std::fs::read_to_string("src/tui/app.rs").unwrap();
+    let start = app.find("struct Prompt {").expect("the one-line prompt");
+    let prompt = &app[start..start + app[start..].find('}').unwrap()];
+    let typed: Vec<&str> = prompt
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.ends_with("String,") || line.contains("Vec<String>"))
+        .collect();
+    assert_eq!(typed, ["line: String,", "prev_filter: String,"], "{prompt}");
+}
+
+/// The modules in `src/backend/` that are not one database's backend but
+/// what several share: helpers any backend may use. `enterprise` is the
+/// shared base (the `Operation` trait, its HTTP and command-line clients,
+/// row building) that the HTTP backends and the db2, hana, oracle and
+/// teradata modules are built on.
+const SHARED_BACKEND_MODULES: [&str; 17] = [
+    "auth_ext",
+    "billing",
+    "cloud_auth",
+    "csv",
+    "documents",
+    "endpoint",
+    "enterprise",
+    "gcp",
+    "json_stream",
+    "logs",
+    "mod",
+    "process",
+    "proxy",
+    "refuse_once",
+    "spreadsheet",
+    "sql_limit",
+    "tls",
+];
+
+/// Where code outside a backend's own module may name it, and why. Each is
+/// a registry or a shared reader, not behaviour of the backend's own.
+const NAMES_A_BACKEND: [(&str, &[&str], &str); 11] = [
+    (
+        "src/main.rs",
+        &["*"],
+        "open() is the registry: the one place a connection's type becomes its backend",
+    ),
+    (
+        "src/backend/billing.rs",
+        &["duckdb"],
+        "billing is the registry of which types bill by the statement; MotherDuck is told \
+         from DuckDB by the address, with DuckDB's own test of it",
+    ),
+    (
+        "src/guard/mql",
+        &["mongodb"],
+        "the MQL guard reads a statement with the same BSON reader the MongoDB backend sends \
+         it with, so the guard and the wire cannot read it differently",
+    ),
+    (
+        "src/privacy.rs",
+        &[
+            "cosmos",
+            "solr",
+            "azuretable",
+            "meilisearch",
+            "cloudwatchlogs",
+            "dynamodb",
+        ],
+        "privacy mode lets gridpnt's own fixed sentences through unchanged, and knows them by \
+         the constants that hold them",
+    ),
+    (
+        "src/config_cli.rs",
+        &["snowflake"],
+        "`config add` offers the Snowflake CLI's profile names, read with the backend's own \
+         reader of that file",
+    ),
+    // A backend built on another's public pieces: its own code stays in
+    // its own module.
+    (
+        "src/backend/access.rs",
+        &["sqlite", "duckdb"],
+        "an Access file is exported into a SQLite file and served by the SQLite backend; \
+         DuckDB's test for a statement naming a file is shared",
+    ),
+    (
+        "src/backend/deltasharing/",
+        &["duckdb"],
+        "a shared table's files are read through the DuckDB backend",
+    ),
+    (
+        "src/backend/duckdb/spatial.rs",
+        &["sqlite"],
+        "a GeoPackage is a SQLite file; its layers are read with SQLite's read-only open",
+    ),
+    (
+        "src/backend/azuremonitor/",
+        &["kusto"],
+        "Azure Monitor answers KQL in Azure Data Explorer's reply shape",
+    ),
+    (
+        "src/backend/sparql/",
+        &["neptune"],
+        "a Neptune SPARQL endpoint is signed by the Neptune backend's own rule",
+    ),
+    (
+        "src/backend/loki/",
+        &["prometheus"],
+        "Loki's metric queries answer in Prometheus's reply shape",
+    ),
+];
+
+/// The module path of a source file: `src/backend/x/y.rs` is
+/// `[backend, x, y]`, and `mod.rs` names its folder.
+fn module_path(file: &Path) -> Vec<String> {
+    let mut parts: Vec<String> = file
+        .strip_prefix("src")
+        .unwrap()
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().trim_end_matches(".rs").to_string())
+        .collect();
+    if parts.last().is_some_and(|last| last == "mod") {
+        parts.pop();
+    }
+    parts
+}
+
+/// The modules of `src/backend` a source file names, by `backend::NAME`
+/// (also in a `backend::{...}` group) or, inside `src/backend`, by
+/// `super::NAME`. Comments and a closing `#[cfg(test)] mod tests` are not
+/// read: a test may use any backend.
+fn backend_modules_named(file: &Path, text: &str) -> BTreeSet<String> {
+    let code = match text.find("#[cfg(test)]\nmod tests") {
+        Some(end) => &text[..end],
+        None => text,
+    };
+    let code: String = code
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let module = module_path(file);
+    let word = |s: &str| -> String {
+        s.chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect()
+    };
+    let mut named = BTreeSet::new();
+    let mut take = |rest: &str| {
+        if let Some(group) = rest.strip_prefix('{') {
+            let group = &group[..group.find('}').unwrap_or(group.len())];
+            for item in group.split(',') {
+                named.insert(word(item.trim()));
+            }
+        } else {
+            named.insert(word(rest));
+        }
+    };
+    for (at, _) in code.match_indices("backend::") {
+        take(&code[at + "backend::".len()..]);
+    }
+    // `super::super::NAME` from `[backend, x, y]` is `backend::NAME`.
+    if module.first().is_some_and(|m| m == "backend") && module.len() >= 2 {
+        let chain = "super::".repeat(module.len() - 1);
+        for (at, _) in code.match_indices(&chain) {
+            let before = &code[..at];
+            if !before.ends_with("super::") {
+                take(&code[at + chain.len()..]);
+            }
+        }
+    }
+    named.remove("");
+    named
+}
+
+/// Adding a backend means writing its module and passing the shared
+/// conformance suite; nothing outside `src/backend/<name>/` is specific to
+/// it (DB-010). This fails when code outside a backend's module names that
+/// module or its types, except where `NAMES_A_BACKEND` says why. It reads
+/// module paths, so a table keyed by a type's name as text (the
+/// configuration's `Kind`, the language server's dialects, privacy mode's
+/// error shapes) is not caught here.
+#[test]
+fn no_backend_is_named_outside_its_own_module() {
+    let mut backends = BTreeSet::new();
+    for entry in std::fs::read_dir("src/backend").unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().trim_end_matches(".rs").to_string();
+        if !SHARED_BACKEND_MODULES.contains(&name.as_str()) && !name.contains('.') {
+            backends.insert(name);
+        }
+    }
+    assert!(
+        backends.contains("sqlite") && backends.contains("postgres"),
+        "{backends:?}"
+    );
+
+    let mut problems = Vec::new();
+    let mut excepted_used = BTreeSet::new();
+    for (path, text) in rust_sources("src") {
+        let module = module_path(&path);
+        let own = (module.first().is_some_and(|m| m == "backend"))
+            .then(|| module.get(1).cloned())
+            .flatten();
+        let shown = path.display().to_string().replace('\\', "/");
+        for name in backend_modules_named(&path, &text) {
+            if !backends.contains(&name) || own.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            let allowed = NAMES_A_BACKEND.iter().find(|(place, names, _)| {
+                shown.starts_with(place) && (names.contains(&"*") || names.contains(&name.as_str()))
+            });
+            match allowed {
+                Some((place, _, _)) => {
+                    excepted_used.insert(*place);
+                }
+                None => problems.push(format!("{shown} names the {name} backend")),
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    // An exception nothing needs any more is taken off the list.
+    for (place, _, _) in NAMES_A_BACKEND {
+        assert!(
+            excepted_used.contains(place),
+            "{place} no longer names a backend; drop its exception"
+        );
+    }
+}

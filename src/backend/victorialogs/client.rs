@@ -16,9 +16,9 @@ use std::time::Duration;
 use serde_json::Value as Json;
 use ureq::Agent;
 
+use crate::backend::endpoint::encode;
 use crate::backend::json_stream::Ordered;
 use crate::backend::logs::Table;
-use crate::backend::prometheus::encode;
 use crate::backend::{Result, ResultSet, Value, endpoint};
 use crate::config;
 

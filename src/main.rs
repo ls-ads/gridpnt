@@ -723,6 +723,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         gridpnt::backend::proxy::bind(proxy.as_deref())?;
     }
     let write_enabled = allow_write && write;
+    let pins = kind.pins().to_vec();
     let backend: Box<dyn Backend> = match kind {
         Kind::Sqlite { path } => {
             let sqlite = if write_enabled {
@@ -838,6 +839,11 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
             Box::new(my)
         }
     };
+    // A catalog remembered under other pins is forgotten before any face
+    // reads it, so only what the pins name is cached and searched (CAT-002).
+    if let Some(file) = backend.cache_name().and_then(|name| CatalogCache::file_for(&name)) {
+        CatalogCache::unread(file).hold_to_pins(&pins);
+    }
     // Note how the connection just made is protected, where `status`,
     // which never connects, looks (DIST-003).
     if let (Some(negotiated), Some(file)) = (backend.negotiated_tls(), CatalogCache::file_for(&name)) {
@@ -996,8 +1002,15 @@ fn serve_lsp(args: &[String]) -> Result<u8, String> {
 
     // A broken connections.ini must not stop the language server; it then
     // knows only its target.
-    let configured: Vec<Configured> = config::load_connections()
-        .unwrap_or_default()
+    let connections = config::load_connections().unwrap_or_default();
+    // The language server reads a connection's remembered catalog without
+    // opening it, so it too forgets one made under other pins (CAT-002).
+    for connection in connections.iter().filter(|c| !lsp_dialect::is_local(&c.kind)) {
+        if let Some(file) = CatalogCache::file_for(&connection.name) {
+            CatalogCache::unread(file).hold_to_pins(connection.kind.pins());
+        }
+    }
+    let configured: Vec<Configured> = connections
         .iter()
         .map(|connection| Configured {
             name: connection.name.clone(),

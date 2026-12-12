@@ -33,9 +33,9 @@ use serde_json::Value as Json;
 use ureq::Agent;
 
 use super::cloud_auth::{self, AwsCredentials};
+use super::endpoint::encode;
 use super::enterprise::{Operation, http};
 use super::json_stream::{self, Shape};
-use super::prometheus::encode;
 use super::{
     Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, endpoint, neptune,
 };

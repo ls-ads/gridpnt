@@ -20,8 +20,8 @@ use serde_json::Value as Json;
 use ureq::Agent;
 
 use crate::backend::cloud_auth::base64_encode;
+use crate::backend::endpoint::encode;
 use crate::backend::json_stream::{self, Reply, Shape};
-use crate::backend::prometheus::encode;
 use crate::backend::{Result, endpoint};
 use crate::config;
 

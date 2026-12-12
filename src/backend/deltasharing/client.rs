@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde_json::{Value as Json, json};
 use ureq::Agent;
 
-use crate::backend::prometheus::encode;
+use crate::backend::endpoint::encode;
 use crate::backend::{Result, endpoint};
 use crate::config;
 

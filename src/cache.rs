@@ -180,6 +180,45 @@ impl CatalogCache {
         self.save();
     }
 
+    /// Whether `path` may be in the catalog as listed: false once a
+    /// remembered listing on the way down lacks the next part of it. A
+    /// connection with pins lists only what they name, so a path under
+    /// something unpinned is neither remembered nor searched (CAT-002).
+    /// A part whose parent listing is not remembered is given the benefit
+    /// of the doubt, since finding out would mean asking the database.
+    pub fn may_list(&self, path: &[String]) -> bool {
+        (0..path.len()).all(|depth| match self.get(&path[..depth]) {
+            Some(listed) => listed.iter().any(|node| node.name == path[depth]),
+            None => true,
+        })
+    }
+
+    /// Hold the remembered listings to the connection's pins: listings
+    /// made under other pins (or none) are forgotten, so a narrower pin
+    /// never leaves names it no longer covers in the cache (CAT-002). The
+    /// pins are kept in a small note beside the catalog, so this does not
+    /// read the catalog itself.
+    pub fn hold_to_pins(&self, pins: &[String]) {
+        let (Some(file), Some(note)) = (&self.file, self.pins_note()) else {
+            return;
+        };
+        let now = pins.join("\n");
+        let before = std::fs::read_to_string(&note).unwrap_or_default();
+        if before == now {
+            return;
+        }
+        let _ = std::fs::remove_file(file);
+        if now.is_empty() {
+            let _ = std::fs::remove_file(&note);
+        } else {
+            let _ = write_private(&note, &now);
+        }
+    }
+
+    fn pins_note(&self) -> Option<PathBuf> {
+        Some(self.file.as_ref()?.with_extension("pins"))
+    }
+
     /// Every cached `(parent_path, children)` pair, in sorted key order.
     pub fn entries(&self) -> impl Iterator<Item = (Vec<String>, &[CatalogNode])> {
         self.listings.iter().map(|(key, nodes)| {

@@ -195,6 +195,19 @@ pub fn tag() -> String {
     super::cloud_auth::hex_lower(&bytes)
 }
 
+/// Percent-encode a query-string value, for any HTTP backend.
+pub(in crate::backend) fn encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

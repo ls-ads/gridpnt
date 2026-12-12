@@ -25,8 +25,8 @@ use serde_json::Value as Json;
 use ureq::Agent;
 
 use crate::backend::cloud_auth::{GcpTokenSource, resolve_gcp_from_system};
+use crate::backend::endpoint::encode;
 use crate::backend::gcp::{self, Auth, Signer};
-use crate::backend::prometheus::encode;
 use crate::backend::{Result, endpoint};
 use crate::config;
 use crate::guard::rtdb;

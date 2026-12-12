@@ -31,8 +31,8 @@ use serde_json::Value as Json;
 use ureq::Agent;
 
 use crate::backend::cloud_auth::civil_from_days;
+use crate::backend::endpoint::encode;
 use crate::backend::json_stream::{self, Reply, Shape};
-use crate::backend::prometheus::encode;
 use crate::backend::{Result, auth_ext, endpoint};
 use crate::config;
 use crate::guard::azuretable::check_table;
