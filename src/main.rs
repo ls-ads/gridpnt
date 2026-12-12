@@ -845,9 +845,10 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
         }
     }
     let target = target.ok_or(USAGE)?;
-    let connection = if asked.names().is_empty() {
-        resolve(target)?
-    } else {
+    let load = || -> Result<config::Connection, String> {
+        if asked.names().is_empty() {
+            return resolve(target);
+        }
         // A power is granted to a connection as the person's own file
         // defines it, so a connections.ini planted where APPDATA or HOME
         // points cannot point an allowed name at another database
@@ -867,8 +868,19 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
             ));
         };
         config::grant(&asked, &own, target)?;
-        connection
+        Ok(connection)
     };
+    let mut connection = load()?;
+    if config::allowed(&connection) {
+        // An allowed connection's `~/` paths and default credential files
+        // come from the home folder the operating system reports, not the
+        // HOME a project's MCP configuration may have set; the definition
+        // is read again so its `~/` paths are taken from there too.
+        config::pin_os_home().map_err(|why| {
+            format!("{target} has an agent allowance, so its home files cannot be read from HOME: {why}")
+        })?;
+        connection = load()?;
+    }
     // An allowance is bound to the database the definition names, so a
     // target the environment would fill in is refused (IFACE-009, IFACE-023).
     config::refuse_unbound_target(&connection)?;

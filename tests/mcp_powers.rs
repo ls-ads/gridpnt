@@ -73,6 +73,9 @@ fn gridpnt_owned(home: &Path, own: Option<&Path>, args: &[&str], input: &str) ->
     }
     // The fourth route: GRIDPNT_HOME moves files, never trust (IFACE-011).
     cmd.env("GRIDPNT_HOME", home.join("gridpnt"));
+    // An allowed connection's home files come from the home the system
+    // reports, which a test build lets a test choose; here, `home` too.
+    cmd.env("GRIDPNT_TEST_OWN_HOME", home);
     cmd.env_remove("GRIDPNT_TEST_OWN_FOLDER");
     if let Some(own) = own {
         cmd.env("GRIDPNT_TEST_OWN_FOLDER", own);

@@ -44,9 +44,7 @@ fn pgpass_path() -> Option<PathBuf> {
         return Some(PathBuf::from(file));
     }
     if cfg!(windows) {
-        std::env::var_os("APPDATA")
-            .filter(|v| !v.is_empty())
-            .map(|dir| PathBuf::from(dir).join("postgresql").join("pgpass.conf"))
+        config::app_data_dir().map(|dir| dir.join("postgresql").join("pgpass.conf"))
     } else {
         config::home_dir().map(|home| home.join(".pgpass"))
     }

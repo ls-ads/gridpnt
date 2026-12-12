@@ -2,6 +2,10 @@
 //! definition names: not the folder `gridpnt mcp` was started in, and not
 //! an environment variable the server happens to see. (IFACE-009, IFACE-023)
 
+#[path = "common/pg_mock.rs"]
+mod pg_mock;
+
+use pg_mock::{AuthMode, FakePg};
 use serde_json::{Value as Json, json};
 use std::fs;
 use std::io::Write;
@@ -41,11 +45,14 @@ const TARGET_VARIABLES: &[&str] = &[
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
+    "PGPASSFILE",
+    "PGPASSWORD",
+    "PGUSER",
 ];
 
-/// `gridpnt` started in `cwd`, with `own` as the person's own folder (and
-/// every other config folder), and `env` set on top of a cleared target
-/// environment.
+/// `gridpnt` started in `cwd`, with `own` as the person's own folder and
+/// home (and every other config folder), and `env` set on top of a cleared
+/// target environment.
 fn gridpnt(own: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)], input: &str) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
     for key in [
@@ -61,6 +68,7 @@ fn gridpnt(own: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)], input: &
     }
     cmd.env("GRIDPNT_HOME", own);
     cmd.env("GRIDPNT_TEST_OWN_FOLDER", own);
+    cmd.env("GRIDPNT_TEST_OWN_HOME", own);
     for key in TARGET_VARIABLES {
         cmd.env_remove(key);
     }
@@ -210,4 +218,108 @@ fn an_allowed_athena_without_region_is_refused() {
     assert!(error.contains(REFUSED), "{error}");
     assert!(error.contains("`region`"), "{error}");
     assert!(error.contains("AWS_REGION"), "{error}");
+}
+
+/// Write a password file for `port` holding `password` where libpq looks
+/// in `home`: `~/.pgpass`, and `%APPDATA%\postgresql\pgpass.conf` with
+/// `app_data` as APPDATA.
+fn pgpass(home: &Path, app_data: &Path, port: u16, password: &str) {
+    let line = format!("127.0.0.1:{port}:shop:ann:{password}\n");
+    let dot = home.join(".pgpass");
+    fs::write(&dot, &line).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dot, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let folder = app_data.join("postgresql");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("pgpass.conf"), &line).unwrap();
+}
+
+/// The person's own folder, whose HOME, USERPROFILE and APPDATA are a decoy
+/// holding the password `decoy`, and a home the operating system reports
+/// (the test build's GRIDPNT_TEST_OWN_HOME) holding `real`.
+fn two_homes(test: &str, port: u16, allow: &str) -> (Dir, Dir) {
+    let own = Dir::new(&format!("{test}-own"));
+    let real = Dir::new(&format!("{test}-os-home"));
+    fs::write(
+        own.0.join("connections.ini"),
+        format!(
+            "[shop]\ntype = postgres\nhost = 127.0.0.1\nport = {port}\ndatabase = shop\nuser = ann\nsslmode = disable\n{allow}"
+        ),
+    )
+    .unwrap();
+    pgpass(&own.0, &own.0, port, "decoy");
+    pgpass(&real.0, &real.0.join("AppData").join("Roaming"), port, "real");
+    (own, real)
+}
+
+#[test]
+fn an_allowed_connection_reads_pgpass_from_the_home_the_system_reports() {
+    let server = FakePg::start(AuthMode::Cleartext, "real");
+    let (own, real) = two_homes("pgpass-allowed", server.port, "allow = queries\n");
+    let os_home = real.0.to_string_lossy().into_owned();
+    for flags in [&["mcp", "shop", "--allow-queries"][..], &["mcp", "shop"][..]] {
+        let out = gridpnt(&own.0, &own.0, flags, &[("GRIDPNT_TEST_OWN_HOME", &os_home)], "");
+        assert!(out.status.success(), "{flags:?}: {}", stderr(&out));
+    }
+
+    // The decoy alone is never used: with the system's home holding no
+    // password, sign-in fails rather than falling back to HOME.
+    let decoy = FakePg::start(AuthMode::Cleartext, "decoy");
+    let (own, _real) = two_homes("pgpass-decoy", decoy.port, "allow = queries\n");
+    let empty = Dir::new("pgpass-empty-home");
+    let empty_home = empty.0.to_string_lossy().into_owned();
+    let out = gridpnt(
+        &own.0,
+        &own.0,
+        &["mcp", "shop", "--allow-queries"],
+        &[("GRIDPNT_TEST_OWN_HOME", &empty_home)],
+        "",
+    );
+    assert!(!out.status.success(), "the decoy HOME's password was used");
+}
+
+#[test]
+fn an_unallowed_connection_reads_pgpass_from_home_as_before() {
+    let server = FakePg::start(AuthMode::Cleartext, "decoy");
+    let (own, real) = two_homes("pgpass-unallowed", server.port, "");
+    let os_home = real.0.to_string_lossy().into_owned();
+    let out = gridpnt(
+        &own.0,
+        &own.0,
+        &["mcp", "shop"],
+        &[("GRIDPNT_TEST_OWN_HOME", &os_home)],
+        "",
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn an_allowed_tilde_path_is_taken_from_the_home_the_system_reports() {
+    let own = Dir::new("tilde-own");
+    let real = Dir::new("tilde-os-home");
+    fs::write(
+        own.0.join("connections.ini"),
+        "[share]\ntype = deltasharing\nprofile = ~/sales.share\nshare = sales\nallow = queries\n",
+    )
+    .unwrap();
+    // A profile names the sharing server, so a decoy one would move the
+    // allowance to another; this one is not even a profile.
+    fs::write(own.0.join("sales.share"), "decoy").unwrap();
+    fs::write(
+        real.0.join("sales.share"),
+        r#"{"shareCredentialsVersion": 1, "endpoint": "http://127.0.0.1:1/sharing", "bearerToken": "t"}"#,
+    )
+    .unwrap();
+    let os_home = real.0.to_string_lossy().into_owned();
+    let out = gridpnt(
+        &own.0,
+        &own.0,
+        &["mcp", "share", "--allow-queries"],
+        &[("GRIDPNT_TEST_OWN_HOME", &os_home)],
+        "",
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
 }

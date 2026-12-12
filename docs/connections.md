@@ -59,7 +59,8 @@ The rules:
 - Write paths in full: not every setting expands `~`. A relative path is
   read from the folder gridpnt starts in, except on a connection that
   allows an agent a power, where it is read from the folder
-  `connections.ini` is in.
+  `connections.ini` is in. On such a connection `gridpnt mcp` takes `~/`
+  from the home folder your operating system reports, not from `HOME`.
 - gridpnt ignores settings it does not know, so check the spelling of
   anything that seems to have no effect against the database's page.
 - Passwords, tokens and other secrets are refused; see
@@ -160,7 +161,10 @@ Instead, gridpnt borrows credentials from where they already are:
   `MSSQL_PASSWORD`, `SNOWFLAKE_TOKEN` or `DATABRICKS_TOKEN`.
 - **Your database's own client files**, such as `~/.pgpass`, `~/.my.cnf`,
   `~/.databrickscfg`, `~/.snowflake/connections.toml`, `~/.aws` and SAP
-  HANA's `hdbuserstore`.
+  HANA's `hdbuserstore`. For a connection that allows an agent a power,
+  `gridpnt mcp` reads these from the home folder your operating system
+  reports, never from `HOME`, `USERPROFILE` or `APPDATA`; see
+  [AI agents](agents.md).
 - **A command-line tool you are signed in to**: `az` for Microsoft Entra
   ID, `aws` for AWS (including SSO), `gcloud` for Google Cloud,
   `databricks` and the Salesforce `sf` tool. gridpnt asks the tool for a

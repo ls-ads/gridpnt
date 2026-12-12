@@ -18,8 +18,9 @@ use std::path::{Path, PathBuf};
 
 use super::{Connection, Db2, Kind, Oracle};
 
-/// Whether any power may be granted on `connection`.
-fn allowed(connection: &Connection) -> bool {
+/// Whether any power may be granted on `connection`: its `allow` setting
+/// is not none.
+pub fn allowed(connection: &Connection) -> bool {
     !connection.allow.names().is_empty()
 }
 

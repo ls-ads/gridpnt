@@ -1,5 +1,5 @@
-//! The person's own config folder, as the operating system reports it.
-//! (IFACE-011, convention A12)
+//! The person's own config folder and home folder, as the operating
+//! system reports them. (IFACE-011, convention A12)
 //!
 //! An agent's allowance is trusted only from here. The folder gridpnt
 //! otherwise uses comes from APPDATA, XDG_CONFIG_HOME or HOME, and a
@@ -12,8 +12,14 @@
 //! honoured: a program missing from its usual place (Windows installed
 //! somewhere other than C:\Windows, say) means no power is granted.
 //!
-//! A test build alone takes the folder from GRIDPNT_TEST_OWN_FOLDER, so the
-//! tests can grant a power end to end. A release build has no such code.
+//! The home folder is asked for the same way: an allowed connection's
+//! `~/` paths and default credential files (`~/.pgpass`, `~/.aws/...`) are
+//! read from it, never from HOME or USERPROFILE (`config::pin_os_home`).
+//!
+//! A test build alone takes the folder from GRIDPNT_TEST_OWN_FOLDER, and
+//! the home from GRIDPNT_TEST_OWN_HOME, so the tests can grant a power end
+//! to end without touching the machine's own files. A release build has no
+//! such code.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -28,26 +34,103 @@ pub fn config_dir() -> Result<PathBuf, String> {
     home_config().map(|base| base.join("gridpnt"))
 }
 
+/// The person's home folder and, on Windows, their Roaming AppData folder:
+/// where the default credential files of an allowed connection are read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnHome {
+    pub home: PathBuf,
+    /// Windows only: where `postgresql\pgpass.conf` and `gcloud` live.
+    pub app_data: Option<PathBuf>,
+}
+
+/// The person's home folder, or why it could not be found.
+pub fn home() -> Result<OwnHome, String> {
+    #[cfg(debug_assertions)]
+    if let Some(home) = std::env::var_os("GRIDPNT_TEST_OWN_HOME") {
+        let home = PathBuf::from(home);
+        let app_data = cfg!(windows).then(|| home.join("AppData").join("Roaming"));
+        return Ok(OwnHome { home, app_data });
+    }
+    own_home()
+}
+
+#[cfg(windows)]
+const REG: &str = r"C:\Windows\System32\reg.exe";
+
 #[cfg(windows)]
 fn home_config() -> Result<PathBuf, String> {
     // Explorer's "Shell Folders" key holds the Roaming AppData folder
     // already expanded. "User Shell Folders" would need %USERPROFILE%
     // expanded, which is an environment variable.
-    const REG: &str = r"C:\Windows\System32\reg.exe";
     const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders";
     let text = run(REG, &["query", KEY, "/v", "AppData"])?;
-    // The answer's line reads `    AppData    REG_SZ    C:\Users\...`.
-    let folder = text
-        .lines()
-        .filter(|line| line.trim_start().starts_with("AppData"))
-        .find_map(|line| line.split_once("REG_SZ"))
-        .map(|(_, value)| value.trim().to_string())
-        .ok_or("the registry gave no AppData folder")?;
+    let folder = registry_value(&text, "AppData").ok_or("the registry gave no AppData folder")?;
     absolute(folder)
+}
+
+/// The profile folder Windows keeps for this process's account, found by
+/// its security id: the same answer USERPROFILE starts from, without
+/// reading USERPROFILE.
+#[cfg(windows)]
+fn own_home() -> Result<OwnHome, String> {
+    const WHOAMI: &str = r"C:\Windows\System32\whoami.exe";
+    const PROFILES: &str = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
+    // The answer reads `"machine\user","S-1-5-21-..."`; the id is last, and
+    // holds no comma.
+    let answer = run(WHOAMI, &["/user", "/fo", "csv", "/nh"])?;
+    let sid = answer
+        .trim()
+        .rsplit_once(',')
+        .map(|(_, sid)| sid.trim().trim_matches('"').to_string())
+        .filter(|sid| sid.starts_with("S-1-") && sid.chars().all(|c| c.is_ascii_digit() || c == '-' || c == 'S'))
+        .ok_or("whoami gave no security id for this process's account")?;
+    let text = run(REG, &["query", &format!(r"{PROFILES}\{sid}"), "/v", "ProfileImagePath"])?;
+    let folder = registry_value(&text, "ProfileImagePath").ok_or("the registry gave no profile folder")?;
+    let home = absolute(system_drive(&folder))?;
+    let app_data = home_config()?;
+    Ok(OwnHome {
+        home,
+        app_data: Some(app_data),
+    })
+}
+
+/// A profile path written from `%SystemDrive%` names the drive Windows is
+/// on, which is C: for every program this module runs, so it is read as C:
+/// rather than from the environment. Any other `%...%` is refused later.
+#[cfg(any(windows, test))]
+fn system_drive(folder: &str) -> String {
+    const NAME: &str = "%systemdrive%";
+    match folder.get(..NAME.len()) {
+        Some(head) if head.eq_ignore_ascii_case(NAME) => format!("C:{}", &folder[NAME.len()..]),
+        _ => folder.to_string(),
+    }
+}
+
+/// The value of `name` in `reg query` output, whose line reads
+/// `    Name    REG_SZ    value`; the value may hold spaces.
+#[cfg(any(windows, test))]
+fn registry_value(text: &str, name: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let rest = line.trim_start().strip_prefix(name)?;
+        let rest = rest.strip_prefix(char::is_whitespace)?.trim_start();
+        let (kind, value) = rest.split_once(char::is_whitespace)?;
+        kind.starts_with("REG_").then(|| value.trim().to_string())
+    })
 }
 
 #[cfg(target_os = "macos")]
 fn home_config() -> Result<PathBuf, String> {
+    user_home().map(|home| home.join(".config"))
+}
+
+#[cfg(unix)]
+fn own_home() -> Result<OwnHome, String> {
+    user_home().map(|home| OwnHome { home, app_data: None })
+}
+
+/// The home folder the directory service gives this process's user.
+#[cfg(target_os = "macos")]
+fn user_home() -> Result<PathBuf, String> {
     let uid = own_uid()?;
     let found = run(
         "/usr/bin/dscl",
@@ -65,11 +148,17 @@ fn home_config() -> Result<PathBuf, String> {
         .split_once(':')
         .map(|(_, value)| value.trim().to_string())
         .ok_or("the directory service gave no home folder")?;
-    absolute(home).map(|home| home.join(".config"))
+    absolute(home)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn home_config() -> Result<PathBuf, String> {
+    user_home().map(|home| home.join(".config"))
+}
+
+/// The home folder the user database gives this process's user.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn user_home() -> Result<PathBuf, String> {
     let uid = own_uid()?;
     // getent asks every user database the system uses (LDAP and SSSD
     // included); /etc/passwd alone is the fallback.
@@ -89,7 +178,7 @@ fn home_config() -> Result<PathBuf, String> {
         .next()
         .and_then(|line| line.split(':').nth(5))
         .ok_or("the user database gave no home folder")?;
-    absolute(home.to_string()).map(|home| home.join(".config"))
+    absolute(home.to_string())
 }
 
 /// This process's user id: /proc/self belongs to it.
@@ -141,6 +230,25 @@ mod tests {
         let dir = config_dir().expect("the test machine reports a config folder");
         assert!(dir.is_absolute(), "{}", dir.display());
         assert!(dir.ends_with("gridpnt"), "{}", dir.display());
+    }
+
+    #[test]
+    fn the_home_is_absolute() {
+        let own = home().expect("the test machine reports a home folder");
+        assert!(own.home.is_absolute(), "{}", own.home.display());
+        assert_eq!(own.app_data.is_some(), cfg!(windows));
+    }
+
+    #[test]
+    fn registry_answers_are_read_with_their_spaces() {
+        let text = "\r\nHKEY_LOCAL_MACHINE\\...\r\n    ProfileImagePath    REG_EXPAND_SZ    C:\\Users\\Ann Lee\r\n";
+        assert_eq!(
+            registry_value(text, "ProfileImagePath").as_deref(),
+            Some("C:\\Users\\Ann Lee")
+        );
+        assert_eq!(registry_value(text, "Profile"), None);
+        assert_eq!(system_drive("%SystemDrive%\\Users\\ann"), "C:\\Users\\ann");
+        assert!(absolute(system_drive("%HOMEDRIVE%\\Users\\ann")).is_err());
     }
 
     #[test]
