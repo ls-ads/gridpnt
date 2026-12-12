@@ -252,6 +252,11 @@ fn the_grid_works_in_nested_tmux() {
 #[test]
 fn the_grid_works_over_ssh_in_tmux() {
     if std::env::var_os("GRIDPNT_SSH_TEST").is_none() {
+        // CI's Linux job starts the SSH server, so there it must not skip.
+        assert!(
+            !(cfg!(target_os = "linux") && std::env::var_os("CI").is_some()),
+            "CI on Linux must start an SSH server and set GRIDPNT_SSH_TEST"
+        );
         eprintln!("GRIDPNT_SSH_TEST is not set; skipping");
         return;
     }
