@@ -155,6 +155,12 @@ when a flag asks for a power the file does not allow. The agent sees every
 tool either way; a call that needs a power it does not hold is refused,
 naming the power.
 
+A `connections.ini` that still has `agent_privacy`, `agent_comments` or
+`agent_queries`, the settings `allow` replaced, does not stop
+`gridpnt mcp`: it starts, and every tool, `status` included, answers with
+one sentence naming the `gridpnt config set NAME --allow ...` command that
+replaces the old setting, so the agent can pass it on.
+
 An allowance belongs to the database the connection's definition names,
 and nothing else may move it. A relative `path` on an allowed connection
 is read from the folder its `connections.ini` is in, not the folder the

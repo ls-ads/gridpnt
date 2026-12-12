@@ -2785,6 +2785,25 @@ fn call_away(cfg: PathBuf, argv: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8(out).unwrap())
 }
 
+/// The command the parser names for a setting `allow` replaced works on a
+/// file that still has it: `--allow` takes its place, with the name typed
+/// as for any grant (D-056, convention A17).
+#[test]
+fn the_named_fix_for_a_replaced_setting_works() {
+    let dir = Dir::new("cfg-cli-replaced");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    fs::write(&cfg, "[shop]\ntype = sqlite\npath = shop.db\nagent_privacy = off\n").unwrap();
+    let err = call_away(cfg.clone(), &["set", "shop", "--allow", "content"]).unwrap_err();
+    assert!(err.contains("type the connection's name"), "{err}");
+    call(cfg.clone(), &["set", "shop", "--allow", "content"], "shop\n").unwrap();
+    let saved = fs::read_to_string(&cfg).unwrap();
+    assert!(
+        saved.contains("allow = content") && !saved.contains("agent_privacy"),
+        "{saved}"
+    );
+}
+
 /// `config set` changes only the settings given, a change that gives an
 /// agent more needs the connection's name typed at a terminal, `remove`
 /// asks or takes `--yes`, `check` takes a name, `list` shows every agent

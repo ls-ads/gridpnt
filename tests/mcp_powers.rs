@@ -262,3 +262,50 @@ fn a_planted_file_cannot_point_an_allowed_name_elsewhere() {
     let text = reply.to_string();
     assert!(text.contains("allowed") && !text.contains("never-granted"), "{text}");
 }
+
+/// A connections.ini that still has a setting `allow` replaced no longer
+/// stops `gridpnt mcp`: it starts, lists its tools, and `status` and every
+/// other tool answer the one sentence naming the command to run, which the
+/// agent can pass on to the person (convention A17). Nothing is opened.
+#[test]
+fn a_replaced_setting_starts_the_server_and_every_tool_names_the_fix() {
+    let home = Dir::new("replaced-setting");
+    fs::create_dir_all(home.0.join("gridpnt")).unwrap();
+    database(&home.0.join("shop.db"), "CANARY_REPLACED_SETTING");
+    fs::write(
+        home.0.join("gridpnt").join("connections.ini"),
+        "[shop]\ntype = sqlite\npath = shop.db\nagent_privacy = off\n",
+    )
+    .unwrap();
+    let calls: Vec<String> = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status","arguments":{}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_catalog","arguments":{}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT body FROM notes"}}}),
+    ]
+    .iter()
+    .map(Json::to_string)
+    .collect();
+    let out = gridpnt(&home.0, &["mcp", "shop"], &(calls.join("\n") + "\n"));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "the server stopped: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let replies: Vec<Json> = stdout.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(replies.len(), 5, "{stdout}");
+    assert!(
+        replies[1]["result"]["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty())
+    );
+    for reply in &replies[2..] {
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("`agent_privacy` is replaced by `allow`"), "{text}");
+        assert!(text.contains("gridpnt config set shop --allow"), "{text}");
+    }
+    assert!(!stdout.contains("CANARY_REPLACED_SETTING"));
+}

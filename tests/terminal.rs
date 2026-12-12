@@ -325,3 +325,39 @@ fn the_command_line_is_named_cli_terminal_at_a_terminal() {
     assert!(!log.contains("cli:script"), "{log}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Whether the person is there is told by standard input alone: a proposal
+/// is applied at a terminal even with standard error sent to a file
+/// (convention A16). A script with no terminal on standard input is still
+/// refused (tests/proposals.rs).
+#[test]
+fn a_proposal_is_applied_at_a_terminal_with_errors_sent_to_a_file() {
+    let Some(tmux) = tmux_or_skip("apply") else { return };
+    let home = home("apply");
+    let db = database(&home, 1);
+    let gridpnt = env!("CARGO_BIN_EXE_gridpnt");
+    let added = Command::new(gridpnt)
+        .args(["proposal", "add", db.to_str().unwrap(), "SELECT 6 * 7", "--json"])
+        .env("GRIDPNT_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+    let receipt: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
+    let id = receipt["proposal_id"].as_str().unwrap();
+    tmux.new_window(
+        "apply",
+        &format!(
+            "GRIDPNT_HOME={home} {gridpnt} proposal apply {db} {id} 2>{home}/errors.txt; echo FINISHED $?; sleep 30",
+            home = home.display(),
+            db = db.display()
+        ),
+    );
+    tmux.wait_for("t:apply", "FINISHED");
+    let screen = tmux.screen("t:apply");
+    let errors = std::fs::read_to_string(home.join("errors.txt")).unwrap_or_default();
+    assert!(
+        screen.contains("FINISHED 0") && screen.contains("42"),
+        "{screen}\n{errors}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}

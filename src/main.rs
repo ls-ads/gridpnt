@@ -559,8 +559,11 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     let id = args.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
     let value = match op.tool {
         "apply_proposal" => {
+            // The person is there when standard input is a terminal; where
+            // standard error goes says nothing about who is typing
+            // (convention A16).
             use std::io::IsTerminal;
-            let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            let terminal = std::io::stdin().is_terminal();
             let mut write = |sql: &str| write_as_the_person(target, sql);
             proposal_cli::apply(
                 &mut session,
@@ -870,7 +873,18 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
         config::grant(&asked, &own, target)?;
         Ok(connection)
     };
-    let mut connection = load()?;
+    let mut connection = match load() {
+        Ok(connection) => connection,
+        // A setting `allow` replaced no longer stops the server: it starts,
+        // and every tool answers with the one sentence naming the command
+        // to run, which the agent can pass on (convention A17).
+        Err(error) => match config::replaced_setting_in_connections() {
+            Some(sentence) => {
+                return mcp::run(AgentSession::stopped(target.to_string(), sentence)).map_err(|e| e.to_string());
+            }
+            None => return Err(error),
+        },
+    };
     if config::allowed(&connection) {
         // An allowed connection's `~/` paths and default credential files
         // come from the home folder the operating system reports, not the

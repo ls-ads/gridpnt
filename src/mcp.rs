@@ -202,6 +202,15 @@ fn call_tool(session: &mut AgentSession, id: Json, params: &Json) -> Json {
         return rpc_error(id, -32602, &message);
     };
 
+    if let Some(sentence) = session.stopped_by() {
+        return rpc_ok(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": sentence }],
+                "isError": true
+            }),
+        );
+    }
     let outcome = operations::check_arguments(op, &args)
         .and_then(|()| operations::run(session, op, &args))
         .and_then(|value| {

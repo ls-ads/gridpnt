@@ -1814,6 +1814,31 @@ pub struct AgentSession {
     writes: bool,
     /// Who the audit log says acted (IFACE-020).
     actor: String,
+    /// Why this server cannot serve its connection: every tool answers
+    /// with this sentence (convention A17).
+    stopped: Option<String>,
+}
+
+/// The backend of a server that could not open its connection: it is never
+/// asked anything, since every tool answers the sentence first.
+struct Stopped(String);
+
+impl Backend for Stopped {
+    fn label(&self) -> String {
+        "stopped".into()
+    }
+    fn children(&mut self, _: &[String]) -> crate::backend::Result<Vec<CatalogNode>> {
+        Err(self.0.clone())
+    }
+    fn relation_sql(&self, _: &[String]) -> Option<String> {
+        None
+    }
+    fn query(&mut self, _: &str, _: &crate::backend::Limits) -> crate::backend::Result<crate::backend::ResultSet> {
+        Err(self.0.clone())
+    }
+    fn canceller(&self) -> crate::backend::Cancel {
+        Box::new(|| {})
+    }
 }
 
 impl AgentSession {
@@ -1861,7 +1886,29 @@ impl AgentSession {
             writes: false,
             actor: audit::mcp_actor(None),
             row_cap: MCP_ROW_CAP,
+            stopped: None,
         }
+    }
+
+    /// A session for `gridpnt mcp` when its connection cannot be served
+    /// for a reason the person fixes with one command: the server starts,
+    /// and `status` and every other tool answer `sentence` (convention A17).
+    pub fn stopped(connection: String, sentence: String) -> Self {
+        let mut session = Self::with_cache(
+            Box::new(Stopped(sentence.clone())),
+            connection,
+            None,
+            AgentPolicy::granted(&crate::config::Powers::default()),
+            CatalogCache::default(),
+            AuditLog::disabled(),
+        );
+        session.stopped = Some(sentence);
+        session
+    }
+
+    /// Why this server cannot serve its connection, if it cannot.
+    pub fn stopped_by(&self) -> Option<&str> {
+        self.stopped.as_deref()
     }
 
     pub fn with_review(mut self, review: ReviewStore) -> Self {

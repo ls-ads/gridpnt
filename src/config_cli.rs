@@ -554,7 +554,14 @@ fn cmd_set(
                         "connection [{name}] already exists as type {current}; pass --force to replace it with a {given} connection"
                     ));
                 }
-                merge(&existing.entries, parsed.entries)
+                let replacing = parsed.entries.iter().any(|(k, _)| k == "allow");
+                let mut merged = merge(&existing.entries, parsed.entries);
+                // `--allow` is the fix the parser names for the settings it
+                // replaced, so it takes their place. (D-056)
+                if replacing {
+                    merged.retain(|(k, _)| !config::REPLACED_BY_ALLOW.contains(&k.as_str()));
+                }
+                merged
             }
             _ => parsed.entries,
         };

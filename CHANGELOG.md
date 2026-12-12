@@ -387,6 +387,13 @@ This project follows [Semantic Versioning](https://semver.org/).
   unchanged; the grid reads the file again in the background after
   drawing. Opening a file no longer reads its whole schema first. The
   catalog cache is now readable only by you on Linux and macOS.
+- **An old agent setting no longer stops `gridpnt mcp`** (convention
+  A17): with `agent_privacy`, `agent_comments` or `agent_queries` still in
+  `connections.ini`, the server starts and every tool answers with the
+  command to run, and that command, `gridpnt config set NAME --allow ...`,
+  now replaces the old setting instead of failing on it.
+- **`gridpnt proposal apply` asks only that standard input be a terminal**
+  (convention A16), so it works with standard error sent to a file.
 - **A Redis key listing is bounded** (SAFE-008): it sends at most 100
   `SCAN` calls, so a pattern that matches little in a large keyspace no
   longer walks all of it; past that the list says it is incomplete.

@@ -1683,14 +1683,8 @@ fn connection(section: &Section) -> Result<Connection, String> {
     }
     // The settings `allow` replaced granted an agent more by themselves;
     // say what to write instead rather than quietly ignore them (D-056).
-    for old in ["agent_privacy", "agent_comments", "agent_queries"] {
-        if section.get(old).is_some() {
-            return Err(format!(
-                "connection [{name}]: `{old}` is replaced by `allow`: write `allow = content queries` (or fewer), \
-                 or run `gridpnt config set {name} --allow content,queries`, and start `gridpnt mcp` with the \
-                 matching --allow- flags"
-            ));
-        }
+    if let Some(sentence) = replaced_setting(section) {
+        return Err(sentence);
     }
     let allow = match section.get("allow") {
         Some(text) => Powers::parse(text).map_err(|e| format!("connection [{name}]: allow: {e}"))?,
@@ -1932,6 +1926,38 @@ pub fn state_dir() -> Option<PathBuf> {
 
 /// Read every connection the user has defined. A missing file is not an
 /// error; it just means there are none yet.
+/// Settings an agent's power was once granted by, which `allow` replaced
+/// (D-056). They are read only to say what to write instead.
+pub const REPLACED_BY_ALLOW: [&str; 3] = ["agent_privacy", "agent_comments", "agent_queries"];
+
+/// The one sentence for a connection that still has a setting `allow`
+/// replaced, naming the command that fixes it.
+fn replaced_setting(section: &Section) -> Option<String> {
+    let name = &section.name;
+    let old = REPLACED_BY_ALLOW.iter().find(|old| section.get(old).is_some())?;
+    Some(format!(
+        "connection [{name}]: `{old}` is replaced by `allow`: write `allow = content queries` (or fewer), \
+         or run `gridpnt config set {name} --allow content,queries`, and start `gridpnt mcp` with the \
+         matching --allow- flags"
+    ))
+}
+
+/// The sentence for the first connection, in the connections.ini files
+/// `gridpnt mcp` reads, that still has a setting `allow` replaced. Such a
+/// file no longer stops the server: it starts, and every tool answers with
+/// this sentence, so the agent can tell the person what to run (convention
+/// A17).
+pub fn replaced_setting_in_connections() -> Option<String> {
+    let files = [
+        config_dir().map(|dir| dir.join("connections.ini")),
+        own_connections_file().ok(),
+    ];
+    files.into_iter().flatten().find_map(|file| {
+        let text = std::fs::read_to_string(file).ok()?;
+        parse_ini(&text).iter().find_map(replaced_setting)
+    })
+}
+
 pub fn load_connections() -> Result<Vec<Connection>, String> {
     let Some(path) = config_dir().map(|dir| dir.join("connections.ini")) else {
         return Ok(Vec::new());

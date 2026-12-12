@@ -42,6 +42,15 @@ replacement for database access controls:
   error, or timing oracles. Disable free-form queries (`agent_queries = off`)
   and use least-privilege database views/masks when defending against hostile
   agents.
+- **The person's own acts.** Giving an agent more (an allowance, a trusted
+  certificate on an allowed connection, whole statements in the audit log)
+  needs standard input to be a terminal and the connection's name typed;
+  applying or rejecting an agent's proposal needs a terminal on standard
+  input. This keeps out a script, a pipe and an MCP client. It is **not** a
+  barrier against an agent that drives a real terminal of yours, which can
+  type as you can. It covers only what gridpnt itself protects: an agent's
+  allowance, what it is bound to, and settling proposals. Reading data and
+  scripted set-up that gives an agent nothing more work without a terminal.
 - **Billed services.** On a service that bills each statement or read, an
   agent's statements, and the document samples some stores learn fields
   from, need the `spend` power and `confirm: true`. Listing the names in the
