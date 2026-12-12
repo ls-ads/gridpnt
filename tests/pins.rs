@@ -235,7 +235,7 @@ fn a_cache_from_wider_pins_is_neither_searched_nor_kept() {
     }
     cmd.env("GRIDPNT_HOME", &folder);
     cmd.env("GRIDPNT_TEST_OWN_HOME", &home.0);
-    cmd.env_remove("GRIDPNT_TEST_OWN_FOLDER");
+    // The own folder stays the isolated one, empty, never the person's.
     let mut child = cmd
         .args(["mcp", "shop"])
         .stdin(Stdio::piped())

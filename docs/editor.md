@@ -1528,7 +1528,7 @@ has none for, such as `.kql` and `.promql`. Its options are all optional:
 
 | Command | What it does |
 |---|---|
-| `:GridpntSend` | Runs the statement under the cursor; with a range, such as `:'<,'>GridpntRun`, those lines |
+| `:GridpntSend` | Runs the statement under the cursor; with a range, such as `:'<,'>GridpntSend`, those lines |
 | `:GridpntConnection [NAME]` | Uses the connection `NAME`, or one chosen from a list, which marks the one in use; after a choice from the list, offers to write it into the directive. With `!`, writes it without asking. |
 | `:GridpntDialect [NAME]` | The same for the dialect |
 | `:GridpntFind [TEXT]` | Finds catalog objects whose names match, then inserts the name of the one you choose or shows its details |

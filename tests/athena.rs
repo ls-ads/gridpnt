@@ -143,3 +143,82 @@ fn mcp_privacy_scrubs_athena_errors_profiles_safely_and_lsp_completes() {
         .collect();
     assert!(labels.contains(&"id") && labels.contains(&"dt"), "{labels:?}");
 }
+
+/// The execution id the backend last polled: the running slow query.
+fn last_polled_execution(server: &FakeAthena) -> String {
+    let reqs = server.requests.lock().unwrap();
+    reqs.iter()
+        .rev()
+        .filter(|r| r.target.as_deref().is_some_and(|t| t.ends_with("GetQueryExecution")))
+        .find_map(|r| r.body.as_ref()?.get("QueryExecutionId")?.as_str().map(str::to_string))
+        .expect("the running execution was polled")
+}
+
+/// Waits briefly for a signed StopQueryExecution naming `id`.
+fn assert_stopped(server: &FakeAthena, id: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !server.stopped.lock().unwrap().iter().any(|s| s == id) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "StopQueryExecution for {id} never reached the server"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let reqs = server.requests.lock().unwrap();
+    let stop = reqs
+        .iter()
+        .find(|r| {
+            r.target.as_deref().is_some_and(|t| t.ends_with("StopQueryExecution"))
+                && r.body.as_ref().and_then(|b| b.get("QueryExecutionId")?.as_str()) == Some(id)
+        })
+        .unwrap();
+    assert!(
+        stop.authorization
+            .as_deref()
+            .is_some_and(|a| a.starts_with("AWS4-HMAC-SHA256")),
+        "StopQueryExecution must be SigV4-signed"
+    );
+}
+
+// DB-014, SAFE-005: cancel and timeout both send StopQueryExecution for the
+// running execution id.
+#[test]
+fn cancel_and_timeout_stop_the_running_execution() {
+    use gridpnt::backend::Limits;
+    use gridpnt::exec;
+    use std::time::Duration;
+
+    let server = FakeAthena::start();
+    let mut athena = Athena::new("athena-stop".into(), creds(&server.url), &[]);
+
+    let cancel = athena.canceller();
+    // Cancel once the job is running and being polled.
+    let seen = std::sync::Arc::clone(&server.requests);
+    let killer = std::thread::spawn(move || {
+        while !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.target.as_deref().is_some_and(|t| t.ends_with("GetQueryExecution")))
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        cancel();
+    });
+    let err = exec::run(&mut athena, "SELECT slow_query").unwrap_err();
+    killer.join().unwrap();
+    assert_eq!(err, "cancelled");
+    let cancelled = last_polled_execution(&server);
+    assert_stopped(&server, &cancelled);
+
+    let short = Limits {
+        row_cap: 10,
+        timeout: Duration::from_millis(600),
+    };
+    let err = exec::run_within(&mut athena, "SELECT slow_query", &short).unwrap_err();
+    assert!(err.starts_with("timed out"), "{err}");
+    let timed_out = last_polled_execution(&server);
+    assert_ne!(timed_out, cancelled);
+    assert_stopped(&server, &timed_out);
+}

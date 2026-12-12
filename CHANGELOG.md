@@ -342,6 +342,60 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The audit log keeps no setting's value and no key read from data**
+  (AGENT-006, IFACE-020, IFACE-023): `SET`, `PRAGMA`, `ATTACH`, `CONNECT`,
+  `ALTER SESSION` and `ALTER SYSTEM`, and the `CREATE` or `ALTER` of a
+  user, role, login, secret, credential, stage, storage, API or
+  notification integration, external data source, server or user mapping
+  keep only their kind and the name of what they set or make, in every
+  masked dialect: `SET fs.s3a.access.key = ...` is logged as
+  `SET fs.s3a.access.key (N characters)`, `PRAGMA key = ...` as
+  `PRAGMA key`, `CONNECT u/p@h` as `CONNECT`. A user, role or login's own
+  name is not kept. Before, a value written as a bare word or a
+  double-quoted token after a setting whose name did not look like a
+  credential was logged. A JSON key is kept as a known field only when
+  the catalog is a declared schema (the tables and columns of a SQL
+  engine), never a key-value or document store's keys or sampled fields,
+  in the agent server and the grid alike; and a `$` key only when it is
+  one of the language's own operators, such as MongoDB's `$match`.
+- **`gridpnt status` says what the spend gate will do** (SAFE-008,
+  IFACE-024): CloudWatch Logs Insights is `billed: yes`, whatever `billed`
+  says, since every query is refused until confirmed with the spend power,
+  and Snowflake and Databricks say `billed: when a warehouse starts`. A
+  test now builds each backend from the same definition and compares its
+  gate with `status`, PostgreSQL, MySQL and SQL Server included.
+- **Lowering the spend gate on an allowed connection needs its name typed**
+  (SAFE-008, IFACE-009, IFACE-015): `billed` from `on` to unset, `on` to
+  `off`, or unset to `off`, through `config set` or `config edit`; before,
+  only a change to `off` asked.
+- **A catalog refresh on a billed connection is gated** (SAFE-008,
+  IFACE-015): `list_catalog` and `show_table` with `refresh` on a
+  connection that is billed, or may be, need the spend power and
+  `confirm: true` from an agent (`--yes` from the person for a recognised
+  billed service) before the listing is sent again. The first listing and
+  the cached one need nothing.
+- SECURITY.md says the grid, the command line and the language server
+  follow the person's own proxy environment, which `gridpnt mcp` on an
+  allowed connection ignores (IFACE-023). Tests hold the environment label
+  to the header row (SAFE-007) and show, for PostgreSQL, DuckDB,
+  ClickHouse, Snowflake and Db2, that the stored function list drops a
+  user-defined function's description and keeps a built-in's (CAT-003).
+- **The audit log keeps no value hidden in a name, a bare word or a key**
+  (AGENT-006, IFACE-020): a double-quoted token is masked in SQLite, MySQL,
+  BigQuery, ClickHouse, Databricks and SQL Server, where it can be a string;
+  a statement that sets or carries a credential (`CREATE`/`ALTER USER`,
+  `ROLE` or `LOGIN`, `IDENTIFIED BY`, `SET PASSWORD`, DuckDB's
+  `CREATE SECRET`, `CREATE CREDENTIAL`, `CREDENTIALS` and key clauses,
+  Redis `AUTH`, `HELLO`, `ACL`, `CONFIG`, `MIGRATE`) and data loaded inline
+  (ClickHouse `INSERT ... FORMAT`, an `INSERT` with no `VALUES`,
+  `COPY ... FROM STDIN`) keep only their kind; and a JSON key is kept only
+  when it is the language's own or a field the cached catalog knows for the
+  collection read.
+- An error read with content no longer names the connection's own host
+  when its definition writes it inside a URL or with a port, nor another
+  host in its domain, whatever the suffix (IFACE-023).
+- The refusal on a host that may bill, which names `--billed off`, no
+  longer has a run of spaces in the middle (SAFE-008).
 - A server certificate the operating system's trust store refuses is reported as a certificate failure, to the person and to an agent, from every HTTP backend; Trino no longer takes it for a network failure and retries it.
 - **The audit log keeps no literal a dialect writes its own way**
   (AGENT-006, IFACE-020): a statement keeps its shape with `?` for each

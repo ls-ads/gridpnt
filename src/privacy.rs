@@ -113,13 +113,16 @@ impl fmt::Display for SafeError {
 /// other text as in `tcp(host:port)` or `user@host`.
 fn without_addresses(raw: &str, known: &[String]) -> String {
     let mut text = raw.to_string();
+    // A definition may write its host inside a URL or with a port; the
+    // host alone is the connection's too, wherever it stands.
+    let hosts: Vec<String> = known.iter().filter_map(|value| host_of(value)).collect();
     // Longest first, so a path is replaced before a folder inside it.
-    let mut values: Vec<&String> = known.iter().filter(|value| value.len() >= 2).collect();
+    let mut values: Vec<&String> = known.iter().chain(&hosts).filter(|value| value.len() >= 2).collect();
     values.sort_by_key(|value| std::cmp::Reverse(value.len()));
     for value in values {
         text = replace_whole(&text, value);
     }
-    let domains = known_domains(known);
+    let domains = known_domains(&hosts);
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
     while !rest.is_empty() {
@@ -159,15 +162,30 @@ fn replace_whole(text: &str, value: &str) -> String {
     out
 }
 
-/// The domains of the connection's own host names, such as `corp.acme`
-/// for `db1.corp.acme`: another host in one is the connection's too.
-fn known_domains(known: &[String]) -> Vec<String> {
-    known
+/// The host name in a connection's address as its definition writes it:
+/// `db.internal.aws` in `https://ann@db.internal.aws:9440/app`, in
+/// `db.internal.aws:5432`, or alone. An IP address or a file path is not
+/// one.
+fn host_of(value: &str) -> Option<String> {
+    let rest = value.trim();
+    let rest = rest.split_once("://").map_or(rest, |(_, after)| after);
+    let rest = rest.split(['/', '?', '#']).next()?;
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    let host = rest.split(':').next()?;
+    let labels: Vec<&str> = host.split('.').collect();
+    (labels.len() >= 2 && labels.iter().all(|l| is_host_label(l)) && !is_ip(host)).then(|| host.to_ascii_lowercase())
+}
+
+/// The parent domains of the connection's own host names, such as
+/// `corp.acme` for `db1.corp.acme`, whatever the suffix: another host in
+/// one is the connection's too. A host of two labels has no domain of its
+/// own worth the name (`acme.tech` would make every `*.tech` a host).
+fn known_domains(hosts: &[String]) -> Vec<String> {
+    hosts
         .iter()
-        .filter_map(|value| {
-            let labels: Vec<&str> = value.split('.').collect();
-            (labels.len() >= 3 && labels.iter().all(|l| is_host_label(l)))
-                .then(|| labels[labels.len() - 2..].join(".").to_ascii_lowercase())
+        .filter_map(|host| {
+            let (_, parent) = host.split_once('.')?;
+            parent.contains('.').then(|| parent.to_string())
         })
         .collect()
 }
@@ -261,7 +279,8 @@ const SHARED_SUFFIXES: &[&str] = &[
 /// `_`), its last is a suffix above, or it ends in one of the connection's
 /// own domains. The cost: a three-part name ending in a word like `net`
 /// (`sales.orders.net`) is taken for a host and hidden, and a host in a
-/// private domain with an uncommon suffix and no port is not.
+/// private domain with an uncommon suffix and no port is not, unless it
+/// is the connection's own host or in its domain.
 fn is_host_name(text: &str, domains: &[String]) -> bool {
     let labels: Vec<&str> = text.split('.').collect();
     if labels.len() < 2 || !labels.iter().all(|l| is_host_label(l)) {
@@ -271,8 +290,8 @@ fn is_host_name(text: &str, domains: &[String]) -> bool {
     if !last.chars().all(|c| c.is_ascii_alphabetic()) {
         return false;
     }
-    let domain = labels[labels.len() - 2..].join(".").to_ascii_lowercase();
-    domains.contains(&domain)
+    let lower = text.to_ascii_lowercase();
+    domains.iter().any(|domain| lower.ends_with(&format!(".{domain}")))
         || HOST_SUFFIXES.contains(&last.as_str())
         || (labels.len() >= 3 && SHARED_SUFFIXES.contains(&last.as_str()))
 }
@@ -2196,7 +2215,8 @@ impl AgentSession {
             format!("`{tool}` needs --allow-spend and confirm: true to go ahead")
         };
         Err(Refusal::Own(SafeError::own(format!(
-            "Nothing ran, since {reason}: if it bills nothing, the person runs              `gridpnt config set {} --billed off` once; otherwise {otherwise}",
+            "Nothing ran, since {reason}: if it bills nothing, the person runs \
+             `gridpnt config set {} --billed off` once; otherwise {otherwise}",
             self.connection
         ))))
     }
@@ -2255,7 +2275,7 @@ impl AgentSession {
                 .server_read_only_off()
                 .or_else(|| self.cache.server_read_only_off()),
             tls: crate::status::tls(self.tls, self.backend.negotiated_tls(), &self.cache),
-            billed: billing::word(self.statement_cost()),
+            billed: billing::word(self.statement_cost(), self.backend.warns_of_cost()),
             cache: &self.cache,
             review: &self.review,
         })
@@ -2289,6 +2309,7 @@ impl AgentSession {
         cursor: Option<&str>,
     ) -> Result<CatalogPage, SafeError> {
         let limit = checked_limit(limit, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT)?;
+        self.refresh_may_go_ahead("list_catalog", path, refresh)?;
         let (nodes, unsampled) = self.load_listing(path, refresh)?;
         let nodes = self.agent_view(path, nodes);
         let total = nodes.len();
@@ -2401,6 +2422,7 @@ impl AgentSession {
         if self.backend.relation_sql(path).is_none() {
             return Err(SafeError::own("path does not name a table or view for this backend"));
         }
+        self.refresh_may_go_ahead("show_table", path, refresh)?;
         let (nodes, unsampled) = self.load_listing(path, refresh)?;
         let allow_comments = self.policy.comments;
         let columns: Vec<ColumnDescription> = self
@@ -2967,6 +2989,32 @@ impl AgentSession {
         }
     }
 
+    /// Whether `tool` may read `path` again from the database rather than
+    /// the cache. The first listing, and the cached one, cost nothing to
+    /// ask for; a refresh, which an agent could repeat at will, sends the
+    /// listing's commands again, so on a connection that is billed, or may
+    /// be, it is asked for as a billed statement is: the spend power and
+    /// confirmation from an agent, `--yes` from the person for a known
+    /// cost. (SAFE-008, IFACE-015)
+    fn refresh_may_go_ahead(&self, tool: &str, path: &[String], refresh: bool) -> Result<(), SafeError> {
+        if !refresh || self.cache.get(path).is_none() {
+            return Ok(());
+        }
+        let asked = match self.statement_cost() {
+            Some(Cost::Billed(reason)) => self.go_ahead(
+                tool,
+                Warning::Money,
+                Some(format!("a refresh sends the listing's commands again, and {reason}")),
+            ),
+            Some(Cost::MayBe(reason)) if !self.person => self.go_ahead_unrecognised(tool, reason),
+            Some(Cost::MayBe(_)) | None => Ok(()),
+        };
+        asked.map_err(|refused| match refused {
+            Refusal::Own(error) => error,
+            Refusal::Backend(raw) => SafeError::from_backend_at(&raw, self.policy.privacy, &self.addresses),
+        })
+    }
+
     fn load_children(&mut self, path: &[String], refresh: bool) -> Result<Vec<CatalogNode>, SafeError> {
         self.load_listing(path, refresh).map(|(nodes, _)| nodes)
     }
@@ -3096,6 +3144,25 @@ impl AgentSession {
             .unwrap_or_else(|| lsp_dialect::for_language(self.backend.query_language()))
     }
 
+    /// The names the cached catalog holds under `collection` (its fields,
+    /// and theirs), or under every collection when `None`: a JSON key that
+    /// is one of them stays in the audit log. Only a declared schema's
+    /// names count; a name read from stored data may be the data, so a
+    /// catalog of keys or sampled fields gives none. (AGENT-006)
+    fn cached_fields(&self, collection: Option<&str>) -> Vec<String> {
+        if !self.backend.catalog_is_schema() {
+            return Vec::new();
+        }
+        self.cache
+            .entries()
+            .filter(|(path, _)| match collection {
+                Some(collection) => path.iter().any(|name| name == collection),
+                None => !path.is_empty(),
+            })
+            .flat_map(|(_, nodes)| nodes.iter().map(|node| node.name.clone()))
+            .collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record_audit(
         &self,
@@ -3116,7 +3183,9 @@ impl AgentSession {
             statement: if self.full_statements {
                 statement.to_string()
             } else {
-                audit::without_literals(self.dialect_or_language(), statement)
+                audit::without_literals_knowing(self.dialect_or_language(), statement, &|collection| {
+                    self.cached_fields(collection)
+                })
             },
             classification: audit::kind_name(kind),
             row_count,
@@ -3492,6 +3561,70 @@ mod warning_tests {
 }
 
 #[cfg(test)]
+mod audit_field_tests {
+    use super::*;
+    use crate::backend::{Cancel, Limits};
+
+    /// A backend whose catalog is a schema or names read from stored data.
+    struct Listed {
+        schema: bool,
+    }
+
+    impl Backend for Listed {
+        fn label(&self) -> String {
+            "listed".into()
+        }
+        fn children(&mut self, _path: &[String]) -> crate::backend::Result<Vec<CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn relation_sql(&self, _path: &[String]) -> Option<String> {
+            None
+        }
+        fn query(&mut self, _sql: &str, _limits: &Limits) -> crate::backend::Result<ResultSet> {
+            Ok(ResultSet::default())
+        }
+        fn catalog_is_schema(&self) -> bool {
+            self.schema
+        }
+        fn canceller(&self) -> Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    fn session(schema: bool) -> AgentSession {
+        let field = |name: &str| CatalogNode {
+            name: name.into(),
+            kind: NodeKind::Column,
+            detail: String::new(),
+            has_children: false,
+        };
+        let mut cache = CatalogCache::default();
+        cache.put(&["people".to_string()], &[field("age"), field("kanar300@example.com")]);
+        AgentSession::with_cache(
+            Box::new(Listed { schema }),
+            "listed".into(),
+            None,
+            AgentPolicy::default(),
+            cache,
+            AuditLog::disabled(),
+        )
+    }
+
+    /// A document store's cached field names came from stored documents,
+    /// so none is a known field the audit log keeps; a SQL engine's
+    /// columns are its schema, and are (AGENT-006).
+    #[test]
+    fn only_a_schemas_names_are_known_fields_in_the_audit_log() {
+        let documents = session(false);
+        assert!(documents.cached_fields(None).is_empty());
+        assert!(documents.cached_fields(Some("people")).is_empty());
+
+        let tables = session(true);
+        assert_eq!(tables.cached_fields(Some("people")), ["age", "kanar300@example.com"]);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn a_refused_certificate_is_named_as_one_from_any_backend() {
@@ -3574,6 +3707,29 @@ mod tests {
             super::without_addresses("failover to DB2.corp.acme failed", &known),
             "failover to [address] failed"
         );
+        // The connection's own host and its domain, whatever the suffix
+        // and however the definition writes it: a URL, `host:port`, or
+        // the host alone.
+        for known in [
+            "https://db.internal.aws:9440/app",
+            "db.internal.aws:5432",
+            "db.internal.aws",
+        ] {
+            let known = [known.to_string()];
+            assert_eq!(
+                super::without_addresses("cannot resolve db.internal.aws; try replica.internal.aws", &known),
+                "cannot resolve [address]; try [address]",
+                "{known:?}"
+            );
+        }
+        let known = ["ann@warehouse.acme.tech:443".to_string()];
+        assert_eq!(
+            super::without_addresses(
+                "warehouse.acme.tech refused; WAREHOUSE.ACME.TECH and other.acme.tech too",
+                &known
+            ),
+            "[address] refused; [address] and [address] too"
+        );
         // Dotted names an agent needs stay, as do casts, times and ratios.
         let kept = "relation main.hr.salaries, schema.table, sales.orders.net_total, orders.net, users.org, \
                     t.id, x::int, c::bad, 12:30, ratio 3:2, v1.2.3 and ns::type";
@@ -3627,5 +3783,56 @@ mod tests {
                 .as_str()
                 .contains("CAST_INVALID_INPUT")
         );
+    }
+}
+
+#[cfg(test)]
+mod person_limit_tests {
+    use super::*;
+    use crate::backend::{Cancel, Limits};
+    use std::sync::{Arc, Mutex};
+
+    /// Answers every statement with no rows, noting the limits it was
+    /// given.
+    struct NotesLimits(Arc<Mutex<Vec<Limits>>>);
+
+    impl Backend for NotesLimits {
+        fn label(&self) -> String {
+            "limits".into()
+        }
+        fn children(&mut self, _path: &[String]) -> crate::backend::Result<Vec<CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn relation_sql(&self, _path: &[String]) -> Option<String> {
+            None
+        }
+        fn query(&mut self, _sql: &str, limits: &Limits) -> crate::backend::Result<ResultSet> {
+            self.0.lock().unwrap().push(*limits);
+            Ok(ResultSet::default())
+        }
+        fn canceller(&self) -> Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    /// `gridpnt query run` hands the database the grid's own limits, the
+    /// row cap and the timeout after which a slow statement is cancelled,
+    /// as the grid's `exec::run` does (IFACE-004). Each backend's tests show
+    /// it stops a statement at the timeout it is given.
+    #[test]
+    fn the_persons_query_runs_under_the_grids_row_cap_and_timeout() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut person = AgentSession::with_cache(
+            Box::new(NotesLimits(Arc::clone(&seen))),
+            "limits".into(),
+            None,
+            AgentPolicy::default(),
+            CatalogCache::default(),
+            AuditLog::disabled(),
+        )
+        .as_the_person();
+        person.run_query("SELECT 1").unwrap();
+        assert_eq!(*seen.lock().unwrap(), [exec::LIMITS]);
+        assert_eq!(exec::LIMITS.timeout, exec::TIMEOUT);
     }
 }

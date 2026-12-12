@@ -662,6 +662,11 @@ impl Snowflake {
 }
 
 impl Backend for Snowflake {
+    /// Its tables and columns are a declared schema (AGENT-006).
+    fn catalog_is_schema(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> String {
         self.label.clone()
     }
@@ -726,6 +731,12 @@ impl Backend for Snowflake {
         }
         self.warn_if_warehouse_suspended()?;
         self.execute_statement(sql, limits, true)
+    }
+
+    /// A statement that would start a stopped warehouse is refused once
+    /// with a warning first.
+    fn warns_of_cost(&self) -> Option<crate::backend::billing::Warns> {
+        Some(crate::backend::billing::Warns::WarehouseStart)
     }
 
     fn canceller(&self) -> Cancel {

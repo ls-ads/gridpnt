@@ -204,7 +204,7 @@ fn standard(args: &[Vec<u8>], db: u32) -> Vec<u8> {
     let key = args.get(1).map(Vec::as_slice).unwrap_or_default();
     match args[0].as_slice() {
         b"HELLO" => b"%2\r\n+proto\r\n:3\r\n+server\r\n+redis\r\n".to_vec(),
-        b"AUTH" | b"CLIENT" | b"SELECT" => b"+OK\r\n".to_vec(),
+        b"AUTH" | b"CLIENT" | b"SELECT" | b"ASKING" => b"+OK\r\n".to_vec(),
         b"PING" => b"+PONG\r\n".to_vec(),
         b"ECHO" => bulk(key),
         b"INFO" => bulk(b"# Keyspace\r\ndb0:keys=9,expires=1\r\ndb2:keys=1,expires=0\r\ndb9:keys=0,expires=0\r\n"),

@@ -154,14 +154,7 @@ pub fn sign_aws_v4_at(
         sha256_hex(canonical_request.as_bytes())
     );
 
-    let k_date = hmac_sha256(
-        format!("AWS4{}", creds.secret_access_key).as_bytes(),
-        date_stamp.as_bytes(),
-    );
-    let k_region = hmac_sha256(&k_date, region.as_bytes());
-    let k_service = hmac_sha256(&k_region, service.as_bytes());
-    let k_signing = hmac_sha256(&k_service, b"aws4_request");
-    let signature = hex_lower(&hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+    let signature = sigv4_signature(&creds.secret_access_key, date_stamp, region, service, &string_to_sign);
 
     let authorization = format!(
         "AWS4-HMAC-SHA256 Credential={}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}",
@@ -174,6 +167,28 @@ pub fn sign_aws_v4_at(
         content_sha256: payload_hash,
         session_token: creds.session_token.clone(),
     }
+}
+
+/// The SigV4 signing key for one day, region and service: the HMAC chain
+/// every SigV4 signature starts from.
+pub fn sigv4_signing_key(secret_access_key: &str, date_stamp: &str, region: &str, service: &str) -> [u8; 32] {
+    let k_date = hmac_sha256(format!("AWS4{secret_access_key}").as_bytes(), date_stamp.as_bytes());
+    let k_region = hmac_sha256(&k_date, region.as_bytes());
+    let k_service = hmac_sha256(&k_region, service.as_bytes());
+    hmac_sha256(&k_service, b"aws4_request")
+}
+
+/// The hex SigV4 signature of `string_to_sign`, shared by the HTTP signer,
+/// the presigner and Keyspaces' CQL login. (DB-041)
+pub fn sigv4_signature(
+    secret_access_key: &str,
+    date_stamp: &str,
+    region: &str,
+    service: &str,
+    string_to_sign: &str,
+) -> String {
+    let key = sigv4_signing_key(secret_access_key, date_stamp, region, service);
+    hex_lower(&hmac_sha256(&key, string_to_sign.as_bytes()))
 }
 
 /// A SigV4 presigned `GET https://{host}/?{params}`, valid for `expires`
@@ -233,14 +248,7 @@ pub fn presign_aws_v4_at(
         "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
         sha256_hex(canonical_request.as_bytes())
     );
-    let k_date = hmac_sha256(
-        format!("AWS4{}", creds.secret_access_key).as_bytes(),
-        date_stamp.as_bytes(),
-    );
-    let k_region = hmac_sha256(&k_date, region.as_bytes());
-    let k_service = hmac_sha256(&k_region, service.as_bytes());
-    let k_signing = hmac_sha256(&k_service, b"aws4_request");
-    let signature = hex_lower(&hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+    let signature = sigv4_signature(&creds.secret_access_key, date_stamp, region, service, &string_to_sign);
     format!("{host}/?{canonical_query}&X-Amz-Signature={signature}")
 }
 
@@ -975,6 +983,22 @@ mod tests {
         assert_eq!(
             sig.authorization,
             "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
+        );
+    }
+
+    #[test]
+    fn signing_key_matches_awss_published_derivation_example() {
+        // AWS's "Examples of how to derive a signing key for Signature
+        // Version 4", for the IAM service.
+        let key = sigv4_signing_key(
+            "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            "20120215",
+            "us-east-1",
+            "iam",
+        );
+        assert_eq!(
+            hex_lower(&key),
+            "f4780e2d9f65fa895f9c67b32ce1baf0b0d8a43505a000a1a9e090d414db404d"
         );
     }
 

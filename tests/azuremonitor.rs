@@ -172,3 +172,37 @@ fn a_write_refusal_names_the_service_being_read() {
         );
     }
 }
+
+// DB-043: an Application Insights connection queries /v1/apps/<id>/query on
+// the Application Insights host, not a workspace on Log Analytics.
+#[test]
+fn an_application_insights_app_is_queried_at_its_own_path_and_host() {
+    let parsed = config::connections(&config::parse_ini(
+        "[app]
+         type = appinsights
+         app = abc-123",
+    ))
+    .unwrap();
+    let config::Kind::AzureMonitor(cfg) = &parsed[0].kind else {
+        panic!("not azure monitor")
+    };
+    let creds = gridpnt::backend::azuremonitor::Credentials::from_config(cfg).unwrap();
+    assert_eq!(creds.base_url, "https://api.applicationinsights.io");
+    assert_eq!(creds.path, "/v1/apps/abc-123");
+
+    // The same shape of path, against the loopback API.
+    let server = FakeMonitor::start();
+    let mut app_creds = server.credentials(None);
+    app_creds.path = format!("/v1/apps/{}", azuremonitor_mock::APP);
+    let mut app = AzureMonitor::new("app".into(), app_creds, &[]);
+    let rs = app.query("print ok = 1", &limits(10)).unwrap();
+    assert_eq!(rs.rows, [[Value::Integer(1)]]);
+    let tables = app.children(&[]).unwrap();
+    assert!(tables.iter().any(|n| n.name == "people"));
+    let paths: Vec<String> = server.requests().iter().map(|r| r.path.clone()).collect();
+    assert!(
+        paths.contains(&format!("/v1/apps/{}/query", azuremonitor_mock::APP)),
+        "{paths:?}"
+    );
+    assert!(paths.iter().all(|p| p.starts_with("/v1/apps/")), "{paths:?}");
+}

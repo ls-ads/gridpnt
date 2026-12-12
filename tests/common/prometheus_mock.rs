@@ -29,6 +29,42 @@ impl FakePrometheus {
         }
     }
 
+    /// Shaped like a Thanos Querier: the API at the root, and each query
+    /// reply carrying Thanos's `warnings` beside the data.
+    pub fn start_thanos() -> Self {
+        FakePrometheus {
+            server: Server::start(|request| {
+                let mut reply = answer(request);
+                if request.path.starts_with("/api/v1/query")
+                    && let Ok(mut body) = serde_json::from_slice::<Json>(&reply.body)
+                {
+                    body["warnings"] = json!(["No StoreAPIs matched for this query"]);
+                    reply = Response::json(reply.status, &body);
+                }
+                reply
+            }),
+        }
+    }
+
+    /// Shaped like Cortex: the API under `/prometheus`, and every request
+    /// refused without an `X-Scope-OrgID` tenant.
+    pub fn start_cortex() -> Self {
+        FakePrometheus {
+            server: Server::start(|request| {
+                let Some(path) = request.path.strip_prefix("/prometheus") else {
+                    return Response::text(404, "text/plain", "404 page not found");
+                };
+                if request.header("x-scope-orgid").is_none() {
+                    return Response::text(401, "text/plain", "no org id");
+                }
+                answer(&Request {
+                    path: path.to_string(),
+                    ..request.clone()
+                })
+            }),
+        }
+    }
+
     pub fn url(&self) -> String {
         self.server.url.clone()
     }

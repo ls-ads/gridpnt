@@ -13,6 +13,7 @@
 //!   never the config. (SAFE-009)
 
 mod frame;
+mod sigv4;
 mod types;
 mod wire;
 
@@ -27,7 +28,24 @@ use super::{
 };
 use crate::config::{self, TlsTrust};
 use crate::guard;
-use wire::{Connection, Failure, Target};
+use wire::{AwsLogin, Connection, Failure, Target};
+
+/// A Keyspaces SigV4 login: only to AWS's own hosts (or this machine, for
+/// tests), only over TLS off this machine, with credentials from the AWS
+/// environment. (DB-041, SAFE-009)
+fn keyspaces_login(host: &str, tls: bool, aws: &config::CqlAws) -> Result<AwsLogin> {
+    let loopback = endpoint::is_loopback(host);
+    if !loopback && !super::cloud_auth::is_aws_host(host) {
+        return Err(format!(
+            "refusing to sign an AWS login for `{host}`: Amazon Keyspaces endpoints are under amazonaws.com"
+        ));
+    }
+    if !loopback && !tls {
+        return Err("a SigV4 login is sent only over TLS: remove `sslmode = disable`".into());
+    }
+    let (creds, region) = super::cloud_auth::resolve_aws_from_system(aws.profile.as_deref(), aws.region.as_deref())?;
+    Ok(AwsLogin { creds, region })
+}
 
 /// Cell bytes kept in memory for one result (~16 MiB).
 const RESULT_BYTE_LIMIT: usize = 16 * 1024 * 1024;
@@ -127,6 +145,10 @@ impl Cassandra {
             Some(config::SslMode::Require) => true,
             Some(config::SslMode::Prefer) | None => !endpoint::is_loopback(&host),
         };
+        let aws = match &cfg.aws {
+            None => None,
+            Some(aws) => Some(keyspaces_login(&host, tls, aws)?),
+        };
         let target = Target {
             name: cfg.flavor.name(),
             host,
@@ -143,6 +165,7 @@ impl Cassandra {
             password: env("PASSWORD"),
             password_var: format!("{prefix}_PASSWORD"),
             keyspace: cfg.keyspace.clone(),
+            aws,
         };
         Ok(Self::new(label, target, &cfg.pins))
     }
@@ -172,6 +195,7 @@ impl Cassandra {
             password: password.map(String::from),
             password_var: "CASSANDRA_PASSWORD".into(),
             keyspace: None,
+            aws: None,
         };
         Self::new(label, target, &[])
     }
@@ -528,8 +552,21 @@ mod tls_policy {
             trust_server_certificate: false,
             tls: Default::default(),
             pins: Vec::new(),
+            aws: None,
         };
         Cassandra::from_config("t".into(), &cfg).unwrap().target.tls
+    }
+
+    /// A Keyspaces SigV4 login is signed only for AWS hosts, over TLS.
+    #[test]
+    fn sigv4_goes_only_to_aws_over_tls() {
+        let aws = config::CqlAws::default();
+        let error = keyspaces_login("cassandra.example.com", true, &aws).err().unwrap();
+        assert!(error.contains("amazonaws.com"), "{error}");
+        let error = keyspaces_login("cassandra.us-east-1.amazonaws.com", false, &aws)
+            .err()
+            .unwrap();
+        assert!(error.contains("only over TLS"), "{error}");
     }
 
     #[test]

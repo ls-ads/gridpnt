@@ -100,7 +100,7 @@ const REFRESH: Param = Param {
     required: false,
     non_empty: false,
     positional: false,
-    description: "Read again from the database instead of the catalog cache.",
+    description: "Read again from the database instead of the catalog cache. On a connection that is billed, or may be, a refresh of what the cache holds also needs the spend power and confirm.",
 };
 
 /// Going ahead with something the database warned about: what costs money
@@ -504,6 +504,7 @@ impl Param {
     pub fn full_description(&self) -> String {
         match self.shape {
             Shape::Count { max, default, .. } => format!("{} {default} unless set, at most {max}.", self.description),
+            Shape::Names { max: Some(max), .. } => format!("{} At most {max}.", self.description),
             _ => self.description.to_string(),
         }
     }
@@ -589,16 +590,24 @@ impl Operation {
             };
             text.push_str(&format!("  {name:<18} {}{form}\n", param.full_description()));
         }
+        // Every value a flag takes is named (convention §3).
+        let on_off = match self.params.iter().find(|p| p.shape == Shape::Flag) {
+            Some(flag) => format!(
+                "\nAn on/off flag such as --{} also takes =on|off (or =true|false, =yes|no).",
+                flag.flag_name()
+            ),
+            None => String::new(),
+        };
         match self.command_only {
             Some(why) => text.push_str(&format!(
                 "  {:<18} Print the result as JSON.\n\n\
                  Command line only, at a terminal: {why}, so it is not an MCP tool.\n\
-                 Every --name value also takes --name=value. TARGET is a connection's name or a file.",
+                 Every --name value also takes --name=value. TARGET is a connection's name or a file.{on_off}",
                 "--json"
             )),
             None => text.push_str(&format!(
                 "  {:<18} Print the result as JSON, exactly as the MCP tool {} returns it.\n\n\
-                 Every --name value also takes --name=value. TARGET is a connection's name or a file.",
+                 Every --name value also takes --name=value. TARGET is a connection's name or a file.{on_off}",
                 "--json", self.tool
             )),
         }

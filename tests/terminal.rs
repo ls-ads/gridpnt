@@ -272,9 +272,12 @@ fn the_grid_works_in_nested_tmux() {
 
 /// Over SSH inside tmux: the grid runs on the far side of `ssh -tt`, which
 /// gives it a pseudo-terminal of its own, and draws, takes keys and quits
-/// (DIST-004). It needs an SSH server on localhost that takes the person's
-/// key without a prompt; CI starts one and sets GRIDPNT_SSH_TEST, and
-/// elsewhere the test says so and passes.
+/// (DIST-004). It needs an SSH server on localhost that takes a key made
+/// for the test, named by GRIDPNT_SSH_TEST_KEY, without a prompt; CI starts
+/// one and sets GRIDPNT_SSH_TEST, and elsewhere the test says so and
+/// passes. The client reads nothing of the person's: an empty config file,
+/// only that key, no agent, and known hosts in the test's own folder. On
+/// the far side the grid gets a home of the test's own as well.
 #[test]
 fn the_grid_works_over_ssh_in_tmux() {
     if std::env::var_os("GRIDPNT_SSH_TEST").is_none() {
@@ -289,9 +292,20 @@ fn the_grid_works_over_ssh_in_tmux() {
     let Some(tmux) = tmux_or_skip("ssh") else { return };
     let home = home("ssh");
     let db = database(&home, 3);
+    let key = std::env::var("GRIDPNT_SSH_TEST_KEY").expect("GRIDPNT_SSH_TEST_KEY names the test's own key");
+    let config = home.join("ssh_config");
+    std::fs::write(&config, "").unwrap();
+    let far_home = home.join("far-home");
+    std::fs::create_dir_all(&far_home).unwrap();
     let remote = format!(
-        "ssh -tt -o BatchMode=yes -o StrictHostKeyChecking=accept-new localhost '{}'",
-        command(&db, &home)
+        "ssh -tt -F '{config}' -o BatchMode=yes -o IdentitiesOnly=yes -i '{key}' -o IdentityAgent=none \
+         -o UserKnownHostsFile='{known}' -o GlobalKnownHostsFile=/dev/null \
+         -o StrictHostKeyChecking=accept-new localhost 'HOME={far} XDG_CONFIG_HOME={far} \
+         XDG_CACHE_HOME={far} XDG_STATE_HOME={far} XDG_DATA_HOME={far} {}'",
+        command(&db, &home),
+        config = config.display(),
+        known = home.join("known_hosts").display(),
+        far = far_home.display(),
     );
     tmux.new_window("ssh", &remote);
     tmux.wait_for("t:ssh", "t00000");

@@ -292,30 +292,67 @@ fn other_languages_keep_only_the_statements_kind() {
     assert_eq!(logged("cypher", "MATCH (n) RETURN n"), "MATCH (18 characters)");
 }
 
+/// The JSON languages, by dialect name.
+const JSON_LANGUAGES: &[&str] = &[
+    "mango",
+    "mql",
+    "firestore",
+    "vector",
+    "etcd",
+    "azuretable",
+    "meilisearch",
+    "rtdb",
+    "solr",
+];
+
+/// What the audit log keeps of `text` where the catalog knows `fields`
+/// for every collection.
+fn logged_knowing(id: &str, text: &str, fields: &[&str]) -> String {
+    let dialect = dialect::by_name(id).unwrap_or_else(|| panic!("no dialect {id}"));
+    let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
+    audit::without_literals_knowing(dialect, text, &|_| fields.clone())
+}
+
 #[test]
-fn a_json_query_keeps_its_keys_and_loses_its_values() {
+fn a_json_query_keeps_known_keys_and_loses_its_values() {
     let text = r#"{"selector": {"email": "kanar100", "n": 9137, "x": 4271e5, "ok": true, "none": null, "tags": ["kanar101", 9137]}}"#;
-    for id in [
-        "mango",
-        "mql",
-        "firestore",
-        "vector",
-        "etcd",
-        "azuretable",
-        "meilisearch",
-        "rtdb",
-        "solr",
-    ] {
-        let kept = logged(id, text);
-        assert_no_canary(id, text, &kept);
-        assert_eq!(
-            kept, r#"{"selector":{"email":"?","n":?,"x":?,"ok":?,"none":?,"tags":[?]}}"#,
-            "{id}"
-        );
+    let fields = ["email", "n", "x", "ok", "none", "tags"];
+    for id in JSON_LANGUAGES {
+        assert_no_canary(id, text, &logged_knowing(id, text, &fields));
     }
+    // `selector` is Mango's own key; the rest are fields the catalog knows.
+    assert_eq!(
+        logged_knowing("mango", text, &fields),
+        r#"{"selector":{"email":"?","n":?,"x":?,"ok":?,"none":?,"tags":[?]}}"#
+    );
     // Not one JSON value: only its kind.
     let kept = logged("mango", r#"{"selector": {"email": "kanar102"}"#);
     assert!(kept.starts_with('(') && !kept.contains("kanar"), "{kept}");
+}
+
+#[test]
+fn a_json_key_the_catalog_does_not_know_is_masked() {
+    // A map keyed by e-mail address: the key is the data.
+    let text = r#"{"selector": {"kanar103@example.com": {"$eq": 1}, "email": "x"}}"#;
+    for id in JSON_LANGUAGES {
+        assert_no_canary(id, text, &logged(id, text));
+        assert_no_canary(id, text, &logged_knowing(id, text, &["email"]));
+    }
+    // No catalog: every key but the language's own is masked.
+    assert_eq!(logged("mango", text), r#"{"selector":{"?":{"$eq":?},"?":"?"}}"#);
+    // The catalog knows `email` but not the address.
+    assert_eq!(
+        logged_knowing("mango", text, &["email"]),
+        r#"{"selector":{"?":{"$eq":?},"email":"?"}}"#
+    );
+    // A known field is kept only for the collection that has it.
+    let dialect = dialect::by_name("firestore").unwrap();
+    let text = r#"{"collection": "people", "where": {"kanar104": {"==": 1}}}"#;
+    let kept = audit::without_literals_knowing(dialect, text, &|collection| match collection {
+        Some("other") => vec!["kanar104".to_string()],
+        _ => Vec::new(),
+    });
+    assert_no_canary("firestore", text, &kept);
 }
 
 #[test]
@@ -323,4 +360,253 @@ fn redis_keeps_the_command_word_and_a1_its_range() {
     assert_eq!(logged("redis", "GET user:kanar110:ssn"), "GET ?");
     assert_eq!(logged("redis", "HGET \"kanar111 a\" 'kanar112'"), "HGET ? ?");
     assert_eq!(logged("a1", "People!A1:D50"), "People!A1:D50");
+}
+
+/// Dialects where a double-quoted token can be a string, whatever else
+/// it can be: MySQL, BigQuery and Spark always; SQLite when no column has
+/// the name; ClickHouse and SQL Server by setting.
+const DOUBLE_QUOTE_STRINGS: &[&str] = &["sqlite", "mysql", "googlesql", "clickhouse", "spark", "tsql"];
+
+#[test]
+fn a_double_quoted_token_that_can_be_a_string_is_masked() {
+    for id in DOUBLE_QUOTE_STRINGS {
+        for text in [
+            "SELECT a FROM t WHERE s = \"kanar120\"",
+            "UPDATE t SET a = \"kanar121\" WHERE b = 1",
+        ] {
+            assert_no_canary(id, text, &logged(id, text));
+        }
+    }
+}
+
+/// Statements that set or carry a credential, each in some dialect's own
+/// form. Bare words, quoted names and strings alike hold the secret.
+const CREDENTIAL_STATEMENTS: &[&str] = &[
+    "ALTER USER x IDENTIFIED BY \"kanar130\"",
+    "ALTER USER x IDENTIFIED BY kanar131",
+    "CREATE USER kanar132 IDENTIFIED WITH caching_sha2_password BY 'x'",
+    "CREATE ROLE kanar133 LOGIN PASSWORD 'x'",
+    "ALTER ROLE r WITH PASSWORD kanar134",
+    "CREATE LOGIN kanar135 WITH PASSWORD = 'x'",
+    "SET PASSWORD FOR u = kanar136",
+    "CREATE SECRET s (TYPE s3, KEY_ID 'x', SECRET kanar137)",
+    "CREATE OR REPLACE PERSISTENT SECRET s (TYPE gcs, SECRET kanar138)",
+    "CREATE CREDENTIAL c WITH IDENTITY = kanar139, SECRET = 'x'",
+    "CREATE DATABASE SCOPED CREDENTIAL c WITH IDENTITY = kanar140",
+    "GRANT ALL ON db.* TO u IDENTIFIED BY kanar141",
+    "COPY t FROM 's3://b/k' ACCESS_KEY_ID kanar142 SECRET_ACCESS_KEY kanar143",
+    "COPY t FROM 's3://b/k' CREDENTIALS 'aws_iam_role=x' SESSION_TOKEN kanar144",
+    "CREATE STAGE s URL = 's3://b' CREDENTIALS = (AWS_KEY_ID = kanar145 AWS_SECRET_KEY = kanar146)",
+    "ALTER USER u SET RSA_PUBLIC_KEY = kanar147",
+    "SELECT 1; ALTER USER kanar148 IDENTIFIED BY x",
+    "CREATE DATABASE LINK l CONNECT TO u IDENTIFIED BY kanar149 USING 'x'",
+    "CREATE USER MAPPING FOR u SERVER s OPTIONS (user 'u', password kanar150)",
+    "CHANGE REPLICATION SOURCE TO SOURCE_USER = u, SOURCE_PASSWORD = kanar151",
+];
+
+/// Whether `kept` is a statement's kind, and perhaps the name of what it
+/// sets or makes, and its length: `CREATE STAGE s (N characters)`.
+fn is_kind_and_name(text: &str, kept: &str) -> bool {
+    let count = text.chars().count();
+    let tail = format!(" ({count} characters)");
+    kept.strip_suffix(&tail).is_some_and(|words| {
+        words
+            .split(' ')
+            .all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "_.@".contains(c)))
+    })
+}
+
+#[test]
+fn a_statement_that_carries_a_credential_keeps_only_its_kind() {
+    for id in MASKED_SQL {
+        for text in CREDENTIAL_STATEMENTS {
+            let kept = logged(id, text);
+            assert_no_canary(id, text, &kept);
+            assert!(is_kind_and_name(text, &kept), "{id}: {text} -> {kept}");
+        }
+    }
+    for text in [
+        "AUTH kanar152",
+        "AUTH default kanar153",
+        "ACL SETUSER kanar154 on >kanar155",
+        "CONFIG SET requirepass kanar156",
+        "HELLO 3 AUTH u kanar157",
+        "MIGRATE h 6379 k 0 5000 AUTH kanar158",
+    ] {
+        let kept = logged("redis", text);
+        assert_no_canary("redis", text, &kept);
+        assert!(is_kind_only(text, &kept), "redis: {text} -> {kept}");
+    }
+}
+
+/// Data loaded inline rather than written as a `VALUES` list.
+const INLINE_DATA: &[&str] = &[
+    "INSERT INTO t FORMAT CSV kanar160,kanar161",
+    "INSERT INTO t FORMAT TabSeparated\nkanar162\tx",
+    "INSERT INTO t (a, b) FORMAT Values (kanar163, x)",
+    "INSERT INTO t (a, b) kanar164 x",
+    "COPY t (a, b) FROM STDIN;\nkanar165 kanar166",
+    "COPY t FROM STDIN WITH (FORMAT csv);\nkanar167,x",
+];
+
+#[test]
+fn inline_data_keeps_only_its_kind() {
+    for id in MASKED_SQL {
+        for text in INLINE_DATA {
+            let kept = logged(id, text);
+            assert_no_canary(id, text, &kept);
+            assert!(is_kind_only(text, &kept), "{id}: {text} -> {kept}");
+        }
+    }
+    // A load written as `VALUES` or from a query keeps its shape.
+    assert_eq!(
+        logged("clickhouse", "INSERT INTO t (a) VALUES ('x')"),
+        "INSERT INTO t (a) VALUES (?)"
+    );
+    assert_eq!(
+        logged("postgres", "INSERT INTO t SELECT a FROM u WHERE b = 1"),
+        "INSERT INTO t SELECT a FROM u WHERE b = ?"
+    );
+}
+
+/// Statements that set a setting, attach a database, connect, or make or
+/// change what holds a credential, each as (kind, target name, text). The
+/// log keeps their kind and target name and never a value, however the
+/// value is written: a bare word, a string, a double-quoted token, a
+/// dotted name. A user name is part of a login, so CONNECT and the
+/// statements that make a user, role or login name none.
+const NAMED_ONLY: &[(&str, &str, &str)] = &[
+    (
+        "SET",
+        "fs.azure.account.key.acct.dfs.core.windows.net",
+        "SET fs.azure.account.key.acct.dfs.core.windows.net = kanar200",
+    ),
+    ("SET", "fs.s3a.access.key", "SET fs.s3a.access.key = AKIAKANAR201"),
+    ("SET", "fs.s3a.secret.key", "SET fs.s3a.secret.key=kanar202"),
+    ("SET", "x.apikey", "SET x.apikey = kanar203"),
+    ("SET", "x", "SET x = \"kanar204\""),
+    ("SET", "x", "SET x TO 'kanar205'"),
+    ("SET", "x", "SET SESSION x = kanar206.kanar207"),
+    ("SET", "PASSWORD", "SET PASSWORD FOR kanar208 = kanar209"),
+    ("PRAGMA", "key", "PRAGMA key = 'kanar210'"),
+    ("PRAGMA", "key", "PRAGMA key = kanar211"),
+    ("PRAGMA", "main.key", "PRAGMA main.key = \"kanar212\""),
+    ("ATTACH", "a", "ATTACH DATABASE 'kanar213.db' AS a KEY kanar214"),
+    ("ATTACH", "a", "ATTACH 'kanar215.db' AS a KEY 'kanar216'"),
+    ("CONNECT", "", "CONNECT kanar217/kanar218"),
+    ("CONNECT", "", "CONNECT kanar219/kanar220@kanar221"),
+    ("CREATE USER", "", "CREATE USER kanar222 WITH PASSWORD kanar223"),
+    ("ALTER ROLE", "", "ALTER ROLE kanar224 SET search_path = kanar225"),
+    ("CREATE LOGIN", "", "CREATE LOGIN kanar226 WITH PASSWORD = 'kanar227'"),
+    (
+        "CREATE USER MAPPING",
+        "",
+        "CREATE USER MAPPING FOR kanar228 SERVER s OPTIONS (user 'u', password 'kanar229')",
+    ),
+    (
+        "CREATE SECRET",
+        "s",
+        "CREATE SECRET s (TYPE s3, KEY_ID kanar230, SECRET kanar231)",
+    ),
+    (
+        "CREATE SECRET",
+        "s",
+        "CREATE OR REPLACE PERSISTENT SECRET IF NOT EXISTS s (TYPE gcs, SECRET kanar232)",
+    ),
+    (
+        "CREATE CREDENTIAL",
+        "c",
+        "CREATE CREDENTIAL c WITH IDENTITY = kanar233, SECRET = kanar234",
+    ),
+    (
+        "CREATE STAGE",
+        "st",
+        "CREATE STAGE st URL = 's3://kanar235' CREDENTIALS = (AWS_KEY_ID = kanar236)",
+    ),
+    (
+        "ALTER STAGE",
+        "st",
+        "ALTER STAGE st SET ENCRYPTION = (MASTER_KEY = kanar237)",
+    ),
+    (
+        "CREATE STORAGE INTEGRATION",
+        "i",
+        "CREATE STORAGE INTEGRATION i TYPE = EXTERNAL_STAGE STORAGE_AWS_ROLE_ARN = kanar238",
+    ),
+    (
+        "CREATE API INTEGRATION",
+        "i",
+        "CREATE API INTEGRATION i API_KEY = kanar239 ENABLED = TRUE",
+    ),
+    (
+        "CREATE NOTIFICATION INTEGRATION",
+        "n",
+        "CREATE NOTIFICATION INTEGRATION n WEBHOOK_SECRET = kanar240",
+    ),
+    (
+        "CREATE EXTERNAL DATA SOURCE",
+        "d",
+        "CREATE EXTERNAL DATA SOURCE d WITH (LOCATION = kanar241, CREDENTIAL = kanar242)",
+    ),
+    (
+        "CREATE SERVER",
+        "fs",
+        "CREATE SERVER fs FOREIGN DATA WRAPPER w OPTIONS (host 'kanar243', dbname kanar244)",
+    ),
+    (
+        "CREATE FOREIGN SERVER",
+        "fs",
+        "CREATE FOREIGN SERVER fs OPTIONS (token kanar245)",
+    ),
+    ("ALTER SERVER", "fs", "ALTER SERVER fs OPTIONS (SET host kanar246)"),
+];
+
+/// `kind` and `target` as the log writes them for `text`.
+fn named(kind: &str, target: &str, text: &str) -> String {
+    let count = text.chars().count();
+    match target {
+        "" => format!("{kind} ({count} characters)"),
+        target => format!("{kind} {target} ({count} characters)"),
+    }
+}
+
+#[test]
+fn settings_connections_and_credential_holders_keep_their_kind_and_name_only() {
+    for id in MASKED_SQL {
+        for (kind, target, text) in NAMED_ONLY {
+            let kept = logged(id, text);
+            assert_no_canary(id, text, &kept);
+            assert_eq!(kept, named(kind, target, text), "{id}: {text}");
+        }
+    }
+    for id in KIND_ONLY_SQL {
+        for (_, _, text) in NAMED_ONLY {
+            assert_no_canary(id, text, &logged(id, text));
+        }
+    }
+    // Among other statements, the text keeps only its first kind.
+    let text = "SELECT a FROM t; SET fs.s3a.access.key = kanar247";
+    for id in MASKED_SQL {
+        let kept = logged(id, text);
+        assert_no_canary(id, text, &kept);
+        assert!(is_kind_only(text, &kept), "{id}: {kept}");
+    }
+}
+
+#[test]
+fn a_dollar_key_is_kept_only_when_the_language_defines_it() {
+    // `$` and a name is a key like any other unless it is one of the
+    // language's own operators.
+    let text = r#"{"selector": {"$kanar250": 1, "a": {"$eq": 2, "$kanar251": 3}}}"#;
+    for id in JSON_LANGUAGES {
+        assert_no_canary(id, text, &logged(id, text));
+    }
+    assert_eq!(logged("mango", text), r#"{"selector":{"?":?,"?":{"$eq":?,"?":?}}}"#);
+    let text = r#"{"aggregate": "people", "pipeline": [{"$match": {"$kanar252": 1, "age": {"$gt": 9137}}}]}"#;
+    let kept = logged_knowing("mql", text, &["age"]);
+    assert_no_canary("mql", text, &kept);
+    assert_eq!(
+        kept,
+        r#"{"aggregate":"?","pipeline":[{"$match":{"?":?,"age":{"$gt":?}}}]}"#
+    );
 }

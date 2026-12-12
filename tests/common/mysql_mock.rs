@@ -72,6 +72,30 @@ struct SharedState {
     saw_tx_read_only_fallback: AtomicBool,
     saw_kill_query: AtomicBool,
     opts: MockOptions,
+    /// Which server the mock answers like.
+    flavor: Flavor,
+}
+
+/// A MySQL-protocol server the mock can answer like.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Flavor {
+    Mysql,
+    /// Dolt: a MySQL 8 version string, and a `<db>/<branch>` database per
+    /// branch beside the database itself in `SCHEMATA`.
+    Dolt,
+    /// OceanBase in MySQL mode: its own version suffix, and its `oceanbase`,
+    /// `LBACSYS`, `ORAAUDITOR` and `__recyclebin` databases in `SCHEMATA`.
+    OceanBase,
+    /// See `FakeMysql::start_mariadb`.
+    MariaDb,
+    /// TiDB: `transaction_read_only` and READ ONLY transactions are
+    /// refused as no-op features (error 1235); plain transactions work.
+    TiDb,
+    /// StarRocks: no read-only variable at all and no transactions for
+    /// reads; queries run on their own.
+    StarRocks,
+    /// Apache Doris: as StarRocks, with its own version string.
+    Doris,
 }
 
 pub struct FakeMysql {
@@ -90,6 +114,37 @@ impl FakeMysql {
     }
 
     pub fn start_with(opts: MockOptions) -> Self {
+        Self::start_tcp(opts, Flavor::Mysql)
+    }
+
+    /// A server shaped like `flavor`, logging in with `password`.
+    pub fn start_as(flavor: Flavor, password: &str) -> Self {
+        Self::start_tcp(
+            MockOptions {
+                password: password.into(),
+                ..MockOptions::default()
+            },
+            flavor,
+        )
+    }
+
+    /// A server shaped like MariaDB 10.x: the `5.5.5-` version prefix
+    /// MariaDB sends so old clients take it for MySQL 5.5, the CLIENT_MYSQL
+    /// capability bit cleared with MariaDB's extended capabilities in the
+    /// reserved bytes, `mysql_native_password`, and no
+    /// `transaction_read_only` variable (only `tx_read_only`, before 11.1).
+    pub fn start_mariadb(password: &str) -> Self {
+        Self::start_tcp(
+            MockOptions {
+                password: password.into(),
+                legacy_tx_read_only: true,
+                ..MockOptions::default()
+            },
+            Flavor::MariaDb,
+        )
+    }
+
+    fn start_tcp(opts: MockOptions, flavor: Flavor) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -103,6 +158,7 @@ impl FakeMysql {
             saw_tx_read_only_fallback: AtomicBool::new(false),
             saw_kill_query: AtomicBool::new(false),
             opts,
+            flavor,
         });
 
         let srv = Arc::clone(&state);
@@ -152,6 +208,7 @@ impl FakeMysql {
             saw_tx_read_only_fallback: AtomicBool::new(false),
             saw_kill_query: AtomicBool::new(false),
             opts,
+            flavor: Flavor::Mysql,
         });
 
         let srv = Arc::clone(&state);
@@ -220,7 +277,7 @@ fn handle_client<S: Read + Write>(mut stream: S, state: Arc<SharedState>) -> std
         MysqlAuthMode::ClearPassword => "mysql_clear_password",
         MysqlAuthMode::UnixSocket => "unix_socket",
     };
-    let hs = build_handshake_v10(conn_id, initial_plugin, state.opts.vitess);
+    let hs = build_handshake_v10(conn_id, initial_plugin, state.opts.vitess, state.flavor);
     write_packet(&mut stream, 0, &hs)?;
 
     // 2. Read HandshakeResponse41 (seq 1)
@@ -333,6 +390,21 @@ fn handle_client<S: Read + Write>(mut stream: S, state: Arc<SharedState>) -> std
                 state.killed_conn_id.store(target, Ordering::SeqCst);
                 state.saw_kill_query.store(true, Ordering::SeqCst);
             }
+            write_ok(&mut stream, cmd_seq + 1, 0)?;
+            continue;
+        }
+        if let Some(code) = flavor_refusal(state.flavor, &upper) {
+            let message = match code {
+                1235 => {
+                    "function READ ONLY has only noop implementation in tidb now, use tidb_enable_noop_functions to enable these functions"
+                }
+                1193 => "Unknown system variable",
+                _ => "You have an error in your SQL syntax",
+            };
+            write_err(&mut stream, cmd_seq + 1, code, "HY000", message)?;
+            continue;
+        }
+        if upper == "START TRANSACTION" {
             write_ok(&mut stream, cmd_seq + 1, 0)?;
             continue;
         }
@@ -462,11 +534,24 @@ fn handle_client<S: Read + Write>(mut stream: S, state: Arc<SharedState>) -> std
         }
 
         if upper.contains("FROM INFORMATION_SCHEMA.SCHEMATA") {
+            let names: &[&[u8]] = match state.flavor {
+                Flavor::Dolt => &[b"app", b"app/feature-x", b"billing"],
+                Flavor::OceanBase => &[
+                    b"LBACSYS",
+                    b"ORAAUDITOR",
+                    b"__recyclebin",
+                    b"app",
+                    b"billing",
+                    b"oceanbase",
+                ],
+                _ => &[b"app", b"billing"],
+            };
+            let rows: Vec<Vec<Option<&[u8]>>> = names.iter().map(|n| vec![Some(*n)]).collect();
             write_resultset(
                 &mut stream,
                 cmd_seq + 1,
                 &[col_def("SCHEMA_NAME", types::TYPE_VAR_STRING, 45, 0)],
-                &[vec![Some(b"app".as_slice())], vec![Some(b"billing".as_slice())]],
+                &rows,
             )?;
             continue;
         }
@@ -637,8 +722,28 @@ fn handle_client<S: Read + Write>(mut stream: S, state: Arc<SharedState>) -> std
     Ok(())
 }
 
-fn build_handshake_v10(conn_id: u32, plugin: &str, vitess: bool) -> Vec<u8> {
-    let caps = CAP_LONG_PASSWORD
+/// The error code a flavor answers a session or transaction statement
+/// with, where it differs from MySQL.
+fn flavor_refusal(flavor: Flavor, upper: &str) -> Option<u16> {
+    let read_only_variable =
+        upper.starts_with("SET SESSION TRANSACTION_READ_ONLY") || upper.starts_with("SET SESSION TX_READ_ONLY");
+    match flavor {
+        Flavor::TiDb
+            if upper.starts_with("SET SESSION TRANSACTION_READ_ONLY") || upper == "START TRANSACTION READ ONLY" =>
+        {
+            Some(1235)
+        }
+        Flavor::StarRocks | Flavor::Doris if read_only_variable => Some(1193),
+        Flavor::StarRocks | Flavor::Doris if upper.starts_with("START TRANSACTION") => Some(1064),
+        _ => None,
+    }
+}
+
+fn build_handshake_v10(conn_id: u32, plugin: &str, vitess: bool, flavor: Flavor) -> Vec<u8> {
+    let mariadb = flavor == Flavor::MariaDb;
+    // MariaDB clears CLIENT_MYSQL (bit 0) to say it is not MySQL.
+    let long_password = if mariadb { 0 } else { CAP_LONG_PASSWORD };
+    let caps = long_password
         | CAP_LONG_FLAG
         | CAP_CONNECT_WITH_DB
         | CAP_PROTOCOL_41
@@ -648,7 +753,17 @@ fn build_handshake_v10(conn_id: u32, plugin: &str, vitess: bool) -> Vec<u8> {
         | CAP_PLUGIN_AUTH_LENENC;
     let mut buf = Vec::new();
     buf.push(10); // protocol v10
-    buf.extend_from_slice(if vitess { b"8.0.40-Vitess\0" } else { b"8.4.0-mock\0" });
+    let version: &[u8] = match flavor {
+        _ if vitess => b"8.0.40-Vitess\0",
+        Flavor::MariaDb => b"5.5.5-10.11.6-MariaDB-log\0",
+        Flavor::TiDb => b"8.0.11-TiDB-v7.5.0\0",
+        Flavor::StarRocks => b"5.1.0\0",
+        Flavor::Doris => b"5.7.99\0",
+        Flavor::Mysql => b"8.4.0-mock\0",
+        Flavor::Dolt => b"8.0.33\0",
+        Flavor::OceanBase => b"5.7.25-OceanBase_CE-v4.2.1.0\0",
+    };
+    buf.extend_from_slice(version);
     buf.extend_from_slice(&conn_id.to_le_bytes());
     buf.extend_from_slice(&SCRAMBLE[..8]);
     buf.push(0); // filler
@@ -657,7 +772,14 @@ fn build_handshake_v10(conn_id: u32, plugin: &str, vitess: bool) -> Vec<u8> {
     buf.extend_from_slice(&0x0002u16.to_le_bytes()); // SERVER_STATUS_AUTOCOMMIT
     buf.extend_from_slice(&((caps >> 16) as u16).to_le_bytes());
     buf.push(21); // auth_plugin_data_len
-    buf.extend_from_slice(&[0u8; 10]); // reserved
+    if mariadb {
+        // Six zero bytes, then MariaDB's extended capabilities
+        // (progress reporting, COM_MULTI, bulk operations).
+        buf.extend_from_slice(&[0u8; 6]);
+        buf.extend_from_slice(&0x0000_0007u32.to_le_bytes());
+    } else {
+        buf.extend_from_slice(&[0u8; 10]); // reserved
+    }
     buf.extend_from_slice(&SCRAMBLE[8..20]);
     buf.push(0); // trailing NUL of part 2
     buf.extend_from_slice(plugin.as_bytes());

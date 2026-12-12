@@ -257,6 +257,17 @@ pub enum Warning {
     Load,
 }
 
+/// A socket connected to a loopback listener that is then dropped, so it
+/// reaches no server: what a test gives a wire client to make a backend
+/// without one, and the address it was connected to.
+#[cfg(test)]
+pub(crate) fn loopback_socket() -> (std::net::TcpStream, std::net::SocketAddr) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let addr = listener.local_addr().expect("its address");
+    let stream = std::net::TcpStream::connect(addr).expect("a loopback connection");
+    (stream, addr)
+}
+
 /// Stops whatever the backend is currently running. Safe to call from any
 /// thread, and harmless when nothing is running.
 pub type Cancel = Box<dyn Fn() + Send + Sync>;
@@ -389,6 +400,15 @@ pub trait Backend: Send {
         None
     }
 
+    /// The warning this backend gives of its own accord before a statement
+    /// that costs money, whatever the person's `billed` says: before every
+    /// query (CloudWatch Logs Insights), or before one that would start a
+    /// stopped warehouse (Snowflake, Databricks). `status` reports it, so
+    /// what it says is what the gate does (SAFE-008).
+    fn warns_of_cost(&self) -> Option<billing::Warns> {
+        None
+    }
+
     /// Why listing `path` reads billed documents: where this backend learns
     /// a table's fields from a sample of its stored documents, on a service
     /// that bills each read (see `billing`). An agent then needs the spend
@@ -465,6 +485,17 @@ pub trait Backend: Send {
     /// were read from stored values (a spreadsheet's header row) rather than
     /// from a schema. Privacy mode then lists them by position. (D-024)
     fn catalog_names_from_values(&self, _path: &[String]) -> bool {
+        false
+    }
+
+    /// Whether the names this backend lists in its catalog are a declared
+    /// schema, the tables and columns of a SQL engine, rather than names
+    /// read from stored data: a key-value store's keys, a document store's
+    /// sampled fields, a search index's mapped keys. Only a schema's names
+    /// may stay in the audit log as known fields, since a name read from
+    /// stored data can be the data (AGENT-006). Off unless a backend says
+    /// so, so a backend that has not been asked keeps nothing.
+    fn catalog_is_schema(&self) -> bool {
         false
     }
 

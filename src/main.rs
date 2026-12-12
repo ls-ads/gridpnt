@@ -223,9 +223,14 @@ fn main() -> ExitCode {
     }
     match dispatch(&args) {
         Ok(code) => code,
-        // One line on standard error, `--json` or not (IFACE-022).
+        // One line on standard error, `--json` or not, saying where the
+        // help is (IFACE-022).
         Err(Failure::Usage(message)) => {
-            eprintln!("gridpnt: {}", operations::error_line(&message));
+            let mut line = operations::error_line(&message);
+            if !line.contains("--help") {
+                line.push_str(&format!("; see {} --help", help_for(&args)));
+            }
+            eprintln!("gridpnt: {line}");
             ExitCode::from(2)
         }
         Err(Failure::Error(message)) => {
@@ -235,7 +240,25 @@ fn main() -> ExitCode {
     }
 }
 
-/// Whether a command's arguments ask for its help.
+/// The command whose help a usage error points to: the one typed, as far
+/// as it is a command, else gridpnt's own.
+fn help_for(args: &[String]) -> String {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words[..] {
+        [noun, verb, ..] if operations::by_command(noun, verb).is_some() => format!("gridpnt {noun} {verb}"),
+        [word, ..]
+            if operations::is_noun(word)
+                || [
+                    "config", "mcp", "lsp", "send", "run", "erd", "tools", "install", "status", "view",
+                ]
+                .contains(&word) =>
+        {
+            format!("gridpnt {word}")
+        }
+        _ => "gridpnt".into(),
+    }
+}
+
 /// Whether `-h` or `--help` is among a command's words, wherever it is:
 /// `gridpnt mcp NAME --help` asks for help as `gridpnt mcp --help` does.
 fn asks_for_help(args: &[String]) -> bool {
@@ -423,7 +446,7 @@ fn print_status(args: &[String]) -> Result<ExitCode, Failure> {
             },
             server_read_only_off: cache.server_read_only_off(),
             tls: gridpnt::status::tls(connection.tls, None, &cache),
-            billed: billing::word(billing::as_set(connection.billed, billing::of_kind(&connection.kind))),
+            billed: billing::status_word(connection.billed, &connection.kind),
             cache: &cache,
             review: &review,
         }));

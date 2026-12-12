@@ -88,14 +88,19 @@ impl Postgres {
             tls: settings.tls.clone(),
             spn: settings.spn.clone(),
         })?;
+        Ok(Self::opened(name, client, settings))
+    }
 
+    /// The backend over `client`, made as `settings` say: the one place
+    /// its settings become its state, its statement cost among them.
+    fn opened(name: String, client: Client, settings: &PostgresConfig) -> Self {
         let tls = crate::backend::tls_word(client.encrypted(), settings.trust_server_certificate);
         let cancel_target = Arc::new(Mutex::new(Some((
             client.cancel_addr.clone(),
             client.backend_pid,
             client.backend_secret,
         ))));
-        Ok(Postgres {
+        Postgres {
             name,
             client,
             write_enabled: false,
@@ -107,7 +112,14 @@ impl Postgres {
             // service that bills too (see `billing`).
             tls,
             statement_cost: billing::of_postgres(settings),
-        })
+        }
+    }
+
+    /// The backend as `settings` make it, over a socket that reaches no
+    /// server: for tests of what it decides before anything is sent.
+    #[cfg(test)]
+    pub(crate) fn unconnected(name: String, settings: &PostgresConfig) -> Self {
+        Self::opened(name, Client::unconnected(), settings)
     }
 
     pub fn with_write_enabled(mut self, enabled: bool) -> Self {
@@ -395,6 +407,11 @@ impl Postgres {
 }
 
 impl Backend for Postgres {
+    /// Its tables and columns are a declared schema (AGENT-006).
+    fn catalog_is_schema(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> String {
         self.name.clone()
     }
@@ -462,11 +479,13 @@ impl Backend for Postgres {
 
 fn is_dialect_system_schema(name: &str) -> bool {
     // Materialize's catalogs are `mz_catalog`, `mz_internal`, `mz_introspection`
-    // and the like; RisingWave's is `rw_catalog`. (DB-040)
+    // and the like; RisingWave's is `rw_catalog`; Apache AGE keeps its graphs'
+    // bookkeeping in `ag_catalog`. (DB-040)
     name.starts_with("mz_")
         || matches!(
             name,
             "crdb_internal"
+                | "ag_catalog"
                 | "rw_catalog"
                 | "pg_extension"
                 | "pg_internal"

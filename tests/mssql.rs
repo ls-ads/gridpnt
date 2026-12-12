@@ -319,3 +319,51 @@ fn dataverse_connections_use_the_tds_endpoint_with_entra_only() {
         assert!(error.contains(expected), "{text}: {error}");
     }
 }
+
+// DB-015: `type = fabric` and `type = synapse` reach SQL Server's protocol
+// against a server shaped like Fabric's SQL analytics endpoint or a Synapse
+// serverless pool, which has no `sys.extended_properties` or `sys.indexes`:
+// browsing falls back without them, and queries run read-only as usual.
+#[test]
+fn fabric_and_synapse_browse_and_query_without_extended_properties() {
+    for ty in ["fabric", "synapse"] {
+        let server = FakeMssql::start_fabric("ms-secret");
+        let parsed = gridpnt::config::connections(&gridpnt::config::parse_ini(&format!(
+            "[w]\ntype = {ty}\nhost = 127.0.0.1\nport = {}\ndatabase = app\nuser = readonly\nsslmode = disable\n",
+            server.port
+        )))
+        .unwrap();
+        let gridpnt::config::Kind::Mssql(cfg) = &parsed[0].kind else {
+            panic!("{ty} is not a SQL Server connection")
+        };
+        let mut ms = Mssql::connect_with_password(ty.into(), cfg, "ms-secret".into()).unwrap();
+        assert!(server.saw_readonly_intent.load(Ordering::SeqCst), "{ty}");
+        let schemas = ms.children(&[]).unwrap();
+        assert_eq!(
+            schemas.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            ["dbo"],
+            "{ty}"
+        );
+        let relations = ms.children(&["dbo".into()]).unwrap();
+        assert!(
+            relations
+                .iter()
+                .any(|n| n.name == "people" && n.kind == NodeKind::Table),
+            "{ty}: {relations:?}"
+        );
+        let columns = ms.children(&["dbo".into(), "people".into()]).unwrap();
+        assert!(!columns.is_empty(), "{ty}");
+        assert_eq!(exec::run(&mut ms, "SELECT 1").unwrap().rows.len(), 1, "{ty}");
+        assert!(
+            exec::run(&mut ms, "DELETE FROM people")
+                .unwrap_err()
+                .starts_with("refused"),
+            "{ty}"
+        );
+        let asked = server.queries.lock().unwrap().clone();
+        assert!(
+            asked.iter().any(|q| q.contains("sys.extended_properties")),
+            "{ty}: the comment-bearing query is tried first"
+        );
+    }
+}

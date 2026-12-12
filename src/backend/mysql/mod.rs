@@ -118,8 +118,14 @@ impl Mysql {
             trust_server_certificate: cfg.trust_server_certificate,
             tls: cfg.tls.clone(),
         })?;
+        Ok(Self::opened(name, client, cfg, write_enabled))
+    }
+
+    /// The backend over `client`, made as `cfg` says: the one place its
+    /// settings become its state, its statement cost among them.
+    fn opened(name: String, client: Client, cfg: &config::Mysql, write_enabled: bool) -> Self {
         let tls = crate::backend::tls_word(client.encrypted(), cfg.trust_server_certificate);
-        Ok(Mysql {
+        Mysql {
             name,
             client,
             write_enabled,
@@ -127,7 +133,14 @@ impl Mysql {
             cancel_requested: Arc::new(AtomicBool::new(false)),
             statement_cost: crate::backend::billing::of_mysql(cfg),
             tls,
-        })
+        }
+    }
+
+    /// The backend as `cfg` makes it, over a socket that reaches no
+    /// server: for tests of what it decides before anything is sent.
+    #[cfg(test)]
+    pub(crate) fn unconnected(name: String, cfg: &config::Mysql) -> Self {
+        Self::opened(name, Client::unconnected(), cfg, false)
     }
 
     pub fn with_write_enabled(mut self, enabled: bool) -> Self {
@@ -171,8 +184,13 @@ impl Mysql {
                 if matches!(
                     name.to_ascii_lowercase().as_str(),
                     "information_schema" | "mysql" | "performance_schema" | "sys" | "metrics_schema" | "_statistics_"
-                        // OceanBase's and Vitess's own system databases. (DB-040)
+                        // OceanBase's and Vitess's own system databases; OceanBase
+                        // 4 also lists its label-security and audit schemas and
+                        // its recycle bin in a MySQL tenant. (DB-040)
                         | "oceanbase"
+                        | "lbacsys"
+                        | "oraauditor"
+                        | "__recyclebin"
                         | "_vt"
                 ) {
                     return None;
@@ -337,6 +355,11 @@ impl Mysql {
 }
 
 impl Backend for Mysql {
+    /// Its tables and columns are a declared schema (AGENT-006).
+    fn catalog_is_schema(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> String {
         self.name.clone()
     }

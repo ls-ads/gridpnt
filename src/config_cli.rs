@@ -29,8 +29,8 @@ usage:
   gridpnt config check [NAME]       validate connections.ini and colors.ini, or one connection
 
 `gridpnt config add` is the old name of `set`. A change that lets an agent be granted more
-(`--allow`, or `--billed off` on an allowed connection) asks for the connection's name, typed
-at a terminal.
+(`--allow`), or that lowers the spend gate on an allowed connection (`--billed` from on to
+unset or off, or from unset to off), asks for the connection's name, typed at a terminal.
 
 Flags for `gridpnt config set NAME` (`--host=x` works as `--host x`, and `_` as `-`).
 Each database's page says which settings it reads.
@@ -291,9 +291,10 @@ pub fn run_at(
     };
 
     let sub = args.first().map(String::as_str);
-    // `gridpnt config set --help` and the like show the same help as
-    // `gridpnt config --help` (convention §3).
-    if matches!(args.get(1..), Some([flag]) if flag == "--help" || flag == "-h") {
+    // `gridpnt config set --help`, `gridpnt config show NAME -h` and the
+    // like show the same help as `gridpnt config --help`, wherever the
+    // flag comes (convention §3).
+    if args.iter().skip(1).any(|arg| arg == "--help" || arg == "-h") {
         return writeln!(out, "{}", config_usage()).map_err(|e| e.to_string());
     }
     match sub {
@@ -302,15 +303,19 @@ pub fn run_at(
         Some("path") => writeln!(out, "{}", path.display()).map_err(|e| e.to_string()),
         Some("list") => cmd_list(&path, out),
         Some("show") => {
+            // A flag is not a name (`config show --json`).
             let [_, name] = args else {
                 return Err("usage: gridpnt config show <connection>".into());
             };
+            if name.starts_with('-') {
+                return Err("usage: gridpnt config show <connection>".into());
+            }
             cmd_show(&path, name, out)
         }
         Some("remove") => cmd_remove(&path, &args[1..], input, out, terminal),
         Some("check") => match args {
             [_] => cmd_check(&path, None, out),
-            [_, name] => cmd_check(&path, Some(name), out),
+            [_, name] if !name.starts_with('-') => cmd_check(&path, Some(name), out),
             _ => Err("usage: gridpnt config check [<connection>]".into()),
         },
         Some("edit") => cmd_edit(&path, input, out, terminal),
@@ -326,9 +331,9 @@ pub fn run_at(
             };
             Err(format!("usage: `gridpnt config {old}` is now `gridpnt config {new}`"))
         }
+        // One line, as every error is (IFACE-022); the help says the rest.
         Some(other) => Err(format!(
-            "unknown `gridpnt config` subcommand `{other}`\n\n{}",
-            config_usage()
+            "unknown `gridpnt config` subcommand `{other}`; see gridpnt config --help"
         )),
     }
 }
@@ -506,11 +511,13 @@ fn cmd_edit(path: &Path, input: &mut dyn BufRead, out: &mut dyn Write, terminal:
         if conn.audit_full_statements && !was_full {
             confirm_full_statements(&conn.name, input, out, terminal)?;
         }
-        let was_unbilled = before
+        // The same connection pointed elsewhere starts from unset.
+        let was_billed = before
             .iter()
-            .any(|c| c.name == conn.name && c.kind == conn.kind && c.billed == config::Billed::Off);
-        if lifts_spend_gate(conn, was_unbilled) {
-            confirm_unbilled(&conn.name, input, out, terminal)?;
+            .find(|c| c.name == conn.name && c.kind == conn.kind)
+            .map_or(config::Billed::Unset, |c| c.billed);
+        if lowers_spend_gate(conn, was_billed) {
+            confirm_lowered(&conn.name, was_billed, conn.billed, input, out, terminal)?;
         }
     }
     write_config_file(path, &edited)?;
@@ -621,11 +628,13 @@ fn cmd_set(
     if saved.audit_full_statements && !was_full {
         confirm_full_statements(&name, input, out, terminal)?;
     }
-    let was_unbilled = previous
-        .as_ref()
-        .is_some_and(|before| !moved && before.billed == config::Billed::Off);
-    if lifts_spend_gate(saved, was_unbilled) {
-        confirm_unbilled(&name, input, out, terminal)?;
+    // A connection pointed somewhere else starts from unset.
+    let was_billed = match &previous {
+        Some(before) if !moved => before.billed,
+        _ => config::Billed::Unset,
+    };
+    if lowers_spend_gate(saved, was_billed) {
+        confirm_lowered(&name, was_billed, saved.billed, input, out, terminal)?;
     }
 
     write_config_file(path, &updated)?;
@@ -663,26 +672,50 @@ fn confirm_grant(
     Ok(())
 }
 
-/// Whether saving `conn` newly says, on a connection where an agent is
-/// allowed anything, that it bills nothing by the statement: `billed =
-/// off` then lets an agent's statements run without the spend power, so
-/// it is asked as a grant is. (SAFE-008, IFACE-015)
-fn lifts_spend_gate(conn: &config::Connection, was_unbilled: bool) -> bool {
-    conn.billed == config::Billed::Off && !was_unbilled && config::allowed(conn)
+/// How high a `billed` setting holds the spend gate: `on` asks for every
+/// statement, unset for a host gridpnt recognises or does not know, `off`
+/// for none.
+fn gate_height(billed: config::Billed) -> u8 {
+    match billed {
+        config::Billed::On => 2,
+        config::Billed::Unset => 1,
+        config::Billed::Off => 0,
+    }
 }
 
-/// `billed = off` on an allowed connection needs its name typed at a
-/// terminal: never a flag, never away from one (convention 8.7).
-fn confirm_unbilled(name: &str, input: &mut dyn BufRead, out: &mut dyn Write, terminal: bool) -> Result<(), String> {
+/// Whether saving `conn`, whose `billed` was `was`, lowers the spend gate
+/// on a connection where an agent is allowed anything: `on` to unset, `on`
+/// to `off`, unset to `off`. Each lets an agent's statements run with less
+/// asked, so it is asked as a grant is. (SAFE-008, IFACE-015)
+fn lowers_spend_gate(conn: &config::Connection, was: config::Billed) -> bool {
+    gate_height(conn.billed) < gate_height(was) && config::allowed(conn)
+}
+
+/// Lowering the spend gate on an allowed connection needs its name typed
+/// at a terminal: never a flag, never away from one (convention 8.7).
+fn confirm_lowered(
+    name: &str,
+    was: config::Billed,
+    now: config::Billed,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    terminal: bool,
+) -> Result<(), String> {
+    let setting = |billed| match billed {
+        config::Billed::On => "billed = on",
+        config::Billed::Unset => "billed unset",
+        config::Billed::Off => "billed = off",
+    };
+    let change = format!("{} to {}", setting(was), setting(now));
     if !terminal {
         return Err(format!(
-            "billed = off lets an agent run [{name}]'s statements without the spend power; \
+            "{change} lowers the spend gate on [{name}], so an agent's statements there need less asked; \
              run it at a terminal and type the connection's name"
         ));
     }
     let question = format!(
-        "This says [{name}] bills nothing by the statement, so an agent's statements there need no \
-         spend power. Type the connection's name to confirm"
+        "This changes [{name}] from {change}, so an agent's statements there need less asked before \
+         they run. Type the connection's name to confirm"
     );
     if prompt_optional(input, out, &question)?.as_deref() != Some(name) {
         return Err("cancelled: the name typed did not match".into());
@@ -762,7 +795,7 @@ fn parse_add_args(args: &[String]) -> Result<AddFlags, String> {
                 None => {
                     let next = args
                         .get(i + 1)
-                        .ok_or_else(|| format!("flag `--{flag_name}` requires a value"))?;
+                        .ok_or_else(|| format!("usage: flag `--{flag_name}` requires a value"))?;
                     i += 2;
                     next.clone()
                 }

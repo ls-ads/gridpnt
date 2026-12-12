@@ -187,3 +187,81 @@ fn install_run_without_a_stand_in_starts_nothing() {
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains("test build: no host program"), "{error}");
 }
+
+/// `install mcp-claude-code --run` registers through `claude mcp add`, run
+/// in the project folder with the launch flags, and leaves the allowance
+/// to the person; printing it runs nothing (IFACE-010). Unix only: this
+/// stand-in also records the folder it ran in, with `pwd`.
+#[cfg(unix)]
+#[test]
+fn claude_code_is_registered_through_claude_mcp_add_only_with_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Isolated::new("install-claude-unix");
+    let called = dir.root().join("called");
+    // Records where it was run and its words, one per line, with nothing
+    // but /bin/sh and its builtins: PATH holds only stand-ins.
+    let claude = dir.stand_ins.join("claude");
+    fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\npwd > '{0}'\nfor word in \"$@\"; do echo \"$word\" >> '{0}'; done\n",
+            called.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+
+    for args in [
+        vec!["install", "mcp-claude-code", "warehouse"],
+        vec![
+            "install",
+            "mcp-claude-code",
+            "warehouse",
+            "--allow",
+            "queries",
+            "--json",
+        ],
+    ] {
+        let out = gridpnt(&dir, &args);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(!called.exists(), "printing ran claude: {args:?}");
+    }
+
+    let done = json_out(&gridpnt(
+        &dir,
+        &[
+            "install",
+            "mcp-claude-code",
+            "warehouse",
+            "--allow",
+            "queries",
+            "--run",
+            "--json",
+        ],
+    ));
+    let record = fs::read_to_string(&called).expect("claude was run");
+    let mut lines = record.lines();
+    assert_eq!(
+        fs::canonicalize(lines.next().unwrap()).unwrap(),
+        fs::canonicalize(project(&dir)).unwrap(),
+        "run in the project folder"
+    );
+    assert_eq!(
+        lines.collect::<Vec<_>>(),
+        [
+            "mcp",
+            "add",
+            "gridpnt-warehouse",
+            "--",
+            "gridpnt",
+            "mcp",
+            "warehouse",
+            "--allow-queries"
+        ]
+    );
+    assert_eq!(done["registered"], "warehouse");
+    assert_eq!(
+        done["allowance"]["command"],
+        json!(["gridpnt", "config", "set", "warehouse", "--allow", "queries"])
+    );
+}

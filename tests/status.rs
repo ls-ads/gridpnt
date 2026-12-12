@@ -250,6 +250,8 @@ fn an_agents_status_reports_the_tls_its_connection_negotiated() {
 /// a recognised billed service or `billed = on`, `no` for one's own host,
 /// `billed = off` or a type no billed service speaks, and `unknown` for a
 /// type a billed service speaks on a remote host it does not recognise.
+/// CloudWatch Logs Insights warns before every query and Snowflake before
+/// starting a warehouse, whatever `billed` says, and `status` says so.
 /// Nothing is opened to say so. (SAFE-008, IFACE-015, IFACE-024)
 #[test]
 fn status_says_whether_each_connection_is_billed() {
@@ -264,7 +266,9 @@ fn status_says_whether_each_connection_is_billed() {
          [marked_off]\ntype = mysql\nhost = db.example.com\nbilled = off\n\
          [marked_on]\ntype = redis\nhost = 10.0.0.6\nbilled = on\n\
          [cache]\ntype = redis\nhost = cache.example.com\n\
-         [file]\ntype = sqlite\npath = /nowhere/app.db\n",
+         [file]\ntype = sqlite\npath = /nowhere/app.db\n\
+         [logs]\ntype = cloudwatchlogs\nregion = us-east-1\nbilled = off\n\
+         [warehouse]\ntype = snowflake\naccount = acct\nwarehouse = WH\n",
     )
     .unwrap();
     let out = gridpnt(&dir, &["status", "--json"]);
@@ -287,6 +291,8 @@ fn status_says_whether_each_connection_is_billed() {
         ("marked_on", "yes"),
         ("cache", "unknown"),
         ("file", "no"),
+        ("logs", "yes"),
+        ("warehouse", "when a warehouse starts"),
     ] {
         assert_eq!(billed(name), json!(expected), "{name}");
     }

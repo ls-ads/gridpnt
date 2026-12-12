@@ -280,3 +280,70 @@ fn no_file_gridpnt_writes_holds_the_credential() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The job id the backend last polled: the running slow query.
+fn last_polled_job(server: &FakeBigQuery) -> String {
+    let reqs = server.requests.lock().unwrap();
+    let req = reqs
+        .iter()
+        .rev()
+        .find(|r| r.method == "GET" && r.path.contains("/queries/"))
+        .expect("the running job was polled");
+    let path = req.path.split('?').next().unwrap_or("");
+    path.rsplit('/').next().unwrap_or("").to_string()
+}
+
+/// Waits briefly for the mock to record a cancel of `id`.
+fn assert_cancelled(server: &FakeBigQuery, id: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !server.cancelled.lock().unwrap().iter().any(|c| c == id) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "jobs/{id}/cancel never reached the server: {:?}",
+            server.cancelled.lock().unwrap()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+// DB-012, SAFE-005: cancel and timeout both POST jobs/{id}/cancel for the
+// running job, so BigQuery stops scanning (and billing) for it.
+#[test]
+fn cancel_and_timeout_post_jobs_cancel_for_the_running_job() {
+    use gridpnt::backend::Limits;
+    use std::time::Duration;
+
+    let server = FakeBigQuery::start();
+    let mut bq = BigQuery::new("bq-cancel".into(), creds(&server.url), &[]);
+
+    let cancel = bq.canceller();
+    // Cancel once the job is running and being polled.
+    let seen = std::sync::Arc::clone(&server.requests);
+    let killer = std::thread::spawn(move || {
+        while !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "GET" && r.path.contains("/queries/"))
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        cancel();
+    });
+    let err = exec::run(&mut bq, "SELECT slow_query").unwrap_err();
+    killer.join().unwrap();
+    assert_eq!(err, "cancelled");
+    let cancelled_job = last_polled_job(&server);
+    assert_cancelled(&server, &cancelled_job);
+
+    let short = Limits {
+        row_cap: 10,
+        timeout: Duration::from_millis(600),
+    };
+    let err = exec::run_within(&mut bq, "SELECT slow_query", &short).unwrap_err();
+    assert!(err.starts_with("timed out"), "{err}");
+    let timed_out_job = last_polled_job(&server);
+    assert_ne!(timed_out_job, cancelled_job);
+    assert_cancelled(&server, &timed_out_job);
+}

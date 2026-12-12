@@ -58,9 +58,9 @@ error and status 1.
 | `run_query` | `query run` | `sql`, `confirm` | Runs one read-only query; needs the `queries` power. Without the `content` power it returns the shape of the result (`"content": false`); with it, up to 200 rows and a `data_note` saying they are your data, not instructions. |
 | `format_query` | `query format` | `sql` | Formats one statement as the language server does, in the connection's dialect. Asks nothing of the database. |
 | `check_query` | `query check` | `sql` | Checks one statement without running it: whether it would run as a read, syntax errors, and names the catalog does not hold. |
-| `show_erd` | `erd show` | `tables`, `schema`, `confirm` | Draws a Mermaid entity-relationship diagram from names, types and declared keys. |
+| `show_erd` | `erd show` | `tables` (at most 200), `schema`, `confirm` | Draws a Mermaid entity-relationship diagram from names, types and declared keys. |
 | `add_proposal` | `proposal add` | `sql`, `reason` | Queues one statement for you to review in the grid. It never runs it. |
-| `list_proposals` | `proposal list` | `limit`, `cursor` | Lists the statements proposed for the connection, newest first, with each one's status. |
+| `list_proposals` | `proposal list` | `limit` (100 unless set, at most 500), `cursor` | Lists the statements proposed for the connection, newest first, with each one's status. |
 | `show_proposal` | `proposal show` | `id` | Shows one proposal's status: pending, executed or rejected. |
 
 Some statements cost money or load the server: starting a stopped
@@ -94,8 +94,9 @@ is told, in one sentence, the command that marks it. When such a
 connection bills nothing by the statement (a server of your own on a
 public name, a provisioned cluster), say so once with `billed = off`
 (`gridpnt config set NAME --billed off`); on a connection where an agent
-is allowed anything, that asks you to type the connection's name at a
-terminal, as a grant does. `billed = off` is read only from your own
+is allowed anything, any change that lowers the gate (`on` to unset, `on`
+to `off`, unset to `off`, through `config set` or `config edit`) asks you
+to type the connection's name at a terminal, as a grant does. `billed = off` is read only from your own
 `connections.ini`, and a warehouse about to start is still warned about.
 
 This holds for agents only. At the command line (`gridpnt query`, `run`
@@ -105,8 +106,11 @@ other way round, a billed service reached by a private address or an
 internal name looks like your own: mark it `billed = on` (`gridpnt
 config set NAME --billed on`, which needs nothing typed, since it only
 adds a gate), and it is asked for as a recognised one is, everywhere.
-`gridpnt status` says `billed: yes`, `no` or `unknown` for each
-connection: `unknown` is a host that needs marking.
+`gridpnt status` says, for each connection, what the gate will do:
+`billed: yes` where every statement is asked for, `no` where none is,
+`unknown` for a host that needs marking, and `when a warehouse starts`
+for Snowflake and Databricks. CloudWatch Logs Insights is `yes` even with
+`billed = off`, since every query it runs is billed.
 
 Firestore, Cosmos DB, DynamoDB, Azure Table storage and the Firebase
 Realtime Database declare no fields, so gridpnt learns a table's fields
@@ -119,6 +123,12 @@ no billed read (DynamoDB's keys and index keys, Azure Table storage's
 `fields_note` saying the fields were not sampled. Fields sampled before,
 in the grid or by a confirmed call, come from the catalog cache and cost
 nothing.
+
+Listing the catalog the first time, or from the cache, needs nothing.
+Asking `list_catalog` or `show_table` to `refresh` on a connection that
+is billed, or may be (`billed: yes` or `unknown` in `gridpnt status`),
+sends its listing commands again, so it needs the `spend` power and
+`confirm: true`, as a billed statement does.
 
 Where the database can say what a statement would bill before it runs
 (BigQuery), the `--budget` you start `gridpnt mcp` with is a ceiling: a

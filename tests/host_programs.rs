@@ -7,7 +7,7 @@
 //! setup fails the test instead of running a real `az` or `gcloud`.
 
 use gridpnt::backend::auth_ext;
-use gridpnt::backend::cloud_auth::GcpTokenSource;
+use gridpnt::backend::cloud_auth::{self, GcpTokenSource};
 use gridpnt::backend::databricks::auth::TokenSource;
 
 const REFUSED: &str = "test build: no host program";
@@ -63,4 +63,64 @@ fn databricks_and_its_azure_fallback_are_never_started() {
     };
     let error = source.token().unwrap_err();
     assert!(error.contains(REFUSED) && error.contains("databricks"), "{error}");
+}
+
+/// The refusal names the variable, says a debug build run through cargo is
+/// confined to stand-ins, and says how to lift that for a manual run.
+#[test]
+fn the_refusal_names_the_variable_and_how_to_lift_it() {
+    guarded();
+    let error = auth_ext::az_access_token(&[]).unwrap_err();
+    for part in [
+        "GRIDPNT_TEST_STANDINS",
+        "A debug build run through cargo (cargo run, cargo test) is confined to the stand-ins",
+        "unset, or set it in the shell",
+    ] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
+    let notes = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/CONTRIBUTING.md")).unwrap();
+    let sentence = &error[error.find("A debug build").unwrap()..];
+    assert!(notes.contains(sentence), "CONTRIBUTING.md says the same: {sentence}");
+}
+
+/// Under the defaults .cargo/config.toml sets, AWS credentials come from
+/// nowhere of the person's: the shared files named are absent, and the AWS
+/// CLI fallback is refused, so nothing is found.
+#[test]
+fn aws_credentials_are_found_nowhere_under_the_defaults() {
+    guarded();
+    for name in ["AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE"] {
+        let path = std::env::var_os(name).unwrap_or_else(|| panic!("{name} is set for every test"));
+        assert!(!std::path::Path::new(&path).exists(), "{name} names a file that exists");
+    }
+    for name in [
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_PROFILE",
+    ] {
+        assert!(
+            std::env::var(name).unwrap_or_default().is_empty(),
+            "{name} is set in the shell that runs the tests; unset it"
+        );
+    }
+    // Never print what came back: on failure it could be a credential.
+    match cloud_auth::resolve_aws_from_system(None, Some("us-east-1")) {
+        Ok(_) => panic!("AWS credentials were found under the test defaults"),
+        Err(error) => assert!(error.contains(REFUSED), "{error}"),
+    }
+}
+
+/// gridpnt's own folder and home in a test build are the repo's empty test
+/// folders, which exist (an empty value would mean the system gave none).
+#[test]
+fn the_own_folder_and_home_are_empty_test_folders() {
+    for name in ["GRIDPNT_TEST_OWN_FOLDER", "GRIDPNT_TEST_OWN_HOME"] {
+        let folder = std::env::var_os(name).unwrap_or_else(|| panic!("{name} is set for every test"));
+        let entries: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, [".gitkeep"], "{name} holds nothing else");
+    }
 }

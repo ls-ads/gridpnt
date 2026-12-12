@@ -396,6 +396,83 @@ fn elasticache_serverless_bills_each_command() {
     );
 }
 
+/// Listing the catalog sends commands too: a Redis key scan alone can be
+/// a thousand of them. The first listing and the cached one stay as they
+/// are, but on a billed or may-be-billed connection a refresh needs the
+/// spend power and confirmation, as a billed statement does, over every
+/// catalog tool that refreshes; nothing is sent until both are given.
+/// `billed = off` lifts it, and the person at the command line is asked
+/// only for a recognised billed service. (SAFE-008, IFACE-015)
+#[test]
+fn refreshing_the_catalog_of_a_billed_connection_needs_spend_and_confirm() {
+    use gridpnt::backend::redis::Redis;
+    let server = redis_mock::FakeRedis::start();
+    let open = || {
+        let mut settings = server.settings();
+        settings.serverless = true;
+        Box::new(Redis::from_config("cache".into(), &settings)) as Box<dyn Backend>
+    };
+    let refresh_at = |tool: &str, path: &[&str], session: &mut AgentSession, confirm: bool| {
+        let args = json!({ "path": path, "refresh": true, "confirm": confirm });
+        let op = operations::by_tool(tool).unwrap();
+        operations::check_arguments(op, &args).unwrap();
+        operations::run(session, op, &args)
+    };
+    let refresh = |tool: &str, session: &mut AgentSession, confirm: bool| refresh_at(tool, &[], session, confirm);
+    let gated = |refused: gridpnt::privacy::SafeError, what: &str| {
+        let text = refused.as_str();
+        assert!(
+            text.contains("--allow-spend") || text.contains("confirm: true"),
+            "{what}: {text}"
+        );
+    };
+    for (spend, confirm) in [(false, false), (false, true), (true, false)] {
+        let what = format!("spend {spend}, confirm {confirm}");
+        let mut agent = session(open(), spend);
+        // The first listing, then the cached one: neither is gated.
+        call(&mut agent, "list_catalog", json!({}));
+        call(&mut agent, "list_catalog", json!({}));
+        let sent = server.commands().len();
+        gated(refresh("list_catalog", &mut agent, confirm).unwrap_err(), &what);
+        assert_eq!(server.commands().len(), sent, "{what}: nothing sent");
+
+        // `show_table` refreshes too.
+        let (_db, billed) = priced(Some(Cost::Billed(billing::REDSHIFT_SERVERLESS)));
+        let mut agent = session(billed, spend);
+        call(&mut agent, "show_table", json!({ "path": ["people"] }));
+        gated(
+            refresh_at("show_table", &["people"], &mut agent, confirm).unwrap_err(),
+            &what,
+        );
+    }
+    // With both, the refresh is sent.
+    let mut agent = session(open(), true);
+    call(&mut agent, "list_catalog", json!({}));
+    let sent = server.commands().len();
+    refresh("list_catalog", &mut agent, true).unwrap();
+    assert!(server.commands().len() > sent, "the confirmed refresh was sent");
+
+    // `billed = off` lifts it.
+    let mut unbilled = session(open(), false).with_billed(Billed::Off);
+    call(&mut unbilled, "list_catalog", json!({}));
+    refresh("list_catalog", &mut unbilled, false).unwrap();
+
+    // A host gridpnt does not recognise stops an agent, not the person.
+    let (_db, maybe) = priced(Some(Cost::MayBe(billing::MAY_BE_POSTGRES)));
+    let mut agent = session(maybe, false);
+    call(&mut agent, "list_catalog", json!({}));
+    assert!(refresh("list_catalog", &mut agent, true).is_err());
+    let (_db, maybe) = priced(Some(Cost::MayBe(billing::MAY_BE_POSTGRES)));
+    let mut person = session(maybe, false).as_the_person();
+    call(&mut person, "list_catalog", json!({}));
+    refresh("list_catalog", &mut person, false).unwrap();
+    // A free database refreshes freely.
+    let (_db, free) = priced(None);
+    let mut agent = session(free, false);
+    call(&mut agent, "list_catalog", json!({}));
+    refresh("list_catalog", &mut agent, false).unwrap();
+}
+
 /// One catalog operation, called as an MCP client calls it: its arguments
 /// checked against the tool's schema, then run.
 fn call(session: &mut AgentSession, tool: &str, args: Json) -> Json {
@@ -620,6 +697,7 @@ fn a_type_a_billed_service_speaks_is_gated_unless_its_host_is_ones_own() {
         trust_server_certificate: false,
         tls: Default::default(),
         pins: Vec::new(),
+        aws: None,
     };
     for host in [
         "cassandra-fips.us-east-1.amazonaws.com",
@@ -764,6 +842,7 @@ fn an_agent_is_told_the_command_that_marks_a_connection_unbilled() {
         let refused = agent.run_query("GET k").unwrap_err();
         let text = refused.as_str();
         assert!(text.contains("`gridpnt config set cache --billed off`"), "{text}");
+        assert!(!text.contains("  "), "no run of spaces: {text}");
         assert!(!text.trim_end_matches('.').contains(". "), "one sentence: {text}");
     }
     assert!(server.commands().iter().all(|a| a[0] != b"GET"));

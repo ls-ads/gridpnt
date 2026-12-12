@@ -9,6 +9,12 @@ mod common;
 #[path = "common/dir.rs"]
 mod dir;
 
+#[path = "common/clickhouse_mock.rs"]
+mod clickhouse_mock;
+
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::io::Cursor;
 
 use common::TempDb;
@@ -168,4 +174,109 @@ fn serve_every_power(session: &mut gridpnt::privacy::AgentSession, calls: &[(&st
     let mut out = Vec::new();
     mcp::serve(session, Cursor::new(input), &mut out).unwrap();
     String::from_utf8(out).unwrap()
+}
+
+/// A password given through the database's own variable signs gridpnt in,
+/// and never comes back out: not from any operation on the command line,
+/// not from any tool over MCP with every power or none, not in an error,
+/// and not in the audit log (IFACE-023).
+#[test]
+fn a_credential_from_the_databases_own_variable_never_comes_back_out() {
+    use std::io::Write;
+    use std::process::Stdio;
+    const CANARY: &str = "canary-password-7f3a9c";
+    let server = clickhouse_mock::FakeClickHouse::start();
+    let dir = Dir::new("credentials-canary");
+    let home = dir.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("connections.ini"),
+        format!(
+            "[ch]\ntype = clickhouse\nhost = {}\nallow = content queries spend\n",
+            server.url
+        ),
+    )
+    .unwrap();
+    let gridpnt = |args: &[&str], input: &str| {
+        let isolated = isolated::Isolated::new("credentials");
+        let mut child = isolated
+            .gridpnt()
+            .args(args)
+            .env("CLICKHOUSE_PASSWORD", CANARY)
+            .env("GRIDPNT_HOME", &home)
+            .env("GRIDPNT_TEST_OWN_FOLDER", &home)
+            .env("GRIDPNT_TEST_OWN_HOME", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let path = json!(["analytics", "people"]);
+    let mut printed = String::new();
+    let mut calls = String::new();
+    for (i, op) in gridpnt::operations::OPERATIONS.iter().enumerate() {
+        // Each operation's required arguments, and a statement that fails.
+        let mut args = json!({});
+        let mut words = vec![op.noun.to_string(), op.verb.to_string(), "ch".to_string()];
+        words.retain(|word| !word.is_empty());
+        for param in op.params.iter().filter(|p| p.required || p.name == "path") {
+            let (value, word) = match param.name {
+                "path" => (path.clone(), "analytics.people".to_string()),
+                "columns" => (json!(["id"]), "id".to_string()),
+                "pattern" => (json!("peo"), "peo".to_string()),
+                "sql" => (
+                    json!("SELECT cast_error_canary"),
+                    "SELECT cast_error_canary".to_string(),
+                ),
+                _ => (json!("p-1"), "p-1".to_string()),
+            };
+            args[param.name] = value;
+            if param.positional {
+                words.push(word);
+            } else {
+                words.extend([format!("--{}", param.name), word]);
+            }
+        }
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        printed.push_str(&gridpnt(&words, ""));
+        calls.push_str(&format!(
+            "{}\n",
+            json!({ "jsonrpc": "2.0", "id": i, "method": "tools/call",
+                    "params": { "name": op.tool, "arguments": args } })
+        ));
+    }
+    let none = gridpnt(&["mcp", "ch"], &calls);
+    let every = gridpnt(
+        &["mcp", "ch", "--allow-content", "--allow-queries", "--allow-spend"],
+        &calls,
+    );
+    assert!(every.contains("\"id\":0") && every.contains("people"), "{every}");
+
+    // The password did reach the database, as its own client sends it.
+    assert!(
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.key.as_deref() == Some(CANARY)),
+        "gridpnt never signed in with the password"
+    );
+    for (face, text) in [
+        ("the command line", &printed),
+        ("MCP without powers", &none),
+        ("MCP with every power", &every),
+    ] {
+        assert!(!text.contains(CANARY), "{face} gave the password back:\n{text}");
+    }
+    let log = std::fs::read_to_string(home.join("state").join("audit.jsonl")).unwrap();
+    assert!(!log.contains(CANARY), "the audit log holds the password");
 }

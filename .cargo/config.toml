@@ -1,9 +1,34 @@
-# Every program `cargo test` (or `cargo run`) starts gets this variable: a
-# test build of gridpnt then starts no program of the person's (a cloud
-# CLI, DuckDB, an editor, `claude`) unless it is a stand-in the variable
-# names (src/host_program.rs). It names a folder that does not exist, so
-# by default nothing may start; a test that needs a program gives its own
-# stand-ins (tests/common/isolated.rs). A value already set in the
-# environment is kept.
+# Every program `cargo test` (or `cargo run`) starts gets these variables,
+# so a test build of gridpnt, and every test, touches nothing of the
+# person's. A value already set in the shell is kept, so a manual run can
+# lift any of them (see CONTRIBUTING.md).
 [env]
+# A debug build started through cargo starts no program of the person's (a
+# cloud CLI, DuckDB, an editor, `claude`) unless it is a stand-in this
+# names (src/host_program.rs). The folder does not exist, so by default
+# nothing may start; a test that needs a program gives its own stand-ins
+# (tests/common/isolated.rs).
 GRIDPNT_TEST_STANDINS = { value = ".cargo/no-host-programs", relative = true }
+
+# The person's own folder and home, which a test build takes from here
+# instead of asking the system (src/os_folder.rs): folders of the repo's
+# that hold nothing, so no allowance or credential file of the person's is
+# ever read. (An empty GRIDPNT_TEST_OWN_FOLDER means something else: the
+# system gave no folder.)
+GRIDPNT_TEST_OWN_FOLDER = { value = ".cargo/test-folders/own", relative = true }
+GRIDPNT_TEST_OWN_HOME = { value = ".cargo/test-folders/home", relative = true }
+
+# Where cloud and database tools keep credentials and settings, which
+# gridpnt reads in-process (and the CLIs read themselves): files and
+# folders that do not exist inside the empty test home, so the person's
+# ~/.aws, gcloud, Azure CLI, .databrickscfg, .pgpass, .my.cnf and
+# ~/.snowflake are never read.
+AWS_CONFIG_FILE = { value = ".cargo/test-folders/home/.aws/config", relative = true }
+AWS_SHARED_CREDENTIALS_FILE = { value = ".cargo/test-folders/home/.aws/credentials", relative = true }
+CLOUDSDK_CONFIG = { value = ".cargo/test-folders/home/gcloud", relative = true }
+GOOGLE_APPLICATION_CREDENTIALS = { value = ".cargo/test-folders/home/gcloud/application_default_credentials.json", relative = true }
+AZURE_CONFIG_DIR = { value = ".cargo/test-folders/home/.azure", relative = true }
+DATABRICKS_CONFIG_FILE = { value = ".cargo/test-folders/home/.databrickscfg", relative = true }
+PGPASSFILE = { value = ".cargo/test-folders/home/.pgpass", relative = true }
+MYSQL_CNF = { value = ".cargo/test-folders/home/.my.cnf", relative = true }
+SNOWFLAKE_HOME = { value = ".cargo/test-folders/home/.snowflake", relative = true }

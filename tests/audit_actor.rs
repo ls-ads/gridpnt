@@ -235,3 +235,98 @@ fn the_log_is_bounded() {
     assert!(fs::metadata(&aside).unwrap().len() <= 1_000);
     assert!(fs::read_to_string(&log).unwrap().contains("SELECT 19"));
 }
+
+/// A statement the grid ran that failed is recorded as an error, without
+/// the database's own words (IFACE-020).
+#[test]
+fn the_grid_records_a_failure_without_the_databases_words() {
+    let dir = Dir::new("tui-error");
+    let log = dir.0.join("audit.jsonl");
+    let db = TempDb::new(0);
+    let mut sqlite = Sqlite::open(&db.path).unwrap();
+    let mut app = App::new("testdb".into(), None)
+        .with_dialect(sqlite_dialect())
+        .with_audit(AuditLog::at(log.clone()));
+    let _ = app.take_requests();
+    app.on_remote("SELECT nope FROM nowhere".into());
+    let result = gridpnt::exec::run(&mut sqlite, "SELECT nope FROM nowhere");
+    let raw = result.as_ref().unwrap_err().clone();
+    assert!(raw.contains("no such table"), "{raw}");
+    app.on_response(Response::Ran {
+        result,
+        server_read_only_off: None,
+        elapsed: Duration::from_millis(1),
+    });
+    let found = entries(&log);
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0]["actor"].as_str(), found[0]["outcome"].as_str()),
+        (Some("tui"), Some("error"))
+    );
+    assert!(
+        !fs::read_to_string(&log).unwrap().contains(&raw),
+        "the database's words were recorded"
+    );
+}
+
+/// The language server runs no operation of its own: formatting, checks,
+/// completion and its catalog reads record nothing, so it has no actor of
+/// its own in the log, and no code in it can write there (IFACE-020).
+/// Statements it hands on with `gridpnt.send` are run, and recorded, by
+/// the grid that receives them.
+#[test]
+fn the_language_server_records_nothing() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = Dir::new("lsp-records-nothing");
+    let home = dir.0.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let db = TempDb::new(3);
+    let uri = "file:///q.sql";
+    let text = "select nope, name from people where id = 1";
+    let messages = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} }}),
+        json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument":
+            { "uri": uri, "languageId": "sql", "version": 1, "text": text } }}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params":
+            { "textDocument": { "uri": uri }, "position": { "line": 0, "character": 20 } }}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/formatting", "params":
+            { "textDocument": { "uri": uri }, "options": { "tabSize": 4, "insertSpaces": true } }}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "shutdown"}),
+        json!({"jsonrpc": "2.0", "method": "exit"}),
+    ];
+    let mut input = Vec::new();
+    for message in &messages {
+        gridpnt::lsp::write_message(&mut input, message).unwrap();
+    }
+    let isolated = isolated::Isolated::new("audit-actor");
+    let mut child = isolated
+        .gridpnt()
+        .args(["lsp", db.path.to_str().unwrap()])
+        .env("GRIDPNT_HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let answered = String::from_utf8_lossy(&out.stdout);
+    assert!(answered.contains("\"id\":3"), "{answered}");
+    assert!(
+        !home.join("state").join("audit.jsonl").exists(),
+        "the language server wrote to the audit log"
+    );
+
+    let mut writers = Vec::new();
+    let mut stack = vec![std::path::PathBuf::from("src/lsp")];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            stack.extend(fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+        } else if fs::read_to_string(&path).unwrap_or_default().contains("AuditLog") {
+            writers.push(path.display().to_string());
+        }
+    }
+    assert!(writers.is_empty(), "these can write the audit log: {writers:?}");
+}

@@ -458,6 +458,11 @@ fn without_trailing_semicolons(sql: &str) -> &str {
 }
 
 impl Backend for Firebird {
+    /// Its tables and columns are a declared schema (AGENT-006).
+    fn catalog_is_schema(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> String {
         self.label.clone()
     }

@@ -362,7 +362,9 @@ fn rust_sources(dir: &str) -> Vec<(std::path::PathBuf, String)> {
             if path.is_dir() {
                 pending.push(path);
             } else if path.extension().is_some_and(|e| e == "rs") {
-                let text = std::fs::read_to_string(&path).unwrap();
+                // A Windows checkout may have CRLF line endings; the rules
+                // below match on "\n", so read every file with LF only.
+                let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
                 files.push((path, text));
             }
         }
@@ -733,6 +735,59 @@ fn colours_are_set_in_one_file_only() {
     for (path, text) in rust_sources("src") {
         for var in ["GRIDPNT_THEME", "GRIDPNT_COLORS", "GRIDPNT_COLOURS"] {
             assert!(!text.contains(var), "{} reads {var}", path.display());
+        }
+    }
+}
+
+/// Every `GRIDPNT_TEST_` variable a test build reads is read only under
+/// `cfg(debug_assertions)`, and the release check in CI and in the release
+/// workflow looks for every one of them in the release binary, so no
+/// release takes a test's folder or home in place of the person's own
+/// (IFACE-011).
+#[test]
+fn no_release_binary_reads_a_test_variable() {
+    let mut names = BTreeSet::new();
+    for (path, text) in rust_sources("src") {
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            let Some(at) = line.find("\"GRIDPNT_TEST_") else {
+                continue;
+            };
+            let name: String = line[at + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_uppercase() || *c == '_')
+                .collect();
+            let guarded = lines[..i]
+                .iter()
+                .rev()
+                .take(3)
+                .any(|before| before.contains("#[cfg(debug_assertions)]"));
+            assert!(
+                guarded,
+                "{}:{} reads {name} outside cfg(debug_assertions)",
+                path.display(),
+                i + 1
+            );
+            names.insert(name);
+        }
+    }
+    assert!(
+        names.contains("GRIDPNT_TEST_OWN_FOLDER") && names.contains("GRIDPNT_TEST_OWN_HOME"),
+        "{names:?}"
+    );
+    for workflow in [".github/workflows/ci.yml", ".github/workflows/release.yml"] {
+        let text = std::fs::read_to_string(workflow).unwrap();
+        // The step that greps the release binary, up to the next step.
+        let step = text
+            .split("- name: ")
+            .find(|step| step.starts_with("Release binary takes no test"))
+            .unwrap_or_else(|| panic!("{workflow} has no release binary check"));
+        assert!(step.contains("grep"), "{step}");
+        for name in &names {
+            assert!(
+                step.contains(name.as_str()),
+                "{workflow} does not check the release binary for {name}"
+            );
         }
     }
 }

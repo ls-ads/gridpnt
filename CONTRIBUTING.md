@@ -35,6 +35,19 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+### Programs a debug build may start
+
+Every test runs with `GRIDPNT_TEST_STANDINS` set (`.cargo/config.toml`),
+so a test build starts no program of yours (a cloud CLI, DuckDB, your
+editor, `claude`) unless it is a stand-in that variable names
+(`src/host_program.rs`); a test that needs one makes it with
+`tests/common/isolated.rs`. The same file points gridpnt's own-folder
+variables and the cloud and database tools' config paths at empty test
+folders, so no test reads your settings or credentials. When gridpnt
+refuses, it says:
+
+A debug build run through cargo (cargo run, cargo test) is confined to the stand-ins GRIDPNT_TEST_STANDINS names; for a manual run, start target/debug/gridpnt from a shell where GRIDPNT_TEST_STANDINS is unset, or set it in the shell to the folders or programs to allow (cargo keeps a value already set).
+
 `cargo test` also runs the Neovim plugin's tests (`editors/nvim`) in a
 headless Neovim 0.10 or newer, when one is on your `PATH` or named by
 `GRIDPNT_NVIM`; without one it skips them.

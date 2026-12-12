@@ -72,7 +72,14 @@ mod test_guard {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
+    #[cfg(debug_assertions)]
     const VARIABLE: &str = "GRIDPNT_TEST_STANDINS";
+
+    /// Why, and how to lift it; CONTRIBUTING.md says the same.
+    const CONFINED: &str = "A debug build run through cargo (cargo run, cargo test) is confined to the \
+        stand-ins GRIDPNT_TEST_STANDINS names; for a manual run, start target/debug/gridpnt from a shell \
+        where GRIDPNT_TEST_STANDINS is unset, or set it in the shell to the folders or programs to allow \
+        (cargo keeps a value already set).";
 
     /// Entries allowed by `allow_for_tests` in this process.
     static ALLOWED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -103,7 +110,7 @@ mod test_guard {
             let shown: Vec<String> = entries.iter().map(|e| e.display().to_string()).collect();
             io::Error::other(format!(
                 "test build: no host program may start here: `{}` is not one of the stand-ins \
-                 {VARIABLE} allows ({}); give the test a stand-in",
+                 {VARIABLE} allows ({}). {CONFINED}",
                 program.to_string_lossy(),
                 shown.join(", ")
             ))

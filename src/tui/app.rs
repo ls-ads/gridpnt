@@ -245,6 +245,13 @@ impl App {
         self
     }
 
+    /// Whether the connection's catalog is a declared schema, whose names
+    /// the audit log may keep as known fields (AGENT-006).
+    pub fn with_schema_catalog(mut self, schema: bool) -> Self {
+        self.catalog.set_schema(schema);
+        self
+    }
+
     /// The connection's dialect, so the audit log reads its literals the
     /// way the database does (AGENT-006).
     pub fn with_dialect(mut self, dialect: &'static crate::lsp::dialect::Dialect) -> Self {
@@ -449,7 +456,7 @@ impl App {
                 let dialect = self
                     .dialect
                     .unwrap_or_else(|| crate::lsp::dialect::for_language(self.language));
-                audit::without_literals(dialect, &statement)
+                audit::without_literals_knowing(dialect, &statement, &|collection| self.catalog.names_under(collection))
             },
             classification: audit::kind_name(kind),
             row_count: result.as_ref().ok().map(|rows| rows.rows.len()),
@@ -1411,7 +1418,7 @@ impl App {
             let colour = if *is_error { self.theme.red } else { self.theme.subtext };
             return Some((std::borrow::Cow::Borrowed(message.as_str()), Style::new().fg(colour)));
         }
-        match self.focus {
+        let said = match self.focus {
             Focus::Catalog => self
                 .catalog
                 .current_comment()
@@ -1425,7 +1432,15 @@ impl App {
                     )
                 })
             }
-        }
+        };
+        // With nothing else to say, the footer says which keys to start
+        // with (IFACE-036).
+        said.or_else(|| {
+            Some((
+                std::borrow::Cow::Owned(keys::hints(self.focused_pane())),
+                Style::new().fg(self.theme.overlay),
+            ))
+        })
     }
 }
 

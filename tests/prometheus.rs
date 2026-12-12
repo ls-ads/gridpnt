@@ -256,3 +256,58 @@ fn cloud_credentials_go_only_to_their_own_cloud() {
     // Azure's token is fetched on the first request, not here.
     assert!(creds(3).is_ok());
 }
+
+// DB-040: Thanos and Cortex through the Prometheus backend, against replies
+// shaped like each: Thanos's query warnings, Cortex's `/prometheus` prefix
+// and its refusal of requests without a tenant. Each browses and queries.
+#[test]
+fn thanos_and_cortex_browse_and_query_through_the_prometheus_backend() {
+    for (engine, server, prefix, tenant) in [
+        ("thanos", FakePrometheus::start_thanos(), "", None),
+        ("cortex", FakePrometheus::start_cortex(), "/prometheus", Some("team-a")),
+    ] {
+        let mut prom = Prometheus::new(
+            engine.into(),
+            Credentials {
+                engine: "Prometheus",
+                base_url: format!("{}{prefix}", server.url()),
+                authorization: Some(TOKEN.into()),
+                managed: None,
+                tenant: tenant.map(str::to_string),
+                trust_server_certificate: false,
+                series_limit: true,
+            },
+            &[],
+        );
+        let metrics: Vec<String> = prom.children(&[]).unwrap().into_iter().map(|n| n.name).collect();
+        assert!(metrics.contains(&"up".to_string()), "{engine}: {metrics:?}");
+        let rs = exec::run(&mut prom, "up").unwrap();
+        assert!(!rs.rows.is_empty(), "{engine}");
+        for request in server.requests() {
+            assert!(
+                request.path.starts_with(&format!("{prefix}/api/v1/")),
+                "{engine}: {}",
+                request.path
+            );
+            assert_eq!(request.header("x-scope-orgid"), tenant, "{engine}");
+        }
+    }
+
+    // Without its tenant, Cortex refuses, and the refusal says so.
+    let cortex = FakePrometheus::start_cortex();
+    let mut prom = Prometheus::new(
+        "cortex".into(),
+        Credentials {
+            engine: "Prometheus",
+            base_url: format!("{}/prometheus", cortex.url()),
+            authorization: Some(TOKEN.into()),
+            managed: None,
+            tenant: None,
+            trust_server_certificate: false,
+            series_limit: true,
+        },
+        &[],
+    );
+    let error = exec::run(&mut prom, "up").unwrap_err();
+    assert!(error.contains("401") || error.contains("org id"), "{error}");
+}

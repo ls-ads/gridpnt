@@ -187,6 +187,11 @@ impl Sqlite {
 }
 
 impl Backend for Sqlite {
+    /// Its tables and columns are a declared schema (AGENT-006).
+    fn catalog_is_schema(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> String {
         self.label.clone()
     }

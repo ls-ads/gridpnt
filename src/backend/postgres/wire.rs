@@ -134,6 +134,19 @@ impl Client {
         matches!(self.stream.get_ref(), Transport::Tls(_))
     }
 
+    /// A client over a loopback socket that reaches no server, for tests.
+    #[cfg(test)]
+    pub(crate) fn unconnected() -> Self {
+        let (stream, addr) = crate::backend::loopback_socket();
+        Client {
+            stream: BufReader::new(Transport::Plain(stream)),
+            cancel_addr: CancelAddr::Tcp(addr),
+            backend_pid: 0,
+            backend_secret: 0,
+            tx_status: b'I',
+        }
+    }
+
     pub fn connect(cfg: &ConnectConfig) -> Result<Self, String> {
         match Self::connect_once(cfg, true) {
             Ok(client) => Ok(client),

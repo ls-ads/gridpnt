@@ -23,6 +23,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// Variables naming where a cloud or database tool keeps its settings and
+/// credentials, which .cargo/config.toml sets for every test process.
+const CONFIG_PATHS: &[&str] = &[
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "CLOUDSDK_CONFIG",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "AZURE_CONFIG_DIR",
+    "DATABRICKS_CONFIG_FILE",
+    "PGPASSFILE",
+    "MYSQL_CNF",
+    "SNOWFLAKE_HOME",
+];
+
 pub struct Isolated {
     root: PathBuf,
     /// The only folder on PATH: stand-ins, and nothing else.
@@ -95,6 +109,13 @@ impl Isolated {
             .env("GRIDPNT_TEST_STANDINS", &self.stand_ins)
             .env("XDG_RUNTIME_DIR", self.root.join("runtime"))
             .envs(self.homes());
+        // .cargo/config.toml points these at empty test folders for the
+        // test process; here the home is the test's own, so the tools'
+        // usual places inside it are used instead, and a test can put a
+        // file there.
+        for name in CONFIG_PATHS {
+            command.env_remove(name);
+        }
         command
     }
 

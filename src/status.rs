@@ -30,8 +30,9 @@ pub struct Inputs<'a> {
     /// `verified`, or `may be off` until a connection has said (see
     /// `tls`). Not content: an agent may see it.
     pub tls: &'static str,
-    /// Whether its statements are billed: `yes`, `no` or `unknown`
-    /// (`backend::billing::word`). Gridpnt's own word: an agent may see it.
+    /// Whether its statements are asked for as costing money: `yes`, `no`,
+    /// `unknown` or `when a warehouse starts` (`backend::billing::word`).
+    /// Gridpnt's own word: an agent may see it.
     pub billed: &'static str,
     pub cache: &'a CatalogCache,
     pub review: &'a ReviewStore,

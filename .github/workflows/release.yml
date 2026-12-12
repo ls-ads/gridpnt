@@ -61,7 +61,8 @@ jobs:
         # Test builds read GRIDPNT_TEST_OWN_FOLDER and GRIDPNT_TEST_OWN_HOME in
         # place of the person's own folders, and start only the programs
         # GRIDPNT_TEST_STANDINS allows (src/host_program.rs); a release build
-        # must do none of it, so none of the names may be in it.
+        # must do none of it, so none of the names may be in it
+        # (tests/standing_rules.rs checks this list against the source).
         shell: bash
         run: |
           for name in GRIDPNT_TEST_OWN_FOLDER GRIDPNT_TEST_OWN_HOME GRIDPNT_TEST_STANDINS; do

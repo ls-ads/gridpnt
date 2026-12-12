@@ -248,6 +248,11 @@ fn literal(name: &str) -> Result<String> {
 }
 
 impl Backend for Tdengine {
+    /// Its tables and columns are a declared schema (AGENT-006).
+    fn catalog_is_schema(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> String {
         self.label.clone()
     }

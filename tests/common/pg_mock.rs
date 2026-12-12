@@ -32,6 +32,41 @@ pub struct FakePg {
 
 impl FakePg {
     pub fn start(auth_mode: AuthMode, password: &'static str) -> Self {
+        Self::start_as(auth_mode, password, Shape::Postgres)
+    }
+
+    /// A server shaped like YugabyteDB's YSQL: it reports a `-YB-` server
+    /// version at startup and answers `version()` with YugabyteDB's banner.
+    pub fn start_yugabyte(auth_mode: AuthMode, password: &'static str) -> Self {
+        Self::start_as(auth_mode, password, Shape::Yugabyte)
+    }
+
+    /// A server shaped like QuestDB's PostgreSQL wire (port 8812): it
+    /// reports server version 11.3 and emulates `pg_catalog` without
+    /// `format_type`, so column types come from `pg_type` names.
+    pub fn start_questdb(auth_mode: AuthMode, password: &'static str) -> Self {
+        Self::start_as(auth_mode, password, Shape::QuestDb)
+    }
+
+    /// A server shaped like CockroachDB: server version 13.0.0 with its own
+    /// `crdb_version`, and its `crdb_internal` and `pg_extension` schemas
+    /// listed beside `public`.
+    pub fn start_cockroach(auth_mode: AuthMode, password: &'static str) -> Self {
+        Self::start_as(auth_mode, password, Shape::Cockroach)
+    }
+
+    /// A server shaped like Amazon Redshift's PostgreSQL 8.0 wire: it
+    /// refuses `SET LOCAL statement_timeout` and `= ANY(int2vector)`.
+    pub fn start_redshift(auth_mode: AuthMode, password: &'static str) -> Self {
+        Self::start_as(auth_mode, password, Shape::Redshift)
+    }
+
+    /// A server shaped like another PostgreSQL-protocol engine.
+    pub fn start_shaped(auth_mode: AuthMode, password: &'static str, shape: Shape) -> Self {
+        Self::start_as(auth_mode, password, shape)
+    }
+
+    fn start_as(auth_mode: AuthMode, password: &'static str, shape: Shape) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -54,7 +89,7 @@ impl FakePg {
                         let canc = Arc::clone(&canc);
                         let qlog = Arc::clone(&qlog);
                         thread::spawn(move || {
-                            let _ = handle_conn(stream, auth_mode, password, &opts, &canc, &qlog);
+                            let _ = handle_conn(stream, auth_mode, password, shape, &opts, &canc, &qlog);
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -81,6 +116,76 @@ impl Drop for FakePg {
     }
 }
 
+/// YugabyteDB 2.20's YSQL `server_version`.
+pub const YUGABYTE_VERSION: &str = "11.2-YB-2.20.1.0-b0";
+
+/// Which server the mock answers like.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shape {
+    Postgres,
+    Yugabyte,
+    QuestDb,
+    Cockroach,
+    Redshift,
+    /// Materialize: its `mz_` catalog schemas beside `public`.
+    Materialize,
+    /// RisingWave: its `rw_catalog` schema beside `public`.
+    RisingWave,
+    /// CrateDB: tables live in `doc`, with its `sys` and `blob` schemas.
+    CrateDb,
+    /// ParadeDB: PostgreSQL with pg_search's `paradedb` schema and the
+    /// `@@@` search operator.
+    ParadeDb,
+    /// Apache AGE: its `ag_catalog` schema, and a schema per graph whose
+    /// tables are the graph's labels.
+    Age,
+}
+
+impl Shape {
+    /// The `server_version` reported at startup, if this shape reports one.
+    fn version(self) -> Option<&'static str> {
+        match self {
+            Shape::Postgres => None,
+            Shape::Yugabyte => Some(YUGABYTE_VERSION),
+            Shape::QuestDb => Some("11.3"),
+            Shape::Cockroach => Some("13.0.0"),
+            Shape::Redshift => Some("8.0.2"),
+            Shape::Materialize => Some("9.5.0"),
+            Shape::RisingWave => Some("13.14.0"),
+            Shape::CrateDb => Some("14.0"),
+            Shape::ParadeDb | Shape::Age => Some("16.4"),
+        }
+    }
+
+    /// What `version()` answers.
+    fn banner(self, version: &str) -> String {
+        match self {
+            Shape::Materialize => {
+                "PostgreSQL 9.5 on x86_64-unknown-linux-gnu, compiled by: rustc 1.82.0 (Materialize v0.120.0)".into()
+            }
+            Shape::RisingWave => {
+                "PostgreSQL 13.14.0-RisingWave-2.0.1 (6ba4b1e6c5d0fd6d4b7c2c9b2f0d0f0e0c6e8a10)".into()
+            }
+            Shape::CrateDb => "CrateDB 5.8.1".into(),
+            _ => format!("PostgreSQL {version} on x86_64-pc-linux-gnu, compiled by clang version 16.0.6, 64-bit"),
+        }
+    }
+
+    /// The schemas `pg_namespace` lists (after the usual exclusions), when
+    /// they differ from plain PostgreSQL's.
+    fn namespaces(self) -> Option<&'static [&'static str]> {
+        Some(match self {
+            Shape::Cockroach => &["crdb_internal", "pg_extension", "public"],
+            Shape::Materialize => &["mz_catalog", "mz_internal", "mz_introspection", "mz_unsafe", "public"],
+            Shape::RisingWave => &["public", "rw_catalog"],
+            Shape::CrateDb => &["blob", "doc", "sys"],
+            Shape::ParadeDb => &["paradedb", "public"],
+            Shape::Age => &["ag_catalog", "public", "social"],
+            _ => return None,
+        })
+    }
+}
+
 const FAKE_PID: i32 = 4242;
 const FAKE_SECRET: i32 = 998877;
 
@@ -88,6 +193,7 @@ fn handle_conn(
     mut s: TcpStream,
     auth_mode: AuthMode,
     password: &str,
+    shape: Shape,
     options_log: &Mutex<Vec<String>>,
     canceled: &AtomicBool,
     queries: &Mutex<Vec<String>>,
@@ -222,6 +328,24 @@ fn handle_conn(
         }
     }
 
+    // ParameterStatus, as a server reports it after login.
+    if let Some(version) = shape.version() {
+        for (name, value) in [
+            ("server_version", version),
+            ("server_encoding", "UTF8"),
+            ("client_encoding", "UTF8"),
+        ] {
+            send_msg(&mut s, b'S', format!("{name}\0{value}\0").as_bytes())?;
+        }
+        if shape == Shape::Cockroach {
+            send_msg(
+                &mut s,
+                b'S',
+                b"crdb_version\0CockroachDB CCL v23.2.0 (x86_64-pc-linux-gnu, built 2024/01/16, go1.21.5)\0",
+            )?;
+        }
+    }
+
     // BackendKeyData + ReadyForQuery
     let mut bkd = Vec::with_capacity(8);
     bkd.extend_from_slice(&FAKE_PID.to_be_bytes());
@@ -248,6 +372,9 @@ fn handle_conn(
                 if sql.eq_ignore_ascii_case("BEGIN TRANSACTION READ ONLY") {
                     tx_status = b'T';
                     send_msg(&mut s, b'C', b"BEGIN\0")?;
+                } else if shape == Shape::Redshift && sql.starts_with("SET LOCAL") {
+                    tx_status = b'E';
+                    send_error(&mut s, "42601", "syntax error at or near \"statement_timeout\"")?;
                 } else if let Some(ms) = sql.strip_prefix("SET LOCAL statement_timeout = ") {
                     stmt_timeout_ms = ms.trim().parse().unwrap_or(600_000);
                     send_msg(&mut s, b'C', b"SET\0")?;
@@ -284,6 +411,16 @@ fn handle_conn(
                 } else {
                     0
                 };
+                if answer_shape(shape, &mut s, &parsed_sql, &bound_params, max_rows, &mut tx_status)? {
+                    continue;
+                }
+                if let Some(version) = shape.version()
+                    && parsed_sql.to_ascii_lowercase().contains("version()")
+                {
+                    let banner = shape.banner(version);
+                    send_result(&mut s, &[("version", 25)], &[vec![Some(banner.as_str())]], max_rows)?;
+                    continue;
+                }
                 execute_fake(
                     &mut s,
                     &parsed_sql,
@@ -299,6 +436,106 @@ fn handle_conn(
             _ => {}
         }
     }
+}
+
+/// A shape's own replies where they differ from PostgreSQL's; false when
+/// the statement gets the ordinary answer.
+fn answer_shape(
+    shape: Shape,
+    s: &mut TcpStream,
+    sql: &str,
+    params: &[String],
+    max_rows: usize,
+    tx_status: &mut u8,
+) -> std::io::Result<bool> {
+    match shape {
+        Shape::QuestDb => answer_questdb(s, sql, params, max_rows, tx_status),
+        _ if sql.contains("pg_catalog.pg_namespace") && !sql.contains("pg_class") && shape.namespaces().is_some() => {
+            let rows: Vec<Vec<Option<&str>>> = shape
+                .namespaces()
+                .unwrap_or_default()
+                .iter()
+                .map(|name| vec![Some(*name), Some("")])
+                .collect();
+            send_result(s, &[("nspname", 25), ("comment", 25)], &rows, max_rows)?;
+            Ok(true)
+        }
+        // CrateDB's tables are in `doc`; an AGE graph's labels are tables in
+        // the graph's own schema.
+        Shape::CrateDb | Shape::Age
+            if sql.contains("pg_catalog.pg_class")
+                && !sql.contains("pg_attribute")
+                && matches!(params.first().map(String::as_str), Some("doc" | "social")) =>
+        {
+            let rows: &[Vec<Option<&str>>] = if shape == Shape::CrateDb {
+                &[vec![Some("people"), Some("r"), Some("")]]
+            } else {
+                &[
+                    vec![Some("_ag_label_edge"), Some("r"), Some("")],
+                    vec![Some("_ag_label_vertex"), Some("r"), Some("")],
+                    vec![Some("Person"), Some("r"), Some("")],
+                ]
+            };
+            send_result(s, &[("relname", 25), ("relkind", 25), ("comment", 25)], rows, max_rows)?;
+            Ok(true)
+        }
+        Shape::ParadeDb if sql.contains("@@@") => {
+            send_result(
+                s,
+                &[("id", 23), ("name", 25)],
+                &[vec![Some("1"), Some("Ada")]],
+                max_rows,
+            )?;
+            Ok(true)
+        }
+        Shape::Redshift if sql.contains("ANY(i.indkey)") => {
+            *tx_status = b'E';
+            send_error(s, "42809", "op ANY/ALL (array) requires array on right side")?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// QuestDB's replies where they differ from PostgreSQL's.
+fn answer_questdb(
+    s: &mut TcpStream,
+    sql: &str,
+    params: &[String],
+    max_rows: usize,
+    tx_status: &mut u8,
+) -> std::io::Result<bool> {
+    if sql.contains("format_type") {
+        *tx_status = b'E';
+        send_error(s, "42883", "unknown function name: format_type(INT,INT)")?;
+        return Ok(true);
+    }
+    if sql.contains("t.typname") && params.get(1).map(String::as_str) == Some("trades") {
+        send_result(
+            s,
+            &[("attname", 25), ("typname", 25), ("attnotnull", 16), ("is_pk", 16)],
+            &[
+                vec![Some("symbol"), Some("varchar"), Some("f"), Some("f")],
+                vec![Some("price"), Some("float8"), Some("f"), Some("f")],
+                vec![Some("ts"), Some("timestamp"), Some("f"), Some("f")],
+            ],
+            max_rows,
+        )?;
+        return Ok(true);
+    }
+    if sql.contains("FROM trades") {
+        send_result(
+            s,
+            &[("symbol", 25), ("price", 701)],
+            &[
+                vec![Some("BTC-USD"), Some("101.5")],
+                vec![Some("ETH-USD"), Some("7.25")],
+            ],
+            max_rows,
+        )?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn execute_fake(

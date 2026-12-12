@@ -486,3 +486,402 @@ fn run_is_not_send() {
         assert!(error.contains("gridpnt send"), "{error}");
     }
 }
+
+/// Every command and subcommand answers both `-h` and `--help`, after a
+/// target or flags as well as alone, on standard output with exit 0
+/// (IFACE-006).
+#[test]
+fn every_command_and_subcommand_takes_both_help_flags() {
+    let dir = Dir::new("cli-help-everywhere");
+    let mut commands: Vec<Vec<String>> = [
+        vec!["view"],
+        vec!["view", "shop"],
+        vec!["mcp"],
+        vec!["lsp"],
+        vec!["lsp", "shop"],
+        vec!["send"],
+        vec!["erd"],
+        vec!["erd", "shop"],
+        vec!["tools"],
+        vec!["tools", "shop"],
+        vec!["status"],
+        vec!["status", "shop"],
+        vec!["install"],
+        vec!["install", "mcp-opencode", "shop"],
+        vec!["config"],
+    ]
+    .iter()
+    .map(|words| words.iter().map(|w| w.to_string()).collect())
+    .collect();
+    for sub in ["path", "list", "show", "set", "add", "remove", "check", "edit"] {
+        commands.push(vec!["config".into(), sub.into()]);
+        commands.push(vec!["config".into(), sub.into(), "shop".into()]);
+    }
+    commands.push(["config", "set", "shop", "--env", "dev"].map(String::from).to_vec());
+    commands.push(["config", "remove", "shop", "--yes"].map(String::from).to_vec());
+    for op in OPERATIONS {
+        let words: Vec<String> = op.command().split(' ').map(String::from).collect();
+        commands.push(vec![op.noun.to_string()]);
+        commands.push(words.clone());
+        let mut targeted = words;
+        targeted.push("shop".into());
+        commands.push(targeted);
+    }
+    for command in commands {
+        for flag in ["-h", "--help"] {
+            let mut args: Vec<&str> = command.iter().map(String::as_str).collect();
+            args.push(flag);
+            let out = gridpnt(&dir, &args);
+            assert_eq!(out.status.code(), Some(0), "gridpnt {args:?}: {}", text(&out.stderr));
+            assert!(
+                text(&out.stdout).contains("usage"),
+                "gridpnt {args:?}: {}",
+                text(&out.stdout)
+            );
+            assert!(out.stderr.is_empty(), "gridpnt {args:?}: {}", text(&out.stderr));
+        }
+    }
+    for version in ["--version", "-V"] {
+        let out = gridpnt(&dir, &[version]);
+        assert_eq!(out.status.code(), Some(0));
+        assert!(text(&out.stdout).starts_with("gridpnt "), "{}", text(&out.stdout));
+    }
+}
+
+/// Help names every alias a command answers to and every value a flag
+/// takes (IFACE-006).
+#[test]
+fn help_names_every_alias_and_allowed_value() {
+    let dir = Dir::new("cli-help-values");
+    let help = |args: &[&str]| text(&gridpnt(&dir, args).stdout);
+
+    let top = help(&["--help"]);
+    for alias in ["-h", "--help", "help", "-V", "--version"] {
+        assert!(top.contains(alias), "gridpnt --help lacks {alias}");
+    }
+    // `add` is config set's old name; the --write and --allow values.
+    let config = help(&["config", "--help"]);
+    for named in ["`gridpnt config add`", "on|off", "content", "queries", "spend", "none"] {
+        assert!(config.contains(named), "config --help lacks {named}");
+    }
+    let install = help(&["install", "--help"]);
+    for named in gridpnt::install::TARGETS.iter().chain(&["content", "queries", "spend"]) {
+        assert!(install.contains(named), "install --help lacks {named}");
+    }
+    let mcp = help(&["mcp", "--help"]);
+    for named in [
+        "--allow-content",
+        "--allow-queries",
+        "--allow-spend",
+        "--budget",
+        "10GB",
+    ] {
+        assert!(mcp.contains(named), "mcp --help lacks {named}");
+    }
+    // An operation's help names the values each of its flags takes: a
+    // count's default and limit, and the words an on/off flag takes.
+    for op in OPERATIONS {
+        let command = op.command();
+        let mut args: Vec<&str> = command.split(' ').collect();
+        args.push("--help");
+        let shown = help(&args);
+        for param in op.params {
+            match param.shape {
+                gridpnt::operations::Shape::Count { max, default, .. } => {
+                    assert!(
+                        shown.contains(&format!("{default} unless set, at most {max}")),
+                        "gridpnt {} --help lacks --{}'s values",
+                        op.command(),
+                        param.name
+                    );
+                }
+                gridpnt::operations::Shape::Flag => {
+                    for word in ["on", "off", "true", "false", "yes", "no"] {
+                        assert!(
+                            shown.contains(&format!("={word}")) || shown.contains(&format!("|{word}")),
+                            "gridpnt {} --help does not say --{} takes {word}",
+                            op.command(),
+                            param.flag_name()
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Every flag that takes a value takes it as `--name value` and as
+/// `--name=value`, to the same effect: each operation's, each of `config
+/// set`'s, and those of install, erd, mcp and send (IFACE-006).
+#[test]
+fn every_flag_takes_its_value_either_way() {
+    use gridpnt::operations::{Shape, parse_command_line};
+    for op in OPERATIONS {
+        for param in op.params.iter().filter(|p| !p.positional) {
+            let value = match param.shape {
+                Shape::Flag => continue,
+                Shape::Count { default, .. } => default.to_string(),
+                Shape::Names { .. } => "a,b".to_string(),
+                Shape::Text => "x".to_string(),
+            };
+            let name = format!("--{}", param.flag_name());
+            let spaced = parse_command_line(op, &[name.clone(), value.clone()]).unwrap();
+            let joined = parse_command_line(op, &[format!("{name}={value}")]).unwrap();
+            assert_eq!(spaced, joined, "{} {name}", op.command());
+        }
+        // An on/off flag takes `=on` and `=off` as well as standing alone.
+        for param in op.params.iter().filter(|p| p.shape == Shape::Flag) {
+            let name = format!("--{}", param.flag_name());
+            let alone = parse_command_line(op, std::slice::from_ref(&name)).unwrap();
+            for word in ["on", "true", "yes"] {
+                assert_eq!(parse_command_line(op, &[format!("{name}={word}")]).unwrap(), alone);
+            }
+            for word in ["off", "false", "no"] {
+                let off = parse_command_line(op, &[format!("{name}={word}")]).unwrap();
+                assert_eq!(off.0[param.name], false, "{} {name}={word}", op.command());
+            }
+        }
+    }
+
+    // Each of `config set`'s flags, given a value both ways, saves the same
+    // file or is refused with the same words.
+    let dir = Dir::new("cli-config-flag-forms");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let set = |args: Vec<String>| -> (Result<(), String>, String) {
+        let _ = fs::remove_file(&cfg);
+        let mut out = Vec::new();
+        let done = gridpnt::config_cli::run_at(&args, Some(cfg.clone()), &mut std::io::empty(), &mut out, false);
+        (done, fs::read_to_string(&cfg).unwrap_or_default())
+    };
+    let mut saved = 0;
+    for (flag, _) in gridpnt::config_cli::add_flags() {
+        let start = ["set", "shop", "--type", "sqlite", "--path", "shop.db"].map(String::from);
+        let value = if *flag == "type" { "sqlite" } else { "dev" };
+        let mut spaced = start.to_vec();
+        spaced.extend([format!("--{flag}"), value.to_string()]);
+        let mut joined = start.to_vec();
+        joined.push(format!("--{flag}={value}"));
+        let (a, b) = (set(spaced), set(joined));
+        assert_eq!(a, b, "config set --{flag}");
+        saved += usize::from(a.0.is_ok());
+    }
+    assert!(saved > 3, "too few flags were saved to compare: {saved}");
+
+    // The other commands' flags.
+    let run = Dir::new("cli-other-flag-forms");
+    let db = TempDb::new(0);
+    let file = db.path.to_str().unwrap();
+    for (spaced, joined) in [
+        (
+            vec!["install", "mcp-opencode", "shop", "--allow", "queries", "--json"],
+            vec!["install", "mcp-opencode", "shop", "--allow=queries", "--json"],
+        ),
+        (
+            vec!["erd", file, "--schema", "main", "people"],
+            vec!["erd", file, "--schema=main", "people"],
+        ),
+        (
+            vec!["query", "run", file, "select 1", "--budget", "1GB"],
+            vec!["query", "run", file, "select 1", "--budget=1GB"],
+        ),
+        (vec!["mcp", file, "--budget", "1GB"], vec!["mcp", file, "--budget=1GB"]),
+    ] {
+        let (a, b) = (gridpnt(&run, &spaced), gridpnt(&run, &joined));
+        assert_eq!(
+            (a.status.code(), text(&a.stdout), text(&a.stderr)),
+            (b.status.code(), text(&b.stdout), text(&b.stderr)),
+            "{spaced:?}"
+        );
+    }
+}
+
+/// A usage error is one line on standard error, `gridpnt: ` and lower
+/// case, naming where the help is, with exit 2 and nothing on standard
+/// output; `--json` changes none of that (IFACE-022, IFACE-006).
+#[test]
+fn a_usage_error_is_one_line_that_names_the_help() {
+    let dir = Dir::new("cli-usage-line");
+    let db = TempDb::new(0);
+    let file = db.path.to_str().unwrap();
+    for command in [
+        vec!["mcp"],
+        vec!["view"],
+        vec!["view", "a", "b"],
+        vec!["send", "--bogus"],
+        vec!["send", "--to"],
+        vec!["erd"],
+        vec!["config", "bogus"],
+        vec!["config", "show"],
+        vec!["config", "check", "a", "b"],
+        vec!["config", "remove"],
+        vec!["config", "ls"],
+        vec!["config", "set", "x", "--no-such-flag", "1"],
+        vec!["config", "set", "x", "--host"],
+        vec!["config", "set", "x", "y"],
+        vec!["status", "a", "b"],
+        vec!["tools", "a", "b"],
+        vec!["install", "mcp-opencode"],
+        vec!["install", "mcp-nowhere", "shop"],
+        vec!["lsp", "a", "b"],
+        vec!["catalog"],
+        vec!["catalog", "drop", file],
+        vec!["catalog", "list", file, "--limit", "501"],
+        vec!["table", "show", file],
+        vec!["query", "run", file, "select 1", "--budget", "lots"],
+        vec!["a", "b"],
+        vec!["--bogus"],
+    ] {
+        // A flag left without its value would take `--json` as it.
+        let wants_value = matches!(command.last(), Some(&"--to" | &"--host"));
+        for json in [false, true] {
+            let mut args = command.clone();
+            if json && !wants_value {
+                args.push("--json");
+            }
+            let out = gridpnt(&dir, &args);
+            let err = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "gridpnt {args:?}: {err}");
+            assert!(out.stdout.is_empty(), "gridpnt {args:?}: {}", text(&out.stdout));
+            assert_eq!(err.lines().count(), 1, "gridpnt {args:?}: {err}");
+            assert!(
+                // Lower case: its first letter, past any quote of what was typed.
+                err.starts_with("gridpnt: ")
+                    && err[9..]
+                        .trim_start_matches(|c: char| !c.is_alphabetic())
+                        .starts_with(char::is_lowercase),
+                "gridpnt {args:?}: {err}"
+            );
+            assert!(
+                err.contains("--help"),
+                "gridpnt {args:?} does not say where the help is: {err}"
+            );
+        }
+    }
+}
+
+/// `--yes` never approves a write: not for `query run`, not for `proposal
+/// apply`, even on a connection with `write = on` (IFACE-016).
+#[test]
+fn yes_never_approves_a_write() {
+    let dir = Dir::new("cli-yes-no-write");
+    let db = TempDb::new(0);
+    fs::create_dir_all(dir.0.join("gridpnt")).unwrap();
+    fs::write(
+        dir.0.join("gridpnt").join("connections.ini"),
+        format!(
+            "[shop]\ntype = sqlite\npath = {}\nwrite = on\n",
+            db.path.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    let count = || -> i64 {
+        rusqlite::Connection::open(&db.path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM people", [], |r| r.get(0))
+            .unwrap()
+    };
+    for yes in ["--yes", "--yes=on"] {
+        let out = gridpnt(&dir, &["query", "run", "shop", "DELETE FROM people", yes]);
+        assert_ne!(out.status.code(), Some(0), "{}", text(&out.stdout));
+        assert!(text(&out.stderr).contains("refused"), "{}", text(&out.stderr));
+    }
+    let added = json_out(&gridpnt(
+        &dir,
+        &["proposal", "add", "shop", "DELETE FROM people", "--json"],
+    ));
+    let id = added["proposal_id"].as_str().unwrap();
+    for args in [
+        vec!["proposal", "apply", "shop", id, "--yes"],
+        vec!["proposal", "apply", "shop", id],
+    ] {
+        let out = gridpnt(&dir, &args);
+        assert_ne!(out.status.code(), Some(0), "{args:?}: {}", text(&out.stdout));
+    }
+    assert_eq!(count(), 3, "nothing was deleted");
+}
+
+/// gridpnt has no flag of its own for a credential: `--key-env`,
+/// `--key-command` and `--key-store` are refused everywhere, and no help
+/// names them (IFACE-023).
+#[test]
+fn there_is_no_flag_of_gridpnts_own_for_a_credential() {
+    let dir = Dir::new("cli-no-key-flags");
+    let db = TempDb::new(0);
+    let file = db.path.to_str().unwrap();
+    for flag in ["--key-env", "--key-command", "--key-store"] {
+        for args in [
+            vec!["config", "set", "shop", "--type", "sqlite", "--path", "x.db", flag, "X"],
+            vec!["mcp", file, flag, "X"],
+            vec!["query", "run", file, "select 1", flag, "X"],
+            vec!["catalog", "list", file, flag, "X"],
+            vec!["lsp", file, flag, "X"],
+            vec!["install", "mcp-opencode", "shop", flag, "X"],
+        ] {
+            let out = gridpnt(&dir, &args);
+            assert_ne!(out.status.code(), Some(0), "{args:?} was taken");
+            assert!(out.stdout.is_empty(), "{args:?}: {}", text(&out.stdout));
+        }
+    }
+    let mut helps: Vec<String> = ["", "config ", "mcp ", "install "].map(String::from).to_vec();
+    helps.extend(OPERATIONS.iter().map(|op| format!("{} ", op.command())));
+    for command in helps {
+        let mut args: Vec<&str> = command.split_whitespace().collect();
+        args.push("--help");
+        let shown = text(&gridpnt(&dir, &args).stdout);
+        assert!(!shown.contains("--key-"), "gridpnt {args:?} names a key flag");
+    }
+}
+
+/// Every time in gridpnt's state files is RFC 3339 in UTC: the audit log
+/// and the proposals (IFACE-032). A date the person wrote is printed as
+/// written, never turned into a time.
+#[test]
+fn state_files_hold_rfc_3339_times_and_a_written_date_stays() {
+    use gridpnt::audit::text_time;
+    let dir = Dir::new("cli-state-times");
+    let home = dir.0.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let db = TempDb::new(0);
+    let file = db.path.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let isolated = isolated::Isolated::new("cli");
+        isolated
+            .gridpnt()
+            .args(args)
+            .env("GRIDPNT_HOME", &home)
+            .output()
+            .unwrap()
+    };
+    run(&["catalog", "list", file]);
+    run(&["proposal", "add", file, "SELECT 1", "--reason", "2026-12-11"]);
+    run(&["query", "run", file, "SELECT 1"]);
+    let state = home.join("state");
+    let mut times = 0;
+    for entry in fs::read_dir(&state).unwrap() {
+        let path = entry.unwrap().path();
+        for line in fs::read_to_string(&path).unwrap().lines() {
+            let record: Json = serde_json::from_str(line).unwrap();
+            let time = record["time"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{}: {line}", path.display()));
+            assert!(
+                text_time(time).is_some(),
+                "{}: `{time}` is not RFC 3339 UTC",
+                path.display()
+            );
+            times += 1;
+        }
+    }
+    assert!(times >= 3, "{times} times found in {}", state.display());
+
+    // The date the person wrote as the reason stays a date.
+    let listed = text(&run(&["proposal", "list", file]).stdout);
+    assert!(listed.contains("2026-12-11"), "{listed}");
+    assert!(!listed.contains("2026-12-11 00:00:00"), "{listed}");
+    assert_eq!(
+        gridpnt::operations::render_text(&json!({ "due": "2026-12-11" })),
+        "due: 2026-12-11\n"
+    );
+}
