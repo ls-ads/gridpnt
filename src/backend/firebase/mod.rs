@@ -40,7 +40,7 @@ use serde_json::Value as Json;
 
 use super::enterprise::{Operation, http};
 pub use super::gcp::Auth;
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, documents};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, billing, documents};
 use crate::config;
 use crate::guard;
 use crate::guard::rtdb::{self, Limit, Order, Query};
@@ -177,6 +177,10 @@ fn string(text: &str) -> String {
 impl Backend for Firebase {
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    fn statement_cost(&self) -> Option<&'static str> {
+        Some(billing::FIREBASE)
     }
 
     // No `cache_name`: field names may be stored keys, so the catalog is

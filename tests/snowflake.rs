@@ -111,6 +111,70 @@ fn catalog_browsing_omits_warehouse_and_reports_pk_fk_and_pins() {
     assert_eq!(server.requests.lock().unwrap().len(), before);
 }
 
+/// The statements the mock ran on the warehouse, not metadata reads.
+fn warehouse_statements(server: &FakeSnowflake) -> usize {
+    let requests = server.requests.lock().unwrap();
+    requests
+        .iter()
+        .filter_map(|r| r.body.as_ref())
+        .filter(|b| b.get("warehouse").is_some())
+        .count()
+}
+
+/// A confirmation resumes the warehouse once. When it has suspended itself
+/// since, the next statement is warned about again rather than resuming it
+/// unasked; while it runs, statements go without a warning. An agent
+/// confirms each resume (SAFE-008, IFACE-015).
+#[test]
+fn a_warehouse_that_suspended_after_a_confirmation_is_announced_again() {
+    let server = FakeSnowflake::start();
+    server.suspended_warehouse.store(true, Ordering::SeqCst);
+    let mut session = AgentSession::with_cache(
+        Box::new(Snowflake::new("sf".into(), creds(&server.url), &[])),
+        "sf".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::disabled(),
+    )
+    .with_spend(true);
+
+    let refused = session.run_query("SELECT 1").unwrap_err();
+    assert!(refused.as_str().contains("confirm: true"), "{refused}");
+    assert_eq!(warehouse_statements(&server), 0);
+    session.set_confirm(true);
+    session.run_query("SELECT 1").unwrap();
+    assert_eq!(warehouse_statements(&server), 1);
+
+    // Running: an unconfirmed statement goes without a new warning.
+    session.set_confirm(false);
+    session.run_query("SELECT 2").unwrap();
+    assert_eq!(warehouse_statements(&server), 2);
+
+    // It suspends itself: refused until confirmed again.
+    server.suspended_warehouse.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        let refused = session.run_query("SELECT 3").unwrap_err();
+        assert!(
+            refused.as_str().contains("Nothing ran, since this costs money"),
+            "{refused}"
+        );
+    }
+    assert_eq!(warehouse_statements(&server), 2, "no unconfirmed statement resumed it");
+    session.set_confirm(true);
+    session.run_query("SELECT 3").unwrap();
+    assert_eq!(warehouse_statements(&server), 3);
+
+    // The person in the grid is warned again too.
+    server.suspended_warehouse.store(true, Ordering::SeqCst);
+    let mut sf = Snowflake::new("sf".into(), creds(&server.url), &[]);
+    assert!(exec::run(&mut sf, "SELECT 4").unwrap_err().contains("is suspended"));
+    exec::run(&mut sf, "SELECT 4").unwrap();
+    exec::run(&mut sf, "SELECT 5").unwrap();
+    server.suspended_warehouse.store(true, Ordering::SeqCst);
+    assert!(exec::run(&mut sf, "SELECT 6").unwrap_err().contains("is suspended"));
+}
+
 #[test]
 fn async_polling_gzip_partitions_caps_and_suspended_warehouse_warning() {
     let server = FakeSnowflake::start();

@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use super::{Backend, Cancel, CatalogNode, Limits, Result, ResultSet};
+use super::{Backend, Cancel, CatalogNode, Limits, Result, ResultSet, billing};
 use process::{Operation, TempDir};
 use statement::Plan;
 use version::Version;
@@ -861,6 +861,12 @@ fn random_null_marker() -> Result<String> {
 impl Backend for DuckDb {
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    /// MotherDuck bills the compute each query runs on; a file on this
+    /// machine costs nothing.
+    fn statement_cost(&self) -> Option<&'static str> {
+        matches!(self.source, Source::MotherDuck { .. }).then_some(billing::MOTHERDUCK)
     }
 
     fn children(&mut self, path: &[String]) -> Result<Vec<CatalogNode>> {

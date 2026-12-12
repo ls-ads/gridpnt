@@ -332,6 +332,23 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Every billed statement passes the spend gate** (SAFE-008, IFACE-015):
+  on a service that bills each statement by what it reads or scans
+  (Athena, BigQuery, DynamoDB, Firestore, Cosmos DB, D1, Turso, Redshift
+  Serverless, Pinecone, Zilliz Cloud, Chroma Cloud, the Firebase Realtime
+  Database, Azure Table storage, MotherDuck, Aurora DSQL, Synapse
+  serverless, Amazon Keyspaces, Astra DB), an agent's statement, profiling
+  and key and duplicate checks included, needs the spend power and
+  `confirm: true` before anything is sent.
+- **A warning's kind is the backend's to say** (SAFE-008): whether a
+  warning is about money or load no longer depends on its wording.
+- **A warehouse that stopped is warned about again** (SAFE-008): Databricks
+  and Snowflake ask the warehouse's state before every statement, so one
+  confirmed earlier that has since stopped is not restarted unasked.
+- **`--budget` is refused where it cannot be held** (IFACE-015): for any
+  database but BigQuery it is a usage error naming the database, rather
+  than silently ignored.
+
 - The Neovim plugin no longer uses `vim.lsp.util.character_offset`, which
   Neovim 0.13 deprecates.
 - **Stopped warehouses stay stopped:** `gridpnt lsp` never starts a stopped

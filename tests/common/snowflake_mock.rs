@@ -370,6 +370,12 @@ fn handle_conn(
             );
         }
 
+        // A statement sent with the warehouse resumes it, as Snowflake's
+        // auto-resume does; only metadata leaves it suspended.
+        if body_json.as_ref().is_some_and(|b| b.get("warehouse").is_some()) {
+            suspended_warehouse.store(false, Ordering::SeqCst);
+        }
+
         if sql == "SHOW DATABASES" {
             return write_json(
                 &mut stream,

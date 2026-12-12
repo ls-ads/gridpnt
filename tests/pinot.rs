@@ -116,12 +116,16 @@ fn cancel_asks_the_broker_to_stop_that_query() {
     let server = FakePinot::start();
     let mut pinot = open(&server);
     let cancel = pinot.canceller();
-    let killer = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(100));
-        cancel();
+    // Cancel once the broker has the query, however slow the machine is.
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while server.queries().is_empty() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            cancel();
+        });
+        assert_eq!(exec::run(&mut pinot, "SELECT slow_query").unwrap_err(), "cancelled");
     });
-    assert_eq!(exec::run(&mut pinot, "SELECT slow_query").unwrap_err(), "cancelled");
-    killer.join().unwrap();
     let options = server.queries().pop().unwrap()["queryOptions"]
         .as_str()
         .unwrap()

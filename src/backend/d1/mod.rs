@@ -23,7 +23,7 @@ pub use client::Credentials;
 
 use super::enterprise::Operation;
 use super::enterprise::http;
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, billing};
 use crate::config;
 use crate::guard;
 
@@ -162,6 +162,10 @@ fn quote(name: &str) -> String {
 impl Backend for D1 {
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    fn statement_cost(&self) -> Option<&'static str> {
+        Some(billing::D1)
     }
 
     fn cache_name(&self) -> Option<String> {

@@ -33,7 +33,7 @@ use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
 use super::cloud_auth::{AwsCredentials, resolve_aws_from_system, sign_aws_v4};
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, billing};
 use crate::config;
 
 /// Upper bound on pages fetched for metadata or query results.
@@ -633,6 +633,12 @@ impl Redshift {
 impl Backend for Redshift {
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    /// A serverless workgroup bills the compute each query runs on; a
+    /// provisioned cluster runs, and bills, whether queried or not.
+    fn statement_cost(&self) -> Option<&'static str> {
+        self.creds.workgroup.is_some().then_some(billing::REDSHIFT_SERVERLESS)
     }
 
     fn cache_name(&self) -> Option<String> {

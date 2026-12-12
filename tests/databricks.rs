@@ -482,6 +482,136 @@ fn a_stopped_warehouse_is_announced_before_it_is_started() {
     assert_eq!(workspace.count("POST", STATEMENTS), 1);
 }
 
+/// A pretend workspace whose warehouse starts when a statement is sent and
+/// stops when `running` is cleared, as auto-stop does.
+fn auto_stopping_workspace() -> (Workspace, Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let running = Arc::new(AtomicBool::new(false));
+    let state = Arc::clone(&running);
+    let workspace = Workspace::start(move |request, _| match request.method.as_str() {
+        "GET" => {
+            let now = if state.load(Ordering::SeqCst) {
+                "RUNNING"
+            } else {
+                "STOPPED"
+            };
+            (200, json!({"name": "Main", "state": now}))
+        }
+        _ => {
+            state.store(true, Ordering::SeqCst);
+            (
+                200,
+                json!({"statement_id": "s1", "status": {"state": "SUCCEEDED"},
+                       "manifest": {"schema": {"columns": [{"name": "one", "type_name": "INT"}]}},
+                       "result": {"data_array": [["1"]]}}),
+            )
+        }
+    });
+    (workspace, running)
+}
+
+/// A confirmation starts the warehouse once. When it has stopped by itself
+/// since, the next statement is warned about again rather than starting
+/// it unasked; while it runs, statements go without a warning. (SAFE-008)
+#[test]
+fn a_warehouse_that_stopped_after_a_confirmation_is_announced_again() {
+    use std::sync::atomic::Ordering;
+    let (workspace, running) = auto_stopping_workspace();
+    let mut databricks = workspace.connect(&[]);
+
+    assert!(
+        exec::run(&mut databricks, "SELECT 1")
+            .unwrap_err()
+            .contains("is stopped")
+    );
+    exec::run(&mut databricks, "SELECT 1").unwrap();
+    assert_eq!(workspace.count("POST", STATEMENTS), 1);
+
+    // Running: no warning.
+    exec::run(&mut databricks, "SELECT 2").unwrap();
+    assert_eq!(workspace.count("POST", STATEMENTS), 2);
+
+    // Stopped by itself: warned again, and nothing is sent until the go-ahead.
+    running.store(false, Ordering::SeqCst);
+    assert!(
+        exec::run(&mut databricks, "SELECT 3")
+            .unwrap_err()
+            .contains("is stopped")
+    );
+    assert_eq!(workspace.count("POST", STATEMENTS), 2);
+    assert!(databricks.start_announced());
+    exec::run(&mut databricks, "SELECT 3").unwrap();
+    assert_eq!(workspace.count("POST", STATEMENTS), 3);
+    assert!(!databricks.start_announced());
+}
+
+/// An agent's confirmation covers the statement it was given for. Once the
+/// warehouse has stopped again, the next statement is refused until it is
+/// confirmed again; while it runs, none needs confirming (SAFE-008,
+/// IFACE-015).
+#[test]
+fn an_agent_confirms_each_start_of_the_warehouse() {
+    use gridpnt::audit::AuditLog;
+    use gridpnt::config::AgentPolicy;
+    use gridpnt::privacy::AgentSession;
+    use std::sync::atomic::Ordering;
+    let (workspace, running) = auto_stopping_workspace();
+    let mut session = AgentSession::with_cache(
+        Box::new(workspace.connect(&[])),
+        "work".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::disabled(),
+    )
+    .with_spend(true);
+
+    let refused = session.run_query("SELECT 1").unwrap_err();
+    assert!(refused.as_str().contains("confirm: true"), "{refused}");
+    assert_eq!(workspace.count("POST", STATEMENTS), 0);
+    session.set_confirm(true);
+    session.run_query("SELECT 1").unwrap();
+    assert_eq!(workspace.count("POST", STATEMENTS), 1);
+
+    // Running: an unconfirmed statement goes without a new warning.
+    session.set_confirm(false);
+    session.run_query("SELECT 2").unwrap();
+    assert_eq!(workspace.count("POST", STATEMENTS), 2);
+
+    // It stops: the next statement is refused until confirmed again.
+    running.store(false, Ordering::SeqCst);
+    let refused = session.run_query("SELECT 3").unwrap_err();
+    assert!(
+        refused.as_str().contains("Nothing ran, since this costs money"),
+        "{refused}"
+    );
+    let refused = session.run_query("SELECT 3").unwrap_err();
+    assert!(refused.as_str().contains("confirm: true"), "{refused}");
+    assert_eq!(
+        workspace.count("POST", STATEMENTS),
+        2,
+        "no unconfirmed statement started it"
+    );
+    session.set_confirm(true);
+    session.run_query("SELECT 3").unwrap();
+    assert_eq!(workspace.count("POST", STATEMENTS), 3);
+
+    // Without the spend power, a stopped warehouse is never started.
+    running.store(false, Ordering::SeqCst);
+    let mut poor = AgentSession::with_cache(
+        Box::new(workspace.connect(&[])),
+        "work".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::disabled(),
+    );
+    poor.set_confirm(true);
+    let refused = poor.run_query("SELECT 4").unwrap_err();
+    assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+    assert_eq!(workspace.count("POST", STATEMENTS), 3);
+}
+
 #[test]
 fn the_language_server_never_starts_a_warehouse_that_stops_during_its_session() {
     use std::sync::atomic::{AtomicBool, Ordering};

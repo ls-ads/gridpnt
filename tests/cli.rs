@@ -433,16 +433,33 @@ fn a_budget_must_be_a_size() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("`lots` is not a size"));
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
-        .args([
-            "query",
-            "run",
-            db.path.to_str().unwrap(),
-            "select 1",
-            "--budget=1GB",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A database that cannot say what a statement will bill before running it
+/// cannot hold one to `--budget`, so a budget for it is a usage error that
+/// names the database, on every command and at `gridpnt mcp` start-up,
+/// never silently ignored (IFACE-015).
+#[test]
+fn a_budget_is_refused_where_it_cannot_be_held() {
+    let db = common::TempDb::new(1);
+    let path = db.path.to_str().unwrap();
+    for args in [
+        vec!["query", "run", path, "select 1", "--budget=1GB", "--json"],
+        vec!["query", "run", path, "select 1", "--budget", "1GB"],
+        vec!["table", "profile", path, "people", "--budget", "1GB"],
+        vec!["mcp", path, "--budget", "1GB"],
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("--budget is refused") && stderr.contains("(sqlite)"),
+            "{args:?}: {stderr}"
+        );
+        assert!(out.stdout.is_empty(), "{args:?}: nothing ran");
+    }
 }

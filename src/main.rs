@@ -535,8 +535,10 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     let network = reaches_network(&connection.kind);
     let dialect = lsp_dialect::for_connection(&connection.kind);
     let writes = connection.write;
+    let kind = gridpnt::config_cli::kind_name(&connection.kind);
     let opened = open(connection, false)?;
     let tls_verified = !opened.tls_unverified;
+    refuse_unheld_budget(budget, opened.backend.as_ref(), &opened.name, kind).map_err(Failure::Usage)?;
     let mut session = AgentSession::new(
         opened.backend,
         opened.name,
@@ -845,8 +847,10 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     let network = reaches_network(&connection.kind);
     let dialect = lsp_dialect::for_connection(&connection.kind);
     let writes = connection.write;
+    let kind = gridpnt::config_cli::kind_name(&connection.kind);
     let opened = open(connection, false)?;
     let tls_verified = !opened.tls_unverified;
+    refuse_unheld_budget(budget, opened.backend.as_ref(), &opened.name, kind)?;
     let session = AgentSession::new(
         opened.backend,
         opened.name,
@@ -1029,6 +1033,20 @@ fn print_connections(out: &mut dyn std::io::Write) {
         }
         Err(error) => writeln!(out, "\n{error}"),
     };
+}
+
+/// A `--budget` the connection's database cannot hold a statement to, since
+/// it cannot say what a statement will bill before running it, is a usage
+/// error naming the database: ignored, it would promise a limit that is not
+/// there (IFACE-015).
+fn refuse_unheld_budget(budget: Option<u64>, backend: &dyn Backend, name: &str, kind: &str) -> Result<(), String> {
+    if budget.is_none() || backend.honours_budget() {
+        return Ok(());
+    }
+    Err(format!(
+        "usage: --budget is refused for {name}: its database ({kind}) cannot say what a statement will bill \
+         before running it, so the budget could not be held; leave --budget out (only bigquery honours it)"
+    ))
 }
 
 /// Take `--budget SIZE` (or `--budget=SIZE`) out of the arguments: the most

@@ -39,7 +39,9 @@ use serde_json::Value as Json;
 use super::cloud_auth::base64_decode;
 use super::enterprise::rows::BYTE_LIMIT;
 use super::enterprise::{Operation, http};
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, documents};
+use super::{
+    Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, billing, documents,
+};
 use crate::config;
 use crate::guard::{self, azuretable};
 
@@ -298,6 +300,10 @@ fn quoted(text: &str) -> String {
 impl Backend for AzureTable {
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    fn statement_cost(&self) -> Option<&'static str> {
+        Some(billing::AZURE_TABLE)
     }
 
     fn cache_name(&self) -> Option<String> {

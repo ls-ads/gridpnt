@@ -22,7 +22,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 use crate::audit::{self, AuditEntry, AuditLog};
-use crate::backend::{Backend, CatalogNode, NodeKind, ResultSet, Value};
+use crate::backend::{Backend, CatalogNode, NodeKind, ResultSet, Value, Warning};
 use crate::cache::CatalogCache;
 use crate::config::AgentPolicy;
 use crate::erd;
@@ -1674,32 +1674,6 @@ pub fn needs_power(tool: &str, power: &str) -> String {
     )
 }
 
-/// What a database's warning before a statement is about. Each warning
-/// refuses one statement and the next one runs (SAFE-008, D-017), which a
-/// person reads and chooses; an agent must not get past it just by
-/// repeating itself (IFACE-015).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Warned {
-    /// Starting a stopped warehouse, a large scan, a billed query.
-    Money,
-    /// A query that loads the server but costs nothing.
-    Load,
-}
-
-/// Whether `raw` is such a warning, and what it is about.
-fn warned_about(raw: &str) -> Option<Warned> {
-    let raw = raw.trim_end();
-    if !(raw.ends_with("Run the query again to go ahead.") || raw.ends_with("Run again to go ahead.")) {
-        return None;
-    }
-    const MONEY: [&str; 4] = ["costs money", "costs credits", "bills every query", "read capacity"];
-    Some(if MONEY.iter().any(|word| raw.contains(word)) {
-        Warned::Money
-    } else {
-        Warned::Load
-    })
-}
-
 /// A warning as an agent may read it, without its advice to run the query
 /// again, which does not hold for an agent.
 fn warning_reason(raw: &str, privacy: bool) -> String {
@@ -1740,8 +1714,11 @@ pub struct AgentSession {
     /// The most rows a result returns: an agent's cap, or the person's on
     /// the command line.
     row_cap: usize,
-    /// A warning the database gave, after which it runs whatever comes next.
-    warned: Option<Warned>,
+    /// A warning the database gave, after which it runs whatever comes
+    /// next. Each warning refuses one statement and the next one runs
+    /// (SAFE-008, D-017), which a person reads and chooses; an agent must
+    /// not get past it just by repeating itself (IFACE-015).
+    warned: Option<Warning>,
     /// The connection's dialect, which `query format` and `query check`
     /// read statements in; by its query language when not set.
     dialect: Option<&'static Dialect>,
@@ -1875,7 +1852,8 @@ impl AgentSession {
     /// Run one statement through the database's warnings: one that costs
     /// money needs the spend power and confirmation, one that loads the
     /// server needs confirmation, and nothing reaches a database that has
-    /// warned until the caller confirms.
+    /// warned until the caller confirms. On a service that bills every
+    /// statement, each one costs money before anything is sent.
     fn run_through_warnings(&mut self, tool: &str, sql: &str) -> Result<ResultSet, Refusal> {
         // Over the person's budget, where the cost can be known in advance,
         // nothing runs, confirmed or not (IFACE-015).
@@ -1889,41 +1867,49 @@ impl AgentSession {
                 format_size(budget)
             ))));
         }
+        if let Some(cost) = self.backend.statement_cost() {
+            self.go_ahead(tool, Warning::Money, Some(cost.to_string()))?;
+        }
         if let Some(warned) = self.warned {
             self.go_ahead(tool, warned, None)?;
         }
-        let raw = match exec::run(self.backend.as_mut(), sql) {
+        let first = exec::run(self.backend.as_mut(), sql);
+        // Taken whatever the outcome, so a warning is never read twice.
+        let warned = self.backend.take_warning();
+        let raw = match first {
             Ok(result) => {
                 self.warned = None;
                 return Ok(result);
             }
             Err(raw) => raw,
         };
-        let Some(warned) = warned_about(&raw) else {
+        let Some(warned) = warned else {
             return Err(Refusal::Backend(raw));
         };
         self.warned = Some(warned);
-        self.go_ahead(tool, warned, Some(&raw))?;
+        self.go_ahead(tool, warned, Some(warning_reason(&raw, self.policy.privacy)))?;
         // Confirmed: sent again straight away, it runs.
         let again = exec::run(self.backend.as_mut(), sql);
+        self.backend.take_warning();
         self.warned = None;
         again.map_err(Refusal::Backend)
     }
 
-    fn go_ahead(&self, tool: &str, warned: Warned, raw: Option<&str>) -> Result<(), Refusal> {
-        if warned == Warned::Money && !self.spend {
+    /// Whether a statement the database warns about, for `reason`, may go
+    /// ahead: one that costs money needs the spend power, and either needs
+    /// the caller's confirmation.
+    fn go_ahead(&self, tool: &str, warned: Warning, reason: Option<String>) -> Result<(), Refusal> {
+        if warned == Warning::Money && !self.spend {
             return Err(Refusal::Own(SafeError::own(needs_power(tool, "spend"))));
         }
         if self.confirm {
             return Ok(());
         }
-        let reason = match raw {
-            Some(raw) => warning_reason(raw, self.policy.privacy),
-            None => "the database warned about an earlier statement and runs whatever comes next".into(),
-        };
+        let reason = reason
+            .unwrap_or_else(|| "the database warned about an earlier statement and runs whatever comes next".into());
         let what = match warned {
-            Warned::Money => "costs money",
-            Warned::Load => "loads the server",
+            Warning::Money => "costs money",
+            Warning::Load => "loads the server",
         };
         Err(Refusal::Own(SafeError::own(format!(
             "{reason}. Nothing ran, since this {what}; call `{tool}` again with confirm: true \
@@ -3022,6 +3008,115 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
         format!("`{text}` is not a size; give bytes, or a number with KB, MB, GB, TB, KiB, MiB, GiB or TiB")
     })?;
     Ok((value * scale as f64) as u64)
+}
+
+#[cfg(test)]
+mod warning_tests {
+    use super::*;
+    use crate::backend::{Cancel, Limits};
+
+    /// Refuses the first statement with `text`, saying it is about `kind`,
+    /// and runs every one after it.
+    struct Warns {
+        kind: Warning,
+        text: &'static str,
+        given: Option<Warning>,
+        refused: bool,
+    }
+
+    impl Backend for Warns {
+        fn label(&self) -> String {
+            "warns".into()
+        }
+        fn children(&mut self, _path: &[String]) -> crate::backend::Result<Vec<CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn relation_sql(&self, _path: &[String]) -> Option<String> {
+            None
+        }
+        fn query(&mut self, _sql: &str, _limits: &Limits) -> crate::backend::Result<ResultSet> {
+            if std::mem::replace(&mut self.refused, true) {
+                return Ok(ResultSet::default());
+            }
+            self.given = Some(self.kind);
+            Err(self.text.into())
+        }
+        fn take_warning(&mut self) -> Option<Warning> {
+            self.given.take()
+        }
+        fn canceller(&self) -> Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    fn session(kind: Warning, text: &'static str) -> AgentSession {
+        let backend = Warns {
+            kind,
+            text,
+            given: None,
+            refused: false,
+        };
+        AgentSession::with_cache(
+            Box::new(backend),
+            "warns".into(),
+            None,
+            AgentPolicy::default(),
+            CatalogCache::default(),
+            AuditLog::disabled(),
+        )
+    }
+
+    /// What a warning is about is the backend's to say: wording that
+    /// mentions money does not make a load warning need the spend power,
+    /// and a money warning in other words still needs it (SAFE-008,
+    /// IFACE-015).
+    #[test]
+    fn a_warning_is_judged_by_its_kind_not_its_words() {
+        let mut load = session(Warning::Load, "this costs money. Run the query again to go ahead.");
+        load.set_confirm(true);
+        load.run_query("SELECT 1").unwrap();
+
+        let mut money = session(Warning::Money, "this is slow. Run the query again to go ahead.");
+        money.set_confirm(true);
+        let refused = money.run_query("SELECT 1").unwrap_err();
+        assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+
+        // Not a warning at all, whatever it says, when the backend gives no
+        // kind: the error is the database's, and nothing is sent again.
+        let mut unmarked = AgentSession::with_cache(
+            Box::new(Unmarked),
+            "unmarked".into(),
+            None,
+            AgentPolicy::default(),
+            CatalogCache::default(),
+            AuditLog::disabled(),
+        )
+        .with_spend(true);
+        unmarked.set_confirm(true);
+        let error = unmarked.run_query("SELECT 1").unwrap_err();
+        assert!(!error.as_str().contains("Nothing ran"), "{error}");
+    }
+
+    /// An error that reads like a warning but is not marked as one.
+    struct Unmarked;
+
+    impl Backend for Unmarked {
+        fn label(&self) -> String {
+            "unmarked".into()
+        }
+        fn children(&mut self, _path: &[String]) -> crate::backend::Result<Vec<CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn relation_sql(&self, _path: &[String]) -> Option<String> {
+            None
+        }
+        fn query(&mut self, _sql: &str, _limits: &Limits) -> crate::backend::Result<ResultSet> {
+            Err("this query costs money. Run the query again to go ahead.".into())
+        }
+        fn canceller(&self) -> Cancel {
+            Box::new(|| {})
+        }
+    }
 }
 
 #[cfg(test)]

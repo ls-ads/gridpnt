@@ -30,7 +30,9 @@ use serde_json::Value as Json;
 use ureq::Agent;
 
 use super::enterprise::{Operation, http};
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, documents, endpoint};
+use super::{
+    Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, billing, documents, endpoint,
+};
 use crate::config::{self, VectorEngine};
 use crate::guard::vector::{self, Search, VectorQuery};
 
@@ -263,6 +265,17 @@ impl VectorStore {
 impl Backend for VectorStore {
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    /// Pinecone and Zilliz Cloud bill reads by what they use, as Chroma's
+    /// cloud does; Qdrant and Weaviate bill their clusters by the hour, and
+    /// a store of one's own bills nothing.
+    fn statement_cost(&self) -> Option<&'static str> {
+        match self.client.creds.engine {
+            VectorEngine::Pinecone => Some(billing::PINECONE),
+            VectorEngine::Zilliz => Some(billing::ZILLIZ),
+            _ => billing::by_host(&self.client.creds.base_url),
+        }
     }
 
     fn cache_name(&self) -> Option<String> {

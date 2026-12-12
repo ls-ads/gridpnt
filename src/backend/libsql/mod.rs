@@ -25,7 +25,7 @@ use serde_json::{Value as Json, json};
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, billing};
 use crate::config::{self, SslMode};
 
 /// Cap in-memory cell bytes kept from libSQL results (~16 MiB).
@@ -365,6 +365,12 @@ impl LibSql {
 impl Backend for LibSql {
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    /// Turso's cloud bills each query by the rows it reads; a libSQL
+    /// server of one's own does not.
+    fn statement_cost(&self) -> Option<&'static str> {
+        billing::by_host(&self.creds.base_url)
     }
 
     fn cache_name(&self) -> Option<String> {

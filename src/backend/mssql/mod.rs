@@ -33,6 +33,9 @@ pub struct Mssql {
     /// Schema -> optional table allowlist (empty Vec means all tables in schema).
     pins: BTreeMap<String, Vec<String>>,
     cancel_requested: Arc<AtomicBool>,
+    /// Why each statement costs money, on a service that bills them
+    /// (Synapse's serverless SQL pool).
+    statement_cost: Option<&'static str>,
 }
 
 impl Mssql {
@@ -104,6 +107,7 @@ impl Mssql {
             write_enabled,
             pins: parse_pins(&cfg.pins),
             cancel_requested: Arc::new(AtomicBool::new(false)),
+            statement_cost: crate::backend::billing::by_host(&cfg.host),
         })
     }
 
@@ -378,6 +382,10 @@ impl Mssql {
 impl Backend for Mssql {
     fn label(&self) -> String {
         self.name.clone()
+    }
+
+    fn statement_cost(&self) -> Option<&'static str> {
+        self.statement_cost
     }
 
     fn cache_name(&self) -> Option<String> {

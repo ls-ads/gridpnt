@@ -44,7 +44,7 @@ use serde_json::{Value as Json, json};
 use super::enterprise::{Operation, http};
 use super::logs::{self, CATALOG_CAP, CATALOG_TIMEOUT, Table};
 use super::refuse_once::RefuseOnce;
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, Warning};
 use crate::config;
 use crate::guard;
 use crate::guard::logs::is_log_group_name;
@@ -292,6 +292,10 @@ impl Backend for CloudWatchLogs {
         self.label.clone()
     }
 
+    fn take_warning(&mut self) -> Option<Warning> {
+        self.warned.take_warning()
+    }
+
     fn cache_name(&self) -> Option<String> {
         Some(self.label.clone())
     }
@@ -345,7 +349,7 @@ impl Backend for CloudWatchLogs {
             return Err(NEEDS_LOG_GROUPS.into());
         }
         // Every query is billed, so it runs only when sent twice in a row.
-        self.warned.check(text, COST_WARNING)?;
+        self.warned.check(text, COST_WARNING, Warning::Money)?;
         let range = header.range.map_or(logs::DEFAULT_RANGE, |r| r.range);
         let end = logs::now().as_secs();
         let cap = limits.row_cap;
