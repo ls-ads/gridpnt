@@ -100,6 +100,8 @@ fn sslmode_require_refuses_plaintext_server_while_prefer_falls_back() {
     let pg = connect_mock(server.port, Some(SslMode::Prefer), Vec::new())
         .expect("sslmode = prefer should fall back to plaintext when server replies N");
     assert_eq!(pg.label(), "pgtest");
+    // What was negotiated, not what was asked: plain text (DIST-003).
+    assert_eq!(pg.negotiated_tls(), Some("off"));
 }
 
 #[test]

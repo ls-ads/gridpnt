@@ -77,9 +77,25 @@ and duplicate checks included: Athena, BigQuery, DynamoDB, Firestore,
 Cosmos DB, Cloudflare D1, Turso, Redshift Serverless, Pinecone, Zilliz
 Cloud, Chroma Cloud, the Firebase Realtime Database, Azure Table storage,
 MotherDuck, Aurora DSQL, Synapse's serverless SQL pool, Amazon Keyspaces,
-Astra DB, and ElastiCache Serverless and Upstash Redis, which bill each
-command (known by their host names, or by `serverless = on`). Nothing is
-sent to them without the `spend` power and `confirm: true`.
+Astra DB, Cosmos DB's Cassandra and MongoDB APIs, and ElastiCache
+Serverless and Upstash Redis, which bill each command (known by their host
+names, or by `serverless = on`). Nothing is sent to them without the
+`spend` power and `confirm: true`.
+
+Those host names change: FIPS, dual-stack and VPC endpoints, custom
+domains, proxies. So a connection of a type such a service speaks
+(PostgreSQL, MySQL, SQL Server, Cassandra and the other CQL databases,
+MongoDB, Redis and the like, libSQL) is taken to be billed in the same way
+unless its host is plainly your own: this machine, a private address
+(`10.`, `172.16-31.`, `192.168.`, link-local, IPv6 unique-local), a name
+with no dot (a container's), or a name under `.localhost`, `.local`,
+`.internal` or `.svc`, or a Unix socket. When such a connection bills
+nothing by the statement (a server of your own on a public name, a
+provisioned cluster), say so with `billed = off` (`gridpnt config set NAME
+--billed off`); on a connection where an agent is allowed anything, that
+asks you to type the connection's name at a terminal, as a grant does.
+`billed = off` is read only from your own `connections.ini`, and a
+warehouse about to start is still warned about.
 
 Firestore, Cosmos DB, DynamoDB, Azure Table storage and the Firebase
 Realtime Database declare no fields, so gridpnt learns a table's fields

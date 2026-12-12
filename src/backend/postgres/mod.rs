@@ -33,6 +33,9 @@ pub struct Postgres {
     cancel_requested: Arc<AtomicBool>,
     /// Why each statement costs money, on a service that bills them.
     statement_cost: Option<&'static str>,
+    /// How the connection made is protected: `sslmode = prefer` may have
+    /// settled for plain text (DIST-003).
+    tls: &'static str,
 }
 
 impl Postgres {
@@ -86,6 +89,7 @@ impl Postgres {
             spn: settings.spn.clone(),
         })?;
 
+        let tls = crate::backend::tls_word(client.encrypted(), settings.trust_server_certificate);
         let cancel_target = Arc::new(Mutex::new(Some((
             client.cancel_addr.clone(),
             client.backend_pid,
@@ -99,9 +103,12 @@ impl Postgres {
             cancel_target,
             cancel_requested: Arc::new(AtomicBool::new(false)),
             // Aurora DSQL bills each statement; it is known by its host, or
-            // by its own login.
+            // by its own login. Any other host not one's own may be a
+            // service that bills too (see `billing`).
+            tls,
             statement_cost: billing::by_host(&settings.host)
-                .or((settings.auth == PostgresAuth::Dsql).then_some(billing::AURORA_DSQL)),
+                .or((settings.auth == PostgresAuth::Dsql).then_some(billing::AURORA_DSQL))
+                .or_else(|| billing::may_bill(&settings.host, billing::MAY_BE_POSTGRES)),
         })
     }
 
@@ -396,6 +403,10 @@ impl Backend for Postgres {
 
     fn statement_cost(&self) -> Option<&'static str> {
         self.statement_cost
+    }
+
+    fn negotiated_tls(&self) -> Option<&'static str> {
+        Some(self.tls)
     }
 
     fn cache_name(&self) -> Option<String> {

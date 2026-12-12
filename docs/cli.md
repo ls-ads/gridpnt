@@ -330,6 +330,7 @@ read each setting; each database's page in the
 | `--pin LIST` | The only parts of the catalog to list, separated by commas. Most network databases. |
 | `--write on\|off` | Write mode in the grid, for the SQL databases that offer it. Off unless set. |
 | `--allow LIST` | The powers `gridpnt mcp` may grant an agent here, the whole list: `content`, `queries`, `spend`, separated by commas, or `none`. |
+| `--billed on\|off` | `off` says this connection bills nothing by the statement, so an agent's statements there need no `spend` power (see [AI agents](agents.md)). On a connection where an agent is allowed anything, `off` asks you to type the connection's name at a terminal. |
 | `--audit-statements placeholders\|full` | How the audit log keeps this connection's statements: with each value written in them as `?` (the default), or whole. `full` asks you to type the connection's name at a terminal. |
 | `--proxy URL` | The `http://` or `https://` proxy for this connection's HTTP traffic, in place of the one `HTTPS_PROXY` and the like name. A connection with an allowance uses this one or none. See [Proxies](connections.md#proxies). |
 | `-f`, `--force` | Replace an existing connection without asking. Takes no value. |

@@ -46,6 +46,12 @@ pub struct Mysql {
     /// Schema -> optional table allowlist (empty Vec means all tables in schema).
     pins: BTreeMap<String, Vec<String>>,
     cancel_requested: Arc<AtomicBool>,
+    /// Why each statement may cost money: a host not plainly one's own may
+    /// be a service that bills them (see `billing`).
+    statement_cost: Option<&'static str>,
+    /// How the connection made is protected: `sslmode = prefer` may have
+    /// settled for plain text (DIST-003).
+    tls: &'static str,
 }
 
 impl Mysql {
@@ -112,12 +118,15 @@ impl Mysql {
             trust_server_certificate: cfg.trust_server_certificate,
             tls: cfg.tls.clone(),
         })?;
+        let tls = crate::backend::tls_word(client.encrypted(), cfg.trust_server_certificate);
         Ok(Mysql {
             name,
             client,
             write_enabled,
             pins: parse_pins(&cfg.pins),
             cancel_requested: Arc::new(AtomicBool::new(false)),
+            statement_cost: crate::backend::billing::may_bill(&cfg.host, crate::backend::billing::MAY_BE_MYSQL),
+            tls,
         })
     }
 
@@ -330,6 +339,14 @@ impl Mysql {
 impl Backend for Mysql {
     fn label(&self) -> String {
         self.name.clone()
+    }
+
+    fn statement_cost(&self) -> Option<&'static str> {
+        self.statement_cost
+    }
+
+    fn negotiated_tls(&self) -> Option<&'static str> {
+        Some(self.tls)
     }
 
     fn cache_name(&self) -> Option<String> {

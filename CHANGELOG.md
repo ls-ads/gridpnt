@@ -375,6 +375,37 @@ This project follows [Semantic Versioning](https://semver.org/).
   connection's cache keeps names and types only, and comments in a cache
   written before are dropped when it is read. The grid shows comments from
   the database's own listing; after a restart, `R` brings them back.
+- **A billed service under another host name is still gated** (SAFE-008,
+  IFACE-015): a PostgreSQL, MySQL, SQL Server, CQL, MongoDB, Redis or
+  libSQL connection whose host is not plainly your own (this machine, a
+  private address, a name with no dot or under `.localhost`, `.local`,
+  `.internal` or `.svc`) is taken to be a service that bills each statement,
+  such as Amazon Keyspaces' FIPS or VPC endpoints, Cosmos DB's Cassandra
+  and MongoDB APIs, Redshift Serverless over PostgreSQL, Astra's CQL proxy,
+  or Turso and Upstash behind a custom domain, so an agent needs the
+  `spend` power and `confirm: true` for each statement. `billed = off`
+  (`gridpnt config set NAME --billed off`) says a connection bills nothing
+  by the statement; on an allowed connection it asks for the name typed at
+  a terminal.
+- **A Snowflake warehouse whose state cannot be told is warned about**
+  (SAFE-008): with no `warehouse` in the definition, the session's default
+  warehouse is found and checked; a failed or empty `SHOW WAREHOUSES` is
+  warned about as a suspended warehouse is, and an agent needs the `spend`
+  power and `confirm: true` to go ahead.
+- **A Redis key listing sends at most 1,100 commands** (SAFE-008): `SCAN`,
+  `TYPE` and `TTL` together, across every primary of a cluster; keys past
+  the first 500 are listed as `type not asked`, and a refresh within 30
+  seconds reuses the last listing. A cluster listing cut short no longer
+  reads the rest of its `SCAN` reply as types.
+- **Trino turns read-only off only when START is not supported** (SAFE-004):
+  a busy coordinator (HTTP 429, a full queue, too few resources) is
+  retried and then refuses the statement; any other failure of `START
+  TRANSACTION READ ONLY` refuses the statement and decides nothing.
+- **`status` reports the TLS a connection negotiated** (DIST-003): with
+  `sslmode = prefer`, PostgreSQL, MySQL and SQL Server may carry on in
+  plain text, so status says `may be off` until a connection has been
+  made, then `off`, `unverified` or `verified` as negotiated, from a note
+  kept beside the catalog cache.
 - **An allowed connection's home files come from the operating system**
   (IFACE-009, IFACE-011, IFACE-023): for a connection with an `allow`
   setting, `gridpnt mcp` reads `~/` paths and the default credential files

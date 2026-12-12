@@ -10,7 +10,9 @@
 //! - Before running a user query on a suspended warehouse, gridpnt warns
 //!   and asks the user to run again, matching Databricks. It asks the
 //!   warehouse's state before every statement, so one that suspended itself
-//!   after a confirmation is warned about again. (SAFE-008)
+//!   after a confirmation is warned about again. With no warehouse in the
+//!   definition it asks for the session's default one; a state it cannot
+//!   tell is warned about as a suspended one is. (SAFE-008)
 //! - Every statement runs with `MULTI_STATEMENT_COUNT = 1` (engine-level
 //!   single-statement enforcement, SAFE-003) and `async = true` so `Ctrl-c`
 //!   and timeouts immediately cancel on the server via `/cancel`. (SAFE-005)
@@ -358,37 +360,80 @@ impl Snowflake {
     /// Warn before running a query on a `SUSPENDED` warehouse; the statement
     /// sent next goes ahead and resumes it. Asked before every statement,
     /// since a warehouse confirmed once may have suspended itself since.
-    /// (SAFE-008)
+    /// A warehouse whose state cannot be told (the check failed, or listed
+    /// nothing this role may see) is warned about the same way: not knowing
+    /// is not leave to start it. (SAFE-008)
     fn warn_if_warehouse_suspended(&mut self) -> Result<()> {
         if std::mem::take(&mut self.start_announced) {
             return Ok(());
         }
-        let Some(warehouse) = self.warehouse.clone() else {
-            return Ok(());
+        let warehouse = match self.warehouse.clone() {
+            Some(warehouse) => warehouse,
+            // None named: the session runs on the user's default warehouse.
+            None => match self.current_warehouse() {
+                Ok(Some(warehouse)) => warehouse,
+                // No warehouse at all: nothing can start, and the statement
+                // fails without one if it needs one.
+                Ok(None) => return Ok(()),
+                Err(()) => return Err(self.announce_start("the session's warehouse", "may be suspended")),
+            },
         };
-        let pattern = escape_like_literal(&warehouse);
-        let Ok(rs) = self.run_metadata(&format!("SHOW WAREHOUSES LIKE '{pattern}'")) else {
-            return Ok(());
-        };
-        let Some(name_idx) = col_index(&rs, "name") else {
-            return Ok(());
-        };
-        let Some(state_idx) = col_index(&rs, "state") else {
-            return Ok(());
-        };
-        for row in &rs.rows {
-            if cell_str(row, name_idx).is_some_and(|n| n.eq_ignore_ascii_case(&warehouse)) {
-                let state = cell_str(row, state_idx).unwrap_or("");
-                if state.eq_ignore_ascii_case("SUSPENDED") || state.eq_ignore_ascii_case("STOPPED") {
-                    self.start_announced = true;
-                    self.warning = Some(Warning::Money);
-                    return Err(format!(
-                        "warehouse {warehouse} is suspended. Running a query will start it (costs credits). Run the query again to go ahead."
-                    ));
-                }
+        match self.warehouse_state(&warehouse) {
+            Some(state)
+                if ["STARTED", "RESUMING", "RESIZING"]
+                    .iter()
+                    .any(|s| state.eq_ignore_ascii_case(s)) =>
+            {
+                Ok(())
             }
+            Some(state) if state.eq_ignore_ascii_case("SUSPENDED") || state.eq_ignore_ascii_case("STOPPED") => {
+                Err(self.announce_start(&format!("warehouse {warehouse}"), "is suspended"))
+            }
+            _ => Err(self.announce_start(
+                &format!("warehouse {warehouse}"),
+                "may be suspended (gridpnt could not tell whether it is running)",
+            )),
         }
-        Ok(())
+    }
+
+    /// The warning before a statement that may start `what`: it costs
+    /// credits, and the statement sent next goes ahead.
+    fn announce_start(&mut self, what: &str, state: &str) -> String {
+        // A check cut short by cancel is a cancel, not an unknown state.
+        if self.running.cancel_requested.load(Ordering::SeqCst) {
+            return "cancelled".into();
+        }
+        self.start_announced = true;
+        self.warning = Some(Warning::Money);
+        format!("{what} {state}. Running a query will start it (costs credits). Run the query again to go ahead.")
+    }
+
+    /// The session's warehouse when the definition names none: the user's
+    /// default. `SELECT CURRENT_WAREHOUSE()` reads only the session's
+    /// context, which Snowflake answers without a warehouse running, and is
+    /// sent without one, as the catalog reads are. `Err` when it cannot be
+    /// told.
+    fn current_warehouse(&self) -> std::result::Result<Option<String>, ()> {
+        let rs = self.run_metadata("SELECT CURRENT_WAREHOUSE()").map_err(|_| ())?;
+        match rs.rows.first().and_then(|row| row.first()) {
+            Some(Value::Text(name)) if !name.trim().is_empty() => Ok(Some(name.clone())),
+            Some(Value::Null) => Ok(None),
+            _ => Err(()),
+        }
+    }
+
+    /// The state `SHOW WAREHOUSES` gives `warehouse`; `None` when the call
+    /// fails or does not list it.
+    fn warehouse_state(&self, warehouse: &str) -> Option<String> {
+        let pattern = escape_like_literal(warehouse);
+        let rs = self.run_metadata(&format!("SHOW WAREHOUSES LIKE '{pattern}'")).ok()?;
+        let name_idx = col_index(&rs, "name")?;
+        let state_idx = col_index(&rs, "state")?;
+        rs.rows
+            .iter()
+            .find(|row| cell_str(row, name_idx).is_some_and(|n| n.eq_ignore_ascii_case(warehouse)))
+            .and_then(|row| cell_str(row, state_idx))
+            .map(str::to_string)
     }
 
     fn databases(&self) -> Result<Vec<CatalogNode>> {

@@ -365,6 +365,11 @@ pub struct Connection {
     /// connection uses this one or none, never one the environment names
     /// (`backend::proxy`).
     pub proxy: Option<String>,
+    /// `billed = off`: the person says this connection bills nothing by
+    /// the statement, so an agent needs no spend power for its statements.
+    /// On unless said; turning it off where an agent is allowed anything
+    /// needs the name typed at a terminal (SAFE-008, IFACE-015).
+    pub billed: bool,
     /// Where it is: the values of its host, port, database, path and the
     /// like, as written. An agent's view of a database error leaves them
     /// out (IFACE-023).
@@ -1701,7 +1706,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
         write,
         allow,
         tls_unverified: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
-        tls: tls_state(section)?,
+        tls: tls_state(section, &kind)?,
         audit_full_statements: match section.get("audit_statements").map(str::trim) {
             None | Some("") | Some("placeholders") => false,
             Some("full") => true,
@@ -1712,6 +1717,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
             }
         },
         proxy: parse_proxy(name, optional("proxy"))?,
+        billed: optional_bool(section, "billed")?.unwrap_or(true),
         addresses: ADDRESS_KEYS
             .iter()
             .filter_map(|key| section.get(key))
@@ -1722,11 +1728,18 @@ fn connection(section: &Section) -> Result<Connection, String> {
     })
 }
 
+/// What `status` says of TLS on a connection whose `sslmode = prefer` may
+/// have settled for plain text, before a connection has said. (DIST-003)
+pub const TLS_MAY_BE_OFF: &str = "may be off";
+
 /// `off` when the definition turns TLS off (`sslmode = disable`, a plain
 /// `http://` address) or does not require it on this machine, where TLS
-/// may be skipped; `unverified` with `trust_server_certificate = on`;
-/// `verified` otherwise.
-fn tls_state(section: &Section) -> Result<&'static str, String> {
+/// may be skipped; `may be off` where `sslmode = prefer` lets PostgreSQL,
+/// MySQL or SQL Server carry on in plain text when the server offers no
+/// TLS, until a connection says what was negotiated (see
+/// `CatalogCache::negotiated_tls`); `unverified` with
+/// `trust_server_certificate = on`; `verified` otherwise.
+fn tls_state(section: &Section, kind: &Kind) -> Result<&'static str, String> {
     let sslmode = section.get("sslmode").map(|v| v.trim().to_ascii_lowercase());
     let values: Vec<&str> = ADDRESS_KEYS.iter().filter_map(|key| section.get(key)).collect();
     let plain_http = values
@@ -1741,6 +1754,10 @@ fn tls_state(section: &Section) -> Result<&'static str, String> {
     let required = matches!(sslmode.as_deref(), Some("require" | "verify-full"));
     if sslmode.as_deref() == Some("disable") || plain_http || (local && !required) {
         return Ok("off");
+    }
+    let falls_back = matches!(kind, Kind::Postgres(_) | Kind::Mysql(_) | Kind::Mssql(_));
+    if falls_back && sslmode.as_deref() == Some("prefer") {
+        return Ok(TLS_MAY_BE_OFF);
     }
     if optional_bool(section, "trust_server_certificate")?.unwrap_or(false) {
         return Ok("unverified");

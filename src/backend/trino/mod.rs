@@ -14,9 +14,12 @@
 //! - Read queries run inside `START TRANSACTION READ ONLY`, rolled back
 //!   afterwards, so the server itself refuses writes too. Whether the server
 //!   allows that is decided once, by the first `START`, before any query
-//!   runs in it: if the server refuses it, reads run in autocommit and
-//!   `server_read_only_off` says why. A query's own error never decides it,
-//!   and a transient failure of `START` is retried, then refuses the query.
+//!   runs in it: only if the server answers that `START` itself is not
+//!   supported (`NOT_SUPPORTED`, in a reply it gave as an answer) do reads
+//!   run in autocommit, with `server_read_only_off` saying why. A query's
+//!   own error never decides it; a busy server (HTTP 429 or 5xx, a full
+//!   queue, too few resources) is retried, then the query is refused; any
+//!   other failure of `START` refuses the query and decides nothing.
 //!   (SAFE-004)
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,7 +52,8 @@ const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(30);
 /// `START TRANSACTION` on this request.
 const NO_TRANSACTION_YET: &str = "NONE";
 /// How many times to send `START TRANSACTION READ ONLY` when the server
-/// fails transiently (HTTP 5xx, a dropped connection). (SAFE-004)
+/// fails transiently (HTTP 429 or 5xx, a dropped connection, a busy
+/// coordinator). (SAFE-004)
 const START_ATTEMPTS: u32 = 3;
 /// The wait before the first retry; it doubles after each one.
 const START_RETRY_DELAY: Duration = Duration::from_millis(200);
@@ -147,8 +151,12 @@ struct Running {
     next_uri: Mutex<Option<String>>,
     cancel_requested: AtomicBool,
     /// Whether the last statement failed in a way worth retrying: an HTTP
-    /// 5xx or a dropped connection, rather than an answer from the server.
+    /// 429 or 5xx, a dropped connection, or an error saying the server is
+    /// busy, rather than an answer about the statement.
     transient_failure: AtomicBool,
+    /// Whether the last statement's error came with an HTTP status other
+    /// than 2xx: from a proxy, or a server not answering the statement.
+    http_failure: AtomicBool,
 }
 
 struct ActiveUri<'a>(&'a Running);
@@ -210,7 +218,25 @@ struct TrinoColumn {
 struct TrinoError {
     #[serde(rename = "errorName")]
     error_name: String,
+    #[serde(rename = "errorType")]
+    error_type: String,
     message: String,
+}
+
+impl TrinoError {
+    /// Whether the error says the server is busy rather than anything about
+    /// the statement: worth sending again after a wait. (SAFE-004)
+    fn is_busy(&self) -> bool {
+        const BUSY: &[&str] = &[
+            "QUERY_QUEUE_FULL",
+            "SERVER_STARTING_UP",
+            "SERVER_SHUTTING_DOWN",
+            "NO_NODES_AVAILABLE",
+            "TOO_MANY_REQUESTS_FAILED",
+            "CLUSTER_OUT_OF_MEMORY",
+        ];
+        self.error_type == "INSUFFICIENT_RESOURCES" || BUSY.contains(&self.error_name.as_str())
+    }
 }
 
 pub struct Trino {
@@ -331,22 +357,26 @@ impl Trino {
         };
         let finished = match self.run_statement("START TRANSACTION READ ONLY", &limits, Some(NO_TRANSACTION_YET)) {
             Ok(finished) => finished,
-            // An error the server answered with is a refusal. A transient
-            // failure, cancel, timeout or an unreachable server is not, and
-            // is returned as it is.
-            Err(err) if is_server_error(&err) && !self.running.transient_failure.load(Ordering::SeqCst) => {
+            // Only the server answering that START itself is not supported
+            // is a refusal. A transient failure, cancel, timeout, an
+            // unreachable server, a proxy's status or any other error is
+            // not, and is returned as it is, so the query is refused.
+            Err(err)
+                if error_category(&err) == "NOT_SUPPORTED"
+                    && !self.running.http_failure.load(Ordering::SeqCst)
+                    && !self.running.transient_failure.load(Ordering::SeqCst) =>
+            {
                 // The category only: `status` shows this reason. (SAFE-004)
-                return Ok(ReadOnlyStart::Refused(format!(
-                    "Trino refused START TRANSACTION READ ONLY ({})",
-                    error_category(&err)
-                )));
+                return Ok(ReadOnlyStart::Refused(
+                    "Trino refused START TRANSACTION READ ONLY (NOT_SUPPORTED)".into(),
+                ));
             }
             Err(err) => return Err(err),
         };
-        Ok(match finished.started_transaction_id {
-            Some(id) => ReadOnlyStart::Started(id),
-            None => ReadOnlyStart::Refused("Trino gave no transaction id for START TRANSACTION READ ONLY".into()),
-        })
+        match finished.started_transaction_id {
+            Some(id) => Ok(ReadOnlyStart::Started(id)),
+            None => Err("Trino gave no transaction id for START TRANSACTION READ ONLY; the query was not run".into()),
+        }
     }
 
     /// End the read-only transaction. Best effort: a transaction left open
@@ -367,6 +397,7 @@ impl Trino {
     fn run_statement(&self, sql: &str, limits: &Limits, transaction_id: Option<&str>) -> Result<Finished> {
         *self.running.next_uri.lock().unwrap() = None;
         self.running.transient_failure.store(false, Ordering::SeqCst);
+        self.running.http_failure.store(false, Ordering::SeqCst);
         let _active = ActiveUri(&self.running);
 
         let started = Instant::now();
@@ -389,6 +420,9 @@ impl Trino {
 
         loop {
             if let Some(err) = reply.error {
+                if err.is_busy() {
+                    self.running.transient_failure.store(true, Ordering::SeqCst);
+                }
                 return Err(self.map_cancel_err(format_trino_error(&err)));
             }
             if reply.started_transaction_id.is_some() {
@@ -500,8 +534,10 @@ impl Trino {
     }
 
     /// Read a reply, noting in `transient_failure` whether a failure is one
-    /// worth retrying: no answer at all, or HTTP 5xx from the coordinator or
-    /// a proxy in front of it. (SAFE-004)
+    /// worth retrying: no answer at all, HTTP 429 or 5xx from the coordinator
+    /// or a proxy in front of it, or an error saying the server is busy; and
+    /// in `http_failure` whether it came with a status other than 2xx.
+    /// (SAFE-004)
     fn read_reply(
         &self,
         sent: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
@@ -514,7 +550,11 @@ impl Trino {
                 return Err(format!("cannot reach Trino at {}: {e}", self.creds.base_url));
             }
         };
-        let server_failed = resp.status().is_server_error();
+        let status = resp.status();
+        let server_failed = status.is_server_error() || status.as_u16() == 429;
+        if !status.is_success() {
+            self.running.http_failure.store(true, Ordering::SeqCst);
+        }
         let reply = parse_statement_response(&mut resp, prefix);
         if let Err(err) = &reply
             && (server_failed || err.starts_with("could not read reply"))
@@ -852,12 +892,6 @@ fn parse_statement_response(resp: &mut ureq::http::Response<ureq::Body>, prefix:
         serde_json::from_str(clean).map_err(|e| format!("unexpected reply from Trino: {e}"))?;
     reply.started_transaction_id = started_transaction_id;
     Ok(reply)
-}
-
-/// Whether an error came from the server itself, as opposed to cancel,
-/// timeout, or not reaching it. (SAFE-004)
-fn is_server_error(err: &str) -> bool {
-    err.starts_with("[Trino ") || err.starts_with("Trino returned HTTP")
 }
 
 /// The error name in `[Trino <name>] <message>`.

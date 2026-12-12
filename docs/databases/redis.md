@@ -236,9 +236,17 @@ quick fix to `SCAN` or `SORT_RO`. See
   an agent needs the `spend` power and `confirm: true` for every command it
   sends (see [AI agents](../agents.md)). gridpnt knows them by their hosts
   (`*.serverless.<region>.cache.amazonaws.com`, `*.upstash.io`) or by
-  `serverless = on`. Listing the catalog, which sends `SCAN` and `TYPE`,
-  is not confirmed: it is bounded instead, to 100 `SCAN` calls and one
-  `TYPE` and `TTL` for each of at most 10,000 keys.
+  `serverless = on`. Since either may sit behind another name, any host
+  that is not plainly your own (this machine, a private address, a name
+  with no dot or under `.local` or `.internal`) is gated the same way until
+  you set `billed = off` on the connection (see
+  [AI agents](../agents.md)). Listing the catalog, which sends `SCAN`,
+  `TYPE` and `TTL`, is not confirmed: it is bounded instead, to 1,100
+  commands for the whole listing, across every primary of a cluster: 100
+  `SCAN` calls, and a `TYPE` and `TTL` for each of the first 500 keys
+  found. Keys past those (up to 10,000) are listed as `type not asked`,
+  and the list says it is incomplete. A refresh within 30 seconds reuses
+  the last listing.
 - **Limits.** A result keeps up to 10,000 rows (a preview 1,000) and
   16 MiB. A reply cut off there is not read to its end: the connection is
   closed and the next query opens a new one.

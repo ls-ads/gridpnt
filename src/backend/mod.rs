@@ -170,6 +170,17 @@ pub struct CatalogNode {
 
 /// A column's detail with its comment after it, SQL's way: `bigint not
 /// null -- the customer's id`. The comment is kept to one line. (CAT-001)
+/// How a connection is protected, in the words `status` uses: `off`
+/// without TLS, `unverified` with `trust_server_certificate = on`,
+/// `verified` otherwise (DIST-003).
+pub fn tls_word(encrypted: bool, trust_any_certificate: bool) -> &'static str {
+    match (encrypted, trust_any_certificate) {
+        (false, _) => "off",
+        (true, true) => "unverified",
+        (true, false) => "verified",
+    }
+}
+
 pub fn with_comment(detail: String, comment: Option<&str>) -> String {
     let comment = comment.map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "));
     match comment {
@@ -358,6 +369,15 @@ pub trait Backend: Send {
     /// budget is refused at launch rather than silently ignored (IFACE-015).
     fn honours_budget(&self) -> bool {
         false
+    }
+
+    /// How the connection made is protected on the wire, as negotiated
+    /// rather than as asked: `verified`, `unverified` or `off`. `None`
+    /// where no connection is open, or the backend does not say. Backends
+    /// with a mode that falls back to plain text (`sslmode = prefer`) say,
+    /// so `status` reports what was negotiated (DIST-003).
+    fn negotiated_tls(&self) -> Option<&'static str> {
+        None
     }
 
     /// Why every statement on this connection costs money, where the

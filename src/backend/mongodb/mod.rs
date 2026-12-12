@@ -77,6 +77,13 @@ impl Backend for MongoDb {
     fn label(&self) -> String {
         self.label.clone()
     }
+    /// Cosmos DB for MongoDB bills each query by its request units; a
+    /// server of one's own does not, but only hosts plainly one's own say
+    /// so (see `billing`).
+    fn statement_cost(&self) -> Option<&'static str> {
+        let billing = |host: &str| crate::backend::billing::may_bill(host, crate::backend::billing::MAY_BE_MONGODB);
+        self.cfg.seeds.iter().find_map(|(host, _)| billing(host))
+    }
     fn cache_name(&self) -> Option<String> {
         Some(self.label.clone())
     }

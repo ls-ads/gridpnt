@@ -129,6 +129,11 @@ pub struct Client {
 }
 
 impl Client {
+    /// Whether the connection made runs over TLS, whatever was asked.
+    pub fn encrypted(&self) -> bool {
+        matches!(self.stream.get_ref(), Transport::Tls(_))
+    }
+
     pub fn connect(cfg: &ConnectConfig) -> Result<Self, String> {
         match Self::connect_once(cfg, true) {
             Ok(client) => Ok(client),

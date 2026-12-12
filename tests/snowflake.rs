@@ -422,12 +422,33 @@ fn keypair_jwt_matches_openssl_fingerprint_and_refreshes_on_401() {
     let mut sf = Snowflake::new("sf-kp".into(), kp_creds, &[]);
     assert_eq!(exec::run(&mut sf, "SELECT 1").unwrap().rows, [vec![Value::Integer(1)]]);
     let reqs = server.requests.lock().unwrap();
-    assert_eq!(reqs.len(), 2); // First 401, second 200 after JWT refresh.
+    // With no warehouse named, the session's default is found and checked
+    // first: the first call is refused (401), sent again after the JWT
+    // refresh, then SHOW WAREHOUSES and the statement.
+    let statements: Vec<_> = reqs
+        .iter()
+        .filter_map(|r| r.body.as_ref()?.get("statement")?.as_str())
+        .collect();
+    assert_eq!(
+        statements,
+        [
+            "SELECT CURRENT_WAREHOUSE()",
+            "SELECT CURRENT_WAREHOUSE()",
+            "SHOW WAREHOUSES LIKE 'COMPUTE_WH'",
+            "SELECT 1"
+        ]
+    );
     assert!(reqs.iter().all(|r| r.token_type.as_deref() == Some("KEYPAIR_JWT")));
     drop(reqs);
 
     // Persistent 401 must stop after one refresh retry — never loop forever.
+    // The warehouse check fails first, which is warned about; the statement
+    // sent next is refused by the server.
     server.always_401.store(true, Ordering::SeqCst);
+    let before = server.requests.lock().unwrap().len();
+    let err = exec::run(&mut sf, "SELECT 1").unwrap_err();
+    assert!(err.contains("costs credits"), "{err}");
+    assert_eq!(server.requests.lock().unwrap().len() - before, 2);
     let before = server.requests.lock().unwrap().len();
     let err = exec::run(&mut sf, "SELECT 1").unwrap_err();
     assert!(err.contains("[Snowflake 390144]"), "{err}");
@@ -528,4 +549,86 @@ fn base64url_decode(s: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The statements the mock ran that were not a warehouse check or a
+/// catalog read: the ones that resume a warehouse.
+fn resuming_statements(server: &FakeSnowflake) -> Vec<String> {
+    let requests = server.requests.lock().unwrap();
+    requests
+        .iter()
+        .filter_map(|r| r.body.as_ref()?.get("statement")?.as_str().map(str::to_string))
+        .filter(|sql| !(sql.starts_with("SHOW") || sql.starts_with("DESCRIBE") || sql == "SELECT CURRENT_WAREHOUSE()"))
+        .collect()
+}
+
+/// Whether a warehouse is running cannot always be told: the definition
+/// may name none (the session's default then resumes), the check may
+/// fail, or list nothing for a role that may not see it. Not knowing is
+/// warned about as a suspended warehouse is, money and all; the statement
+/// sent next goes ahead. (SAFE-008, IFACE-015)
+#[test]
+fn a_warehouse_whose_state_cannot_be_told_is_warned_about() {
+    let no_warehouse = |url: &str| Credentials {
+        warehouse: None,
+        ..creds(url)
+    };
+    let warned = |sf: &mut Snowflake| {
+        let err = exec::run(sf, "SELECT 1").unwrap_err();
+        assert!(err.contains("costs credits"), "{err}");
+    };
+
+    // No warehouse in the definition: the session's default is found and
+    // checked, and a suspended one is warned about by name.
+    let server = FakeSnowflake::start();
+    server.suspended_warehouse.store(true, Ordering::SeqCst);
+    let mut sf = Snowflake::new("sf".into(), no_warehouse(&server.url), &[]);
+    let err = exec::run(&mut sf, "SELECT 1").unwrap_err();
+    assert!(err.contains("COMPUTE_WH is suspended"), "{err}");
+    assert!(resuming_statements(&server).is_empty(), "nothing resumed it");
+    exec::run(&mut sf, "SELECT 1").unwrap();
+    assert_eq!(resuming_statements(&server), ["SELECT 1"]);
+    // Running now: no warning.
+    exec::run(&mut sf, "SELECT 2").unwrap();
+
+    // No default warehouse either: nothing can start, nothing to warn of.
+    let server = FakeSnowflake::start();
+    *server.warehouse.current_warehouse.lock().unwrap() = None;
+    let mut sf = Snowflake::new("sf".into(), no_warehouse(&server.url), &[]);
+    exec::run(&mut sf, "SELECT 1").unwrap();
+
+    // SHOW WAREHOUSES fails, or lists nothing: unknown, so warned.
+    for (fail, hidden) in [(true, false), (false, true)] {
+        for named in [true, false] {
+            let server = FakeSnowflake::start();
+            server.warehouse.warehouses_fail.store(fail, Ordering::SeqCst);
+            server.warehouse.warehouses_hidden.store(hidden, Ordering::SeqCst);
+            let creds = if named {
+                creds(&server.url)
+            } else {
+                no_warehouse(&server.url)
+            };
+            let mut sf = Snowflake::new("sf".into(), creds, &[]);
+            warned(&mut sf);
+            assert!(resuming_statements(&server).is_empty());
+            exec::run(&mut sf, "SELECT 1").unwrap();
+            // Still unknown: warned again before the next.
+            warned(&mut sf);
+        }
+    }
+
+    // An agent needs the spend power and confirmation for it.
+    let server = FakeSnowflake::start();
+    server.warehouse.warehouses_hidden.store(true, Ordering::SeqCst);
+    let mut session = AgentSession::with_cache(
+        Box::new(Snowflake::new("sf".into(), creds(&server.url), &[])),
+        "sf".into(),
+        None,
+        AgentPolicy::default(),
+        CatalogCache::default(),
+        AuditLog::disabled(),
+    );
+    let refused = session.run_query("SELECT 1").unwrap_err();
+    assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+    assert!(resuming_statements(&server).is_empty());
 }
