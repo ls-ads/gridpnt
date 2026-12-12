@@ -175,10 +175,10 @@ fn an_idle_grid_sleeps_and_a_stuck_query_never_holds_up_keys() {
 
     // While it runs, keys are handled and drawn.
     tmux.keys(window, &["?"]);
-    tmux.wait_for(window, "cancel, else quit");
+    tmux.wait_for(window, "other keys close");
     tmux.keys(window, &["Escape"]);
     let started = Instant::now();
-    while tmux.screen(window).contains("cancel, else quit") {
+    while tmux.screen(window).contains("other keys close") {
         assert!(started.elapsed() < Duration::from_secs(15), "the help never closed");
         sleep(Duration::from_millis(10));
     }

@@ -138,10 +138,10 @@ fn keys_and_redraws_go_on_while_a_query_runs_and_ctrl_c_cancels_it() {
     press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
     hand_over(&mut app);
     let help = screen(&mut terminal, &mut app);
-    assert!(help.contains("cancel, else quit"), "help not drawn:\n{help}");
+    assert!(help.contains("other keys close"), "help not drawn:\n{help}");
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     hand_over(&mut app);
-    assert!(!screen(&mut terminal, &mut app).contains("cancel, else quit"));
+    assert!(!screen(&mut terminal, &mut app).contains("other keys close"));
     press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     hand_over(&mut app);
     let pane_after_tab = app.pane();
@@ -220,7 +220,7 @@ fn an_export_asked_for_during_a_stuck_query_never_holds_up_keys_and_runs_after_t
     press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
     hand_over(&mut app);
     let help = screen(&mut terminal, &mut app);
-    assert!(help.contains("cancel, else quit"), "help not drawn:\n{help}");
+    assert!(help.contains("other keys close"), "help not drawn:\n{help}");
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert!(
         started.elapsed() < Duration::from_secs(1),
