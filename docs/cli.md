@@ -152,8 +152,9 @@ allows; otherwise the server refuses to start, naming the flag and the
 file it read. `--budget SIZE` (`10GB`, `2GiB`, or bytes) is the most one
 statement may bill where the database can say so in advance, which today
 is BigQuery: a statement over it never runs, confirmed or not, and
-BigQuery is given it as its own cap. Every operation takes `--budget` on
-the command line too. See [Privacy mode](connections.md#privacy-mode). Every statement an agent runs, proposes
+BigQuery is given it as its own cap. For any other database it is a usage
+error, since it could not be held. Every operation takes `--budget` on the
+command line too. See [Privacy mode](connections.md#privacy-mode). Every statement an agent runs, proposes
 or has refused goes to the audit log. See [AI agents](agents.md).
 
 ### `gridpnt lsp`

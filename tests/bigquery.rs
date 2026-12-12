@@ -88,11 +88,14 @@ fn mcp_privacy_scrubs_bigquery_errors_profiles_safely_and_lsp_completes() {
         AgentPolicy::default(),
         CatalogCache::default(),
         AuditLog::disabled(),
-    );
+    )
+    // Each statement is billed, so the agent holds the spend power and
+    // confirms its calls (tests/spend_gate.rs).
+    .with_spend(true);
 
     let reqs = [
-        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT error_canary"}}}),
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["analytics","people"]}}}),
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT error_canary","confirm":true}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["analytics","people"],"confirm":true}}}),
     ];
     let mut input = String::new();
     for r in &reqs {

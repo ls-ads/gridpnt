@@ -112,7 +112,9 @@ Athena's Hive DDL writes them.
 ## Notes
 
 - **Cost.** Athena bills by the data each query scans. A workgroup with a
-  data-scanned limit stops a query that would scan too much.
+  data-scanned limit stops a query that would scan too much. An agent needs
+  the `spend` power and `confirm: true` for every query, profiling
+  included (see [AI agents](../agents.md)).
 - **Limits.** Results are read 1,000 rows a page, up to the 10,000-row cap
   or about 16 MiB, and the status line says TRUNCATED when they are cut
   short.

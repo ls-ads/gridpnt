@@ -32,7 +32,7 @@ use items::Grid;
 use super::enterprise::Operation;
 use super::enterprise::http;
 use super::refuse_once::RefuseOnce;
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Warning, billing};
 use crate::config;
 use crate::guard;
 
@@ -317,6 +317,14 @@ impl Backend for DynamoDb {
         self.label.clone()
     }
 
+    fn statement_cost(&self) -> Option<&'static str> {
+        Some(billing::DYNAMODB)
+    }
+
+    fn take_warning(&mut self) -> Option<Warning> {
+        self.warned.take_warning()
+    }
+
     fn cache_name(&self) -> Option<String> {
         Some(self.label.clone())
     }
@@ -358,7 +366,7 @@ impl Backend for DynamoDb {
         }
         let (keys, scans) = self.plan(text);
         if scans {
-            self.warned.check(text, SCAN_WARNING)?;
+            self.warned.check(text, SCAN_WARNING, Warning::Money)?;
         } else {
             self.warned.forget();
         }

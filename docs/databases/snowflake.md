@@ -216,9 +216,10 @@ catalog needs no warehouse. See [Your editor](../editor.md#sql).
 - **Browsing is free.** Catalog commands are sent without a warehouse, so
   they never resume one.
 - **Resuming a warehouse costs credits.** When the connection's warehouse
-  is suspended, the first query that would resume it is not sent: gridpnt
-  says so, and running the query again goes ahead. You are told once per
-  session.
+  is suspended, the query that would resume it is not sent: gridpnt says
+  so, and running the query again goes ahead. gridpnt asks the warehouse's
+  state before every query, so one that has suspended itself since is
+  warned about again.
 - **Limits.** A result keeps the first 10,000 rows or about 16 MiB, and the
   status line says TRUNCATED when it is cut short. Each statement carries
   gridpnt's 10-minute timeout, and `Ctrl-c` or the timeout cancels it on the

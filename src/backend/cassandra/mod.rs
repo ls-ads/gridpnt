@@ -22,7 +22,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::refuse_once::RefuseOnce;
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, endpoint};
+use super::{
+    Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, Warning, billing, endpoint,
+};
 use crate::config::{self, TlsTrust};
 use crate::guard;
 use wire::{Connection, Failure, Target};
@@ -412,6 +414,16 @@ impl Backend for Cassandra {
         self.label.clone()
     }
 
+    /// Amazon Keyspaces and Astra DB bill each read; a cluster of one's
+    /// own does not.
+    fn statement_cost(&self) -> Option<&'static str> {
+        billing::by_host(&self.target.host)
+    }
+
+    fn take_warning(&mut self) -> Option<Warning> {
+        self.warned.take_warning()
+    }
+
     fn cache_name(&self) -> Option<String> {
         Some(self.label.clone())
     }
@@ -452,7 +464,8 @@ impl Backend for Cassandra {
                 "ALLOW FILTERING makes every {} node read every partition, which can be slow and load the cluster. Run the query again to go ahead.",
                 self.target.name
             );
-            self.warned.check(cql, &warning)?;
+            // Slow and heavy, but not billed by the read.
+            self.warned.check(cql, &warning, Warning::Load)?;
         } else {
             self.warned.forget();
         }

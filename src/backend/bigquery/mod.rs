@@ -27,7 +27,7 @@ use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
 use super::cloud_auth::{BIGQUERY_OAUTH_SCOPE, GcpTokenSource, aws_uri_encode, is_google_api, resolve_gcp_from_system};
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, Warning, billing};
 use crate::config;
 
 /// Default BigQuery REST API base URL.
@@ -422,6 +422,8 @@ pub struct BigQuery {
     warn_bytes: u64,
     /// SQL text whose bytes-scanned cost warning was already shown to the user.
     warned_sql: Option<String>,
+    /// What the last refusal warned about, until it is taken.
+    warning: Option<Warning>,
     pins: Vec<Pin>,
     running: Arc<Running>,
     write_enabled: bool,
@@ -451,6 +453,7 @@ impl BigQuery {
             budget: None,
             warn_bytes: creds.warn_bytes,
             warned_sql: None,
+            warning: None,
             pins,
             running: Arc::new(Running::default()),
             write_enabled: false,
@@ -525,6 +528,7 @@ impl BigQuery {
         };
         if bytes >= self.warn_bytes {
             self.warned_sql = Some(sql.to_string());
+            self.warning = Some(Warning::Money);
             return Err(format!(
                 "this query will scan {} on BigQuery (costs money). Run the query again to go ahead.",
                 format_bytes(bytes)
@@ -857,6 +861,20 @@ impl Backend for BigQuery {
 
     fn set_budget(&mut self, bytes: Option<u64>) {
         self.budget = bytes;
+    }
+
+    /// A free dry run says what a statement will bill, and BigQuery holds
+    /// a job to `maximumBytesBilled` itself.
+    fn honours_budget(&self) -> bool {
+        true
+    }
+
+    fn statement_cost(&self) -> Option<&'static str> {
+        Some(billing::BIGQUERY)
+    }
+
+    fn take_warning(&mut self) -> Option<Warning> {
+        self.warning.take()
     }
 
     fn label(&self) -> String {

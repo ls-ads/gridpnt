@@ -2683,7 +2683,8 @@ fn discover_snowflake_profiles() -> Vec<String> {
     names
 }
 
-fn kind_name(kind: &Kind) -> &'static str {
+/// The `type =` a connection's section gives.
+pub fn kind_name(kind: &Kind) -> &'static str {
     match kind {
         Kind::Sqlite { .. } => "sqlite",
         Kind::DuckDb { .. } => "duckdb",

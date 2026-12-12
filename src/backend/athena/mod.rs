@@ -26,7 +26,7 @@ use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
 use super::cloud_auth::{AwsCredentials, resolve_aws_from_system, sign_aws_v4};
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, billing};
 use crate::config;
 
 /// Upper bound on pages fetched for metadata or query results.
@@ -674,6 +674,10 @@ impl Athena {
 impl Backend for Athena {
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    fn statement_cost(&self) -> Option<&'static str> {
+        Some(billing::ATHENA)
     }
 
     fn cache_name(&self) -> Option<String> {

@@ -118,6 +118,24 @@ fn run_mcp(session: &mut AgentSession, requests: &[Json]) -> String {
     String::from_utf8(raw_out).unwrap()
 }
 
+/// The same calls, each that runs statements with `confirm: true`. A
+/// service that bills each statement runs an agent's only with the spend
+/// power and confirmation (tests/spend_gate.rs); given both, what its
+/// statements show an agent is checked like any other's.
+fn confirmed(requests: &[Json]) -> Vec<Json> {
+    const RUN_STATEMENTS: [&str; 4] = ["run_query", "profile_table", "check_key", "check_duplicates"];
+    requests
+        .iter()
+        .cloned()
+        .map(|mut request| {
+            if RUN_STATEMENTS.iter().any(|tool| request["params"]["name"] == *tool) {
+                request["params"]["arguments"]["confirm"] = json!(true);
+            }
+            request
+        })
+        .collect()
+}
+
 fn assert_no_canaries(haystack: &str, context: &str, extra: &[&str]) {
     let num_str = CANARY_NUM.to_string();
     let mut forbidden = vec![CANARY_TEXT, CANARY_DUP, num_str.as_str(), CANARY_DEC, CANARY_ERR];
@@ -1189,16 +1207,17 @@ fn dynamodb_agent_sessions_are_shape_only_and_never_profile() {
         AgentPolicy::default(),
         CatalogCache::default(),
         AuditLog::at(audit_file.clone()),
-    );
+    )
+    .with_spend(true);
     let output = run_mcp(
         &mut session,
-        &[
+        &confirmed(&[
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["Secret"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM \"Secret\""}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM \"server_error\""}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["Secret"]}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM \"Secret\" WHERE id = 's'"}}}),
-        ],
+        ]),
     );
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
@@ -1263,15 +1282,16 @@ fn d1_agent_sessions_are_shape_only() {
         AgentPolicy::default(),
         CatalogCache::default(),
         AuditLog::at(audit_file.clone()),
-    );
+    )
+    .with_spend(true);
     let output = run_mcp(
         &mut session,
-        &[
+        &confirmed(&[
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["people"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT secret FROM vault"}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM nosuch"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM people"}}}),
-        ],
+        ]),
     );
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
@@ -1415,17 +1435,18 @@ fn cosmos_agent_sessions_are_shape_only_and_hide_keys_taken_from_data() {
         AgentPolicy::default(),
         CatalogCache::default(),
         AuditLog::at(audit_file.clone()),
-    );
+    )
+    .with_spend(true);
     let output = run_mcp(
         &mut session,
-        &[
+        &confirmed(&[
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["shop","people"]}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT * FROM c"}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT VALUE c.byUser FROM c"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT c.missing.field FROM c"}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"DELETE FROM c"}}}),
             json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"profile_table","arguments":{"path":["shop","people"]}}}),
-        ],
+        ]),
     );
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
@@ -1522,6 +1543,8 @@ fn spanner_and_firestore_agent_sessions_are_shape_only() {
     for (backend, secret_query, error_query) in backends {
         let dir = Dir::new("privacy-gcp");
         let audit_file = dir.0.join("audit.jsonl");
+        // Firestore bills each document read; Spanner does not.
+        let billed = backend.statement_cost().is_some();
         let mut session = AgentSession::with_cache(
             backend,
             "gcp".into(),
@@ -1529,14 +1552,13 @@ fn spanner_and_firestore_agent_sessions_are_shape_only() {
             AgentPolicy::default(),
             CatalogCache::default(),
             AuditLog::at(audit_file.clone()),
-        );
-        let output = run_mcp(
-            &mut session,
-            &[
-                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":secret_query}}}),
-                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":error_query}}}),
-            ],
-        );
+        )
+        .with_spend(billed);
+        let calls = [
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":secret_query}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":error_query}}}),
+        ];
+        let output = run_mcp(&mut session, &if billed { confirmed(&calls) } else { calls.to_vec() });
         let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
         assert!(text(0).contains("\"content\":false"), "{}", text(0));
@@ -1644,6 +1666,7 @@ fn assert_shape_only_with_canaries(
 ) {
     let dir = Dir::new(&format!("privacy-{name}"));
     let audit_file = dir.0.join("audit.jsonl");
+    let billed = backend.statement_cost().is_some();
     let mut session = AgentSession::with_cache(
         backend,
         name.into(),
@@ -1651,16 +1674,15 @@ fn assert_shape_only_with_canaries(
         AgentPolicy::default(),
         CatalogCache::default(),
         AuditLog::at(audit_file.clone()),
-    );
-    let output = run_mcp(
-        &mut session,
-        &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":describe}}}),
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":read}}}),
-            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":missing}}}),
-            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":write}}}),
-        ],
-    );
+    )
+    .with_spend(billed);
+    let calls = [
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":describe}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":read}}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":missing}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":write}}}),
+    ];
+    let output = run_mcp(&mut session, &if billed { confirmed(&calls) } else { calls.to_vec() });
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("secret"), "{}", text(0));
@@ -3296,11 +3318,12 @@ fn firebase_keys_and_field_names_never_reach_an_agent() {
         AgentPolicy::default(),
         CatalogCache::default(),
         AuditLog::at(audit_file.clone()),
-    );
+    )
+    .with_spend(true);
     let call = |id: u64, tool: &str, arguments: Json| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":arguments}});
     let output = run_mcp(
         &mut session,
-        &[
+        &confirmed(&[
             call(1, "list_catalog", json!({})),
             call(2, "show_table", json!({"path": ["vault"]})),
             call(3, "search_catalog", json!({"pattern": "CANARY_RTDB"})),
@@ -3311,7 +3334,7 @@ fn firebase_keys_and_field_names_never_reach_an_agent() {
                 "run_query",
                 json!({"sql": "{\"path\": \"vault\", \"x-http-method-override\": \"DELETE\"}"}),
             ),
-        ],
+        ]),
     );
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();

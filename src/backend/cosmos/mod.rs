@@ -35,7 +35,7 @@ pub use auth::{Auth, Credentials, TokenSource};
 pub use text::GUIDANCE;
 
 use super::enterprise::{Operation, http};
-use super::{Backend, Cancel, CatalogNode, Limits, QueryLanguage, Result, ResultSet};
+use super::{Backend, Cancel, CatalogNode, Limits, QueryLanguage, Result, ResultSet, billing};
 use crate::config::{self, check_cosmos_name};
 use crate::guard;
 use client::{Client, MAX_ITEM_COUNT};
@@ -168,6 +168,10 @@ fn fill(client: &Client, target: &Target, query: &str, grid: &mut Grid, op: &Ope
 impl Backend for Cosmos {
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    fn statement_cost(&self) -> Option<&'static str> {
+        Some(billing::COSMOS)
     }
 
     fn cache_name(&self) -> Option<String> {

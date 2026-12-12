@@ -7,6 +7,7 @@ pub mod auth_ext;
 pub mod azuremonitor;
 pub mod azuretable;
 pub mod bigquery;
+pub mod billing;
 pub mod cassandra;
 pub mod clickhouse;
 pub mod cloud_auth;
@@ -230,6 +231,20 @@ impl RowLimit {
     }
 }
 
+/// What a backend's warning before a statement is about. The backend that
+/// refuses a statement this way says which, so nothing has to guess it from
+/// the wording. A person reads the warning and runs the statement again; an
+/// agent needs confirmation, and the spend power for `Money`. (SAFE-008,
+/// IFACE-015)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Warning {
+    /// The statement costs money: a billed scan, a stopped warehouse it
+    /// would start.
+    Money,
+    /// The statement loads the server but costs nothing.
+    Load,
+}
+
 /// Stops whatever the backend is currently running. Safe to call from any
 /// thread, and harmless when nothing is running.
 pub type Cancel = Box<dyn Fn() + Send + Sync>;
@@ -329,11 +344,34 @@ pub trait Backend: Send {
     /// database that can hold to it itself (IFACE-015).
     fn set_budget(&mut self, _bytes: Option<u64>) {}
 
+    /// Whether this connection can hold a statement to `--budget`: it can
+    /// say what a statement will bill before running it. Where it cannot, a
+    /// budget is refused at launch rather than silently ignored (IFACE-015).
+    fn honours_budget(&self) -> bool {
+        false
+    }
+
+    /// Why every statement on this connection costs money, where the
+    /// service bills each one by what it reads or scans (see `billing`).
+    /// An agent then needs the spend power and confirmation before each
+    /// statement is sent (SAFE-008, IFACE-015). `None` where statements are
+    /// free, or paid for by capacity that runs whether gridpnt asks or not.
+    fn statement_cost(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// What the warning the last statement was refused with is about, if it
+    /// was refused with one. Taken, so it is read once: the next call says
+    /// `None` until the backend warns again (SAFE-008).
+    fn take_warning(&mut self) -> Option<Warning> {
+        None
+    }
+
     /// Whether this connection has warned that a statement would start
     /// something that costs money, such as a stopped warehouse. The warning
     /// refuses one statement, and whatever is sent next runs and starts it
     /// (SAFE-008, D-017). The language server's own reads send nothing more
-    /// once this is true.
+    /// while this is true.
     fn start_announced(&self) -> bool {
         false
     }

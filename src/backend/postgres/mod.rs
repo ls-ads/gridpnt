@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::backend::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
-use crate::backend::{auth_ext, endpoint};
+use crate::backend::{auth_ext, billing, endpoint};
 use crate::config::{Postgres as PostgresConfig, PostgresAuth, SslMode};
 use wire::{CancelAddr, Client, ConnectConfig};
 
@@ -31,6 +31,8 @@ pub struct Postgres {
     pins: BTreeMap<String, Vec<String>>,
     cancel_target: Arc<Mutex<Option<(CancelAddr, i32, i32)>>>,
     cancel_requested: Arc<AtomicBool>,
+    /// Why each statement costs money, on a service that bills them.
+    statement_cost: Option<&'static str>,
 }
 
 impl Postgres {
@@ -96,6 +98,10 @@ impl Postgres {
             pins: parse_pins(&settings.pins),
             cancel_target,
             cancel_requested: Arc::new(AtomicBool::new(false)),
+            // Aurora DSQL bills each statement; it is known by its host, or
+            // by its own login.
+            statement_cost: billing::by_host(&settings.host)
+                .or((settings.auth == PostgresAuth::Dsql).then_some(billing::AURORA_DSQL)),
         })
     }
 
@@ -386,6 +392,10 @@ impl Postgres {
 impl Backend for Postgres {
     fn label(&self) -> String {
         self.name.clone()
+    }
+
+    fn statement_cost(&self) -> Option<&'static str> {
+        self.statement_cost
     }
 
     fn cache_name(&self) -> Option<String> {

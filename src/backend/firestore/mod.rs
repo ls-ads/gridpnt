@@ -22,7 +22,7 @@ use serde_json::{Value as Json, json};
 use super::enterprise::{Operation, http};
 use super::gcp::{self, ADMIN_TIMEOUT, Client};
 pub use super::gcp::{Access, Auth};
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, billing};
 use crate::config;
 use crate::guard;
 
@@ -184,6 +184,10 @@ fn string(name: &str) -> String {
 impl Backend for Firestore {
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    fn statement_cost(&self) -> Option<&'static str> {
+        Some(billing::FIRESTORE)
     }
 
     fn cache_name(&self) -> Option<String> {

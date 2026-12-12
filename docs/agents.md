@@ -63,15 +63,26 @@ error and status 1.
 | `show_proposal` | `proposal show` | `id` | Shows one proposal's status: pending, executed or rejected. |
 
 Some statements cost money or load the server: starting a stopped
-Databricks or Snowflake warehouse, a large BigQuery scan, a CloudWatch Logs
-Insights query, a DynamoDB scan, or Cassandra's `ALLOW FILTERING`. The
-database warns before these, and an agent's statement then does not run.
-It runs only when the call says `confirm: true`, and one that costs money
-also needs the `spend` power; sending it again is not enough. On the
-command line, `--yes` confirms. Where the database can say what a statement
-would bill before it runs (BigQuery), the `--budget` you start `gridpnt
-mcp` with is a ceiling: a statement over it never runs, whatever the agent
-confirms.
+Databricks or Snowflake warehouse (whenever it has stopped, not only the
+first time), a CloudWatch Logs Insights query, a DynamoDB scan, or
+Cassandra's `ALLOW FILTERING`. The database warns before these, and an
+agent's statement then does not run. It runs only when the call says
+`confirm: true`, and one that costs money also needs the `spend` power;
+sending it again is not enough. On the command line, `--yes` confirms.
+
+On a service that bills every statement by what it reads or scans, each
+statement an agent sends costs money in the same way, profiling and key
+and duplicate checks included: Athena, BigQuery, DynamoDB, Firestore,
+Cosmos DB, Cloudflare D1, Turso, Redshift Serverless, Pinecone, Zilliz
+Cloud, Chroma Cloud, the Firebase Realtime Database, Azure Table storage,
+MotherDuck, Aurora DSQL, Synapse's serverless SQL pool, Amazon Keyspaces
+and Astra DB. Nothing is sent to them without the `spend` power and
+`confirm: true`.
+
+Where the database can say what a statement would bill before it runs
+(BigQuery), the `--budget` you start `gridpnt mcp` with is a ceiling: a
+statement over it never runs, whatever the agent confirms. For any other
+database `--budget` is refused at start-up, since it could not be held.
 
 The tools were renamed for the datapnt convention: `describe_table` is now
 `show_table`, `check_candidate_key` is `check_key` and `propose_statement`

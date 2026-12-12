@@ -238,8 +238,10 @@ comes from Unity Catalog, which needs no warehouse. See
 - **Browsing is free.** The catalog comes from Unity Catalog, not from a
   warehouse, so browsing never starts one.
 - **Starting a warehouse costs money.** When the warehouse is not running,
-  the first query that would start it is not sent: gridpnt says so, and
-  running the query again goes ahead. You are told once per session.
+  the query that would start it is not sent: gridpnt says so, and running
+  the query again goes ahead. gridpnt asks the warehouse's state before
+  every query, so one that has stopped by itself since is warned about
+  again.
 - **Big results are cut short, not refused.** gridpnt keeps the first
   10,000 rows or about 16 MiB, whichever comes first, and the status line
   says TRUNCATED. A table preview reads 1,000 rows.

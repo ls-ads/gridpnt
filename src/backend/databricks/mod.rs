@@ -29,7 +29,7 @@ use serde_json::json;
 use self::auth::Credentials;
 use self::client::{Client, path_segment};
 use self::values::ColumnKind;
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, Warning};
 
 /// Upper bound on pages read for one listing, so a misbehaving server
 /// cannot keep gridpnt reading forever.
@@ -48,8 +48,11 @@ pub struct Databricks {
     warehouse: String,
     pins: Vec<Pin>,
     running: Arc<Running>,
-    /// Set once the user has been told a stopped warehouse will be started.
+    /// Set while the user has been told a stopped warehouse will be started
+    /// and the statement that starts it has not yet been sent.
     start_announced: bool,
+    /// What the last refusal warned about, until it is taken.
+    warning: Option<Warning>,
     write_enabled: bool,
 }
 
@@ -215,6 +218,7 @@ impl Databricks {
             pins,
             running: Arc::new(Running::default()),
             start_announced: false,
+            warning: None,
             write_enabled: false,
         }
     }
@@ -347,10 +351,12 @@ impl Databricks {
     }
 
     /// Running a query on a stopped warehouse starts it, which costs money.
-    /// The first time that would happen, refuse and say so; the user runs
-    /// the query again to go ahead.
+    /// Whenever that would happen, refuse and say so; the statement sent
+    /// next goes ahead and starts it. The state is asked before every
+    /// statement, since a warehouse confirmed once may have stopped by
+    /// itself since. (SAFE-008)
     fn check_warehouse(&mut self) -> Result<()> {
-        if self.start_announced {
+        if std::mem::take(&mut self.start_announced) {
             return Ok(());
         }
         let path = format!("/api/2.0/sql/warehouses/{}", path_segment(&self.warehouse));
@@ -359,6 +365,7 @@ impl Databricks {
             return Ok(());
         }
         self.start_announced = true;
+        self.warning = Some(Warning::Money);
         Err(format!(
             "warehouse \"{}\" is {}. Running a query will start it, which costs money. Run again to go ahead.",
             warehouse.name,
@@ -448,6 +455,10 @@ impl Backend for Databricks {
 
     fn start_announced(&self) -> bool {
         self.start_announced
+    }
+
+    fn take_warning(&mut self) -> Option<Warning> {
+        self.warning.take()
     }
 
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {

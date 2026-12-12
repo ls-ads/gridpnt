@@ -7,8 +7,10 @@
 //!   `SHOW VIEWS`, `DESCRIBE TABLE`, `SHOW PRIMARY KEYS`, `SHOW IMPORTED KEYS`)
 //!   omits the `warehouse` field so Snowflake answers purely on its Cloud
 //!   Services metadata layer without resuming a suspended warehouse. (SAFE-008)
-//! - Before running a user query on a suspended warehouse, gridpnt warns once
-//!   and asks the user to run again, matching Databricks. (SAFE-008)
+//! - Before running a user query on a suspended warehouse, gridpnt warns
+//!   and asks the user to run again, matching Databricks. It asks the
+//!   warehouse's state before every statement, so one that suspended itself
+//!   after a confirmation is warned about again. (SAFE-008)
 //! - Every statement runs with `MULTI_STATEMENT_COUNT = 1` (engine-level
 //!   single-statement enforcement, SAFE-003) and `async = true` so `Ctrl-c`
 //!   and timeouts immediately cancel on the server via `/cancel`. (SAFE-005)
@@ -32,7 +34,7 @@ use serde_json::{Map, Value as Json, json};
 use self::auth::Credentials;
 use self::client::{Client, path_segment};
 use self::values::ColumnKind;
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value};
+use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, Warning};
 
 /// Upper bound on partitions fetched for a single query.
 const MAX_PARTITIONS: usize = 500;
@@ -52,8 +54,11 @@ pub struct Snowflake {
     schema: Option<String>,
     pins: Vec<Pin>,
     running: Arc<Running>,
-    /// Set once the user has been told a suspended warehouse will be started.
+    /// Set while the user has been told a suspended warehouse will be
+    /// started and the statement that starts it has not yet been sent.
     start_announced: bool,
+    /// What the last refusal warned about, until it is taken.
+    warning: Option<Warning>,
     write_enabled: bool,
 }
 
@@ -149,6 +154,7 @@ impl Snowflake {
             pins,
             running: Arc::new(Running::default()),
             start_announced: false,
+            warning: None,
             write_enabled: false,
         }
     }
@@ -349,9 +355,12 @@ impl Snowflake {
         self.execute_statement(sql, &limits, false)
     }
 
-    /// Warn once before running a query on a `SUSPENDED` warehouse. (SAFE-008)
+    /// Warn before running a query on a `SUSPENDED` warehouse; the statement
+    /// sent next goes ahead and resumes it. Asked before every statement,
+    /// since a warehouse confirmed once may have suspended itself since.
+    /// (SAFE-008)
     fn warn_if_warehouse_suspended(&mut self) -> Result<()> {
-        if self.start_announced {
+        if std::mem::take(&mut self.start_announced) {
             return Ok(());
         }
         let Some(warehouse) = self.warehouse.clone() else {
@@ -372,6 +381,7 @@ impl Snowflake {
                 let state = cell_str(row, state_idx).unwrap_or("");
                 if state.eq_ignore_ascii_case("SUSPENDED") || state.eq_ignore_ascii_case("STOPPED") {
                     self.start_announced = true;
+                    self.warning = Some(Warning::Money);
                     return Err(format!(
                         "warehouse {warehouse} is suspended. Running a query will start it (costs credits). Run the query again to go ahead."
                     ));
@@ -654,6 +664,10 @@ impl Backend for Snowflake {
 
     fn start_announced(&self) -> bool {
         self.start_announced
+    }
+
+    fn take_warning(&mut self) -> Option<Warning> {
+        self.warning.take()
     }
 
     fn query(&mut self, sql: &str, limits: &Limits) -> Result<ResultSet> {
