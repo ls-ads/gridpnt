@@ -263,7 +263,7 @@ fn tls_trusts_the_operating_systems_store() {
             for (number, line) in lines.iter().enumerate() {
                 if line.contains("disable_verification(") || line.contains(".dangerous()") {
                     let nearby = &lines[number.saturating_sub(3)..=number];
-                    if !nearby.iter().any(|l| l.contains("trust")) {
+                    if !nearby.iter().any(|l| l.contains("trust_server_certificate")) {
                         problems.push(format!(
                             "{}:{} turns certificate checks off without trust_server_certificate",
                             path.display(),

@@ -28,7 +28,7 @@ pub struct Inputs<'a> {
     pub server_read_only_off: Option<String>,
     /// Whether certificates are checked; false only where the person set
     /// `trust_server_certificate = on`. Not content: an agent may see it.
-    pub tls_verified: bool,
+    pub tls: &'static str,
     pub cache: &'a CatalogCache,
     pub review: &'a ReviewStore,
 }
@@ -67,7 +67,7 @@ pub fn overview(inputs: Inputs) -> Json {
         out["env"] = json!(env);
     }
     if inputs.network {
-        out["tls_verified"] = json!(inputs.tls_verified);
+        out["tls"] = json!(inputs.tls);
     }
     if let Some(reason) = inputs.server_read_only_off {
         out["server_read_only"] = json!({ "in_force": false, "reason": reason });

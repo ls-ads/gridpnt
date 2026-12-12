@@ -137,8 +137,9 @@ fn status_says_when_the_server_refused_read_only() {
     );
 }
 
-/// status says whether certificates are checked on a network connection,
-/// false only where the person set trust_server_certificate (DIST-003).
+/// status says how a network connection is protected: off (plain text, or
+/// TLS not required on this machine), unverified (trust_server_certificate)
+/// or verified (DIST-003).
 #[test]
 fn status_says_whether_certificates_are_checked() {
     let dir = Dir::new("status-tls");
@@ -147,11 +148,18 @@ fn status_says_whether_certificates_are_checked() {
     fs::write(
         config.join("connections.ini"),
         "[lake]\ntype = postgres\nhost = 192.0.2.1\ndatabase = app\n\
-         [test]\ntype = postgres\nhost = 192.0.2.1\ndatabase = app\ntrust_server_certificate = on\n",
+         [test]\ntype = postgres\nhost = 192.0.2.1\ndatabase = app\ntrust_server_certificate = on\n\
+         [plain]\ntype = postgres\nhost = 192.0.2.1\ndatabase = app\nsslmode = disable\n\
+         [local]\ntype = postgres\nhost = localhost\ndatabase = app\n\
+         [ch]\ntype = clickhouse\nhost = http://192.0.2.1:8123\nsslmode = disable\n",
     )
     .unwrap();
     let status =
         |name: &str| -> Json { serde_json::from_slice(&gridpnt(&dir, &["status", name, "--json"]).stdout).unwrap() };
-    assert_eq!(status("lake")["tls_verified"], json!(true));
-    assert_eq!(status("test")["tls_verified"], json!(false));
+    assert_eq!(status("lake")["tls"], json!("verified"));
+    assert_eq!(status("test")["tls"], json!("unverified"));
+    // Plain text, or TLS not required, is reported as such: never verified.
+    assert_eq!(status("plain")["tls"], json!("off"));
+    assert_eq!(status("local")["tls"], json!("off"));
+    assert_eq!(status("ch")["tls"], json!("off"));
 }

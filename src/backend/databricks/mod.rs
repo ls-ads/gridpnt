@@ -329,7 +329,7 @@ impl Databricks {
             .columns
             .into_iter()
             .map(|column| {
-                let mut detail = column.type_text;
+                let mut detail = nested::without_field_comments(&column.type_text);
                 if pks.contains(&column.name) {
                     detail.push_str(" pk");
                 }
@@ -512,7 +512,7 @@ impl Backend for Databricks {
                     if c.type_text.is_empty() {
                         c.type_name.clone()
                     } else {
-                        c.type_text.clone()
+                        nested::without_field_comments(&c.type_text)
                     }
                 })
                 .collect(),

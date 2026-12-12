@@ -43,6 +43,75 @@ pub enum Type {
 
 /// Read a declaration such as `MAP<STRING, ARRAY<INT>>`. `None` if it is
 /// not understood.
+/// A declared type without the comments its fields may carry, such as
+/// `STRUCT<ssn: STRING COMMENT '…'>`: a field's comment is the person's
+/// text, and a column's type reaches an agent that may not read comments.
+/// (CAT-001, AGENT-005)
+pub fn without_field_comments(declared: &str) -> String {
+    let mut out = String::with_capacity(declared.len());
+    let mut rest = declared;
+    while let Some(at) = find_word(rest, "COMMENT") {
+        let (before, after) = rest.split_at(at);
+        out.push_str(before.trim_end());
+        let after = after["COMMENT".len()..].trim_start();
+        let Some(quote) = after.chars().next().filter(|c| *c == '\'' || *c == '"') else {
+            out.push_str(" COMMENT");
+            rest = &rest[at + "COMMENT".len()..];
+            continue;
+        };
+        // Past the closing quote; a doubled quote or a backslash escapes it.
+        let bytes = after.as_bytes();
+        let mut i = 1;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == quote as u8 {
+                if bytes.get(i + 1) == Some(&(quote as u8)) {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                break;
+            }
+            i += 1;
+        }
+        rest = &after[i.min(after.len())..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Where `word` first stands alone in `text`, outside quotes, any case.
+fn find_word(text: &str, word: &str) -> Option<usize> {
+    let upper = text.to_ascii_uppercase();
+    let bytes = text.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) if b == b'\\' => i += 1,
+            Some(_) => {}
+            None if b == b'\'' || b == b'"' || b == b'`' => quote = Some(b),
+            None if upper[i..].starts_with(word)
+                && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+                && !upper[i + word.len()..]
+                    .bytes()
+                    .next()
+                    .is_some_and(|n| n.is_ascii_alphanumeric() || n == b'_') =>
+            {
+                return Some(i);
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 pub fn parse_type(declared: &str) -> Option<Type> {
     let mut reader = Reader(declared);
     let parsed = reader.read_type()?;
@@ -323,6 +392,21 @@ impl<'de> Visitor<'de> for JsonVisitor {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fields_comment_is_left_out_of_its_type() {
+        assert_eq!(
+            super::without_field_comments(
+                "STRUCT<ssn: STRING COMMENT 'it''s CANARY_FIELD_NOTE', n: INT NOT NULL COMMENT \"x\">"
+            ),
+            "STRUCT<ssn: STRING, n: INT NOT NULL>"
+        );
+        assert_eq!(
+            super::without_field_comments("ARRAY<STRUCT<`comment`: STRING>>"),
+            "ARRAY<STRUCT<`comment`: STRING>>"
+        );
+        assert_eq!(super::without_field_comments("DECIMAL(10,2)"), "DECIMAL(10,2)");
+    }
+
     use super::*;
 
     fn tidy_as(declared: &str, sent: &str) -> Option<String> {

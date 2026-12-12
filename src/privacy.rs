@@ -67,12 +67,18 @@ impl SafeError {
     /// returns a fixed static string so zero bytes of database error text can
     /// ever cross the boundary.
     pub fn from_backend(raw: &str, privacy: bool) -> Self {
+        Self::from_backend_at(raw, privacy, &[])
+    }
+
+    /// The same, for a connection whose own host, port, database and path
+    /// are `known`: with content, those are taken out of the text too.
+    pub fn from_backend_at(raw: &str, privacy: bool, known: &[String]) -> Self {
         let category = scrub_backend_error(raw);
         SafeError {
             text: if privacy {
                 category.to_string()
             } else {
-                without_addresses(raw)
+                without_addresses(raw, known)
             },
             category: Some(category),
         }
@@ -98,11 +104,20 @@ impl fmt::Display for SafeError {
 /// A database's error as an agent with the content power reads it: its
 /// words, but not where the database is. Clients name the server they
 /// could not reach, and a server's address is machine-setup detail, not
-/// the person's data (IFACE-023). Each word holding a URL, or ending in
-/// a `host:port`, becomes `[address]`.
-fn without_addresses(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
+/// the person's data (IFACE-023). The connection's own host, port,
+/// database and path (`known`) are replaced wherever they appear, and so
+/// is any word that holds a URL, an IP address, a `host:port` (with or
+/// without a `/database` after it) or an absolute file path.
+fn without_addresses(raw: &str, known: &[String]) -> String {
+    let mut text = raw.to_string();
+    // Longest first, so a path is replaced before a folder inside it.
+    let mut known: Vec<&String> = known.iter().filter(|value| value.len() >= 2).collect();
+    known.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    for value in known {
+        text = replace_whole(&text, value);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
     while !rest.is_empty() {
         let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
         let (word, tail) = rest.split_at(end);
@@ -114,21 +129,70 @@ fn without_addresses(raw: &str) -> String {
     out
 }
 
-/// Whether `word` (with any quotes or punctuation round it) is a URL or a
-/// `host:port`.
+/// `text` with each occurrence of `value` that stands on its own (not
+/// inside a longer name or number) replaced by `[address]`.
+fn replace_whole(text: &str, value: &str) -> String {
+    let part_of_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    while let Some(found) = text[from..].find(value) {
+        let at = from + found;
+        let after = at + value.len();
+        let alone = !text[..at].chars().next_back().is_some_and(part_of_name)
+            && !text[after..].chars().next().is_some_and(part_of_name);
+        out.push_str(&text[from..at]);
+        out.push_str(if alone { "[address]" } else { value });
+        from = after;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// Whether `word` (with any quotes or punctuation round it) is a URL, an
+/// IP address, a `host:port[/...]` or an absolute file path.
 fn names_an_address(word: &str) -> bool {
-    let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '[' && c != ']');
-    if word.contains("://") {
+    let word = word
+        .trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '/' | '\\' | '[' | ']' | '.' | ':' | '_' | '-'));
+    let word = word.trim_end_matches([':', '.', ',']);
+    if word.contains("://") || word.starts_with("\\\\") {
         return true;
     }
-    let Some((host, port)) = word.rsplit_once(':') else {
+    let bytes = word.as_bytes();
+    // C:\ or C:/ at the start: a Windows path.
+    if bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') {
+        return true;
+    }
+    // /a/b: a Unix path.
+    if word.len() > 3 && word.starts_with('/') && word[1..].contains('/') {
+        return true;
+    }
+    // Drop a `/database` after a host, then look at host and port.
+    let address = word.split('/').next().unwrap_or(word);
+    if is_ip(address) {
+        return true;
+    }
+    let Some((host, port)) = address.rsplit_once(':') else {
         return false;
     };
     let host = host.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '[');
-    !port.is_empty()
-        && port.len() <= 5
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && (host.contains('.') || host == "localhost" || host.starts_with('['))
+    let port_ok = !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit());
+    let host_ok = host.starts_with('[')
+        || is_ip(host)
+        || (!host.is_empty()
+            && host.chars().any(|c| c.is_ascii_alphabetic())
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')));
+    port_ok && host_ok
+}
+
+/// Four numbers from 0 to 255 joined by dots.
+fn is_ip(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u8>().is_ok())
 }
 
 /// Map a raw backend error to a fixed static message. Never copies any slice of
@@ -1704,8 +1768,9 @@ pub struct AgentSession {
     /// Whether the database is reached over a network, so MCP clients can
     /// be told which tools are open-world (convention §7.4).
     network: bool,
-    tls_verified: bool,
+    tls: &'static str,
     full_statements: bool,
+    addresses: Vec<String>,
     /// Whether the person granted operations that cost money (IFACE-015).
     spend: bool,
     /// The person's `--budget` in bytes (IFACE-015).
@@ -1764,8 +1829,9 @@ impl AgentSession {
             audit,
             review: ReviewStore::disabled(),
             network: false,
-            tls_verified: true,
+            tls: "verified",
             full_statements: false,
+            addresses: Vec::new(),
             spend: false,
             budget: None,
             confirm: false,
@@ -1821,6 +1887,13 @@ impl AgentSession {
     }
 
     /// Mark the database as reached over a network.
+    /// The connection's own host, port, database and path: taken out of a
+    /// database's error before an agent with content reads it (IFACE-023).
+    pub fn with_addresses(mut self, addresses: Vec<String>) -> Self {
+        self.addresses = addresses;
+        self
+    }
+
     /// Keep whole statements in the audit log, literals and all: the
     /// person's `audit_statements = full`.
     pub fn with_full_statements(mut self, full: bool) -> Self {
@@ -1828,9 +1901,10 @@ impl AgentSession {
         self
     }
 
-    /// Certificate checks are off for this connection when `false`.
-    pub fn with_tls_verified(mut self, verified: bool) -> Self {
-        self.tls_verified = verified;
+    /// How the connection is protected on the wire: `off`, `unverified`
+    /// or `verified`, shown in `status`.
+    pub fn with_tls(mut self, tls: &'static str) -> Self {
+        self.tls = tls;
         self
     }
 
@@ -1966,7 +2040,7 @@ impl AgentSession {
                 .backend
                 .server_read_only_off()
                 .or_else(|| self.cache.server_read_only_off()),
-            tls_verified: self.tls_verified,
+            tls: self.tls,
             cache: &self.cache,
             review: &self.review,
         })
@@ -2225,7 +2299,7 @@ impl AgentSession {
                 Ok(self.format_query_result(result, elapsed))
             }
             Err(Refusal::Backend(raw)) => {
-                let error = SafeError::from_backend(&raw, self.policy.privacy);
+                let error = SafeError::from_backend_at(&raw, self.policy.privacy, &self.addresses);
                 self.record_audit(
                     "run_query",
                     sql,
@@ -2339,7 +2413,7 @@ impl AgentSession {
         if let Some(error) = own_error {
             return Err(error);
         }
-        let diagram = drawn.map_err(|raw| SafeError::from_backend(&raw, self.policy.privacy))?;
+        let diagram = drawn.map_err(|raw| SafeError::from_backend_at(&raw, self.policy.privacy, &self.addresses))?;
         Ok(ErdView {
             mermaid: diagram.text,
             tables: diagram.tables,
@@ -2377,8 +2451,16 @@ impl AgentSession {
     fn catalog_for_check(&mut self, dialect: &'static Dialect) -> View {
         let mut read = CatalogCache::default();
         if self.network || !self.cache.is_empty() {
-            for (path, nodes) in self.cache.entries() {
-                read.put(&path, nodes);
+            // The cache holds the catalog as the backend gave it; the
+            // checker reads it as the agent may see it. (AGENT-005)
+            let cached: Vec<(Vec<String>, Vec<CatalogNode>)> = self
+                .cache
+                .entries()
+                .map(|(path, nodes)| (path.to_vec(), nodes.to_vec()))
+                .collect();
+            for (path, nodes) in cached {
+                let nodes = self.agent_view(&path, nodes);
+                read.put(&path, &nodes);
             }
         } else {
             let mut budget = 300;
@@ -2648,7 +2730,7 @@ impl AgentSession {
                 Ok(result)
             }
             Err(Refusal::Backend(raw)) => {
-                let error = SafeError::from_backend(&raw, self.policy.privacy);
+                let error = SafeError::from_backend_at(&raw, self.policy.privacy, &self.addresses);
                 self.record_audit(tool, sql, verdict.kind, None, false, elapsed, "error", Some(&error));
                 Err(error)
             }
@@ -2657,7 +2739,7 @@ impl AgentSession {
 
     fn load_children(&mut self, path: &[String], refresh: bool) -> Result<Vec<CatalogNode>, SafeError> {
         worker::children(self.backend.as_mut(), Some(&mut self.cache), path, refresh)
-            .map_err(|raw| SafeError::from_backend(&raw, self.policy.privacy))
+            .map_err(|raw| SafeError::from_backend_at(&raw, self.policy.privacy, &self.addresses))
     }
 
     /// The catalog entries under `path` as an agent may see them. In privacy
@@ -3136,6 +3218,7 @@ mod warning_tests {
 mod tests {
     #[test]
     fn an_error_read_with_content_names_no_address() {
+        let without_addresses = |raw: &str| super::without_addresses(raw, &[]);
         assert_eq!(
             without_addresses("cannot reach ClickHouse at http://127.0.0.1:9: io: refused"),
             "cannot reach ClickHouse at [address] io: refused"
@@ -3150,8 +3233,22 @@ mod tests {
         );
         assert_eq!(without_addresses("at [::1]:8123 refused"), "at [address] refused");
         // Words that only look a little like addresses stay.
-        let kept = "column \"t.id\" at 12:30 is not a time; ratio 3:2; schema main.hr";
+        let kept = "column \"t.id\" at 12:30 is not a time; ratio 3:2; schema main.hr; LINE 1: x";
         assert_eq!(without_addresses(kept), kept);
+        assert_eq!(
+            without_addresses("connection to 10.1.2.3 failed; dbhost:5432 and pg.internal:5432/app refused"),
+            "connection to [address] failed; [address] and [address] refused"
+        );
+        assert_eq!(
+            without_addresses("cannot open /srv/data/shop.db or C:\\Users\\ann\\shop.db"),
+            "cannot open [address] or [address]"
+        );
+        // The connection's own values, wherever they stand alone.
+        let known = ["warehouse-7".to_string(), "salesdb".to_string(), "5432".to_string()];
+        assert_eq!(
+            super::without_addresses("database \"salesdb\" on warehouse-7 port 5432; salesdb_2 stays", &known),
+            "database \"[address]\" on [address] port [address]; salesdb_2 stays"
+        );
     }
 
     use super::*;

@@ -24,10 +24,10 @@ pub(in crate::backend) struct Reply {
 }
 
 impl Http {
-    pub fn new(trust: bool) -> Self {
+    pub fn new(trust_server_certificate: bool) -> Self {
         let tls = TlsConfig::builder()
             .root_certs(RootCerts::PlatformVerifier)
-            .disable_verification(trust)
+            .disable_verification(trust_server_certificate)
             .build();
         Self(Agent::new_with_config(
             Agent::config_builder()

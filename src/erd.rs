@@ -293,7 +293,8 @@ impl Column {
     /// `integer pk not null fk -> customers.id, regions.code`.
     fn read(node: &CatalogNode) -> Column {
         // With no type the marks start the detail; give them their space.
-        let detail = format!(" {}", node.detail);
+        // A comment, which comes last, is never part of the diagram.
+        let detail = format!(" {}", crate::backend::without_comment(&node.detail));
         let (marked, references): (&str, Vec<String>) = match detail.split_once(" fk -> ") {
             Some((marked, targets)) => (
                 marked,
@@ -735,6 +736,11 @@ mod tests {
             (bare.data_type.as_str(), bare.references.as_slice()),
             ("", &["regions".to_string()][..])
         );
+
+        // A column's comment follows its marks; it never reaches the diagram.
+        let commented = read("bigint fk -> customers.id -- who placed it: CANARY_FK_NOTE");
+        assert_eq!(commented.references, ["customers.id"]);
+        assert_eq!(commented.data_type, "bigint");
 
         let typed = read("character varying(255) not null");
         assert_eq!(typed.data_type, "character varying(255)");

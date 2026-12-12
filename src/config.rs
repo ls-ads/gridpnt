@@ -352,9 +352,16 @@ pub struct Connection {
     /// `trust_server_certificate = on`: the person turned certificate
     /// checks off for this connection, so it says so wherever it shows.
     pub tls_unverified: bool,
+    /// How the connection is protected on the wire: `off`, `unverified`
+    /// or `verified` (DIST-003).
+    pub tls: &'static str,
     /// `audit_statements = full`: the audit log keeps statements whole,
     /// literals included. Off unless the person turned it on at a terminal.
     pub audit_full_statements: bool,
+    /// Where it is: the values of its host, port, database, path and the
+    /// like, as written. An agent's view of a database error leaves them
+    /// out (IFACE-023).
+    pub addresses: Vec<String>,
     pub kind: Kind,
 }
 
@@ -1687,6 +1694,7 @@ fn connection(section: &Section) -> Result<Connection, String> {
         write,
         allow,
         tls_unverified: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
+        tls: tls_state(section)?,
         audit_full_statements: match section.get("audit_statements").map(str::trim) {
             None | Some("") | Some("placeholders") => false,
             Some("full") => true,
@@ -1696,9 +1704,59 @@ fn connection(section: &Section) -> Result<Connection, String> {
                 ));
             }
         },
+        addresses: ADDRESS_KEYS
+            .iter()
+            .filter_map(|key| section.get(key))
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .collect(),
         kind,
     })
 }
+
+/// `off` when the definition turns TLS off (`sslmode = disable`, a plain
+/// `http://` address) or does not require it on this machine, where TLS
+/// may be skipped; `unverified` with `trust_server_certificate = on`;
+/// `verified` otherwise.
+fn tls_state(section: &Section) -> Result<&'static str, String> {
+    let sslmode = section.get("sslmode").map(|v| v.trim().to_ascii_lowercase());
+    let values: Vec<&str> = ADDRESS_KEYS.iter().filter_map(|key| section.get(key)).collect();
+    let plain_http = values
+        .iter()
+        .any(|v| v.trim().to_ascii_lowercase().starts_with("http://"));
+    let local = section.get("host").is_some_and(|host| {
+        let host = host.trim().to_ascii_lowercase();
+        let host = host.split("://").last().unwrap_or(&host);
+        let host = host.trim_start_matches('[');
+        ["localhost", "127.0.0.1", "::1"].iter().any(|l| host.starts_with(l))
+    });
+    let required = matches!(sslmode.as_deref(), Some("require" | "verify-full"));
+    if sslmode.as_deref() == Some("disable") || plain_http || (local && !required) {
+        return Ok("off");
+    }
+    if optional_bool(section, "trust_server_certificate")?.unwrap_or(false) {
+        return Ok("unverified");
+    }
+    Ok("verified")
+}
+
+/// The settings that say where a database is.
+const ADDRESS_KEYS: &[&str] = &[
+    "host",
+    "port",
+    "database",
+    "path",
+    "uri",
+    "endpoint",
+    "account",
+    "instance",
+    "workspace",
+    "cluster",
+    "workgroup",
+    "data_path",
+    "output_location",
+    "storage",
+];
 
 /// Parse an optional `on`/`off` setting. Unknown text fails closed rather than
 /// silently falling back to a default.

@@ -375,6 +375,12 @@ fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
             json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"check_duplicates","arguments":{"path":["main","hr","salaries"],"columns":["tags"]}}}),
             json!({"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT duckdb_cast FROM salaries"}}}),
             json!({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["main","hr","salaries"]}}}),
+            // A column's comment, through every tool that reads columns.
+            json!({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"list_catalog","arguments":{"path":["main","hr","salaries"]}}}),
+            json!({"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"show_erd","arguments":{"schema":"hr"}}}),
+            json!({"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"show_erd","arguments":{"tables":["salaries"]}}}),
+            json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"check_query","arguments":{"sql":"SELECT emp_idd FROM main.hr.salaries"}}}),
+            json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"search_catalog","arguments":{"pattern":"emp"}}}),
         ],
     );
 
