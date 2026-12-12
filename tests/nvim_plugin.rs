@@ -262,10 +262,14 @@ fn run_sends_the_statement_the_lines_or_the_selection_to_the_pane() {
         gridpnt::remote::listen_in(&sandbox.instances(), "work", move |sql| delivered.send(sql).unwrap()).unwrap();
     sandbox.run(&nvim, "run");
     let received: Vec<String> = inbox.try_iter().collect();
-    // The statement under the cursor, line 2 as a range, then the
-    // characters selected; the old :GridpntRun no longer exists (IFACE-008),
-    // the write was refused, and nothing ever carried the directive line.
-    assert_eq!(received, ["SELECT 2\nFROM t", "SELECT 1;", "SELECT 1"]);
+    // The statement under the cursor, line 2 as a range, lines 4 and 5
+    // through require('gridpnt').send(), then the characters selected; the
+    // old run names no longer exist (IFACE-008), the write was refused, and
+    // nothing ever carried the directive line.
+    assert_eq!(
+        received,
+        ["SELECT 2\nFROM t", "SELECT 1;", "SELECT 2\nFROM t;", "SELECT 1"]
+    );
 }
 
 #[test]

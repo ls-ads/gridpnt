@@ -93,8 +93,12 @@ function cases.run()
   vim.cmd("2GridpntSend")
   H.message("gridpnt: sent")
 
-  -- `run` is kept for executing (IFACE-008): the old name is gone.
+  -- `run` is kept for executing (IFACE-008): the old names are gone, and
+  -- the Lua function is send().
   H.equal(vim.fn.exists(":GridpntRun"), 0, ":GridpntRun")
+  H.equal(require("gridpnt").run, nil, "require('gridpnt').run")
+  require("gridpnt").send({ lines = { 4, 5 } })
+  H.message("gridpnt: sent")
 
   vim.api.nvim_win_set_cursor(0, { 2, 0 })
   H.keys("v7l<localleader>r")
