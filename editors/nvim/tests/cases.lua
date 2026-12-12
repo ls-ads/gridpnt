@@ -89,6 +89,10 @@ function cases.run()
   vim.cmd("GridpntSend")
   H.message("gridpnt: sent")
 
+  -- A range sends its lines.
+  vim.cmd("2GridpntSend")
+  H.message("gridpnt: sent")
+
   -- `run` is kept for executing (IFACE-008): the old name is gone.
   H.equal(vim.fn.exists(":GridpntRun"), 0, ":GridpntRun")
 

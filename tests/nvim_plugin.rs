@@ -263,8 +263,8 @@ fn run_sends_the_statement_the_lines_or_the_selection_to_the_pane() {
     sandbox.run(&nvim, "run");
     let received: Vec<String> = inbox.try_iter().collect();
     // The statement under the cursor, line 2 as a range, then the
-    // characters selected; the write was refused, and nothing ever carried
-    // the directive line.
+    // characters selected; the old :GridpntRun no longer exists (IFACE-008),
+    // the write was refused, and nothing ever carried the directive line.
     assert_eq!(received, ["SELECT 2\nFROM t", "SELECT 1;", "SELECT 1"]);
 }
 
