@@ -296,7 +296,13 @@ fn dispatch(args: &[String]) -> Result<ExitCode, Failure> {
             Ok(ExitCode::SUCCESS)
         }
         "--version" | "-V" if rest.is_empty() => {
-            println!("gridpnt {}", env!("CARGO_PKG_VERSION"));
+            // The commit and its date tell two alpha builds apart (build.rs).
+            println!(
+                "gridpnt {} ({} {})",
+                env!("CARGO_PKG_VERSION"),
+                env!("GRIDPNT_COMMIT"),
+                env!("GRIDPNT_COMMIT_DATE")
+            );
             Ok(ExitCode::SUCCESS)
         }
         "config" => {

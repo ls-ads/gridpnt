@@ -544,7 +544,24 @@ fn every_command_and_subcommand_takes_both_help_flags() {
     for version in ["--version", "-V"] {
         let out = gridpnt(&dir, &[version]);
         assert_eq!(out.status.code(), Some(0));
-        assert!(text(&out.stdout).starts_with("gridpnt "), "{}", text(&out.stdout));
+        // `gridpnt 0.1.0-alpha (abc1234 2026-12-12)`: the version, then the
+        // commit and its date, so two alpha builds can be told apart.
+        let printed = text(&out.stdout);
+        let line = printed.trim_end();
+        let expected = format!("gridpnt {} (", env!("CARGO_PKG_VERSION"));
+        assert!(line.starts_with(&expected), "{line}");
+        let stamp = line[expected.len()..]
+            .strip_suffix(')')
+            .unwrap_or_else(|| panic!("{line}"));
+        let (commit, date) = stamp.split_once(' ').unwrap_or_else(|| panic!("{line}"));
+        assert!(
+            commit.len() == 7 && commit.chars().all(|c| c.is_ascii_hexdigit()),
+            "{line}"
+        );
+        assert!(
+            date.len() == 10 && date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-',
+            "{line}"
+        );
     }
 }
 

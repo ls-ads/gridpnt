@@ -276,6 +276,12 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- gridpnt is released as one alpha, `v0.1.0-alpha`, rebuilt from `main` and
+  overwritten each time a change passes CI; the release-candidate releases
+  are gone. `gridpnt --version` now names the commit and its date, such as
+  `gridpnt 0.1.0-alpha (4041ca7 2026-12-12)`, and the archives keep the
+  same names across rebuilds.
+
 - **A Redis cluster's other nodes may need `nodes`** (DB-042): gridpnt now
   follows a redirect, or scans a primary, with your credentials only to
   the configured host, a host listed in the new `nodes` setting, or over

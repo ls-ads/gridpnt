@@ -286,6 +286,8 @@ esac
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // The test build starts only allowed stand-ins; this one is ours.
+    gridpnt::host_program::allow_for_tests(&fake);
     let program = fake.to_str().unwrap();
     let (org, token) = auth::login(program, "my-org").unwrap();
     assert_eq!(org.instance_url, "https://acme.my.salesforce.com");

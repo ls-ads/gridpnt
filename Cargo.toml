@@ -1,6 +1,6 @@
 [package]
 name = "gridpnt"
-version = "0.1.0"
+version = "0.1.0-alpha"
 edition = "2024"
 description = "A terminal-native database tool. Keyboard only. One binary."
 license = "GPL-3.0-only"

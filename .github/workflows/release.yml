@@ -1,16 +1,65 @@
 name: release
 
+# gridpnt has one release: the pre-release `v0.1.0-alpha`, rebuilt from
+# `main` and overwritten each time. It is built when the ci workflow passes
+# on `main`, or by hand; a commit whose CI is red or unfinished is never
+# released, and pushing a tag releases nothing.
+
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  TAG: v0.1.0-alpha
+
 jobs:
+  gate:
+    name: choose the commit
+    # From ci: only a push to main whose run passed. By hand: main's head,
+    # and only if ci passed on it.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+    steps:
+      - name: Pick the commit and check its CI passed
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            sha="$RUN_SHA"
+          else
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "a release is built from main only, not $GITHUB_REF"
+              exit 1
+            fi
+            sha="$GITHUB_SHA"
+            passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+              --commit "$sha" --status success --json databaseId --jq length)
+            if [ "$passed" = 0 ]; then
+              echo "ci has not passed on $sha, so it is not released"
+              exit 1
+            fi
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   build:
     name: build (${{ matrix.target }})
+    needs: gate
     strategy:
       fail-fast: false
       matrix:
@@ -43,16 +92,18 @@ jobs:
             ext: zip
             rustflags: -C target-feature=+crt-static
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    env:
+      SHA: ${{ needs.gate.outputs.sha }}
+      # The file name stays the same across rebuilds, so a link keeps working.
+      NAME: gridpnt-v0.1.0-alpha-${{ matrix.target }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
       - name: Install Rust
-        run: rustup update stable && rustup default stable && rustup component add rustfmt clippy
-      - name: Format
-        run: cargo fmt --check
-      - name: Lint
-        run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Test
-        run: cargo test --locked
+        run: rustup update stable && rustup default stable
       - name: Build release
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
@@ -71,50 +122,55 @@ jobs:
               exit 1
             fi
           done
-      - name: Verify binary version matches tag
+      - name: Binary starts and its version names the commit
         shell: bash
         run: |
           actual="$(./${{ matrix.binary }} --version | tr -d '\r')"
-          tag="${GITHUB_REF_NAME#v}"
-          base="${tag%%-*}"
-          if [ "$actual" != "gridpnt $tag" ] && [ "$actual" != "gridpnt $base" ]; then
-            echo "expected 'gridpnt $tag' (or 'gridpnt $base'), got '$actual'"
-            exit 1
-          fi
+          expected="gridpnt ${TAG#v} (${SHA:0:7} "
+          case "$actual" in
+            "$expected"*) echo "$actual" ;;
+            *) echo "expected '$expected...)', got '$actual'"; exit 1 ;;
+          esac
       - name: Package (Unix)
         if: matrix.ext == 'tar.gz'
         shell: bash
         run: |
-          name="gridpnt-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir -p "dist/${name}"
-          cp "${{ matrix.binary }}" LICENSE README.md man/gridpnt.1 "dist/${name}/"
-          tar -czf "dist/${name}.tar.gz" -C dist "${name}"
+          mkdir -p "dist/$NAME"
+          cp "${{ matrix.binary }}" LICENSE README.md man/gridpnt.1 "dist/$NAME/"
+          tar -czf "dist/$NAME.tar.gz" -C dist "$NAME"
       - name: Package (Windows)
         if: matrix.ext == 'zip'
         shell: pwsh
         run: |
-          $name = "gridpnt-$env:GITHUB_REF_NAME-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force -Path "dist\$name" | Out-Null
-          Copy-Item "${{ matrix.binary }}", "LICENSE", "README.md", "man\gridpnt.1" "dist\$name\"
-          Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
+          New-Item -ItemType Directory -Force -Path "dist\$env:NAME" | Out-Null
+          Copy-Item "${{ matrix.binary }}", "LICENSE", "README.md", "man\gridpnt.1" "dist\$env:NAME\"
+          Compress-Archive -Path "dist\$env:NAME" -DestinationPath "dist\$env:NAME.zip"
       - name: Upload archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-${{ matrix.target }}
-          path: dist/gridpnt-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.ext }}
+          path: dist/${{ env.NAME }}.${{ matrix.ext }}
           if-no-files-found: error
           retention-days: 7
 
   publish:
-    name: publish release
-    needs: build
+    name: publish v0.1.0-alpha
+    needs: [gate, build]
+    # A target that did not build is left out and named in the notes; the
+    # rest are still released.
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
       attestations: write
+    env:
+      SHA: ${{ needs.gate.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
       - name: Download release archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -124,22 +180,47 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           cd dist
+          ls gridpnt-* > /dev/null  # at least one target built
           sha256sum gridpnt-* | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: dist/gridpnt-*
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Write the notes
         run: |
-          extra=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-            extra+=(--prerelease)
+          missing=""
+          for target in linux-x86_64 linux-arm64 macos-arm64 macos-x86_64 windows-x86_64 windows-arm64; do
+            ls dist/gridpnt-${TAG}-${target}.* > /dev/null 2>&1 || missing="$missing $target"
+          done
+          {
+            echo "Built from ${SHA:0:7} on $(git log -1 --format=%cs "$SHA")."
+            echo
+            echo "Alpha: rebuilt on every passing change to main; expect breaking changes."
+            echo
+            echo "Nothing is signed yet. Check a download against SHA256SUMS.txt or its build provenance."
+            if [ -n "$missing" ]; then
+              echo
+              echo "Not built this time:$missing."
+            fi
+          } > notes.md
+          cat notes.md
+      - name: Move the tag to this commit
+        run: |
+          git tag -f "$TAG" "$SHA"
+          git push -f origin "refs/tags/$TAG"
+      - name: Replace the release's files
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --prerelease --latest=false \
+              --title "gridpnt $TAG" --notes-file notes.md
+            gh release upload "$TAG" dist/* --clobber
+            # Remove any file this build did not make, such as a target that
+            # no longer builds.
+            for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name'); do
+              [ -e "dist/$asset" ] || gh release delete-asset "$TAG" "$asset" --yes
+            done
+          else
+            gh release create "$TAG" dist/* --verify-tag --prerelease --latest=false \
+              --title "gridpnt $TAG" --notes-file notes.md
           fi
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --verify-tag \
-            --title "gridpnt $GITHUB_REF_NAME" \
-            --generate-notes \
-            "${extra[@]}"

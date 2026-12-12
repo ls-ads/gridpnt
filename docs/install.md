@@ -2,10 +2,14 @@
 
 gridpnt is one program. Put it on your `PATH` and it is installed.
 
-## Download a release
+## Download the alpha
 
-[GitHub Releases](https://github.com/ls-ads/gridpnt/releases) has an archive
-for each platform. `TAG` is the release, such as `v0.1.0`.
+gridpnt is in alpha. Its one release,
+[v0.1.0-alpha](https://github.com/ls-ads/gridpnt/releases/tag/v0.1.0-alpha),
+is rebuilt from `main` each time a change passes CI, so expect breaking
+changes. The file names stay the same across rebuilds; `gridpnt --version`
+names the commit and its date, such as `gridpnt 0.1.0-alpha (4041ca7
+2026-12-12)`. In the names below, `TAG` is `v0.1.0-alpha`.
 
 | Platform | Archive |
 |---|---|
@@ -40,8 +44,8 @@ On Windows, unzip the archive and put `gridpnt.exe` in a folder on your
 
 ## Check the download
 
-Every release has `SHA256SUMS.txt` and GitHub build provenance. Check either
-one before you run the program:
+The release has `SHA256SUMS.txt` and GitHub build provenance. Nothing is
+signed yet. Check either one before you run the program:
 
 ```sh
 sha256sum -c SHA256SUMS.txt --ignore-missing
@@ -84,6 +88,12 @@ cargo build --release --locked
 The program is `target/release/gridpnt`, and the man page is
 `man/gridpnt.1`. `cargo install --path . --locked` builds it and copies it
 to `~/.cargo/bin` instead.
+
+Or, without cloning, build and install `main` in one step:
+
+```sh
+cargo install --git https://github.com/ls-ads/gridpnt --locked
+```
 
 ## What some connections need
 

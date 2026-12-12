@@ -24,10 +24,11 @@ Part of datapnt, with [specpnt](https://github.com/ls-ads/specpnt), [storypnt](h
 
 ## Install
 
-Download the archive for your platform from
-[GitHub Releases](https://github.com/ls-ads/gridpnt/releases), unpack it, and
-put `gridpnt` (`gridpnt.exe` on Windows) on your `PATH`. Or build it with
-`cargo build --release --locked`.
+gridpnt is in alpha: download the archive for your platform from the
+[v0.1.0-alpha release](https://github.com/ls-ads/gridpnt/releases/tag/v0.1.0-alpha),
+rebuilt from `main` on every passing change, unpack it, and put `gridpnt`
+(`gridpnt.exe` on Windows) on your `PATH`. Or build and install it with
+`cargo install --git https://github.com/ls-ads/gridpnt --locked`.
 
 [Install](docs/install.md) covers checking the download, the man page, and
 the programs a few connections use, such as the DuckDB command line.
