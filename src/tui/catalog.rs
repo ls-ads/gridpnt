@@ -30,6 +30,9 @@ pub struct Catalog {
     page: usize,
     /// False until the root has arrived from the backend.
     loaded: bool,
+    /// Whether the backend's catalog is a declared schema, whose names may
+    /// stay in the audit log; see `Backend::catalog_is_schema`.
+    schema: bool,
 }
 
 impl Catalog {
@@ -148,10 +151,20 @@ impl Catalog {
         }
     }
 
+    /// Say whether the backend's catalog is a declared schema.
+    pub fn set_schema(&mut self, schema: bool) {
+        self.schema = schema;
+    }
+
     /// The names of the rows loaded under `collection` (its fields, and
     /// theirs), or under any top-level row when `None`: the audit log keeps
-    /// a JSON key that is one of them. (AGENT-006)
+    /// a JSON key that is one of them. None unless the catalog is a
+    /// declared schema: a name read from stored data may be the data.
+    /// (AGENT-006)
     pub fn names_under(&self, collection: Option<&str>) -> Vec<String> {
+        if !self.schema {
+            return Vec::new();
+        }
         self.rows
             .iter()
             .filter(|row| {
@@ -319,6 +332,19 @@ mod tests {
 
     fn tables(names: &[&str]) -> Vec<CatalogNode> {
         names.iter().map(|name| node(name, NodeKind::Table)).collect()
+    }
+
+    /// The grid keeps a known field in the audit log only from a schema;
+    /// names a document store read from stored data are not (AGENT-006).
+    #[test]
+    fn names_under_a_collection_count_only_from_a_schema() {
+        let mut catalog = Catalog::default();
+        catalog.insert_children(&[], tables(&["people"]));
+        catalog.insert_children(&["people".to_string()], vec![node("kanar301", NodeKind::Column)]);
+        assert!(catalog.names_under(Some("people")).is_empty());
+        assert!(catalog.names_under(None).is_empty());
+        catalog.set_schema(true);
+        assert_eq!(catalog.names_under(Some("people")), ["kanar301"]);
     }
 
     #[test]

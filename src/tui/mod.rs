@@ -49,6 +49,7 @@ pub fn run(
 ) -> io::Result<()> {
     let label = backend.label();
     let language = backend.query_language();
+    let schema_catalog = backend.catalog_is_schema();
     let local_file = backend.catalog_stamp().is_some();
     let server_read_only_off = backend
         .cache_name()
@@ -86,6 +87,7 @@ pub fn run(
         .with_tls_unverified(tls_unverified)
         .with_full_statements(full_statements)
         .with_language(language)
+        .with_schema_catalog(schema_catalog)
         .with_dialect(dialect)
         .with_review_store(ReviewStore::default_location())
         .with_server_read_only_off(server_read_only_off)

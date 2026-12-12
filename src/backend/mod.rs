@@ -488,6 +488,17 @@ pub trait Backend: Send {
         false
     }
 
+    /// Whether the names this backend lists in its catalog are a declared
+    /// schema, the tables and columns of a SQL engine, rather than names
+    /// read from stored data: a key-value store's keys, a document store's
+    /// sampled fields, a search index's mapped keys. Only a schema's names
+    /// may stay in the audit log as known fields, since a name read from
+    /// stored data can be the data (AGENT-006). Off unless a backend says
+    /// so, so a backend that has not been asked keeps nothing.
+    fn catalog_is_schema(&self) -> bool {
+        false
+    }
+
     /// Column names this backend gives results itself and never copies from
     /// stored values, such as the key column of a key-value read. Privacy
     /// mode keeps these when it shows the other names by position. (D-024)

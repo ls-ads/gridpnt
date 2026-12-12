@@ -3146,8 +3146,13 @@ impl AgentSession {
 
     /// The names the cached catalog holds under `collection` (its fields,
     /// and theirs), or under every collection when `None`: a JSON key that
-    /// is one of them stays in the audit log. (AGENT-006)
+    /// is one of them stays in the audit log. Only a declared schema's
+    /// names count; a name read from stored data may be the data, so a
+    /// catalog of keys or sampled fields gives none. (AGENT-006)
     fn cached_fields(&self, collection: Option<&str>) -> Vec<String> {
+        if !self.backend.catalog_is_schema() {
+            return Vec::new();
+        }
         self.cache
             .entries()
             .filter(|(path, _)| match collection {
@@ -3552,6 +3557,70 @@ mod warning_tests {
         fn canceller(&self) -> Cancel {
             Box::new(|| {})
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_field_tests {
+    use super::*;
+    use crate::backend::{Cancel, Limits};
+
+    /// A backend whose catalog is a schema or names read from stored data.
+    struct Listed {
+        schema: bool,
+    }
+
+    impl Backend for Listed {
+        fn label(&self) -> String {
+            "listed".into()
+        }
+        fn children(&mut self, _path: &[String]) -> crate::backend::Result<Vec<CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn relation_sql(&self, _path: &[String]) -> Option<String> {
+            None
+        }
+        fn query(&mut self, _sql: &str, _limits: &Limits) -> crate::backend::Result<ResultSet> {
+            Ok(ResultSet::default())
+        }
+        fn catalog_is_schema(&self) -> bool {
+            self.schema
+        }
+        fn canceller(&self) -> Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    fn session(schema: bool) -> AgentSession {
+        let field = |name: &str| CatalogNode {
+            name: name.into(),
+            kind: NodeKind::Column,
+            detail: String::new(),
+            has_children: false,
+        };
+        let mut cache = CatalogCache::default();
+        cache.put(&["people".to_string()], &[field("age"), field("kanar300@example.com")]);
+        AgentSession::with_cache(
+            Box::new(Listed { schema }),
+            "listed".into(),
+            None,
+            AgentPolicy::default(),
+            cache,
+            AuditLog::disabled(),
+        )
+    }
+
+    /// A document store's cached field names came from stored documents,
+    /// so none is a known field the audit log keeps; a SQL engine's
+    /// columns are its schema, and are (AGENT-006).
+    #[test]
+    fn only_a_schemas_names_are_known_fields_in_the_audit_log() {
+        let documents = session(false);
+        assert!(documents.cached_fields(None).is_empty());
+        assert!(documents.cached_fields(Some("people")).is_empty());
+
+        let tables = session(true);
+        assert_eq!(tables.cached_fields(Some("people")), ["age", "kanar300@example.com"]);
     }
 }
 

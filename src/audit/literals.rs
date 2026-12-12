@@ -14,17 +14,24 @@
 //!   accepts the text too (it refuses every form dialects read
 //!   differently: `\'`, `$$`, nested comments, `#`, `//`);
 //! - one JSON value, read by the guard's strict JSON reader: values go,
-//!   and so does every key but an operator and a field the catalog
-//!   already knows for the collection read, since a key can be a value
-//!   too (a map keyed by e-mail address);
+//!   and so does every key but one the language defines (its operators,
+//!   options and commands) and a field a schema-bearing catalog already
+//!   knows for the collection read, since a key can be a value too (a map
+//!   keyed by e-mail address, a document store's sampled field);
 //! - a Redis command, read by the guard's own reader: the command word
 //!   stays, each argument is `?`;
 //! - an A1 cell range, which holds no value, when the guard reads it as one.
 //!
-//! Some statements keep only their kind even where their literals can be
-//! read, because a bare word or a quoted name in them may be the value: a
-//! statement that sets or carries a credential (a password, a secret, a
-//! key, a token), and data loaded inline rather than as a `VALUES` list.
+//! Some statements keep less even where their literals can be read,
+//! because a bare word or a quoted name in them may be the value. `SET`,
+//! `PRAGMA`, `ATTACH`, `CONNECT`, and the `CREATE` or `ALTER` of what holds
+//! a credential (a user, role, login, secret, credential, stage,
+//! integration, external data source, server, user mapping) keep their
+//! kind and the name of what they set or make, never anything after it:
+//! which setting names a key is not something a list of words can know,
+//! so none is kept. Any other statement that carries a credential (a
+//! password, a secret, a key, a token) and data loaded inline rather than
+//! as a `VALUES` list keep only their kind.
 //!
 //! Everything else keeps only its kind: the first keyword or command word
 //! and its length, such as `SELECT (63 characters)`.
@@ -70,7 +77,10 @@ const DOUBLE_QUOTE_STRINGS: &[&str] = &["sqlite", "mysql", "googlesql", "clickho
 /// or for every cached one when given `None`.
 pub fn shape(dialect: &Dialect, text: &str, fields: &dyn Fn(Option<&str>) -> Vec<String>) -> String {
     let masked = match dialect.language {
-        L::Sql if MASKED_SQL.contains(&dialect.id) => sql_shape(dialect.id, text),
+        L::Sql if MASKED_SQL.contains(&dialect.id) => sql_shape(dialect.id, text).map(|shape| match shape {
+            SqlShape::Masked(masked) => masked,
+            SqlShape::Named(named) => format!("{named} {}", characters(text)),
+        }),
         L::Firestore | L::Mango | L::Vector | L::Etcd | L::AzureTable | L::Meilisearch | L::Rtdb | L::Mql => {
             json_shape(dialect.language, text, fields)
         }
@@ -85,12 +95,17 @@ pub fn shape(dialect: &Dialect, text: &str, fields: &dyn Fn(Option<&str>) -> Vec
 /// The statement's first keyword or command word, if it names no value,
 /// and its length in characters.
 fn kind_only(language: L, text: &str) -> String {
-    let count = text.chars().count();
-    let length = format!("({count} character{})", if count == 1 { "" } else { "s" });
+    let length = characters(text);
     match first_word(language, text) {
         Some(word) => format!("{word} {length}"),
         None => length,
     }
+}
+
+/// `text`'s length, as `(N characters)`.
+fn characters(text: &str) -> String {
+    let count = text.chars().count();
+    format!("({count} character{})", if count == 1 { "" } else { "s" })
 }
 
 /// The word that says what a statement does. In SPL a search starts with
@@ -160,18 +175,27 @@ enum Part<'a> {
     Value,
 }
 
+/// What a SQL text keeps in the log.
+enum SqlShape {
+    /// Its statements with every literal `?`.
+    Masked(String),
+    /// One statement's kind and target name alone, as `SET a.b`.
+    Named(String),
+}
+
 /// A SQL statement with every string and number replaced by `?` and its
-/// comments left out, or `None` when either lexer finds anything it cannot
+/// comments left out, or only its kind and target name (see
+/// [`named_only`]), or `None` when either lexer finds anything it cannot
 /// be sure of.
-fn sql_shape(id: &str, text: &str) -> Option<String> {
+fn sql_shape(id: &str, text: &str) -> Option<SqlShape> {
     if guard::pieces(text).refused.is_some() {
         return None;
     }
     let profile = dialects::profile(id);
     let double_quote_strings = DOUBLE_QUOTE_STRINGS.contains(&id);
     let mut parts = Vec::new();
-    // The words of each statement, upper-cased, to tell what it does.
-    let mut statements: Vec<Vec<String>> = vec![Vec::new()];
+    // The tokens of each statement, to tell what it does.
+    let mut statements: Vec<Vec<Token<'_>>> = vec![Vec::new()];
     let mut at = 0;
     for lexeme in lexer::lex_with(text, &profile.lexing, profile.grammar) {
         let piece = text.get(at..at + lexeme.len)?;
@@ -180,22 +204,205 @@ fn sql_shape(id: &str, text: &str) -> Option<String> {
             Part::Kept(name) if double_quote_strings && name.starts_with('"') => Part::Value,
             part => part,
         };
-        match lexeme.kind {
-            SyntaxKind::SEPARATOR if piece == ";" => statements.push(Vec::new()),
-            sql::IDENT | sql::KEYWORD | sql::SOFT_KEYWORD | sql::FUNCTION_NAME | sql::TYPE_WORD => {
-                statements.last_mut()?.push(piece.to_ascii_uppercase());
-            }
-            _ => {}
+        if lexeme.kind == SyntaxKind::SEPARATOR && piece == ";" {
+            statements.push(Vec::new());
+        } else {
+            statements.last_mut()?.push((lexeme.kind, piece));
         }
         parts.push(part);
     }
-    if statements
+    statements.retain(|tokens| tokens.iter().any(|&(kind, _)| !is_gap(kind)));
+    let named: Vec<Option<String>> = statements
         .iter()
-        .any(|words| carries_credential(words) || loads_inline(words))
-    {
+        .map(|tokens| named_only(tokens, double_quote_strings))
+        .collect();
+    match named.as_slice() {
+        [Some(named)] => return Some(SqlShape::Named(named.clone())),
+        // Among other statements, the text keeps only its kind.
+        named if named.iter().any(Option::is_some) => return None,
+        _ => {}
+    }
+    if statements.iter().any(|tokens| {
+        let words = upper_words(tokens);
+        carries_credential(&words) || loads_inline(&words)
+    }) {
         return None;
     }
-    Some(render(&parts))
+    Some(SqlShape::Masked(render(&parts)))
+}
+
+/// One SQL token: its kind and its text.
+type Token<'a> = (SyntaxKind, &'a str);
+
+fn is_gap(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::WHITESPACE | SyntaxKind::LINE_COMMENT | SyntaxKind::BLOCK_COMMENT
+    )
+}
+
+fn is_word(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        sql::IDENT | sql::KEYWORD | sql::SOFT_KEYWORD | sql::FUNCTION_NAME | sql::TYPE_WORD
+    )
+}
+
+/// A statement's words, upper-cased.
+fn upper_words(tokens: &[Token<'_>]) -> Vec<String> {
+    tokens
+        .iter()
+        .filter(|&&(kind, _)| is_word(kind))
+        .map(|(_, piece)| piece.to_ascii_uppercase())
+        .collect()
+}
+
+/// What a `CREATE` or `ALTER` makes or changes that holds a credential,
+/// longest first, and whether its own name may be kept. A user's, role's
+/// or login's name is half of a login, as is the user a mapping is for,
+/// so those keep none.
+const CREDENTIAL_HOLDERS: &[(&[&str], bool)] = &[
+    (&["DATABASE", "SCOPED", "CREDENTIAL"], true),
+    (&["EXTERNAL", "DATA", "SOURCE"], true),
+    (&["EXTERNAL", "ACCESS", "INTEGRATION"], true),
+    (&["COLUMN", "ENCRYPTION", "KEY"], true),
+    (&["COLUMN", "MASTER", "KEY"], true),
+    (&["STORAGE", "INTEGRATION"], true),
+    (&["STORAGE", "CREDENTIAL"], true),
+    (&["API", "INTEGRATION"], true),
+    (&["NOTIFICATION", "INTEGRATION"], true),
+    (&["SECURITY", "INTEGRATION"], true),
+    (&["CATALOG", "INTEGRATION"], true),
+    (&["FOREIGN", "SERVER"], true),
+    (&["DATABASE", "LINK"], true),
+    (&["MASTER", "KEY"], true),
+    (&["SYMMETRIC", "KEY"], true),
+    (&["ASYMMETRIC", "KEY"], true),
+    (&["USER", "MAPPING"], false),
+    (&["APPLICATION", "ROLE"], false),
+    (&["USER"], false),
+    (&["ROLE"], false),
+    (&["LOGIN"], false),
+    (&["GROUP"], false),
+    (&["SECRET"], true),
+    (&["CREDENTIAL"], true),
+    (&["STAGE"], true),
+    (&["INTEGRATION"], true),
+    (&["SERVER"], true),
+    (&["CONNECTION"], true),
+    (&["KEY"], true),
+];
+
+/// Words that may stand between `CREATE` or `ALTER` and what it makes.
+const CREATE_MODIFIERS: &[&str] = &["OR", "REPLACE", "PERSISTENT", "TEMPORARY", "TEMP", "PUBLIC"];
+
+/// Words that may stand between `SET` and the setting's name.
+const SET_SCOPES: &[&str] = &[
+    "SESSION",
+    "LOCAL",
+    "GLOBAL",
+    "PERSIST",
+    "PERSIST_ONLY",
+    "VAR",
+    "VARIABLE",
+];
+
+/// For a statement that sets a setting (`SET`, `PRAGMA`, `ALTER SESSION`
+/// or `SYSTEM`), attaches a database, connects, or makes or changes what
+/// holds a credential: its kind and the name of what it sets, attaches or
+/// makes, such as `SET fs.s3a.access.key`, `ATTACH a`, `CREATE STAGE s` or
+/// `CONNECT`. Nothing after the name is kept, in any form: a bare word
+/// there may be a key. `None` for any other statement.
+fn named_only(tokens: &[Token<'_>], double_quote_strings: bool) -> Option<String> {
+    // Where each token that is not whitespace or a comment stands.
+    let solid: Vec<usize> = (0..tokens.len()).filter(|&i| !is_gap(tokens[i].0)).collect();
+    let word = |n: usize| {
+        solid
+            .get(n)
+            .map(|&i| tokens[i])
+            .filter(|&(kind, _)| is_word(kind))
+            .map(|(_, piece)| piece.to_ascii_uppercase())
+            .unwrap_or_default()
+    };
+    let name_at = |n: usize| {
+        solid
+            .get(n)
+            .and_then(|&i| name_from(&tokens[i..], double_quote_strings))
+    };
+    let with_name = |kind: String, name: Option<String>| match name {
+        Some(name) => format!("{kind} {name}"),
+        None => kind,
+    };
+    let first = word(0);
+    match first.as_str() {
+        "SET" => {
+            let n = (1..).find(|&n| !SET_SCOPES.contains(&word(n).as_str()))?;
+            Some(with_name(first, name_at(n)))
+        }
+        "PRAGMA" => Some(with_name(first, name_at(1))),
+        "ATTACH" => {
+            let name = (1..solid.len()).find(|&n| word(n) == "AS").and_then(|n| name_at(n + 1));
+            Some(with_name(first, name))
+        }
+        "CONNECT" => Some(first),
+        "CREATE" | "ALTER" => {
+            let mut n = (1..).find(|&n| !CREATE_MODIFIERS.contains(&word(n).as_str()))?;
+            if first == "ALTER" && matches!(word(n).as_str(), "SESSION" | "SYSTEM") {
+                let kind = format!("ALTER {}", word(n));
+                n += 1;
+                if word(n) == "SET" {
+                    n += 1;
+                }
+                return Some(with_name(kind, name_at(n)));
+            }
+            let &(object, named) = CREDENTIAL_HOLDERS
+                .iter()
+                .find(|(object, _)| object.iter().enumerate().all(|(k, w)| word(n + k) == *w))?;
+            n += object.len();
+            if word(n) == "IF" {
+                n += if word(n + 1) == "NOT" { 3 } else { 2 };
+            }
+            let kind = format!("{first} {}", object.join(" "));
+            Some(with_name(kind, if named { name_at(n) } else { None }))
+        }
+        _ => None,
+    }
+}
+
+/// The dotted name `tokens` start with, such as `fs.s3a.access.key`,
+/// `main.key`, `"My Stage"` or `@name`, written with nothing between its
+/// parts; `None` when they start with anything else. A double-quoted
+/// token is not a name where it can be a string.
+fn name_from(tokens: &[Token<'_>], double_quote_strings: bool) -> Option<String> {
+    fn part<'a>(&(kind, piece): &Token<'a>, double_quote_strings: bool) -> Option<&'a str> {
+        match kind {
+            kind if is_word(kind) => {
+                let named = piece.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                    && piece.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$');
+                named.then_some(piece)
+            }
+            SyntaxKind::QUOTED_NAME if !(double_quote_strings && piece.starts_with('"')) => Some(piece),
+            sql::PARAMETER => {
+                let name = piece.trim_start_matches('@');
+                let plain = piece.starts_with('@')
+                    && !name.is_empty()
+                    && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+                plain.then_some(piece)
+            }
+            _ => None,
+        }
+    }
+    let mut name = part(tokens.first()?, double_quote_strings)?.to_string();
+    let mut rest = &tokens[1..];
+    while let [(sql::DOT, _), next, ..] = rest {
+        let Some(more) = part(next, double_quote_strings) else {
+            break;
+        };
+        name.push('.');
+        name.push_str(more);
+        rest = &rest[2..];
+    }
+    Some(name)
 }
 
 /// Parts of a word that name a credential, as in `PASSWORD`,
@@ -364,15 +571,13 @@ struct Keys<'a> {
 }
 
 impl Keys<'_> {
-    /// Whether `key` is an operator (`$` and a name, or a key the language
-    /// defines) or a field the catalog knows, alone or as a dotted path of
-    /// known fields. Any other key may be a value.
+    /// Whether `key` is one the language defines (an operator such as
+    /// `$match` or `$eq`, an option, a command) or a field the catalog
+    /// knows, alone or as a dotted path of known fields. Any other key may
+    /// be a value, `$` and a name too: an operator the language does not
+    /// define is masked rather than guessed at.
     fn kept(&self, key: &str) -> bool {
-        let operator = key
-            .strip_prefix('$')
-            .is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-        operator
-            || self.words.contains(key)
+        self.words.contains(key)
             || self.known.contains(key)
             || (key.contains('.') && key.split('.').all(|part| self.known.contains(part)))
     }
