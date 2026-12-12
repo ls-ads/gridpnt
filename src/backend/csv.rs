@@ -12,8 +12,10 @@ pub(super) struct Output {
     pub truncated: bool,
 }
 
+/// Reads at most `cap` rows and the shared byte budget, whichever comes
+/// first; either marks the output truncated. (PERF-003)
 pub(super) fn read(reader: impl BufRead, null: &str, cap: usize) -> Result<Output> {
-    read_bounded(reader, null, cap, usize::MAX)
+    read_bounded(reader, null, cap, crate::backend::RESULT_BYTE_BUDGET)
 }
 
 pub(super) fn read_bounded(reader: impl BufRead, null: &str, cap: usize, mut budget: usize) -> Result<Output> {
@@ -148,6 +150,15 @@ mod tests {
         assert!(empty.rows.is_empty() && !empty.truncated);
         assert!(read("x\n\n".as_bytes(), "n", 0).unwrap().truncated);
         assert!(read("x\n1\n2\ninvalid,\"".as_bytes(), "n", 1).unwrap().truncated);
+    }
+
+    #[test]
+    fn reading_stops_at_the_byte_budget() {
+        let row = format!("{}\n", "x".repeat(1023));
+        let rows = crate::backend::RESULT_BYTE_BUDGET / 1024 + 10;
+        let csv = format!("a\n{}", row.repeat(rows));
+        let out = read(csv.as_bytes(), "n", usize::MAX).unwrap();
+        assert!(out.truncated && out.rows.len() < rows - 10);
     }
 
     #[test]

@@ -494,6 +494,7 @@ impl Client {
 
         let mut oids: Vec<u32> = Vec::new();
         let mut result = ResultSet::default();
+        let mut budget = crate::backend::ResultBudget::new(row_cap);
         let mut command_tag = String::new();
         let mut error: Option<PgError> = None;
 
@@ -509,12 +510,13 @@ impl Client {
                 }
                 b'D' => {
                     // DataRow
-                    if result.rows.len() == row_cap {
-                        result.truncated = true;
+                    // Past the row cap or byte budget the rest are read and
+                    // dropped, so the connection stays in step. (PERF-003)
+                    if result.truncated {
                         continue;
                     }
                     let row = parse_data_row(&payload, &oids).map_err(PgError::Other)?;
-                    result.rows.push(row);
+                    budget.keep(&mut result, row);
                 }
                 b's' => {
                     // PortalSuspended: more rows existed beyond `fetch_limit`.

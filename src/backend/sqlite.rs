@@ -263,9 +263,10 @@ impl Sqlite {
             ..ResultSet::default()
         };
 
+        let mut budget = super::ResultBudget::new(row_cap);
         let mut rows = stmt.query([]).map_err(readable)?;
         while let Some(row) = rows.next().map_err(readable)? {
-            if result.rows.len() == row_cap {
+            if result.rows.len() >= row_cap {
                 result.truncated = true;
                 break;
             }
@@ -279,7 +280,10 @@ impl Sqlite {
                     ValueRef::Blob(bytes) => Value::Blob(bytes.len()),
                 });
             }
-            result.rows.push(cells);
+            // Stops at the byte budget too. (PERF-003)
+            if !budget.keep(&mut result, cells) {
+                break;
+            }
         }
         Ok(result)
     }
@@ -304,9 +308,10 @@ impl Sqlite {
                     column_types,
                     ..ResultSet::default()
                 };
+                let mut budget = super::ResultBudget::new(row_cap);
                 let mut rows = stmt.query([]).map_err(readable)?;
                 while let Some(row) = rows.next().map_err(readable)? {
-                    if result.rows.len() == row_cap {
+                    if result.rows.len() >= row_cap {
                         result.truncated = true;
                         break;
                     }
@@ -320,7 +325,10 @@ impl Sqlite {
                             ValueRef::Blob(bytes) => Value::Blob(bytes.len()),
                         });
                     }
-                    result.rows.push(cells);
+                    // Stops at the byte budget too. (PERF-003)
+                    if !budget.keep(&mut result, cells) {
+                        break;
+                    }
                 }
                 Ok(result)
             } else {

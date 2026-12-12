@@ -25,11 +25,8 @@ impl Tmux {
             socket: format!("gridpnt-{name}-{}", std::process::id()),
         };
         // The server and a first window, started before anything is timed.
-        assert!(
-            tmux.run(&["new-session", "-d", "-x", "120", "-y", "30", "-s", "t", "sleep 600"])
-                .status
-                .success()
-        );
+        let out = tmux.run(&["new-session", "-d", "-x", "120", "-y", "30", "-s", "t", "sleep 600"]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         Some(tmux)
     }
 
@@ -40,6 +37,13 @@ impl Tmux {
             .env_remove("TMUX")
             .output()
             .unwrap()
+    }
+
+    /// A new window in the test's session. `t:` names the session, so
+    /// every tmux version picks the next free window rather than window 0.
+    fn new_window(&self, name: &str, command: &str) {
+        let out = self.run(&["new-window", "-t", "t:", "-n", name, command]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     fn screen(&self, window: &str) -> String {
@@ -120,11 +124,7 @@ fn the_grid_works_in_tmux_and_is_ready_at_once() {
     let db = database(&home, 20_000);
 
     let launched = Instant::now();
-    assert!(
-        tmux.run(&["new-window", "-t", "t", "-n", "grid", &command(&db, &home)])
-            .status
-            .success()
-    );
+    tmux.new_window("grid", &command(&db, &home));
     tmux.wait_for("t:grid", "t00000");
     let ready = launched.elapsed();
     eprintln!("launch to catalog on screen: {} ms", ready.as_millis());
@@ -161,11 +161,7 @@ fn the_grid_works_in_nested_tmux() {
         std::process::id(),
         command(&db, &home)
     );
-    assert!(
-        tmux.run(&["new-window", "-t", "t", "-n", "outer", &inner])
-            .status
-            .success()
-    );
+    tmux.new_window("outer", &inner);
     tmux.wait_for("t:outer", "t00000");
     tmux.keys("t:outer", &[":select 'nested ' || 'ok'", "Enter"]);
     tmux.wait_for("t:outer", "nested ok");

@@ -7,6 +7,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **A byte budget for every result** (PERF-003): PostgreSQL, MySQL,
+  SQLite, Access and DuckDB results now stop at 16 MiB of values as well as
+  at the row cap, as the other databases already did, and say they were
+  cut short.
 - **Column comments in the catalog** (CAT-001): a column's comment follows
   its type after `--` on PostgreSQL, MySQL, SQL Server, Snowflake,
   BigQuery, Databricks, DuckDB and ClickHouse.

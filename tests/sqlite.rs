@@ -102,6 +102,19 @@ fn results_are_capped_and_say_so() {
     assert!(!exact.truncated);
 }
 
+/// Wide rows stop at the byte budget long before the row cap, so memory
+/// depends on the budget, not on how big the result is (PERF-003).
+#[test]
+fn wide_results_stop_at_the_byte_budget() {
+    let db = TempDb::new(exec::ROW_CAP);
+    let mut sqlite = Sqlite::open(&db.path).unwrap();
+    let wide = exec::run(&mut sqlite, "SELECT n, printf('%.*c', 1048576, 'x') FROM numbers").unwrap();
+    let budget = gridpnt::backend::RESULT_BYTE_BUDGET / (1 << 20);
+    assert!(wide.truncated);
+    assert!(wide.rows.len() <= budget, "{} rows kept", wide.rows.len());
+    assert!(wide.rows.len() >= budget - 1, "{} rows kept", wide.rows.len());
+}
+
 #[test]
 fn the_guard_refuses_writes_before_they_reach_sqlite() {
     let db = TempDb::new(0);

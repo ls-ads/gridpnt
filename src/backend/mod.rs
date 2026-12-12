@@ -91,6 +91,49 @@ pub enum Value {
     Blob(usize),
 }
 
+/// Most bytes of cell values one result keeps in memory, whatever its row
+/// cap. A result of very wide rows stops here and is marked truncated.
+/// (PERF-003)
+pub const RESULT_BYTE_BUDGET: usize = 16 * 1024 * 1024;
+
+/// Roughly how much memory a cell holds. Binary data is never loaded.
+pub fn value_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Integer(_) | Value::Real(_) | Value::Blob(_) => 16,
+        Value::Decimal(s) | Value::Text(s) => s.len(),
+    }
+}
+
+/// Keeps a result within its row cap and [`RESULT_BYTE_BUDGET`] as rows
+/// arrive, so memory depends on the budget, not on how big the result
+/// is. (PERF-003)
+pub struct ResultBudget {
+    row_cap: usize,
+    bytes: usize,
+}
+
+impl ResultBudget {
+    pub fn new(row_cap: usize) -> Self {
+        ResultBudget { row_cap, bytes: 0 }
+    }
+
+    /// Adds `row` to `result` if it fits; otherwise marks the result
+    /// truncated. The first row is always kept, however wide, so a single
+    /// large value still shows. Returns whether the row was kept.
+    pub fn keep(&mut self, result: &mut ResultSet, row: Vec<Value>) -> bool {
+        let size: usize = row.iter().map(value_bytes).sum();
+        let kept = result.rows.len();
+        if kept >= self.row_cap || (kept > 0 && self.bytes + size > RESULT_BYTE_BUDGET) {
+            result.truncated = true;
+            return false;
+        }
+        self.bytes += size;
+        result.rows.push(row);
+        true
+    }
+}
+
 /// The rows a query produced, held in memory up to a row cap.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ResultSet {
@@ -413,7 +456,29 @@ mod tests {
 
 #[cfg(test)]
 mod comment_tests {
-    use super::with_comment;
+    use super::{RESULT_BYTE_BUDGET, ResultBudget, ResultSet, Value, with_comment};
+
+    #[test]
+    fn a_result_stops_at_its_row_cap_or_its_byte_budget() {
+        let mut result = ResultSet::default();
+        let mut budget = ResultBudget::new(2);
+        assert!(budget.keep(&mut result, vec![Value::Integer(1)]));
+        assert!(budget.keep(&mut result, vec![Value::Integer(2)]));
+        assert!(!budget.keep(&mut result, vec![Value::Integer(3)]));
+        assert_eq!((result.rows.len(), result.truncated), (2, true));
+
+        let wide = "x".repeat(RESULT_BYTE_BUDGET / 3);
+        let mut result = ResultSet::default();
+        let mut budget = ResultBudget::new(1_000);
+        while budget.keep(&mut result, vec![Value::Text(wide.clone())]) {}
+        assert_eq!((result.rows.len(), result.truncated), (3, true));
+
+        // One value wider than the whole budget still shows.
+        let mut result = ResultSet::default();
+        let mut budget = ResultBudget::new(1_000);
+        assert!(budget.keep(&mut result, vec![Value::Text("x".repeat(RESULT_BYTE_BUDGET + 1))]));
+        assert!(!budget.keep(&mut result, vec![Value::Null]));
+    }
 
     #[test]
     fn a_comment_follows_the_detail_on_one_line() {

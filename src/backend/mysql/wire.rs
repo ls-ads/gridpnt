@@ -586,6 +586,7 @@ impl Client {
             rows: Vec::new(),
             truncated: false,
         };
+        let mut budget = crate::backend::ResultBudget::new(row_cap);
 
         loop {
             let row_pkt = match self.read_packet_cancellable(deadline, cancel, &mut kill_state) {
@@ -609,12 +610,13 @@ impl Client {
             if is_eof_packet(&row_pkt) {
                 break;
             }
-            if result.rows.len() == row_cap {
-                result.truncated = true;
+            // Past the row cap or byte budget the rest are read and dropped,
+            // so the connection stays in step. (PERF-003)
+            if result.truncated {
                 continue;
             }
             let row = parse_text_row(&row_pkt, &cols)?;
-            result.rows.push(row);
+            budget.keep(&mut result, row);
         }
 
         let _ = self.stream.get_ref().set_read_timeout(None);
