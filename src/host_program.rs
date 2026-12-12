@@ -101,6 +101,15 @@ mod test_guard {
             return Ok(None);
         }
         let path = Path::new(program);
+        // A program named by a path that holds nothing cannot start either
+        // way: say so as starting it would, so the caller's install hint is
+        // what the test sees.
+        if (path.components().count() > 1 || path.is_absolute()) && !path.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{} not found", path.display()),
+            ));
+        }
         let found = if path.components().count() > 1 || path.is_absolute() {
             inside(path, &entries)
         } else {
