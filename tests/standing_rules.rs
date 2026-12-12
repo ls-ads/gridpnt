@@ -199,3 +199,36 @@ fn no_setting_loads_plugins_or_changes_behaviour() {
     let shop = format!("{:?}", connections[0]);
     assert!(!shop.contains("evil"), "{shop}");
 }
+
+/// Every TLS connection gridpnt makes checks certificates against the
+/// operating system's trust store, so a corporate root installed there is
+/// trusted with no setting (DIST-003): each HTTP client's roots are the
+/// platform verifier's, and each rustls configuration uses it unless the
+/// person names a CA file for that connection.
+#[test]
+fn tls_trusts_the_operating_systems_store() {
+    let mut problems = Vec::new();
+    let mut pending = vec![Path::new("src").to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (number, line) in text.lines().enumerate() {
+                if line.contains(".root_certs(") && !line.contains("RootCerts::PlatformVerifier") {
+                    problems.push(format!("{}:{} sets other roots", path.display(), number + 1));
+                }
+            }
+            if text.contains("ClientConfig::builder") && !text.contains("with_platform_verifier") {
+                problems.push(format!("{} builds TLS without the platform verifier", path.display()));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

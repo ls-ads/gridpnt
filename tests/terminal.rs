@@ -1,0 +1,177 @@
+//! The grid in a real terminal: tmux, and tmux inside tmux (DIST-004), and
+//! how soon it is ready to use (PERF-001). Unix only, since tmux is; where
+//! tmux is missing the test says so and passes, except in CI, which must
+//! have it.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// A tmux server of the test's own, so the person's sessions are never
+/// touched.
+struct Tmux {
+    socket: String,
+}
+
+impl Tmux {
+    fn start(name: &str) -> Option<Self> {
+        Command::new("tmux")
+            .arg("-V")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let tmux = Tmux {
+            socket: format!("gridpnt-{name}-{}", std::process::id()),
+        };
+        // The server and a first window, started before anything is timed.
+        assert!(
+            tmux.run(&["new-session", "-d", "-x", "120", "-y", "30", "-s", "t", "sleep 600"])
+                .status
+                .success()
+        );
+        Some(tmux)
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        Command::new("tmux")
+            .args(["-L", &self.socket, "-f", "/dev/null"])
+            .args(args)
+            .env_remove("TMUX")
+            .output()
+            .unwrap()
+    }
+
+    fn screen(&self, window: &str) -> String {
+        String::from_utf8_lossy(&self.run(&["capture-pane", "-p", "-t", window]).stdout).to_string()
+    }
+
+    /// Wait until `window` shows `text`; how long that took.
+    fn wait_for(&self, window: &str, text: &str) -> Duration {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(15) {
+            if self.screen(window).contains(text) {
+                return started.elapsed();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("{window} never showed {text:?}:\n{}", self.screen(window));
+    }
+
+    fn keys(&self, window: &str, keys: &[&str]) {
+        let mut args = vec!["send-keys", "-t", window];
+        args.extend_from_slice(keys);
+        assert!(self.run(&args).status.success());
+    }
+}
+
+impl Drop for Tmux {
+    fn drop(&mut self) {
+        let _ = self.run(&["kill-server"]);
+    }
+}
+
+fn tmux_or_skip(name: &str) -> Option<Tmux> {
+    let tmux = Tmux::start(name);
+    if tmux.is_none() {
+        assert!(std::env::var_os("CI").is_none(), "CI must have tmux for this test");
+        eprintln!("tmux is not installed; skipping");
+    }
+    tmux
+}
+
+/// A database with `tables` tables, `t00000` first.
+fn database(dir: &Path, tables: usize) -> PathBuf {
+    let path = dir.join("many.db");
+    let _ = std::fs::remove_file(&path);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let mut sql = String::from("BEGIN;");
+    for i in 0..tables {
+        sql.push_str(&format!("CREATE TABLE t{i:05} (id INTEGER PRIMARY KEY, name TEXT);"));
+    }
+    sql.push_str("COMMIT;");
+    conn.execute_batch(&sql).unwrap();
+    path
+}
+
+fn home(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gridpnt-terminal-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn command(db: &Path, home: &Path) -> String {
+    format!(
+        "GRIDPNT_HOME={} {} view {}",
+        home.display(),
+        env!("CARGO_BIN_EXE_gridpnt"),
+        db.display()
+    )
+}
+
+/// In tmux the grid draws, takes keys, runs a query and quits (DIST-004).
+/// The time from launch until the catalog's first table is on screen is
+/// printed, and in a release build must be under 100 ms, with a catalog of
+/// 20,000 tables (PERF-001).
+#[test]
+fn the_grid_works_in_tmux_and_is_ready_at_once() {
+    let Some(tmux) = tmux_or_skip("plain") else { return };
+    let home = home("plain");
+    let db = database(&home, 20_000);
+
+    let launched = Instant::now();
+    assert!(
+        tmux.run(&["new-window", "-t", "t", "-n", "grid", &command(&db, &home)])
+            .status
+            .success()
+    );
+    tmux.wait_for("t:grid", "t00000");
+    let ready = launched.elapsed();
+    eprintln!("launch to catalog on screen: {} ms", ready.as_millis());
+    if !cfg!(debug_assertions) {
+        assert!(ready < Duration::from_millis(100), "took {} ms", ready.as_millis());
+    }
+    assert!(tmux.screen("t:grid").contains("1 data"));
+
+    tmux.keys("t:grid", &[":select 6 * 7", "Enter"]);
+    tmux.wait_for("t:grid", "42");
+    tmux.keys("t:grid", &["q"]);
+    let started = Instant::now();
+    while tmux
+        .run(&["list-windows", "-t", "t"])
+        .stdout
+        .windows(4)
+        .any(|w| w == b"grid")
+    {
+        assert!(started.elapsed() < Duration::from_secs(10), "q did not quit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The same inside a tmux that runs inside tmux: keys pass through both and
+/// the screen draws whole (DIST-004).
+#[test]
+fn the_grid_works_in_nested_tmux() {
+    let Some(tmux) = tmux_or_skip("nested") else { return };
+    let home = home("nested");
+    let db = database(&home, 3);
+    let inner = format!(
+        "tmux -L gridpnt-inner-{} -f /dev/null new-session '{}'",
+        std::process::id(),
+        command(&db, &home)
+    );
+    assert!(
+        tmux.run(&["new-window", "-t", "t", "-n", "outer", &inner])
+            .status
+            .success()
+    );
+    tmux.wait_for("t:outer", "t00000");
+    tmux.keys("t:outer", &[":select 'nested ' || 'ok'", "Enter"]);
+    tmux.wait_for("t:outer", "nested ok");
+    tmux.keys("t:outer", &["q"]);
+    let _ = Command::new("tmux")
+        .args(["-L", &format!("gridpnt-inner-{}", std::process::id()), "kill-server"])
+        .output();
+    let _ = std::fs::remove_dir_all(&home);
+}

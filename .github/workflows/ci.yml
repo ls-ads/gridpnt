@@ -118,6 +118,12 @@ jobs:
               raise SystemExit(f"no Iceberg table at {table}")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
               print(f"GRIDPNT_ICEBERG_TABLE={table}", file=env)
+      - name: Install tmux (DIST-004)
+        if: runner.os != 'Windows'
+        run: |
+          if ! command -v tmux >/dev/null; then
+            if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y tmux; else brew install tmux; fi
+          fi
       - name: Test
         env:
           GRIDPNT_REQUIRE_DUCKDB: '1'
@@ -193,6 +199,9 @@ jobs:
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --release --locked
+      - name: Launch to interactive under 100 ms, release build (PERF-001)
+        if: runner.os == 'Linux'
+        run: cargo test --release --locked --test terminal -- --nocapture --test-threads=1
       - name: Release binary takes no test folder (IFACE-011)
         # Test builds read GRIDPNT_TEST_OWN_FOLDER in place of the person's
         # own folder; a release build must not, so its name must be absent.
