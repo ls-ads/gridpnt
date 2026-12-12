@@ -104,8 +104,14 @@ impl Mssql {
             tls: cfg.tls.clone(),
             read_only_intent: !write_enabled,
         })?;
+        Ok(Self::opened(name, client, cfg, write_enabled))
+    }
+
+    /// The backend over `client`, made as `cfg` says: the one place its
+    /// settings become its state, its statement cost among them.
+    fn opened(name: String, client: Client, cfg: &config::Mssql, write_enabled: bool) -> Self {
         let tls = crate::backend::tls_word(client.encrypted(), cfg.trust_server_certificate);
-        Ok(Mssql {
+        Mssql {
             name,
             client,
             write_enabled,
@@ -113,7 +119,14 @@ impl Mssql {
             cancel_requested: Arc::new(AtomicBool::new(false)),
             statement_cost: crate::backend::billing::of_mssql(cfg),
             tls,
-        })
+        }
+    }
+
+    /// The backend as `cfg` makes it, over a socket that reaches no
+    /// server: for tests of what it decides before anything is sent.
+    #[cfg(test)]
+    pub(crate) fn unconnected(name: String, cfg: &config::Mssql) -> Self {
+        Self::opened(name, Client::unconnected(), cfg, false)
     }
 
     fn list_schemas(&mut self) -> Result<Vec<CatalogNode>> {

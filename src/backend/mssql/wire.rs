@@ -166,6 +166,17 @@ impl Client {
         matches!(self.transport, Transport::Tls(_))
     }
 
+    /// A client over a loopback socket that reaches no server, for tests.
+    #[cfg(test)]
+    pub(crate) fn unconnected() -> Self {
+        let (stream, _) = crate::backend::loopback_socket();
+        Client {
+            transport: Transport::Plain(stream),
+            packet_size: 4096,
+            tx_desc: 0,
+        }
+    }
+
     pub fn connect(cfg: &ConnectConfig) -> Result<Self, String> {
         let (mut host, mut port) = resolve_named_instance(&cfg.host, cfg.port)?;
         let mut login_server = cfg.host.clone();

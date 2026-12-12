@@ -257,6 +257,17 @@ pub enum Warning {
     Load,
 }
 
+/// A socket connected to a loopback listener that is then dropped, so it
+/// reaches no server: what a test gives a wire client to make a backend
+/// without one, and the address it was connected to.
+#[cfg(test)]
+pub(crate) fn loopback_socket() -> (std::net::TcpStream, std::net::SocketAddr) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let addr = listener.local_addr().expect("its address");
+    let stream = std::net::TcpStream::connect(addr).expect("a loopback connection");
+    (stream, addr)
+}
+
 /// Stops whatever the backend is currently running. Safe to call from any
 /// thread, and harmless when nothing is running.
 pub type Cancel = Box<dyn Fn() + Send + Sync>;
@@ -386,6 +397,15 @@ pub trait Backend: Send {
     /// statement is sent (SAFE-008, IFACE-015). `None` where statements are
     /// free, or paid for by capacity that runs whether gridpnt asks or not.
     fn statement_cost(&self) -> Option<billing::Cost> {
+        None
+    }
+
+    /// The warning this backend gives of its own accord before a statement
+    /// that costs money, whatever the person's `billed` says: before every
+    /// query (CloudWatch Logs Insights), or before one that would start a
+    /// stopped warehouse (Snowflake, Databricks). `status` reports it, so
+    /// what it says is what the gate does (SAFE-008).
+    fn warns_of_cost(&self) -> Option<billing::Warns> {
         None
     }
 

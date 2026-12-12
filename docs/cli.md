@@ -209,7 +209,8 @@ That is why an agent should be given `gridpnt mcp`, not a shell.
 commas (`id,email`). `--limit` is 100 unless set and at most 500 for
 `catalog list` and `proposal list`, 50 and at most 200 for `catalog search`; a page ends with
 a `next_cursor` to pass back as `--cursor`. `--refresh` reads from the
-database instead of the catalog cache. `--yes` goes ahead with a statement
+database instead of the catalog cache; on a recognised billed service a
+refresh of what the cache holds also needs `--yes`. `--yes` goes ahead with a statement
 the database warns about, such as one that starts a stopped warehouse;
 without it such a statement does not run. On a service that bills each
 document read (Firestore, Cosmos DB, DynamoDB, Azure Table storage, the
@@ -250,7 +251,10 @@ status, and `billed`: `yes` for a recognised billed service or
 `billed = on`, `no` for your own host, `billed = off` or a type no billed
 service speaks, and `unknown` for a type a billed service speaks on a
 remote host gridpnt does not recognise, which an agent cannot query
-without the `spend` power until you mark it `billed = off`. Without `TARGET` it covers every connection. With `--json` it
+without the `spend` power until you mark it `billed = off`. CloudWatch
+Logs Insights is `yes` whatever `billed` says, since its backend warns
+before every query, and Snowflake and Databricks say `when a warehouse
+starts`: what `status` says is what the gate does. Without `TARGET` it covers every connection. With `--json` it
 prints what the MCP tool `status` returns; an agent gets its own powers
 there, and you, at the command line, hold them all.
 ### `gridpnt erd show`
@@ -334,7 +338,7 @@ read each setting; each database's page in the
 | `--pin LIST` | The only parts of the catalog to list, separated by commas. Most network databases. |
 | `--write on\|off` | Write mode in the grid, for the SQL databases that offer it. Off unless set. |
 | `--allow LIST` | The powers `gridpnt mcp` may grant an agent here, the whole list: `content`, `queries`, `spend`, separated by commas, or `none`. |
-| `--billed on\|off` | `off` says this connection bills nothing by the statement, so an agent's statements there need no `spend` power (see [AI agents](agents.md)). On a connection where an agent is allowed anything, `off` asks you to type the connection's name at a terminal. `on` says each statement is billed whatever the host, so a billed service reached by a private address or an internal name asks for `--yes` here, and for `spend` and `confirm: true` from an agent; it needs nothing typed. Unset, only a recognised billed service asks at the command line. `config list` shows `billed=on` or `billed=off` when set. |
+| `--billed on\|off` | `off` says this connection bills nothing by the statement, so an agent's statements there need no `spend` power (see [AI agents](agents.md)). On a connection where an agent is allowed anything, any change that lowers the gate (`on` to unset, `on` to `off`, unset to `off`, here or in `config edit`) asks you to type the connection's name at a terminal. `on` says each statement is billed whatever the host, so a billed service reached by a private address or an internal name asks for `--yes` here, and for `spend` and `confirm: true` from an agent; it needs nothing typed. Unset, only a recognised billed service asks at the command line. `config list` shows `billed=on` or `billed=off` when set. |
 | `--audit-statements placeholders\|full` | How the audit log keeps this connection's statements: with each value written in them as `?` (the default), or whole. `full` asks you to type the connection's name at a terminal. |
 | `--proxy URL` | The `http://` or `https://` proxy for this connection's HTTP traffic, in place of the one `HTTPS_PROXY` and the like name. A connection with an allowance uses this one or none. See [Proxies](connections.md#proxies). |
 | `-f`, `--force` | Replace an existing connection without asking. Takes no value. |

@@ -100,7 +100,7 @@ const REFRESH: Param = Param {
     required: false,
     non_empty: false,
     positional: false,
-    description: "Read again from the database instead of the catalog cache.",
+    description: "Read again from the database instead of the catalog cache. On a connection that is billed, or may be, a refresh of what the cache holds also needs the spend power and confirm.",
 };
 
 /// Going ahead with something the database warned about: what costs money

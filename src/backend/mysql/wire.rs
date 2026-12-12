@@ -164,6 +164,33 @@ impl Client {
 }
 
 impl Client {
+    /// A client over a loopback socket that reaches no server, for tests.
+    #[cfg(test)]
+    pub(crate) fn unconnected() -> Self {
+        let (stream, addr) = crate::backend::loopback_socket();
+        Client {
+            stream: BufReader::new(Transport::Plain(stream)),
+            connection_id: 0,
+            server_version: String::new(),
+            kill_cfg: ConnectConfig {
+                host: addr.ip().to_string(),
+                port: addr.port(),
+                database: None,
+                user: String::new(),
+                password: None,
+                sslmode: SslMode::Disable,
+                sslcert: None,
+                sslkey: None,
+                trust_server_certificate: false,
+                tls: TlsTrust::default(),
+            },
+            legacy_tx_read_only: false,
+            supports_tx_read_only: true,
+            supports_sql_select_limit: true,
+            poisoned: false,
+        }
+    }
+
     pub fn connect(cfg: &ConnectConfig) -> Result<Self, String> {
         let mut client = Self::connect_raw(cfg, CONNECT_TIMEOUT)?;
         // Enforce engine-level read-only default at rest for every session. (SAFE-004)

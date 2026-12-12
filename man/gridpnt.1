@@ -189,11 +189,11 @@ So does
 which keeps whole statements, values included, in the audit log; by
 default each value written in a statement is logged as
 .BR ? .
-So does
-.B \-\-billed off
-on a connection where an agent is allowed anything: it says the
-connection bills nothing by the statement, so an agent's statements there
-need no spend power.
+So does any
+.B \-\-billed
+change that lowers the spend gate on a connection where an agent is
+allowed anything (on to unset, on to off, unset to off): each lets an
+agent's statements there run with less asked.
 .B \-\-allow
 is refused when
 .I connections.ini

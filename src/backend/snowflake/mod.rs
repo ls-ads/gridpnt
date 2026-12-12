@@ -728,6 +728,12 @@ impl Backend for Snowflake {
         self.execute_statement(sql, limits, true)
     }
 
+    /// A statement that would start a stopped warehouse is refused once
+    /// with a warning first.
+    fn warns_of_cost(&self) -> Option<crate::backend::billing::Warns> {
+        Some(crate::backend::billing::Warns::WarehouseStart)
+    }
+
     fn canceller(&self) -> Cancel {
         let client = Arc::clone(&self.client);
         let running = Arc::clone(&self.running);

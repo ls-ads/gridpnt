@@ -423,7 +423,7 @@ fn print_status(args: &[String]) -> Result<ExitCode, Failure> {
             },
             server_read_only_off: cache.server_read_only_off(),
             tls: gridpnt::status::tls(connection.tls, None, &cache),
-            billed: billing::word(billing::as_set(connection.billed, billing::of_kind(&connection.kind))),
+            billed: billing::status_word(connection.billed, &connection.kind),
             cache: &cache,
             review: &review,
         }));

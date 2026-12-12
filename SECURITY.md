@@ -58,15 +58,20 @@ replacement for database access controls:
   Redis, libSQL) is taken to be billed, for an agent, unless its host is
   plainly the person's own (this machine, a private address, a local name),
   since the services' host names change; the person says otherwise with
-  `billed = off`, which on an allowed connection needs the name typed at a
-  terminal. At the command line only a recognised billed service asks for
+  `billed = off`. On an allowed connection any change that lowers the
+  gate (`on` to unset, `on` to `off`, unset to `off`, by `config set` or
+  `config edit`) needs the name typed at a terminal. At the command line only a recognised billed service asks for
   `--yes`. A billed service reached by a private address or an internal
   name is not recognised, and counts as the person's own: mark it
   `billed = on`, and it is gated as a recognised one is. A Snowflake warehouse whose state cannot be told is warned
   about as a suspended one is. Listing the names in the catalog (tables,
-  collections, keys) is not confirmed: those are metadata calls, which
-  these services bill at metadata rates, and a Redis listing sends at most
-  1,100 commands in all. See [AI agents](docs/agents.md).
+  collections, keys) the first time, or from the cache, is not confirmed:
+  those are metadata calls, which these services bill at metadata rates,
+  and a Redis listing sends at most 1,100 commands in all. Refreshing a
+  listing on a billed or may-be-billed connection, which an agent could
+  repeat at will, needs the `spend` power and `confirm: true` as a
+  statement does. `gridpnt status` says what the gate will do for each
+  connection. See [AI agents](docs/agents.md).
 - **An allowance is bound to the database its definition names.** A
   project's MCP configuration can set the environment of the `gridpnt mcp`
   it starts, so for a connection that allows an agent any power:
@@ -80,6 +85,10 @@ replacement for database access controls:
   - HTTP traffic goes through the proxy the definition names in `proxy`,
     or none. `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` (either
     case) are ignored, and programs gridpnt starts get none of them.
+    This is for `gridpnt mcp` only: the grid, the command line and the
+    language server are the person's own use, and follow the person's own
+    proxy environment, unless the definition names a `proxy`, which they
+    then use.
     One proxy serves the whole process, since some HTTP clients are built
     later, at a token refresh: the language server, which can open several
     connections, refuses a second one that names a different proxy.

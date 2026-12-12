@@ -332,6 +332,28 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`gridpnt status` says what the spend gate will do** (SAFE-008,
+  IFACE-024): CloudWatch Logs Insights is `billed: yes`, whatever `billed`
+  says, since every query is refused until confirmed with the spend power,
+  and Snowflake and Databricks say `billed: when a warehouse starts`. A
+  test now builds each backend from the same definition and compares its
+  gate with `status`, PostgreSQL, MySQL and SQL Server included.
+- **Lowering the spend gate on an allowed connection needs its name typed**
+  (SAFE-008, IFACE-009, IFACE-015): `billed` from `on` to unset, `on` to
+  `off`, or unset to `off`, through `config set` or `config edit`; before,
+  only a change to `off` asked.
+- **A catalog refresh on a billed connection is gated** (SAFE-008,
+  IFACE-015): `list_catalog` and `show_table` with `refresh` on a
+  connection that is billed, or may be, need the spend power and
+  `confirm: true` from an agent (`--yes` from the person for a recognised
+  billed service) before the listing is sent again. The first listing and
+  the cached one need nothing.
+- SECURITY.md says the grid, the command line and the language server
+  follow the person's own proxy environment, which `gridpnt mcp` on an
+  allowed connection ignores (IFACE-023). Tests hold the environment label
+  to the header row (SAFE-007) and show, for PostgreSQL, DuckDB,
+  ClickHouse, Snowflake and Db2, that the stored function list drops a
+  user-defined function's description and keeps a built-in's (CAT-003).
 - A server certificate the operating system's trust store refuses is reported as a certificate failure, to the person and to an agent, from every HTTP backend; Trino no longer takes it for a network failure and retries it.
 - **The audit log keeps no literal a dialect writes its own way**
   (AGENT-006, IFACE-020): a statement keeps its shape with `?` for each

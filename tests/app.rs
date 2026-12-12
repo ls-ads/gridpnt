@@ -1546,18 +1546,17 @@ fn the_catalog_copies_a_qualified_name_or_a_select_skeleton() {
     assert_eq!(app.take_clipboard().as_deref(), Some("analytics.sales.orders.id"));
 }
 
-/// The connection's environment label is on screen in read-only and in
-/// write mode, under every overlay, while a prompt is open, and on a
-/// terminal 40 columns wide even when the footer is full of other badges
+/// The connection's environment label is in the header row in read-only
+/// and in write mode, under every overlay, while a prompt is open, and on
+/// a terminal 40 columns wide even when the footer is full of other badges
 /// (SAFE-007).
 #[test]
 fn the_environment_label_is_always_visible() {
     use gridpnt::review::ReviewStore;
-    // Outside the panes: the header row or the footer, never only inside
-    // an overlay.
+    // In the header row, above every pane, overlay and prompt: never only
+    // in the footer, which a prompt takes over, nor inside an overlay.
     fn env_shown(s: &mut Session) -> bool {
-        let screen = s.screen();
-        screen[0].contains("PROD") || screen.last().unwrap().contains("PROD")
+        s.screen()[0].contains("PROD")
     }
     fn every_state(s: &mut Session, write: bool) {
         assert!(env_shown(s), "at rest:\n{}", s.screen().join("\n"));
