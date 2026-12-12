@@ -225,14 +225,18 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --release --locked --test terminal -- --nocapture --test-threads=1
       - name: Release binary takes no test folder (IFACE-011)
-        # Test builds read GRIDPNT_TEST_OWN_FOLDER in place of the person's
-        # own folder; a release build must not, so its name must be absent.
+        # Test builds read GRIDPNT_TEST_OWN_FOLDER and GRIDPNT_TEST_OWN_HOME
+        # in place of the person's own folder and home; a release build must
+        # not, so their names must be absent (tests/standing_rules.rs checks
+        # this list against the source).
         shell: bash
         run: |
-          if grep -q -a GRIDPNT_TEST_OWN_FOLDER "./${{ matrix.binary }}"; then
-            echo "the release binary reads GRIDPNT_TEST_OWN_FOLDER"
-            exit 1
-          fi
+          for name in GRIDPNT_TEST_OWN_FOLDER GRIDPNT_TEST_OWN_HOME; do
+            if grep -q -a "$name" "./${{ matrix.binary }}"; then
+              echo "the release binary reads $name"
+              exit 1
+            fi
+          done
       - name: Smoke check release binary
         run: ./${{ matrix.binary }} --version
       - name: Upload binary

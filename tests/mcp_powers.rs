@@ -309,3 +309,110 @@ fn a_replaced_setting_starts_the_server_and_every_tool_names_the_fix() {
     }
     assert!(!stdout.contains("CANARY_REPLACED_SETTING"));
 }
+
+/// Only `allow` grants a power: a connection carrying every other setting
+/// gridpnt knows, each set as permissively as it can be, allows an agent
+/// nothing, read straight from the file or end to end. Another setting
+/// can only narrow a grant: `billed = on` makes a granted spend power ask
+/// for confirmation on each statement (IFACE-012).
+#[test]
+fn no_setting_but_allow_grants_a_power_and_another_can_narrow_one() {
+    let home = Dir::new("only-allow");
+    let own = home.0.join("own");
+    fs::create_dir_all(&own).unwrap();
+    let db = home.0.join("shop.db");
+    database(&db, "kept");
+    let path = db.display().to_string().replace('\\', "/");
+    let every = gridpnt::config::Powers {
+        content: true,
+        queries: true,
+        spend: true,
+    };
+
+    // Every setting `gridpnt config set` writes, but `allow`.
+    let mut section = format!("[shop]\ntype = sqlite\npath = {path}\n");
+    for (_, key) in gridpnt::config_cli::add_flags() {
+        if !["type", "path", "allow"].contains(key) {
+            section.push_str(&format!("{key} = on\n"));
+        }
+    }
+    let file = own.join("connections.ini");
+    fs::write(&file, &section).unwrap();
+    for power in ["content", "queries", "spend"] {
+        let asked = gridpnt::config::Powers::parse(power).unwrap();
+        let refused = gridpnt::config::grant(&asked, &file, "shop").unwrap_err();
+        assert!(refused.contains(&format!("--allow-{power}")), "{refused}");
+    }
+    assert!(gridpnt::config::grant(&every, &file, "shop").is_err());
+
+    // End to end, with the settings a SQLite connection reads, each at its
+    // most open: writes on, unbilled, whole statements kept, a label.
+    fs::write(
+        &file,
+        format!("[shop]\ntype = sqlite\npath = {path}\nwrite = on\nbilled = off\naudit_statements = full\nenv = dev\n"),
+    )
+    .unwrap();
+    for flag in ["--allow-content", "--allow-queries", "--allow-spend"] {
+        let (out, _) = query_reply(&home.0, &own, &[flag]);
+        assert!(!out.status.success(), "{flag} was granted without `allow`");
+        assert!(stderr(&out).contains("is not allowed for [shop]"), "{}", stderr(&out));
+    }
+
+    // Narrowing: every power allowed and granted, but the person says each
+    // statement is billed, so a statement needs confirming.
+    fs::write(
+        &file,
+        format!("[shop]\ntype = sqlite\npath = {path}\nallow = content queries spend\nbilled = on\n"),
+    )
+    .unwrap();
+    let flags = ["--allow-content", "--allow-queries", "--allow-spend"];
+    let (out, reply) = query_reply(&home.0, &own, &flags);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(reply.to_string().contains("confirm: true"), "{reply}");
+    // Without `billed = on` the same grant runs it unasked.
+    fs::write(
+        &file,
+        format!("[shop]\ntype = sqlite\npath = {path}\nallow = content queries spend\n"),
+    )
+    .unwrap();
+    let (_, reply) = query_reply(&home.0, &own, &flags);
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+}
+
+/// When the operating system cannot say where the person's own folder is,
+/// `gridpnt mcp` grants nothing: it refuses to start with a power and says
+/// why, and never falls back to APPDATA, HOME or XDG_CONFIG_HOME, where
+/// the decoy allows everything. Without a power it starts as ever
+/// (IFACE-011, IFACE-034). A test build stands for that failure with an
+/// empty GRIDPNT_TEST_OWN_FOLDER.
+#[test]
+fn when_the_system_reports_no_folder_no_power_is_granted_and_it_says_why() {
+    let home = decoy("no-os-folder");
+    let empty = Path::new("");
+    for flag in ["--allow-content", "--allow-queries", "--allow-spend"] {
+        let out = gridpnt_owned(&home.0, Some(empty), &["mcp", "decoy", flag], "");
+        assert!(!out.status.success(), "{flag} was granted with no folder reported");
+        let refused = stderr(&out);
+        assert!(refused.starts_with("gridpnt: no power can be granted"), "{refused}");
+        assert!(
+            refused.contains("the operating system did not say where your own connections.ini is"),
+            "{refused}"
+        );
+        assert!(refused.contains("without --allow- flags"), "{refused}");
+        assert_eq!(refused.lines().count(), 1, "{refused}");
+    }
+    // Setting an allowance is refused the same way.
+    let out = gridpnt_owned(&home.0, Some(empty), &["config", "set", "decoy", "--allow", "none"], "");
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("did not say where your own folder is"),
+        "{}",
+        stderr(&out)
+    );
+
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT 1"}}});
+    let out = gridpnt_owned(&home.0, Some(empty), &["mcp", "decoy"], &format!("{request}\n"));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("needs --allow-queries"));
+}

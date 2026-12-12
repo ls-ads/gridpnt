@@ -292,9 +292,10 @@ pub fn run_at(
     };
 
     let sub = args.first().map(String::as_str);
-    // `gridpnt config set --help` and the like show the same help as
-    // `gridpnt config --help` (convention §3).
-    if matches!(args.get(1..), Some([flag]) if flag == "--help" || flag == "-h") {
+    // `gridpnt config set --help`, `gridpnt config show NAME -h` and the
+    // like show the same help as `gridpnt config --help`, wherever the
+    // flag comes (convention §3).
+    if args.iter().skip(1).any(|arg| arg == "--help" || arg == "-h") {
         return writeln!(out, "{}", config_usage()).map_err(|e| e.to_string());
     }
     match sub {
@@ -303,15 +304,19 @@ pub fn run_at(
         Some("path") => writeln!(out, "{}", path.display()).map_err(|e| e.to_string()),
         Some("list") => cmd_list(&path, out),
         Some("show") => {
+            // A flag is not a name (`config show --json`).
             let [_, name] = args else {
                 return Err("usage: gridpnt config show <connection>".into());
             };
+            if name.starts_with('-') {
+                return Err("usage: gridpnt config show <connection>".into());
+            }
             cmd_show(&path, name, out)
         }
         Some("remove") => cmd_remove(&path, &args[1..], input, out, terminal),
         Some("check") => match args {
             [_] => cmd_check(&path, None, out),
-            [_, name] => cmd_check(&path, Some(name), out),
+            [_, name] if !name.starts_with('-') => cmd_check(&path, Some(name), out),
             _ => Err("usage: gridpnt config check [<connection>]".into()),
         },
         Some("edit") => cmd_edit(&path, input, out, terminal),
@@ -327,9 +332,9 @@ pub fn run_at(
             };
             Err(format!("usage: `gridpnt config {old}` is now `gridpnt config {new}`"))
         }
+        // One line, as every error is (IFACE-022); the help says the rest.
         Some(other) => Err(format!(
-            "unknown `gridpnt config` subcommand `{other}`\n\n{}",
-            config_usage()
+            "unknown `gridpnt config` subcommand `{other}`; see gridpnt config --help"
         )),
     }
 }
@@ -765,7 +770,7 @@ fn parse_add_args(args: &[String]) -> Result<AddFlags, String> {
                 None => {
                     let next = args
                         .get(i + 1)
-                        .ok_or_else(|| format!("flag `--{flag_name}` requires a value"))?;
+                        .ok_or_else(|| format!("usage: flag `--{flag_name}` requires a value"))?;
                     i += 2;
                     next.clone()
                 }

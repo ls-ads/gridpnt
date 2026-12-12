@@ -1738,3 +1738,246 @@ fn every_command_is_reachable_by_a_key() {
         }
     }
 }
+
+/// Which theme `changing_colours` gives: the default until a test moves it.
+static COLOURS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn changing_colours() -> (Theme, Option<String>) {
+    match COLOURS.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => (Theme::default(), None),
+        _ => (Theme::by_name("nord").unwrap(), None),
+    }
+}
+
+/// `Ctrl-l` reads the colours again, so a theme changed meanwhile is drawn,
+/// and with the review queue open reads the queue again; `R` asks the
+/// worker to read the catalog again from the database (IFACE-030).
+#[test]
+fn ctrl_l_rereads_colours_and_the_queue_and_r_reloads_the_catalog() {
+    use gridpnt::review::ReviewStore;
+    let state = std::env::temp_dir().join(format!("gridpnt-app-ctrl-l-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state);
+    let store = ReviewStore::in_dir(state.clone());
+    let mut s = Session::new(3);
+    s.app = App::new("testdb".into(), None)
+        .with_theme_source(changing_colours)
+        .with_review_store(store.clone());
+    s.settle();
+    let badge = |s: &mut Session| {
+        s.screen();
+        s.terminal.backend().buffer()[(1, 0)].bg
+    };
+    assert_eq!(badge(&mut s), Theme::default().mauve);
+    COLOURS.store(1, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(badge(&mut s), Theme::default().mauve, "nothing re-read unasked");
+    s.ctrl('l');
+    assert_eq!(badge(&mut s), Theme::by_name("nord").unwrap().mauve);
+
+    s.keys("gt");
+    assert!(!s.shows("SELECT 42"));
+    store
+        .propose("testdb", "SELECT 42", "read", false, Some("meanwhile".into()))
+        .unwrap();
+    assert!(!s.shows("SELECT 42"), "nothing re-read unasked");
+    s.ctrl('l');
+    assert!(s.shows("SELECT 42"), "{}", s.screen().join("\n"));
+    let _ = std::fs::remove_dir_all(&state);
+
+    // `R` on the catalog asks the database again.
+    let mut s = Session::new(3);
+    s.app.on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE));
+    let asked = s.app.take_requests();
+    assert!(
+        asked
+            .iter()
+            .any(|request| matches!(request, Request::Children { refresh: true, .. })),
+        "{asked:?}"
+    );
+}
+
+/// The review queue shows each time as `YYYY-MM-DD HH:MM:SS` (IFACE-032).
+#[test]
+fn the_review_queue_shows_times_as_text() {
+    use gridpnt::audit::{AuditEntry, AuditLog};
+    use gridpnt::review::ReviewStore;
+    let state = std::env::temp_dir().join(format!("gridpnt-app-review-time-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state);
+    AuditLog::at(state.join("audit.jsonl"))
+        .append(&AuditEntry {
+            time: "2026-11-29T10:04:05Z".into(),
+            actor: "mcp:test".into(),
+            connection: "testdb".into(),
+            tool: "run_query",
+            statement: "SELECT 1".into(),
+            classification: "read",
+            row_count: Some(1),
+            truncated: false,
+            elapsed_ms: 1,
+            outcome: "ok",
+            error: None,
+        })
+        .unwrap();
+    let mut s = Session::new(0);
+    s.app = App::new("testdb".into(), None).with_review_store(ReviewStore::in_dir(state.clone()));
+    s.settle();
+    s.keys("gt");
+    assert!(s.shows("2026-11-29 10:04:05"), "{}", s.screen().join("\n"));
+    assert!(!s.shows("2026-11-29T10:04:05Z"));
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// With nothing else to say, the footer shows key hints for the pane in
+/// focus, taken from the key table (IFACE-036).
+#[test]
+fn the_footer_shows_key_hints_when_it_has_nothing_else_to_say() {
+    let mut s = Session::new(3);
+    let footer = s.status();
+    for hint in ["? keys", ": query", "/ search", "q quit"] {
+        assert!(footer.contains(hint), "{footer}");
+    }
+    // A message takes their place, and a prompt takes the footer.
+    s.keys(":select nope\n");
+    assert!(!s.status().contains("? keys"), "{}", s.status());
+    s.keys(":sel");
+    assert!(s.status().contains(":sel"), "{}", s.status());
+}
+
+/// Every command in the key table is presentation (moving, sorting,
+/// filtering, inspecting or copying what is on screen), one of the
+/// operations the command line has, or the write confirmed by the
+/// connection's typed name; the grid offers nothing else (IFACE-037).
+#[test]
+fn every_grid_command_is_presentation_an_operation_or_the_typed_write() {
+    use gridpnt::operations::OPERATIONS;
+    enum Class {
+        Presentation,
+        /// The operation's tool name in the table; the command line has it.
+        Operation(&'static str),
+        TypedWrite,
+    }
+    // A match with no catch-all, so a new command must be classed here.
+    let class = |pane: Pane, command: Command| -> Class {
+        use Class::*;
+        match command {
+            Command::Down
+            | Command::Up
+            | Command::HalfDown
+            | Command::HalfUp
+            | Command::Top
+            | Command::Bottom
+            | Command::Quit
+            | Command::CancelOrQuit
+            | Command::Help
+            | Command::SearchPrompt
+            | Command::NextMatch
+            | Command::PrevMatch
+            | Command::OtherPane
+            | Command::CatalogPane
+            | Command::ResultPane
+            | Command::NextView
+            | Command::PrevView
+            | Command::StatusNote
+            | Command::Shut
+            | Command::Copy
+            | Command::ColLeft
+            | Command::ColRight
+            | Command::FirstCol
+            | Command::LastCol
+            | Command::Inspect
+            | Command::CopyColumnName
+            | Command::Select
+            | Command::EndSelection
+            | Command::Sort
+            | Command::Filter
+            | Command::ClearFilter
+            | Command::Close
+            | Command::Leave
+            | Command::Backspace
+            | Command::DeleteWord
+            | Command::Clear
+            | Command::Editor
+            // Puts a proposal's statement at the prompt.
+            | Command::Edit => Presentation,
+            // Redraws and re-reads gridpnt's own files on this machine.
+            Command::Refresh => Presentation,
+            // Copies a row of what is on screen; in the catalog, a SELECT
+            // naming the table's columns, which `table show` gives.
+            Command::CopyMore if pane == Pane::Result => Presentation,
+            Command::CopyMore => Operation("show_table"),
+            Command::Open => Operation("list_catalog"),
+            Command::Reload if pane == Pane::Review => Operation("list_proposals"),
+            Command::Reload => Operation("list_catalog"),
+            Command::Preview => Operation("run_query"),
+            Command::Erd => Operation("show_erd"),
+            // `:` runs a query; `:w FILE` writes what is on screen to a
+            // file, which is copying it.
+            Command::QueryPrompt => Operation("run_query"),
+            Command::OpenReview => Operation("list_proposals"),
+            Command::Run => Operation("apply_proposal"),
+            Command::Reject => Operation("reject_proposal"),
+            Command::Submit if pane == Pane::Confirm => TypedWrite,
+            Command::Submit => Operation("run_query"),
+        }
+    };
+    let mut seen = 0;
+    for binding in BINDINGS {
+        for &pane in binding.panes {
+            seen += 1;
+            match class(pane, binding.command) {
+                Class::Presentation => {}
+                Class::Operation(tool) => assert!(
+                    OPERATIONS.iter().any(|op| op.tool == tool),
+                    "{:?} in the {} pane is `{tool}`, which the command line lacks",
+                    binding.command,
+                    pane.name()
+                ),
+                Class::TypedWrite => assert_eq!(pane, Pane::Confirm, "{:?}", binding.command),
+            }
+        }
+    }
+    assert!(seen >= Command::ALL.len());
+}
+
+/// A bad `colors.ini`, read from gridpnt's own folder by `theme::load`, the
+/// loader the grid starts with, falls back to the default colours and says
+/// so in the footer (IFACE-036). The folder comes from `GRIDPNT_HOME`, so
+/// the test runs itself again as a child process with it set.
+#[test]
+fn a_bad_colors_file_read_by_the_grid_falls_back_and_says_so() {
+    const CHILD: &str = "GRIDPNT_TEST_COLORS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = std::env::temp_dir().join(format!("gridpnt-app-colors-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("colors.ini"), "theme = nord\nmauve = not-a-colour\n").unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "a_bad_colors_file_read_by_the_grid_falls_back_and_says_so",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("GRIDPNT_HOME", &dir)
+            .env("COLORTERM", "truecolor")
+            .env_remove("NO_COLOR")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    let mut s = Session::new(0);
+    s.terminal = Terminal::new(TestBackend::new(300, 12)).unwrap();
+    s.app = App::new("testdb".into(), None).with_theme_source(gridpnt::tui::theme::load);
+    s.settle();
+    let footer = s.status();
+    assert!(footer.contains("colors.ini"), "{footer}");
+    assert!(footer.contains("using the default colours"), "{footer}");
+    // The default theme, not the one the bad file named.
+    assert_eq!(s.terminal.backend().buffer()[(1, 0)].bg, Theme::default().mauve);
+}

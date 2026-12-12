@@ -3605,3 +3605,54 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod person_limit_tests {
+    use super::*;
+    use crate::backend::{Cancel, Limits};
+    use std::sync::{Arc, Mutex};
+
+    /// Answers every statement with no rows, noting the limits it was
+    /// given.
+    struct NotesLimits(Arc<Mutex<Vec<Limits>>>);
+
+    impl Backend for NotesLimits {
+        fn label(&self) -> String {
+            "limits".into()
+        }
+        fn children(&mut self, _path: &[String]) -> crate::backend::Result<Vec<CatalogNode>> {
+            Ok(Vec::new())
+        }
+        fn relation_sql(&self, _path: &[String]) -> Option<String> {
+            None
+        }
+        fn query(&mut self, _sql: &str, limits: &Limits) -> crate::backend::Result<ResultSet> {
+            self.0.lock().unwrap().push(*limits);
+            Ok(ResultSet::default())
+        }
+        fn canceller(&self) -> Cancel {
+            Box::new(|| {})
+        }
+    }
+
+    /// `gridpnt query run` hands the database the grid's own limits, the
+    /// row cap and the timeout after which a slow statement is cancelled,
+    /// as the grid's `exec::run` does (IFACE-004). Each backend's tests show
+    /// it stops a statement at the timeout it is given.
+    #[test]
+    fn the_persons_query_runs_under_the_grids_row_cap_and_timeout() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut person = AgentSession::with_cache(
+            Box::new(NotesLimits(Arc::clone(&seen))),
+            "limits".into(),
+            None,
+            AgentPolicy::default(),
+            CatalogCache::default(),
+            AuditLog::disabled(),
+        )
+        .as_the_person();
+        person.run_query("SELECT 1").unwrap();
+        assert_eq!(*seen.lock().unwrap(), [exec::LIMITS]);
+        assert_eq!(exec::LIMITS.timeout, exec::TIMEOUT);
+    }
+}

@@ -1411,7 +1411,7 @@ impl App {
             let colour = if *is_error { self.theme.red } else { self.theme.subtext };
             return Some((std::borrow::Cow::Borrowed(message.as_str()), Style::new().fg(colour)));
         }
-        match self.focus {
+        let said = match self.focus {
             Focus::Catalog => self
                 .catalog
                 .current_comment()
@@ -1425,7 +1425,15 @@ impl App {
                     )
                 })
             }
-        }
+        };
+        // With nothing else to say, the footer says which keys to start
+        // with (IFACE-036).
+        said.or_else(|| {
+            Some((
+                std::borrow::Cow::Owned(keys::hints(self.focused_pane())),
+                Style::new().fg(self.theme.overlay),
+            ))
+        })
     }
 }
 

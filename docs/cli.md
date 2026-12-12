@@ -207,7 +207,7 @@ That is why an agent should be given `gridpnt mcp`, not a shell.
 
 `PATH` is written with dots (`main.sales.orders`) and `COLUMNS` with
 commas (`id,email`). `--limit` is 100 unless set and at most 500 for
-`catalog list` and `proposal list`, 50 and at most 200 for `catalog search`; a page ends with
+`catalog list` and `proposal list`, 50 unless set and at most 200 for `catalog search`; a page ends with
 a `next_cursor` to pass back as `--cursor`. `--refresh` reads from the
 database instead of the catalog cache. `--yes` goes ahead with a statement
 the database warns about, such as one that starts a stopped warehouse;

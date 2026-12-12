@@ -3023,3 +3023,164 @@ fn billed_on_needs_nothing_typed_and_config_list_shows_it() {
     let listed = call(cfg.clone(), &["list"], "").unwrap();
     assert!(listed.contains("billed=off"), "{listed}");
 }
+
+/// A stand-in editor in `dir`'s own `bin` folder that replaces the file it
+/// is given with `edited`. It runs nothing of the person's: a `.cmd` using
+/// cmd's own `copy` on Windows, `/bin/cp` named in full elsewhere.
+fn stand_in_editor(dir: &Path, edited: &Path) -> PathBuf {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    if cfg!(windows) {
+        let script = bin.join("editor.cmd");
+        fs::write(&script, format!("@copy /y \"{}\" \"%~1\" >nul\r\n", edited.display())).unwrap();
+        script
+    } else {
+        let script = bin.join("editor");
+        fs::write(&script, format!("#!/bin/sh\n/bin/cp '{}' \"$1\"\n", edited.display())).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        script
+    }
+}
+
+/// `command` with PATH holding only `dir`'s `bin` folder and every folder a
+/// program reads settings from inside `dir`.
+fn isolated(command: &mut Command, dir: &Path) {
+    command.env("PATH", dir.join("bin"));
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+    ] {
+        command.env(key, dir);
+    }
+    command.env_remove("GRIDPNT_HOME").env_remove("EDITOR");
+}
+
+/// A `config edit` that leaves a valid file saves it, replacing the old
+/// one, and says it checked it (IFACE-009).
+#[test]
+fn a_valid_edit_is_saved() {
+    let dir = Dir::new("editor-saved");
+    let config_dir = dir.0.join("gridpnt");
+    fs::create_dir_all(&config_dir).unwrap();
+    let path = config_dir.join("connections.ini");
+    fs::write(&path, "[shop]\ntype = sqlite\npath = shop.db\n").unwrap();
+    let edited_text = "[shop]\ntype = sqlite\npath = shop.db\nenv = dev\n\n[books]\ntype = sqlite\npath = books.db\n";
+    let edited = dir.0.join("edited.ini");
+    fs::write(&edited, edited_text).unwrap();
+    let editor = stand_in_editor(&dir.0, &edited);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    isolated(&mut command, &dir.0);
+    let result = command
+        .args(["config", "edit"])
+        .env("VISUAL", &editor)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited_text);
+    assert!(String::from_utf8_lossy(&result.stdout).contains("2 connection"));
+    // The draft is gone; only the file itself is left.
+    assert_eq!(fs::read_dir(&config_dir).unwrap().count(), 1);
+}
+
+/// `config set NAME` with no flags asks its questions at a terminal, and
+/// away from one says it would (IFACE-009).
+#[test]
+fn set_with_only_a_name_asks_at_a_terminal() {
+    let dir = Dir::new("cfg-cli-set-asks");
+    fs::create_dir_all(&dir.0).unwrap();
+    let cfg = dir.0.join("connections.ini");
+    let ask = |terminal: bool, answers: &str| {
+        let mut input = Cursor::new(answers.as_bytes());
+        let mut out = Vec::new();
+        let done = run_at(
+            &args(&["set", "shop"]),
+            Some(cfg.clone()),
+            &mut input,
+            &mut out,
+            terminal,
+        );
+        (done, String::from_utf8(out).unwrap())
+    };
+    let (refused, _) = ask(false, "");
+    assert!(refused.unwrap_err().contains("asks its questions at a terminal"));
+    assert!(!cfg.exists());
+
+    // type, path, then env, write and allow left as they are.
+    let (done, asked) = ask(true, "sqlite\nshop.db\n\n\n\n");
+    done.unwrap();
+    assert!(asked.contains("Path to SQLite database file"), "{asked}");
+    assert!(asked.contains("Saved [shop]"), "{asked}");
+    let saved = fs::read_to_string(&cfg).unwrap();
+    assert!(saved.contains("[shop]") && saved.contains("path = shop.db"), "{saved}");
+}
+
+/// `config edit` at a terminal: an edit that allows an agent more is saved
+/// once the connection's name is typed, and not otherwise (IFACE-009). The
+/// editor comes from `VISUAL`, so the test runs itself again as a child
+/// process with it set.
+#[test]
+fn a_widening_edit_is_saved_once_the_name_is_typed_at_a_terminal() {
+    const CHILD: &str = "GRIDPNT_TEST_EDIT_CHILD";
+    // The child is told the parent's folder.
+    let dir = match std::env::var_os(CHILD) {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::temp_dir().join(format!("gridpnt-cfg-edit-terminal-{}", std::process::id())),
+    };
+    let path = dir.join("connections.ini");
+    let clean = "[shop]\ntype = sqlite\npath = shop.db\n";
+    let widened = format!("{clean}allow = queries\n");
+    let edited = dir.join("edited.ini");
+    if std::env::var_os(CHILD).is_none() {
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&edited, &widened).unwrap();
+        let editor = stand_in_editor(&dir, &edited);
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        isolated(&mut command, &dir);
+        let out = command
+            .args([
+                "a_widening_edit_is_saved_once_the_name_is_typed_at_a_terminal",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, &dir)
+            .env("VISUAL", editor)
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    // As if typed at a terminal.
+    let edit = |typed: &str| {
+        let mut input = Cursor::new(typed.as_bytes().to_vec());
+        let mut out = Vec::new();
+        let done = run_at(&args(&["edit"]), Some(path.clone()), &mut input, &mut out, true);
+        (done, String::from_utf8(out).unwrap())
+    };
+    fs::write(&path, clean).unwrap();
+    let (done, asked) = edit("not-shop\n");
+    assert!(done.unwrap_err().contains("did not match"));
+    assert!(asked.contains("Type the connection's name"), "{asked}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), clean, "nothing saved");
+
+    let (done, asked) = edit("shop\n");
+    done.unwrap_or_else(|e| panic!("{e}: {asked}"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), widened);
+}

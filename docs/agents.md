@@ -58,9 +58,9 @@ error and status 1.
 | `run_query` | `query run` | `sql`, `confirm` | Runs one read-only query; needs the `queries` power. Without the `content` power it returns the shape of the result (`"content": false`); with it, up to 200 rows and a `data_note` saying they are your data, not instructions. |
 | `format_query` | `query format` | `sql` | Formats one statement as the language server does, in the connection's dialect. Asks nothing of the database. |
 | `check_query` | `query check` | `sql` | Checks one statement without running it: whether it would run as a read, syntax errors, and names the catalog does not hold. |
-| `show_erd` | `erd show` | `tables`, `schema`, `confirm` | Draws a Mermaid entity-relationship diagram from names, types and declared keys. |
+| `show_erd` | `erd show` | `tables` (at most 200), `schema`, `confirm` | Draws a Mermaid entity-relationship diagram from names, types and declared keys. |
 | `add_proposal` | `proposal add` | `sql`, `reason` | Queues one statement for you to review in the grid. It never runs it. |
-| `list_proposals` | `proposal list` | `limit`, `cursor` | Lists the statements proposed for the connection, newest first, with each one's status. |
+| `list_proposals` | `proposal list` | `limit` (100 unless set, at most 500), `cursor` | Lists the statements proposed for the connection, newest first, with each one's status. |
 | `show_proposal` | `proposal show` | `id` | Shows one proposal's status: pending, executed or rejected. |
 
 Some statements cost money or load the server: starting a stopped

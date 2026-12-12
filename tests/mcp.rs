@@ -697,3 +697,346 @@ fn the_command_line_prints_what_the_tool_returns() {
         assert_eq!(printed, returned, "{tool}");
     }
 }
+
+/// Whether `value` holds a null or an empty string, list or object
+/// anywhere, apart from a page's `items` and `next_cursor` at the top.
+fn holds_an_empty_field(value: &Json, top: bool) -> Option<String> {
+    match value {
+        Json::Object(fields) => fields.iter().find_map(|(key, value)| {
+            let kept = top && (key == "items" || key == "next_cursor");
+            let empty = match value {
+                Json::Null => true,
+                Json::String(text) => text.is_empty(),
+                Json::Array(items) => items.is_empty(),
+                Json::Object(fields) => fields.is_empty(),
+                _ => false,
+            };
+            if empty && !kept {
+                return Some(format!("`{key}` is {value}"));
+            }
+            holds_an_empty_field(value, false)
+        }),
+        Json::Array(items) => items.iter().find_map(|item| holds_an_empty_field(item, false)),
+        _ => None,
+    }
+}
+
+/// Every operation in the table, run by an agent holding every power and
+/// by the person at the command line, gives the same result: `--json`
+/// prints exactly what the tool returns, on one line and nothing else
+/// (IFACE-001, IFACE-005). Each MCP result is one text block of compact
+/// JSON with no null or empty field, `false` and `0` kept, and the data
+/// note where it holds the person's material (IFACE-005). Every operation,
+/// the command line's own included, is in the audit log under its actor,
+/// and no database error text is, even for an agent with the content
+/// power (IFACE-020).
+#[test]
+fn every_operation_answers_alike_on_both_faces_and_is_recorded() {
+    use std::process::{Command, Stdio};
+
+    let dir = Dir::new("mcp-every-operation");
+    // gridpnt's files, and the person's own folder, are both `home`.
+    let home = dir.0.join("home");
+    let own_home = dir.0.join("own-home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&own_home).unwrap();
+    let db = TempDb::new(3);
+    std::fs::write(
+        home.join("connections.ini"),
+        format!(
+            "[shop]\ntype = sqlite\npath = {}\nallow = content queries spend\n",
+            db.path.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    let gridpnt = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+            .args(args)
+            .env("GRIDPNT_HOME", &home)
+            .env("GRIDPNT_TEST_OWN_FOLDER", &home)
+            .env("GRIDPNT_TEST_OWN_HOME", &own_home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let agent = |tool: &str, args: &Json| -> Json {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                             "params": { "name": tool, "arguments": args }});
+        let out = gridpnt(
+            &["mcp", "shop", "--allow-content", "--allow-queries", "--allow-spend"],
+            &format!("{request}\n"),
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            stdout.lines().count(),
+            1,
+            "{tool}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_str::<Json>(&stdout).unwrap()["result"].clone()
+    };
+    let person = |words: &[&str]| -> String {
+        let mut args = words.to_vec();
+        args.push("--json");
+        let out = gridpnt(&args, "");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // Each tool's arguments, and the same as the command line's words. A
+    // tool with no case here fails the test.
+    let sql = "SELECT id, name, score FROM people ORDER BY id";
+    let cases: Vec<(&str, Json, Vec<&str>)> = vec![
+        ("status", json!({}), vec!["status", "shop"]),
+        ("list_catalog", json!({}), vec!["catalog", "list", "shop"]),
+        (
+            "search_catalog",
+            json!({ "pattern": "peo" }),
+            vec!["catalog", "search", "shop", "peo"],
+        ),
+        (
+            "show_table",
+            json!({ "path": ["people"] }),
+            vec!["table", "show", "shop", "people"],
+        ),
+        (
+            "profile_table",
+            json!({ "path": ["people"] }),
+            vec!["table", "profile", "shop", "people"],
+        ),
+        (
+            "check_key",
+            json!({ "path": ["people"], "columns": ["id"] }),
+            vec!["key", "check", "shop", "people", "--columns", "id"],
+        ),
+        (
+            "check_duplicates",
+            json!({ "path": ["people"], "columns": ["age"] }),
+            vec!["duplicates", "check", "shop", "people", "--columns", "age"],
+        ),
+        ("run_query", json!({ "sql": sql }), vec!["query", "run", "shop", sql]),
+        (
+            "format_query",
+            json!({ "sql": "select id,name from people" }),
+            vec!["query", "format", "shop", "select id,name from people"],
+        ),
+        (
+            "check_query",
+            json!({ "sql": "select nope from people" }),
+            vec!["query", "check", "shop", "select nope from people"],
+        ),
+        ("show_erd", json!({}), vec!["erd", "show", "shop"]),
+        (
+            "add_proposal",
+            json!({ "sql": "SELECT 1", "reason": "why" }),
+            vec!["proposal", "add", "shop", "SELECT 1", "--reason", "why"],
+        ),
+        ("list_proposals", json!({}), vec!["proposal", "list", "shop"]),
+    ];
+    let mut covered: Vec<&str> = cases.iter().map(|(tool, _, _)| *tool).collect();
+    covered.push("show_proposal");
+    for op in gridpnt::operations::OPERATIONS
+        .iter()
+        .filter(|op| op.command_only.is_none())
+    {
+        assert!(covered.contains(&op.tool), "no case for {}", op.tool);
+    }
+
+    let mut kept_false_and_zero = (false, false);
+    let mut check = |tool: &str, args: &Json, words: &[&str]| {
+        let result = agent(tool, args);
+        assert_eq!(result["isError"], false, "{tool}: {result}");
+        // One text block of compact JSON.
+        let content = result["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1, "{tool}: {result}");
+        assert_eq!(content[0]["type"], "text");
+        let text = content[0]["text"].as_str().unwrap();
+        let mut returned: Json = serde_json::from_str(text).unwrap();
+        assert_eq!(text, serde_json::to_string(&returned).unwrap(), "{tool}: not compact");
+        if let Some(found) = holds_an_empty_field(&returned, true) {
+            panic!("{tool}: {found} in {returned}");
+        }
+        let shown = returned.to_string();
+        kept_false_and_zero.0 |= shown.contains(":false");
+        kept_false_and_zero.1 |= shown.contains(":0,") || shown.contains(":0}");
+
+        let printed = person(words);
+        assert_eq!(printed.lines().count(), 1, "{tool}: {printed}");
+        let mut printed: Json = serde_json::from_str(&printed).unwrap_or_else(|e| panic!("{tool}: {e}: {printed}"));
+        let answer = returned.clone();
+        if tool == "add_proposal" {
+            // Each face queued a proposal of its own.
+            for value in [&mut returned, &mut printed] {
+                value.as_object_mut().unwrap().remove("proposal_id");
+            }
+        }
+        assert_eq!(printed, returned, "{tool}");
+        answer
+    };
+    let mut first_proposal = String::new();
+    for (tool, args, words) in &cases {
+        let returned = check(tool, args, words);
+        if *tool == "run_query" {
+            // The person's material, with its note.
+            assert_eq!(returned["rows"][0][1], "Ada", "{returned}");
+            assert_eq!(returned["data_note"], gridpnt::privacy::DATA_NOTE);
+        }
+        if *tool == "add_proposal" {
+            first_proposal = returned["proposal_id"].as_str().unwrap().to_string();
+        }
+    }
+    let id = first_proposal.clone();
+    check(
+        "show_proposal",
+        &json!({ "id": id }),
+        &["proposal", "show", "shop", &id],
+    );
+    assert_eq!(kept_false_and_zero, (true, true), "false and 0 are kept");
+
+    // The person's own operations, at no terminal: refused, and recorded.
+    for verb in ["apply", "reject"] {
+        let out = gridpnt(&["proposal", verb, "shop", &first_proposal], "");
+        assert!(!out.status.success(), "{verb}");
+    }
+    // A database error, from each face.
+    let wrong = json!({ "sql": "SELECT nope FROM nowhere" });
+    let refused = agent("run_query", &wrong);
+    assert_eq!(refused["isError"], true);
+    assert!(
+        refused.to_string().contains("no such table"),
+        "the agent holds the content power: {refused}"
+    );
+    let out = gridpnt(&["query", "run", "shop", "SELECT nope FROM nowhere"], "");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no such table"));
+
+    let log = std::fs::read_to_string(home.join("state").join("audit.jsonl")).unwrap();
+    let entries: Vec<Json> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    for op in gridpnt::operations::OPERATIONS {
+        let by = |actor: &str| {
+            entries
+                .iter()
+                .any(|e| e["tool"] == op.tool && e["actor"].as_str().unwrap().starts_with(actor))
+        };
+        assert!(by("cli:"), "the command line's {} is not in the audit log", op.tool);
+        if op.command_only.is_none() {
+            assert!(by("mcp:"), "an agent's {} is not in the audit log", op.tool);
+        }
+    }
+    assert!(
+        !log.contains("no such table"),
+        "a database error reached the audit log:\n{log}"
+    );
+}
+
+/// `initialize` answers each version gridpnt speaks with that version
+/// (IFACE-019).
+#[test]
+fn initialize_answers_each_version_it_speaks_with_that_version() {
+    let dir = Dir::new("mcp-versions");
+    for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+        let (_db, mut session, _) = sqlite_session(0, AgentPolicy::default(), &dir);
+        let replies = exchange(
+            &mut session,
+            &[json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                     "params": { "protocolVersion": version, "capabilities": {} }})],
+        );
+        assert_eq!(replies[0]["result"]["protocolVersion"], version, "{}", replies[0]);
+    }
+}
+
+/// The instructions say what gridpnt is, and name each power as granted
+/// when it is (IFACE-029).
+#[test]
+fn the_instructions_say_what_gridpnt_is_and_which_powers_are_granted() {
+    let dir = Dir::new("mcp-instructions");
+    let instructions = |session: &mut AgentSession| -> String {
+        let replies = exchange(
+            session,
+            &[json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                     "params": { "protocolVersion": "2025-11-25", "capabilities": {} }})],
+        );
+        replies[0]["result"]["instructions"].as_str().unwrap().to_string()
+    };
+    let every = gridpnt::config::Powers {
+        content: true,
+        queries: true,
+        spend: true,
+    };
+    let (_db, session, _) = sqlite_session(0, AgentPolicy::granted(&every), &dir);
+    let mut granted = session.with_spend(true);
+    let text = instructions(&mut granted);
+    assert!(text.starts_with("gridpnt is "), "{text}");
+    for power in ["content granted", "queries granted", "spend granted"] {
+        assert!(text.contains(power), "{text}");
+    }
+    assert!(!text.contains("not granted"), "{text}");
+
+    let (_db, mut none, _) = sqlite_session(0, AgentPolicy::granted(&Default::default()), &dir);
+    let text = instructions(&mut none);
+    assert!(text.starts_with("gridpnt is "), "{text}");
+    for power in ["content not granted", "queries not granted", "spend not granted"] {
+        assert!(text.contains(power), "{text}");
+    }
+}
+
+/// A cursor past the end of a list, carrying the list's own digest, is
+/// refused rather than answered with an empty page, and the last page of a
+/// search says so with `next_cursor: null` (IFACE-028, IFACE-005).
+#[test]
+fn a_cursor_past_the_end_is_refused_and_a_search_ends_with_null() {
+    let dir = Dir::new("mcp-past-the-end");
+    let (_db, mut session, _) = sqlite_session(0, AgentPolicy::default(), &dir);
+    for (tool, args) in [
+        ("list_catalog", json!({ "limit": 1 })),
+        ("search_catalog", json!({ "pattern": "e", "limit": 1 })),
+    ] {
+        let (page, err) = call(&mut session, tool, args.clone());
+        assert!(!err, "{page}");
+        let cursor = page["next_cursor"].as_str().unwrap();
+        let (_, digest) = cursor.split_once('.').unwrap();
+        for start in ["999", "3"] {
+            let mut past = args.clone();
+            past["cursor"] = json!(format!("{start}.{digest}"));
+            let (text, err) = call(&mut session, tool, past);
+            assert!(err, "{tool}: a cursor at {start} gave {text}");
+            assert!(text.as_str().unwrap().contains("does not belong"), "{text}");
+        }
+    }
+    let (last, err) = call(&mut session, "search_catalog", json!({ "pattern": "e", "limit": 200 }));
+    assert!(!err);
+    assert!(!last["items"].as_array().unwrap().is_empty(), "{last}");
+    assert_eq!(last.get("next_cursor"), Some(&Json::Null), "{last}");
+    let (none, _) = call(&mut session, "search_catalog", json!({ "pattern": "zzz" }));
+    assert_eq!(none.get("items"), Some(&json!([])), "{none}");
+    assert_eq!(none.get("next_cursor"), Some(&Json::Null), "{none}");
+}
+
+/// Confirming never lets an agent write: `confirm: true` on a write is
+/// refused as without it, with every power (IFACE-016).
+#[test]
+fn confirming_never_lets_an_agent_write() {
+    let dir = Dir::new("mcp-confirm-write");
+    let every = gridpnt::config::Powers {
+        content: true,
+        queries: true,
+        spend: true,
+    };
+    let (db, session, _) = sqlite_session(0, AgentPolicy::granted(&every), &dir);
+    let mut session = session.with_spend(true);
+    let (text, err) = call(
+        &mut session,
+        "run_query",
+        json!({ "sql": "DELETE FROM people", "confirm": true }),
+    );
+    assert!(
+        err && text.as_str().unwrap().starts_with("refused (read-only)"),
+        "{text}"
+    );
+    let conn = rusqlite::Connection::open(&db.path).unwrap();
+    let count: i64 = conn.query_row("SELECT count(*) FROM people", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 3);
+}
