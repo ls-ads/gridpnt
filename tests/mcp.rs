@@ -643,3 +643,57 @@ fn a_bad_argument_says_what_the_command_line_says() {
     assert_eq!(replies[0]["error"]["code"], -32602);
     assert_eq!(replies[0]["error"]["message"], "there is no tool `nope`");
 }
+
+/// One operation gives one result: what an MCP tool returns is what the
+/// command line prints with `--json`, field for field, for every operation
+/// that asks no power (IFACE-001).
+#[test]
+fn the_command_line_prints_what_the_tool_returns() {
+    let dir = Dir::new("mcp-same-result");
+    let (db, session, _) = sqlite_session(3, AgentPolicy::default(), &dir);
+    // As `gridpnt mcp` opens it: in the connection's dialect.
+    let sqlite = gridpnt::lsp::dialect::by_name("sqlite").unwrap();
+    let mut session = session.with_dialect(sqlite, false);
+    let target = db.path.to_str().unwrap();
+    let cases: [(&str, Json, &[&str]); 6] = [
+        ("list_catalog", json!({}), &["catalog", "list"]),
+        (
+            "search_catalog",
+            json!({ "pattern": "peo" }),
+            &["catalog", "search", "", "peo"],
+        ),
+        (
+            "show_table",
+            json!({ "path": ["people"] }),
+            &["table", "show", "", "people"],
+        ),
+        (
+            "format_query",
+            json!({ "sql": "select id,name from people" }),
+            &["query", "format", "", "select id,name from people"],
+        ),
+        (
+            "check_query",
+            json!({ "sql": "select nope from people" }),
+            &["query", "check", "", "select nope from people"],
+        ),
+        ("show_erd", json!({}), &["erd", "show"]),
+    ];
+    for (tool, args, words) in cases {
+        let (returned, is_error) = call(&mut session, tool, args);
+        assert!(!is_error, "{tool}: {returned}");
+        // The target goes after `NOUN VERB`, before the operation's own words.
+        let mut argv: Vec<&str> = words[..2].to_vec();
+        argv.push(target);
+        argv.extend(words.iter().skip(3));
+        argv.push("--json");
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+            .args(&argv)
+            .env("GRIDPNT_HOME", dir.0.join("home"))
+            .output()
+            .unwrap();
+        let printed: Json = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{tool}: {e}: {}", String::from_utf8_lossy(&out.stderr)));
+        assert_eq!(printed, returned, "{tool}");
+    }
+}

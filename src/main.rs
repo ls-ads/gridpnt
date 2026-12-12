@@ -103,8 +103,9 @@ Keys:
   Ctrl-d Ctrl-u       half page           0 $     first / last column
   l / h  (catalog)    open / close        Enter   preview table
   Tab, Ctrl-w h/l     switch pane         :       run a query
+  gt gT               data / review view  Ctrl-l  redraw
   /  n  N             search              y  Y    copy cell / row
-  Ctrl-c              cancel query        ?       all keys
+  Ctrl-c              cancel, else quit   ?       all keys
   q                   quit";
 
 const INSTALL_USAGE: &str = "\
@@ -613,9 +614,8 @@ fn write_as_the_person(target: &str, sql: &str) -> Result<(), String> {
 
 /// Open a target in the grid.
 fn view(target: &str) -> Result<ExitCode, Failure> {
-    let theme = tui::theme::load()?;
     let opened = open(resolve(target)?, true)?;
-    tui::run(opened.backend, opened.env, opened.write_enabled, theme).map_err(|e| e.to_string())?;
+    tui::run(opened.backend, opened.env, opened.write_enabled).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
 }
 struct Opened {

@@ -7,12 +7,13 @@
 
 mod app;
 mod catalog;
+mod editor;
 mod grid;
 mod text;
 pub mod theme;
 
 use std::io::{self, Write};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -36,10 +37,11 @@ enum Message {
 
 /// Run the interface until the user quits.
 /// `env` is the connection's environment label, if it has one.
-pub fn run(backend: Box<dyn Backend>, env: Option<String>, write_enabled: bool, theme: Theme) -> io::Result<()> {
+pub fn run(backend: Box<dyn Backend>, env: Option<String>, write_enabled: bool) -> io::Result<()> {
     let label = backend.label();
     let language = backend.query_language();
-    let mut app = App::with_theme(label.clone(), env, theme)
+    let mut app = App::new(label.clone(), env)
+        .with_theme_source(theme::load)
         .with_write_enabled(write_enabled)
         .with_language(language)
         .with_review_store(ReviewStore::default_location())
@@ -70,15 +72,19 @@ pub fn run(backend: Box<dyn Backend>, env: Option<String>, write_enabled: bool, 
     // it is put back even if gridpnt panics.
     let mut terminal = ratatui::init();
 
+    // The input thread reads one key at a time and waits for the loop's
+    // go-ahead before the next, so while the person's editor has the
+    // terminal nothing here takes its keys, and nothing polls.
+    let (go, go_ahead) = mpsc::channel::<()>();
     thread::spawn(move || {
         while let Ok(input) = event::read() {
-            if sender.send(Message::Input(input)).is_err() {
+            if sender.send(Message::Input(input)).is_err() || go_ahead.recv().is_err() {
                 break;
             }
         }
     });
 
-    let outcome = main_loop(&mut terminal, &mut app, &worker, &inbox);
+    let outcome = main_loop(&mut terminal, &mut app, &worker, &inbox, &go);
     ratatui::restore();
 
     // Quitting must not leave a read running behind: on a server it costs
@@ -106,6 +112,7 @@ fn main_loop(
     app: &mut App,
     worker: &Worker,
     inbox: &Receiver<Message>,
+    go: &Sender<()>,
 ) -> io::Result<()> {
     loop {
         for request in app.take_requests() {
@@ -120,6 +127,9 @@ fn main_loop(
         if app.quit {
             return Ok(());
         }
+        if app.take_redraw() {
+            terminal.clear()?;
+        }
         terminal.draw(|frame| app.draw(frame))?;
 
         // Sleep until something happens, then handle everything that has
@@ -128,8 +138,22 @@ fn main_loop(
         for message in std::iter::once(first).chain(inbox.try_iter()) {
             match message {
                 // Windows reports key releases too; only presses count.
-                Message::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => app.on_key(key),
-                Message::Input(_) => {} // a resize just needs the redraw
+                Message::Input(event) => {
+                    if let Event::Key(key) = event
+                        && key.kind == KeyEventKind::Press
+                    {
+                        app.on_key(key);
+                    }
+                    // Anything else, such as a resize, just needs the redraw.
+                    if let Some(text) = app.take_edit_request() {
+                        ratatui::restore();
+                        let outcome = editor::edit(&text);
+                        *terminal = ratatui::init();
+                        terminal.clear()?;
+                        app.on_edited(outcome);
+                    }
+                    let _ = go.send(());
+                }
                 Message::Worker(response) => app.on_response(response),
                 Message::Remote(sql) => app.on_remote(sql),
             }

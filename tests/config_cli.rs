@@ -373,6 +373,55 @@ fn editing_the_file_cannot_allow_an_agent_more_unasked() {
     );
     assert_eq!(fs::read_to_string(path).unwrap(), clean);
 }
+/// `config edit` saves nothing when connections.ini changed while the
+/// editor was open, rather than overwrite the other change (IFACE-009).
+#[test]
+fn editing_refuses_when_the_file_changed_meanwhile() {
+    let dir = Dir::new("editor-changed");
+    let config_dir = dir.0.join("gridpnt");
+    fs::create_dir_all(&config_dir).unwrap();
+    let path = config_dir.join("connections.ini");
+    fs::write(&path, "[shop]\ntype = sqlite\npath = shop.db\n").unwrap();
+    let other = "[shop]\ntype = sqlite\npath = other.db\n";
+    fs::write(dir.0.join("other.ini"), other).unwrap();
+    // The "editor" leaves its draft alone, but meanwhile something else
+    // rewrites the real file.
+    let editor = if cfg!(windows) {
+        let script = dir.0.join("changer.cmd");
+        fs::write(
+            &script,
+            "@copy /y \"%~dp0other.ini\" \"%~dp0gridpnt\\connections.ini\" >nul\r\n",
+        )
+        .unwrap();
+        script.display().to_string()
+    } else {
+        let script = dir.0.join("changer.sh");
+        fs::write(
+            &script,
+            "#!/bin/sh\ncp \"$(dirname \"$0\")/other.ini\" \"$(dirname \"$0\")/gridpnt/connections.ini\"\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        script.display().to_string()
+    };
+    let result = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        .args(["config", "edit"])
+        .env("VISUAL", &editor)
+        .env("APPDATA", &dir.0)
+        .env("XDG_CONFIG_HOME", &dir.0)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let refused = String::from_utf8_lossy(&result.stderr);
+    assert!(refused.contains("changed while the editor was open"), "{refused}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), other, "the other change is kept");
+}
+
 #[test]
 fn search_choices_never_offer_writes_and_keep_aws_settings() {
     let dir = Dir::new("search-cli");

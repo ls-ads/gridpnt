@@ -7,6 +7,13 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **The grid's views are numbered** (IFACE-021, IFACE-036): the header shows
+  the gridpnt badge and 1 data (with the pane you are in), 2 review; `gt`,
+  `gT`, `1gt` and `2gt` move between them, and `Shift-Tab` joins `Tab`. `Ctrl-c` quits when
+  nothing is running (IFACE-031); `Ctrl-l` redraws and reads the colours
+  and review queue again (IFACE-030); `Ctrl-e` at `:` edits the statement
+  in your editor (IFACE-038). A bad `colors.ini` no longer stops the grid:
+  it uses the default colours and says why at the bottom.
 - **`gridpnt install mcp-claude-code|mcp-opencode CONNECTION`** (IFACE-010)
   prints the registration with and without powers; with `--allow` it
   prints the launch flags and the allowance together, and `--run`

@@ -287,18 +287,29 @@ impl Theme {
 
 /// Load `colors.ini` from gridpnt's config directory (if present) and adapt
 /// colours to the current terminal's capabilities (`NO_COLOR`, 256-colour, or
-/// 24-bit truecolour).
-pub fn load() -> Result<Theme, String> {
-    let base = match config::config_dir().map(|dir| dir.join("colors.ini")) {
-        Some(path) => match std::fs::read_to_string(&path) {
-            Ok(text) => parse_colors(&text).map_err(|e| format!("{}: {e}", path.display()))?,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Theme::default(),
-            Err(err) => return Err(format!("cannot read {}: {err}", path.display())),
-        },
-        None => Theme::default(),
+/// 24-bit truecolour). A file gridpnt cannot use gives the default theme and
+/// says what is wrong, for the footer: the person is told, not kept from
+/// their work (IFACE-036).
+pub fn load() -> (Theme, Option<String>) {
+    let path = config::config_dir().map(|dir| dir.join("colors.ini"));
+    let (base, problem) = match path.as_deref().map(read_colors) {
+        Some(Ok(theme)) => (theme, None),
+        Some(Err((theme, problem))) => (theme, Some(problem)),
+        None => (Theme::default(), None),
     };
     let var = |name: &str| std::env::var(name).ok();
-    Ok(base.for_depth(detect_depth(&var)))
+    (base.for_depth(detect_depth(&var)), problem)
+}
+
+/// The theme the file at `path` sets; the default when there is none. On a
+/// problem, the default and what the problem is.
+fn read_colors(path: &std::path::Path) -> Result<Theme, (Theme, String)> {
+    let fallback = |problem: String| (Theme::default(), format!("{problem}; using the default colours"));
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse_colors(&text).map_err(|e| fallback(format!("{}: {e}", path.display()))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Theme::default()),
+        Err(err) => Err(fallback(format!("cannot read {}: {err}", path.display()))),
+    }
 }
 
 /// Parse `colors.ini` content. Accepts both bare `key = value` lines and lines
@@ -436,6 +447,25 @@ fn dist_sq(r1: u8, g1: u8, b1: u8, r2: u8, g2: u8, b2: u8) -> u32 {
 
 #[cfg(test)]
 mod tests {
+
+    /// A colors.ini gridpnt cannot use gives the default theme and says
+    /// what is wrong and that the default is used (IFACE-036).
+    #[test]
+    fn a_bad_colors_file_falls_back_to_the_default_and_says_so() {
+        let dir = std::env::temp_dir().join(format!("gridpnt-colors-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("colors.ini");
+        std::fs::write(&file, "sparkle = #ffffff\n").unwrap();
+        let (theme, problem) = read_colors(&file).unwrap_err();
+        assert_eq!(theme, Theme::default());
+        assert!(
+            problem.contains("sparkle") && problem.ends_with("using the default colours"),
+            "{problem}"
+        );
+        assert_eq!(read_colors(&dir.join("absent.ini")).unwrap(), Theme::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

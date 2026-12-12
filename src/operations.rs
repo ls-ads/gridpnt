@@ -535,10 +535,15 @@ impl Operation {
     /// The command line's usage line: `gridpnt table show TARGET PATH
     /// [--refresh] [--json]`.
     pub fn usage(&self) -> String {
-        let mut words = vec![format!("gridpnt {} TARGET", self.command())];
+        // `status` without a target covers every connection.
+        let target = if self.tool == "status" { "[TARGET]" } else { "TARGET" };
+        let mut words = vec![format!("gridpnt {} {target}", self.command())];
         for param in self.params {
             let value = param.name.to_uppercase();
             words.push(match (param.positional, param.required, param.shape) {
+                // On the command line a statement can come on standard
+                // input instead.
+                (true, true, _) if param.name == "sql" => format!("[{value}]"),
                 (true, true, _) => value,
                 (true, false, _) => format!("[{value}]"),
                 (false, _, Shape::Flag) => format!("[--{}]", param.flag_name()),

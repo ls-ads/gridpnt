@@ -323,7 +323,7 @@ it prints the launch flags and the allowance they need together.
 .B \-\-run
 registers it; the allowance stays yours to give at a terminal.
 .TP
-\fBgridpnt status\fR [\fItarget\fR] [\fB\-\-json\fR]
+\fBgridpnt status\fR [\fItarget\fR]
 Say where a connection stands, or every connection without
 .IR target ,
 from gridpnt's own files without opening it: whether it is across a
@@ -331,32 +331,32 @@ network, whether writes are on, the catalog cache and the proposals by
 status (MCP tool
 .BR status ).
 .TP
-\fBgridpnt catalog list\fR \fItarget\fR [\fIpath\fR] [\fB\-\-refresh\fR] [\fB\-\-limit\fR \fIn\fR] [\fB\-\-cursor\fR \fIcursor\fR]
+\fBgridpnt catalog list\fR \fItarget\fR [\fIpath\fR] [\fB\-\-refresh\fR] [\fB\-\-limit\fR \fIlimit\fR] [\fB\-\-cursor\fR \fIcursor\fR]
 List what the catalog holds under
 .IR path ,
 one level down (MCP tool
 .BR list_catalog ).
 .TP
-\fBgridpnt catalog search\fR \fItarget pattern\fR [\fB\-\-path\fR \fIpath\fR] [\fB\-\-limit\fR \fIn\fR] [\fB\-\-cursor\fR \fIcursor\fR]
+\fBgridpnt catalog search\fR \fItarget\fR \fIpattern\fR [\fB\-\-path\fR \fIpath\fR] [\fB\-\-limit\fR \fIlimit\fR] [\fB\-\-cursor\fR \fIcursor\fR]
 Find names containing
 .I pattern
 in the parts of the catalog already read
 .RB ( search_catalog ).
 .TP
-\fBgridpnt table show\fR \fItarget path\fR [\fB\-\-refresh\fR]
+\fBgridpnt table show\fR \fItarget\fR \fIpath\fR [\fB\-\-refresh\fR]
 Show a table's or view's columns, types and keys
 .RB ( show_table ).
 .TP
-\fBgridpnt table profile\fR \fItarget path\fR [\fB\-\-columns\fR \fIcolumns\fR]
+\fBgridpnt table profile\fR \fItarget\fR \fIpath\fR [\fB\-\-columns\fR \fIcolumns\fR] [\fB\-\-yes\fR]
 Profile a whole table: its row count, and nulls and distinct values per
 column
 .RB ( profile_table ).
 .TP
-\fBgridpnt key check\fR \fItarget path\fR \fB\-\-columns\fR \fIcolumns\fR
+\fBgridpnt key check\fR \fItarget\fR \fIpath\fR \fB\-\-columns\fR \fIcolumns\fR [\fB\-\-yes\fR]
 Check whether the columns form a candidate key
 .RB ( check_key ).
 .TP
-\fBgridpnt duplicates check\fR \fItarget path\fR \fB\-\-columns\fR \fIcolumns\fR
+\fBgridpnt duplicates check\fR \fItarget\fR \fIpath\fR \fB\-\-columns\fR \fIcolumns\fR [\fB\-\-yes\fR]
 Count the duplicate combinations of the columns
 .RB ( check_duplicates ).
 .TP
@@ -371,31 +371,31 @@ syntax errors, and tables and columns the catalog does not hold. Exits 1
 when it has errors
 .RB ( check_query ).
 .TP
-\fBgridpnt query run\fR \fItarget\fR [\fIsql\fR]
+\fBgridpnt query run\fR \fItarget\fR [\fIsql\fR] [\fB\-\-yes\fR]
 Run one read-only statement, from
 .I sql
 or standard input, and print its rows
 .RB ( run_query ).
 .TP
-\fBgridpnt proposal add\fR \fItarget\fR [\fIsql\fR] [\fB\-\-reason\fR \fItext\fR]
+\fBgridpnt proposal add\fR \fItarget\fR [\fIsql\fR] [\fB\-\-reason\fR \fIreason\fR]
 Queue a statement for you to review in the grid
 .RB ( add_proposal ).
 .TP
-\fBgridpnt proposal list\fR \fItarget\fR [\fB\-\-limit\fR \fIn\fR] [\fB\-\-cursor\fR \fIcursor\fR]
+\fBgridpnt proposal list\fR \fItarget\fR [\fB\-\-limit\fR \fIlimit\fR] [\fB\-\-cursor\fR \fIcursor\fR]
 List the proposals for the connection, newest first, with each one's status
 .RB ( list_proposals ).
 .TP
-\fBgridpnt proposal show\fR \fItarget id\fR
+\fBgridpnt proposal show\fR \fItarget\fR \fIid\fR
 Show one proposal and its status
 .RB ( show_proposal ).
 .TP
-\fBgridpnt proposal apply\fR \fItarget id\fR
+\fBgridpnt proposal apply\fR \fItarget\fR \fIid\fR
 At a terminal only, run a pending proposal through the same check as the
 grid; a write needs
 .B write = on
 and the connection's name typed. Not an MCP tool.
 .TP
-\fBgridpnt proposal reject\fR \fItarget id\fR
+\fBgridpnt proposal reject\fR \fItarget\fR \fIid\fR
 At a terminal only, reject a pending proposal without running it. Not an
 MCP tool.
 .TP
@@ -434,7 +434,7 @@ reads from the database instead of the catalog cache.
 .B \-\-json
 prints the result exactly as the MCP tool returns it.
 .TP
-\fBgridpnt erd show\fR \fItarget\fR [\fItables\fR] [\fB\-\-schema\fR \fIname\fR]
+\fBgridpnt erd show\fR \fItarget\fR [\fItables\fR] [\fB\-\-schema\fR \fIschema\fR]
 .RB ( show_erd ).
 The old form,
 \fBgridpnt erd\fR \fItarget\fR [\fB\-\-schema\fR \fIname\fR] [\fItable\fR ...],
@@ -1114,8 +1114,6 @@ For the grid, you quit.
 .B 1
 An error: the connection could not be opened,
 .I connections.ini
-or
-.I colors.ini
 is not valid,
 .B gridpnt send
 was refused or found no

@@ -184,8 +184,8 @@ That is why an agent should be given `gridpnt mcp`, not a shell.
 | Command | MCP tool | What it does |
 |---|---|---|
 | `gridpnt status [TARGET]` | `status` | Says where a connection stands, or every connection without `TARGET`, from gridpnt's own files; the connection is never opened. |
-| `gridpnt catalog list TARGET [PATH] [--refresh] [--limit N] [--cursor CURSOR]` | `list_catalog` | Lists what the catalog holds under `PATH`, one level down. |
-| `gridpnt catalog search TARGET PATTERN [--path PATH] [--limit N] [--cursor CURSOR]` | `search_catalog` | Finds names containing `PATTERN` in the parts of the catalog already read. |
+| `gridpnt catalog list TARGET [PATH] [--refresh] [--limit LIMIT] [--cursor CURSOR]` | `list_catalog` | Lists what the catalog holds under `PATH`, one level down. |
+| `gridpnt catalog search TARGET PATTERN [--path PATH] [--limit LIMIT] [--cursor CURSOR]` | `search_catalog` | Finds names containing `PATTERN` in the parts of the catalog already read. |
 | `gridpnt table show TARGET PATH [--refresh]` | `show_table` | Shows a table's or view's columns and their types and keys. |
 | `gridpnt table profile TARGET PATH [--columns COLUMNS] [--yes]` | `profile_table` | Profiles a whole table: row count, and nulls and distinct values per column. |
 | `gridpnt key check TARGET PATH --columns COLUMNS [--yes]` | `check_key` | Checks whether the columns form a candidate key. |
@@ -193,9 +193,9 @@ That is why an agent should be given `gridpnt mcp`, not a shell.
 | `gridpnt query run TARGET [SQL] [--yes]` | `run_query` | Runs one read-only statement, from `SQL` or standard input, and prints its rows. |
 | `gridpnt query format TARGET [SQL]` | `format_query` | Prints the statement formatted as the language server formats it. |
 | `gridpnt query check TARGET [SQL]` | `check_query` | Checks a statement without running it; exits 1 when it has errors. |
-| `gridpnt erd show TARGET [TABLES] [--schema NAME]` | `show_erd` | Prints a Mermaid ERD of tables from their declared keys. |
-| `gridpnt proposal add TARGET [SQL] [--reason TEXT]` | `add_proposal` | Queues a statement for you to review in the grid. |
-| `gridpnt proposal list TARGET [--limit N] [--cursor CURSOR]` | `list_proposals` | Lists the proposals for the connection, newest first, with each one's status. |
+| `gridpnt erd show TARGET [TABLES] [--schema SCHEMA]` | `show_erd` | Prints a Mermaid ERD of tables from their declared keys. |
+| `gridpnt proposal add TARGET [SQL] [--reason REASON]` | `add_proposal` | Queues a statement for you to review in the grid. |
+| `gridpnt proposal list TARGET [--limit LIMIT] [--cursor CURSOR]` | `list_proposals` | Lists the proposals for the connection, newest first, with each one's status. |
 | `gridpnt proposal show TARGET ID` | `show_proposal` | Shows one proposal and its status. |
 | `gridpnt proposal apply TARGET ID` | none: yours alone | Runs a pending proposal through the same check as the grid; a write needs `write = on` and the connection's name typed. |
 | `gridpnt proposal reject TARGET ID` | none: yours alone | Rejects a pending proposal without running it. |
@@ -500,7 +500,7 @@ them.
 
 - **0**: success. For the grid, you quit.
 - **1**: an error: the connection could not be opened, `connections.ini`
-  or `colors.ini` is not valid, `gridpnt send` was refused or found no
+  is not valid, `gridpnt send` was refused or found no
   gridpnt, or `gridpnt erd` found no such table or schema.
 - **2**: the arguments were wrong: an unknown command or option, a
   missing or extra argument. `gridpnt` with no arguments prints its usage

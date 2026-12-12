@@ -29,9 +29,10 @@ accent = #88c0d0    ; then any colour you want to change
   start with `#`.
 - Names are not case-sensitive.
 
-An unknown theme, slot or colour is an error: gridpnt names it and does not
-start. `gridpnt config check` checks `colors.ini` as well as
-`connections.ini`.
+An unknown theme, slot or colour does not stop gridpnt: it uses the
+default colours and says what is wrong at the bottom of the screen.
+`Ctrl-l` reads the file again once you have fixed it. `gridpnt config
+check` checks `colors.ini` as well as `connections.ini`.
 
 ## Themes
 

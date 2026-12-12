@@ -175,7 +175,7 @@ fn counts_and_paging_move_the_grid_cursor() {
     assert!(s.status().contains("row 100/500"));
     s.screen(); // paging uses the height from the last draw
     s.ctrl('d');
-    assert!(s.status().contains("row 108/500"));
+    assert!(s.status().contains("row 107/500"));
     s.ctrl('u');
     assert!(s.status().contains("row 100/500"));
     s.keys("G");
@@ -898,4 +898,124 @@ fn agent_review_overlay_shows_proposals_and_runs_edits_or_rejects_them() {
     assert!(s.shows("Grace"));
 
     let _ = std::fs::remove_dir_all(&state_dir);
+}
+
+/// The header shows the gridpnt badge and the two views, the data (with
+/// the pane that has focus) and the review queue; `gt`, `gT`, `1gt` and
+/// `2gt` move between views and `Tab` and `Shift-Tab` between the data
+/// view's panes; bare digits stay counts (IFACE-021, IFACE-036).
+#[test]
+fn views_are_numbered_and_moved_between_with_gt() {
+    let mut s = Session::new(20);
+    let header = s.screen()[0].clone();
+    assert!(
+        header.contains("gridpnt") && header.contains("1 data (catalog)") && header.contains("2 review"),
+        "{header}"
+    );
+    assert_eq!((s.app.view(), s.app.pane()), (0, "catalog"));
+    s.keys("\t");
+    assert_eq!(
+        (s.app.view(), s.app.pane()),
+        (0, "result"),
+        "Tab moves between panes, not views"
+    );
+    assert!(s.screen()[0].contains("1 data (result)"));
+    s.press(KeyCode::BackTab, KeyModifiers::SHIFT);
+    assert_eq!(s.app.pane(), "catalog");
+    s.keys("\t");
+
+    s.keys("gt");
+    assert_eq!(s.app.view(), 1, "the review queue is view 2");
+    assert!(s.shows("review"));
+    s.keys("gt");
+    assert_eq!(
+        (s.app.view(), s.app.pane()),
+        (0, "result"),
+        "back to the pane that last had focus"
+    );
+    s.keys("gT");
+    assert_eq!(s.app.view(), 1);
+    s.keys("1gt");
+    assert_eq!(s.app.view(), 0);
+    s.keys("2gt");
+    assert_eq!(s.app.view(), 1);
+    s.keys("2gt");
+    assert_eq!(s.app.view(), 1);
+    s.keys("9gt");
+    assert_eq!(s.app.view(), 1);
+    s.keys("1gt");
+    assert_eq!(s.app.view(), 0);
+    s.keys("9gt");
+    assert!(s.status().contains("there are 2 views"), "{}", s.status());
+
+    // Digits are counts: `12gg` goes to row 12, as `12G` does.
+    s.keys(":select n from numbers\n");
+    s.keys("12gg");
+    assert!(s.status().contains("row 12/20"), "{}", s.status());
+}
+
+/// `Ctrl-c` stops running work if there is any, and otherwise quits
+/// (IFACE-031).
+#[test]
+fn ctrl_c_cancels_work_and_otherwise_quits() {
+    let mut s = Session::new(3);
+    // A query is running while its request is still with the worker.
+    s.app.on_key(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE));
+    for c in "select 1".chars() {
+        s.app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    s.app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    s.app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(s.app.take_cancel());
+    assert!(!s.app.quit);
+    s.settle();
+    s.ctrl('c');
+    assert!(s.app.quit);
+}
+
+/// `Ctrl-l` redraws and re-reads local state, here the colours; a bad
+/// `colors.ini` falls back to the default and says so in the footer
+/// (IFACE-030, IFACE-036).
+#[test]
+fn ctrl_l_redraws_and_a_bad_colors_file_is_reported_in_the_footer() {
+    fn bad_colours() -> (Theme, Option<String>) {
+        (
+            Theme::default(),
+            Some("colors.ini: line 2: no such colour; using the default colours".into()),
+        )
+    }
+    let mut s = Session::new(3);
+    s.app = App::new("testdb".into(), None).with_theme_source(bad_colours);
+    s.settle();
+    assert!(s.status().contains("using the default colours"), "{}", s.status());
+    s.keys("x");
+    assert!(!s.app.take_redraw());
+    s.ctrl('l');
+    assert!(s.app.take_redraw());
+    assert!(s.status().contains("using the default colours"));
+}
+
+/// `Ctrl-e` at the `:` prompt hands the statement to the person's editor,
+/// and what comes back waits at the prompt, lines and comments kept, to be
+/// run with Enter (IFACE-038).
+#[test]
+fn ctrl_e_edits_the_statement_in_the_persons_editor() {
+    let mut s = Session::new(3);
+    s.keys(":select");
+    s.ctrl('e');
+    assert_eq!(s.app.take_edit_request().as_deref(), Some("select"));
+    s.app.on_edited(Ok("select n -- the numbers\nfrom numbers\n".into()));
+    assert!(s.app.take_requests().is_empty(), "nothing runs until Enter");
+    s.keys("\n");
+    assert!(s.status().contains("row 1/3"), "{}", s.status());
+
+    s.keys(":x");
+    s.ctrl('e');
+    let _ = s.app.take_edit_request();
+    s.app.on_edited(Err(
+        "the editor vi would not start or ended with an error; nothing was changed".into(),
+    ));
+    // The line typed so far stays at the prompt; leaving it shows why.
+    s.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(s.status().contains("the editor vi would not"), "{}", s.status());
 }

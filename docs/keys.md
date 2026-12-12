@@ -5,6 +5,10 @@ are fixed, so they are the same on every machine. The arrow keys work as
 `h` `j` `k` `l` do. Press `?` inside gridpnt to see the keys; any key
 closes that list.
 
+The top line shows the gridpnt badge and the two views: 1 data, whose
+two panes, the catalog and the result, sit side by side (the one you are
+in is named beside it), and 2 review, the agent review queue.
+
 ## Everywhere
 
 | Key | What it does |
@@ -12,8 +16,10 @@ closes that list.
 | `j` `k` | Down, up |
 | `Ctrl-d` `Ctrl-u` | Half a page down, up |
 | `gg` `G` | First row, last row |
-| `5j` `12G` | A count repeats a move; before `G` it goes to that row |
-| `Tab` | Switch between the catalog and the result |
+| `5j` `12G` `12gg` | A count repeats a move; before `G` or `gg` it goes to that row |
+| `gt` `gT` | Next view, previous view |
+| `1gt` `2gt` | The data view, the review queue; back in the data view you are in the pane you left |
+| `Tab` `Shift-Tab` | Switch between the catalog and the result |
 | `Ctrl-w` `h`, `Ctrl-w` `l` | Go to the catalog, go to the result (`Ctrl-w` `w` switches) |
 | `/` | Search the pane you are in |
 | `n` `N` | Next, previous match |
@@ -21,7 +27,8 @@ closes that list.
 | `:w FILE` | Export the result to `FILE` (`.csv`, `.json` or `.md`) |
 | `a` | Open the [agent review queue](agents.md#proposals-and-the-review-queue) |
 | `g<` | Show the status line's message in full |
-| `Ctrl-c` | Cancel the running query |
+| `Ctrl-c` | Cancel the running query; with none running, quit |
+| `Ctrl-l` | Redraw the screen, and read the colours and the review queue again |
 | `?` | Show every key |
 | `q` | Quit |
 
@@ -90,6 +97,7 @@ At the `:`, `/` and `f` prompts:
 | `Backspace` | Delete a character; on an empty line, leave |
 | `Ctrl-u` | Clear the line |
 | `Ctrl-w` | Delete the word before the cursor |
+| `Ctrl-e` | At `:`, edit the statement in your editor (`$VISUAL`, else `$EDITOR`, else `vi` or Notepad). What you save comes back to the prompt, lines and comments kept, and runs when you press `Enter` |
 
 ## Whole cell or message
 
@@ -118,7 +126,8 @@ you to type the connection's name (or the name followed by `ALL ROWS`).
 
 | Key | What it does |
 |---|---|
-| `j` `k`, `g` `G` | Move |
+| `j` `k`, `gg` `G` | Move |
+| `gt` `gT` | Leave for the next or previous view |
 | `Enter` or `r` | Run the statement (a write asks for confirmation) |
 | `e` | Edit it at the `:` prompt first |
 | `x` or `d` | Reject a pending proposal |

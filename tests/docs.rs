@@ -775,3 +775,46 @@ fn there_are_no_settings_operations_and_the_docs_say_so() {
     let agents = std::fs::read_to_string("docs/agents.md").unwrap();
     assert!(agents.contains("There are no tools for settings"));
 }
+
+/// Every parameter in the operation table reaches each face under one
+/// name: the MCP tool's schema, `gridpnt NOUN VERB --help`, docs/cli.md and
+/// the man page (IFACE-001).
+#[test]
+fn every_parameter_has_one_name_on_every_face() {
+    let (cli, man) = (cli_text(), man_text());
+    let mut problems = Vec::new();
+    for op in gridpnt::operations::OPERATIONS {
+        let command = op.command();
+        let mut words: Vec<&str> = command.split(' ').collect();
+        words.push("--help");
+        let help = gridpnt_output(&words);
+        let usage = op.usage();
+        // `--json` is global, so the docs say it once rather than per
+        // command; the man page writes its arguments in lower case.
+        let bare = usage.trim_end_matches(" [--json]");
+        let faces = [
+            ("--help", help.contains(&usage)),
+            ("docs/cli.md", cli.contains(&format!("`{bare}`"))),
+            ("man/gridpnt.1", man.to_lowercase().contains(&bare.to_lowercase())),
+        ];
+        for (name, shown) in faces {
+            if !shown {
+                problems.push(format!("{name} lacks the usage `{usage}`"));
+            }
+        }
+        let schema = op.input_schema();
+        for param in op.params {
+            if schema["properties"].get(param.name).is_none() {
+                problems.push(format!("{} has no `{}` in its schema", op.tool, param.name));
+            }
+            if !param.positional && !help.contains(&format!("--{}", param.flag_name())) {
+                problems.push(format!(
+                    "`gridpnt {} --help` lacks --{}",
+                    op.command(),
+                    param.flag_name()
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

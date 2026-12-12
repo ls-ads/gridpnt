@@ -31,11 +31,11 @@ Everywhere
   j k            down / up              gg G     first / last row
   Ctrl-d Ctrl-u  half page down / up    5j 12G   counts work
   /              search                 n N      next / previous match
-  Tab            other pane             Ctrl-w h/l   catalog / result
-  :              run a query            :w FILE  export (.csv .json .md)
-  a              agent review queue     g<       show cut-off message
-  Ctrl-c         cancel query           ?        this help
-  q              quit
+  gt gT 2gt      next, previous, 2nd view (1 data, 2 review)
+  Tab Shift-Tab  other pane             Ctrl-w h/l   catalog / result
+  : :w FILE      run a query (Ctrl-e: in $EDITOR); export .csv .json .md
+  a  g<          agent review queue; show cut-off message   ?  this help
+  Ctrl-c Ctrl-l  cancel, else quit; redraw and re-read colours   q  quit
 
 Catalog
   l  h           open / close           Enter    preview table
@@ -47,8 +47,8 @@ Result
   s              sort column (▲/▼/off)  f  F     filter rows / clear
   Enter          show the whole cell    y  Y     copy cell / row
 
-Agent review (a)
-  j k / g G      move                   Enter/r  run (writes ask confirm)
+Agent review (a, or 2gt)
+  j k / gg G     move                   Enter/r  run (writes ask confirm)
   e              edit in : prompt       x        reject proposal
   y              copy SQL               R        reload    q/Esc  close
 
@@ -62,6 +62,15 @@ const MAX_YANK_BYTES: usize = 70_000;
 const MAX_INSPECT_CHARS: usize = 200_000;
 /// Ends a status line message too long to fit, saying how to read the rest.
 const CUT_HINT: &str = " g< shows all";
+
+/// The grid's numbered views (IFACE-021): the data, whose two panes, the
+/// catalog and the result, sit side by side and are moved between with
+/// `Tab`; and the review queue.
+const VIEWS: [&str; 2] = ["data", "review"];
+
+/// Where the colours come from: the theme, and what is wrong with
+/// `colors.ini` if anything.
+pub type ThemeSource = fn() -> (Theme, Option<String>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
@@ -162,6 +171,14 @@ pub struct App {
     count: String,
     pending: Option<Pending>,
     requests: Vec<Request>,
+    /// The count typed before `g`, for `12gg` and `3gt`.
+    g_count: Option<usize>,
+    /// `Ctrl-l` asked for the screen to be drawn afresh.
+    redraw: bool,
+    /// Where the colours come from, to read again on `Ctrl-l`.
+    theme_source: Option<ThemeSource>,
+    /// A statement to open in the person's editor (`Ctrl-e` at `:`).
+    edit_request: Option<String>,
     cancel_requested: bool,
     clipboard: Option<String>,
     pub quit: bool,
@@ -200,6 +217,10 @@ impl App {
                 path: Vec::new(),
                 refresh: false,
             }],
+            g_count: None,
+            redraw: false,
+            theme_source: None,
+            edit_request: None,
             cancel_requested: false,
             clipboard: None,
             quit: false,
@@ -226,6 +247,90 @@ impl App {
     pub fn with_review_store(mut self, store: ReviewStore) -> Self {
         self.review_store = store;
         self
+    }
+
+    /// Read the colours from `source`, now and again on `Ctrl-l`; a problem
+    /// with them shows in the footer and the default colours are used.
+    pub fn with_theme_source(mut self, source: ThemeSource) -> Self {
+        let (theme, problem) = source();
+        self.theme = theme;
+        self.theme_source = Some(source);
+        if let Some(problem) = problem {
+            self.message = Some((problem, true));
+        }
+        self
+    }
+
+    /// Whether `Ctrl-l` asked for a fresh screen since the last call.
+    pub fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.redraw)
+    }
+
+    /// A statement to open in the person's editor, if one was asked for.
+    pub fn take_edit_request(&mut self) -> Option<String> {
+        self.edit_request.take()
+    }
+
+    /// What the editor gave back: the statement, put back at the `:`
+    /// prompt to run with Enter, or why nothing came back.
+    pub fn on_edited(&mut self, outcome: Result<String, String>) {
+        match outcome {
+            Ok(text) => {
+                let text = text.trim_end().to_string();
+                match &mut self.prompt {
+                    Some(prompt) => prompt.line = text,
+                    None => {
+                        self.prompt = Some(Prompt {
+                            kind: PromptKind::Query,
+                            line: text,
+                            origin: self.position(),
+                            prev_filter: self.grid.filter().to_string(),
+                        })
+                    }
+                }
+            }
+            Err(why) => self.message = Some((why, true)),
+        }
+    }
+
+    /// The view on screen: 0 the data, 1 the review queue.
+    pub fn view(&self) -> usize {
+        usize::from(matches!(self.overlay, Some(Overlay::Review { .. })))
+    }
+
+    /// The pane that has focus in the data view, which it keeps while the
+    /// review queue is open.
+    pub fn pane(&self) -> &'static str {
+        match self.focus {
+            Focus::Catalog => "catalog",
+            Focus::Grid => "result",
+        }
+    }
+
+    fn switch_view(&mut self, view: usize) {
+        match view {
+            // Back to the data view, with the pane that last had focus.
+            0 if self.view() == 1 => self.overlay = None,
+            1 if self.view() == 0 => self.open_review(),
+            _ => {}
+        }
+    }
+
+    /// `Ctrl-l`: draw afresh, and read again what gridpnt keeps on this
+    /// machine: the colours and, when it is open, the review queue. Reading
+    /// the database again is `R`, its own key (IFACE-030).
+    fn refresh_local(&mut self) {
+        self.redraw = true;
+        if let Some(source) = self.theme_source {
+            let (theme, problem) = source();
+            self.theme = theme;
+            if let Some(problem) = problem {
+                self.message = Some((problem, true));
+            }
+        }
+        if self.view() == 1 {
+            self.open_review();
+        }
     }
 
     /// Requests queued since the last call, for the worker.
@@ -320,22 +425,59 @@ impl App {
             self.on_prompt_key(key);
             return;
         }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // A write waiting for its typed confirmation keeps every key.
+        let confirming = matches!(self.overlay, Some(Overlay::ConfirmWrite { .. }));
+
+        // Ctrl-c stops what is running, and otherwise quits (IFACE-031).
+        if ctrl && key.code == KeyCode::Char('c') && !confirming {
+            if self.running {
+                self.cancel_requested = true;
+            } else {
+                self.quit = true;
+            }
+            return;
+        }
+        if ctrl && key.code == KeyCode::Char('l') && !confirming {
+            self.refresh_local();
+            return;
+        }
+        // `gt`, `gT` and `3gt` move between the views from any of them.
+        if self.pending == Some(Pending::G)
+            && !confirming
+            && matches!(key.code, KeyCode::Char('t') | KeyCode::Char('T'))
+        {
+            self.pending = None;
+            let count = self.g_count.take();
+            let view = match (key.code, count) {
+                (KeyCode::Char('t'), Some(n)) if (1..=VIEWS.len()).contains(&n) => n - 1,
+                (KeyCode::Char('t'), Some(_)) => {
+                    self.message = Some((format!("there are {} views", VIEWS.len()), true));
+                    return;
+                }
+                (KeyCode::Char('t'), None) => (self.view() + 1) % VIEWS.len(),
+                _ => (self.view() + VIEWS.len() - 1) % VIEWS.len(),
+            };
+            self.switch_view(view);
+            return;
+        }
+        // Counts work in the review queue too, for `1gt`.
+        if self.view() == 1
+            && let KeyCode::Char(digit @ '0'..='9') = key.code
+            && !ctrl
+            && (digit != '0' || !self.count.is_empty())
+        {
+            if self.count.len() < 20 {
+                self.count.push(digit);
+            }
+            return;
+        }
         if self.overlay.is_some() {
             self.on_overlay_key(key);
             return;
         }
 
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let pending = self.pending.take();
-
-        if ctrl && key.code == KeyCode::Char('c') {
-            if self.running {
-                self.cancel_requested = true;
-            } else {
-                self.message = Some(("press q to quit".into(), false));
-            }
-            return;
-        }
 
         if pending == Some(Pending::Window) {
             match key.code {
@@ -374,16 +516,23 @@ impl App {
             (KeyCode::Char('/'), false) => self.open_prompt(PromptKind::Search),
             (KeyCode::Char('n'), false) => self.repeat_search(true),
             (KeyCode::Char('N'), false) => self.repeat_search(false),
-            (KeyCode::Tab, _) => self.toggle_focus(),
+            (KeyCode::Tab | KeyCode::BackTab, _) => self.toggle_focus(),
             (KeyCode::Char('w'), true) => self.pending = Some(Pending::Window),
 
             (KeyCode::Char('j') | KeyCode::Down, false) => self.move_rows(times),
             (KeyCode::Char('k') | KeyCode::Up, false) => self.move_rows(times.saturating_neg()),
             (KeyCode::Char('d'), true) => self.move_rows(times.saturating_mul(self.half_page())),
             (KeyCode::Char('u'), true) => self.move_rows(times.saturating_mul(self.half_page()).saturating_neg()),
-            (KeyCode::Char('g'), false) if pending == Some(Pending::G) => self.move_to_row(0),
+            (KeyCode::Char('g'), false) if pending == Some(Pending::G) => {
+                // `12gg` goes to row 12, as `12G` does.
+                let row = self.g_count.take().map_or(0, |n| n.saturating_sub(1));
+                self.move_to_row(row);
+            }
             (KeyCode::Char('<'), false) if pending == Some(Pending::G) => self.show_status_note(),
-            (KeyCode::Char('g'), false) => self.pending = Some(Pending::G),
+            (KeyCode::Char('g'), false) => {
+                self.pending = Some(Pending::G);
+                self.g_count = count;
+            }
             // `G` goes to the last row; `12G` goes to row 12.
             (KeyCode::Char('G'), false) => self.move_to_row(count.map_or(usize::MAX, |n| n.saturating_sub(1))),
 
@@ -568,8 +717,15 @@ impl App {
                     *cursor = cursor.saturating_sub(1);
                     Action::None
                 }
-                (KeyCode::Char('g'), false) => {
+                // `gg` goes to the top; `g` waits, since `gt` and `gT`
+                // move to another view.
+                (KeyCode::Char('g'), false) if self.pending.take() == Some(Pending::G) => {
                     *cursor = 0;
+                    Action::None
+                }
+                (KeyCode::Char('g'), false) => {
+                    self.pending = Some(Pending::G);
+                    self.g_count = std::mem::take(&mut self.count).parse().ok();
                     Action::None
                 }
                 (KeyCode::Char('G'), false) => {
@@ -691,6 +847,11 @@ impl App {
                 line.pop();
             }
             (KeyCode::Char('u'), true) => line.clear(),
+            // A long statement is edited in the person's own editor.
+            (KeyCode::Char('e'), true) if prompt.kind == PromptKind::Query => {
+                self.edit_request = Some(line.clone());
+                return;
+            }
             (KeyCode::Char('w'), true) => {
                 // Delete back to the start of the previous word. Use the
                 // whitespace character's UTF-8 length so multi-byte spaces
@@ -981,7 +1142,9 @@ impl App {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
-        let [panes, status_line] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(frame.area());
+        let [header, panes, status_line] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(frame.area());
+        self.draw_header(frame, header);
         let catalog_width = (frame.area().width / 4).clamp(20, 40);
         let [catalog_area, grid_area] =
             Layout::horizontal([Constraint::Length(catalog_width), Constraint::Min(1)]).areas(panes);
@@ -1038,6 +1201,32 @@ impl App {
             Some(prompt) => draw_prompt(frame, status_line, prompt, &self.theme),
             None => self.draw_status(frame, status_line),
         }
+    }
+
+    /// The gridpnt badge and the numbered views, the one on screen picked
+    /// out (IFACE-036).
+    fn draw_header(&self, frame: &mut Frame, area: Rect) {
+        let mut spans = vec![
+            Span::styled(" gridpnt ", self.theme.badge(self.theme.mauve)),
+            Span::raw("   "),
+        ];
+        for (i, name) in VIEWS.iter().enumerate() {
+            let style = if i == self.view() {
+                Style::new().fg(self.theme.mauve).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(self.theme.subtext)
+            };
+            spans.push(Span::styled(format!("{} {name}", i + 1), style));
+            // Inside the data view, the pane that has focus.
+            if i == 0 {
+                spans.push(Span::styled(
+                    format!(" ({})", self.pane()),
+                    Style::new().fg(self.theme.subtext),
+                ));
+            }
+            spans.push(Span::raw("   "));
+        }
+        frame.render_widget(Line::from(spans), area);
     }
 
     fn draw_status(&self, frame: &mut Frame, area: Rect) {
