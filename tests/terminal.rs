@@ -199,3 +199,40 @@ fn the_grid_works_in_nested_tmux() {
         .output();
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Over SSH inside tmux: the grid runs on the far side of `ssh -tt`, which
+/// gives it a pseudo-terminal of its own, and draws, takes keys and quits
+/// (DIST-004). It needs an SSH server on localhost that takes the person's
+/// key without a prompt; CI starts one and sets GRIDPNT_SSH_TEST, and
+/// elsewhere the test says so and passes.
+#[test]
+fn the_grid_works_over_ssh_in_tmux() {
+    if std::env::var_os("GRIDPNT_SSH_TEST").is_none() {
+        eprintln!("GRIDPNT_SSH_TEST is not set; skipping");
+        return;
+    }
+    let Some(tmux) = tmux_or_skip("ssh") else { return };
+    let home = home("ssh");
+    let db = database(&home, 3);
+    let remote = format!(
+        "ssh -tt -o BatchMode=yes -o StrictHostKeyChecking=accept-new localhost '{}'",
+        command(&db, &home)
+    );
+    tmux.new_window("ssh", &remote);
+    tmux.wait_for("t:ssh", "t00000");
+    assert!(tmux.screen("t:ssh").contains("1 data"));
+    tmux.keys("t:ssh", &[":select 'over ' || 'ssh'", "Enter"]);
+    tmux.wait_for("t:ssh", "over ssh");
+    tmux.keys("t:ssh", &["q"]);
+    let started = Instant::now();
+    while tmux
+        .run(&["list-windows", "-t", "t"])
+        .stdout
+        .windows(3)
+        .any(|w| w == b"ssh")
+    {
+        assert!(started.elapsed() < Duration::from_secs(10), "q did not quit over ssh");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
