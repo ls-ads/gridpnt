@@ -872,7 +872,14 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
     }
 
     match first.as_str() {
-        "SELECT" | "VALUES" | "WITH" => scan_read(tokens),
+        "SELECT" | "VALUES" => scan_read(tokens),
+        "WITH" => {
+            let verdict = scan_read(tokens);
+            if verdict.kind != Kind::Read {
+                return verdict;
+            }
+            with_main_statement(tokens).unwrap_or(verdict)
+        }
 
         // `SHOW CREATE TABLE` and `SHOW GRANT` legitimately include one
         // DDL/permission keyword right after `SHOW`; scan everything after it.
@@ -933,6 +940,52 @@ fn classify_statement(tokens: &[Token]) -> Verdict {
 
         _ => Verdict::new(Kind::Unknown, format!("{first} is not a recognised read statement")),
     }
+}
+
+/// Why a `WITH` statement is not a read, judged by what follows its
+/// common table expressions: Teradata's `INS`, `UPD` and `DEL` and SAP
+/// HANA's `UPSERT` may follow them as the statement itself, and are not
+/// words a read can be told apart from by name alone. So whatever follows a
+/// bracketed part at the top level must be `AS`, a comma, the clauses a
+/// common table expression may carry, or the start of a read: `SELECT`,
+/// `VALUES`, `TABLE`, Hive's `FROM` or a bracket. (SAFE-010)
+fn with_main_statement(tokens: &[Token]) -> Option<Verdict> {
+    let mut depth = 0usize;
+    let mut after_close = false;
+    for token in &tokens[1..] {
+        match token {
+            Token::OpenParen => {
+                if depth == 0 && after_close {
+                    // `WITH x AS (...) (SELECT ...)`: the read, in brackets.
+                    return None;
+                }
+                depth += 1;
+            }
+            Token::CloseParen => {
+                depth = depth.saturating_sub(1);
+                after_close = depth == 0;
+                continue;
+            }
+            Token::Word(word) if depth == 0 => {
+                if matches!(word.as_str(), "SELECT" | "VALUES" | "TABLE" | "FROM") {
+                    return None;
+                }
+                let follows_a_definition = matches!(
+                    word.as_str(),
+                    "AS" | "SEARCH" | "CYCLE" | "MATERIALIZED" | "NOT" | "RECURSIVE"
+                );
+                if after_close && !follows_a_definition {
+                    return Some(Verdict::new(
+                        Kind::Unknown,
+                        format!("{word} after common table expressions is not a recognised read"),
+                    ));
+                }
+            }
+            _ => {}
+        }
+        after_close = false;
+    }
+    None
 }
 
 /// A statement that starts like a read is a read only if no change word,

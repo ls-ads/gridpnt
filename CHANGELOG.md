@@ -375,6 +375,13 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A write after common table expressions is refused** (SAFE-010): the
+  read-only check let through a `WITH` statement whose main statement was
+  Teradata's `INS`, `UPD` or `DEL` or SAP HANA's `UPSERT`, since only words
+  it knew as writes were looked for. What follows the common table
+  expressions must now start a read (`SELECT`, `VALUES`, `TABLE`, Hive's
+  `FROM` or a bracket); anything else is refused.
+
 - **The audit log keeps no setting's value and no key read from data**
   (AGENT-006, IFACE-020, IFACE-023): `SET`, `PRAGMA`, `ATTACH`, `CONNECT`,
   `ALTER SESSION` and `ALTER SYSTEM`, and the `CREATE` or `ALTER` of a
