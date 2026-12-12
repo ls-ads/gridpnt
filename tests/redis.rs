@@ -5,9 +5,12 @@ mod dir;
 #[path = "common/redis_mock.rs"]
 mod redis_mock;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::fs;
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use gridpnt::backend::redis::Redis;
@@ -353,7 +356,8 @@ fn mcp_query(server: &FakeRedis, label: &str, settings: &str, vars: &[(&str, &st
         ),
     )
     .unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    let isolated = isolated::Isolated::new("redis");
+    let mut cmd = isolated.gridpnt();
     for var in [
         "APPDATA",
         "LOCALAPPDATA",

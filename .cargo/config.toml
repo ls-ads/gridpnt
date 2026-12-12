@@ -1,0 +1,9 @@
+# Every program `cargo test` (or `cargo run`) starts gets this variable: a
+# test build of gridpnt then starts no program of the person's (a cloud
+# CLI, DuckDB, an editor, `claude`) unless it is a stand-in the variable
+# names (src/host_program.rs). It names a folder that does not exist, so
+# by default nothing may start; a test that needs a program gives its own
+# stand-ins (tests/common/isolated.rs). A value already set in the
+# environment is kept.
+[env]
+GRIDPNT_TEST_STANDINS = { value = ".cargo/no-host-programs", relative = true }

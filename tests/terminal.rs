@@ -4,6 +4,9 @@
 //! have it.
 #![cfg(unix)]
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::path::{Path, PathBuf};
 
 use gridpnt::backend::{CatalogNode, NodeKind};
@@ -15,6 +18,10 @@ use std::time::{Duration, Instant};
 /// touched.
 struct Tmux {
     socket: String,
+    /// The home folders the server, and all it runs, gets: the test's own.
+    /// PATH stays the test's, since the windows run tmux, sleep and ssh
+    /// (the exception for tests that need the real tmux).
+    isolated: isolated::Isolated,
 }
 
 impl Tmux {
@@ -26,6 +33,7 @@ impl Tmux {
             .filter(|o| o.status.success())?;
         let tmux = Tmux {
             socket: format!("gridpnt-{name}-{}", std::process::id()),
+            isolated: isolated::Isolated::new(name),
         };
         // The server and a first window, started before anything is timed.
         let out = tmux.run(&["new-session", "-d", "-x", "120", "-y", "30", "-s", "t", "sleep 600"]);
@@ -37,6 +45,7 @@ impl Tmux {
         Command::new("tmux")
             .args(["-L", &self.socket, "-f", "/dev/null"])
             .args(args)
+            .envs(self.isolated.homes())
             .env_remove("TMUX")
             .output()
             .unwrap()
@@ -336,7 +345,9 @@ fn a_proposal_is_applied_at_a_terminal_with_errors_sent_to_a_file() {
     let home = home("apply");
     let db = database(&home, 1);
     let gridpnt = env!("CARGO_BIN_EXE_gridpnt");
-    let added = Command::new(gridpnt)
+    let added = tmux
+        .isolated
+        .gridpnt()
         .args(["proposal", "add", db.to_str().unwrap(), "SELECT 6 * 7", "--json"])
         .env("GRIDPNT_HOME", &home)
         .output()

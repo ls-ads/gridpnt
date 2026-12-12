@@ -57,7 +57,9 @@ pub fn show_access_token(program: &str, org: &str) -> Result<String> {
 }
 
 fn run(program: &str, args: &[&str]) -> Result<Vec<u8>> {
-    let output = crate::backend::proxy::command(program).args(args).output().map_err(|e| {
+    let output = crate::backend::proxy::command(program)
+        .and_then(|mut cmd| cmd.args(args).output())
+        .map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "the Salesforce CLI (`sf`) was not found on PATH; install it and run `sf org login web`, or set SF_ACCESS_TOKEN with `instance_url`".to_string()
         } else {

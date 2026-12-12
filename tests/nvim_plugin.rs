@@ -18,6 +18,8 @@
 //! CI's Neovim job.
 
 mod common;
+#[path = "common/isolated.rs"]
+mod isolated;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -35,7 +37,11 @@ const PATIENCE: Duration = Duration::from_secs(180);
 
 /// The Neovim to test with, or `None` (after saying why) to skip.
 fn nvim() -> Option<PathBuf> {
-    let program = std::env::var_os("GRIDPNT_NVIM").map_or_else(|| PathBuf::from("nvim"), PathBuf::from);
+    // By its full path: the test runs it with only stand-ins on PATH.
+    let program = std::env::var_os("GRIDPNT_NVIM").map_or_else(
+        || isolated::find_on_path("nvim").unwrap_or_else(|| PathBuf::from("nvim")),
+        PathBuf::from,
+    );
     let version = Command::new(&program)
         .arg("--version")
         .stdin(Stdio::null())
@@ -157,7 +163,10 @@ impl Sandbox {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("editors/nvim/tests/run.lua");
         let (stdout, stderr) = (self.root.join("stdout.txt"), self.root.join("stderr.txt"));
         let extensions: Vec<&str> = EXTENSIONS.iter().map(|(extension, _)| *extension).collect();
-        let mut command = Command::new(nvim);
+        // The real Neovim, by its own path (its runtime files sit beside
+        // it), with only stand-ins on PATH and a home of the test's own.
+        let isolated = isolated::Isolated::new("nvim");
+        let mut command = isolated.command(nvim);
         command
             .args(["--headless", "--clean", "-l"])
             .arg(&script)

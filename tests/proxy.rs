@@ -1,9 +1,12 @@
 //! gridpnt's HTTP connections go through the proxy the environment names,
 //! and around it for the hosts `NO_PROXY` lists (DIST-005).
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -36,7 +39,8 @@ fn run(host: &str, env: &[(&str, &str)]) -> Output {
         format!("[ch]\ntype = clickhouse\nhost = {host}\nuser = reader\nsslmode = disable\n"),
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    let isolated = isolated::Isolated::new("proxy");
+    let mut command = isolated.gridpnt();
     command
         .args(["query", "run", "ch", "select 1"])
         .env("GRIDPNT_HOME", &home);
@@ -86,7 +90,8 @@ fn mcp(test: &str, section: &str, flags: &[&str], env: &[(&str, &str)]) -> Outpu
     let _ = std::fs::remove_dir_all(&own);
     std::fs::create_dir_all(&own).unwrap();
     std::fs::write(own.join("connections.ini"), section).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    let isolated = isolated::Isolated::new("proxy");
+    let mut command = isolated.gridpnt();
     command.arg("mcp").arg("ch").args(flags);
     for key in [
         "APPDATA",

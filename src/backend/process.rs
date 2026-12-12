@@ -137,7 +137,7 @@ fn signal_pids(signal: &str, pids: &[u32]) -> bool {
 
 #[cfg(unix)]
 fn descendants_of(root: u32) -> Vec<u32> {
-    let Ok(output) = Command::new("ps")
+    let Ok(output) = Command::new("/bin/ps")
         .args(["-eo", "pid=,ppid="])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

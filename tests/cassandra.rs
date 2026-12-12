@@ -3,6 +3,9 @@
 #[path = "common/cql_mock.rs"]
 mod cql_mock;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::thread;
 use std::time::Duration;
 
@@ -251,7 +254,9 @@ fn the_command_line_confirms_with_yes() {
     )
     .unwrap();
     let run = |extra: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        let isolated = isolated::Isolated::new("cassandra");
+        isolated
+            .gridpnt()
             .args(["query", "run", "cql", "SELECT * FROM t WHERE v > 1 ALLOW FILTERING"])
             .args(extra)
             .env("GRIDPNT_HOME", &home)

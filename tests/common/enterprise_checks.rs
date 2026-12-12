@@ -1,3 +1,6 @@
+#[path = "isolated.rs"]
+mod isolated;
+
 use super::enterprise_mock::{Server, configured};
 use gridpnt::audit::AuditLog;
 use gridpnt::backend::{Backend, NodeKind, RowLimit, Value};
@@ -148,7 +151,7 @@ pub fn mcp_lsp(kind: &str, server: &Server) {
 
 pub fn binary(kind: &str, server: &Server) {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let dir = super::dir::Dir::new("mcp-env");
     let path = dir.0.join("gridpnt");
     std::fs::create_dir_all(&path).unwrap();
@@ -160,7 +163,8 @@ pub fn binary(kind: &str, server: &Server) {
         ),
     )
     .unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    let isolated = isolated::Isolated::new("enterprise-checks");
+    let mut cmd = isolated.gridpnt();
     // Exercise aliases without borrowing the test runner's own credentials.
     for key in [
         "ORACLE_PASSWORD",

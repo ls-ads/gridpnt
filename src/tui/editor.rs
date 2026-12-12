@@ -36,9 +36,12 @@ pub fn edit(text: &str) -> Result<String, String> {
 
 /// Open `text` in `editor`, a line for the shell.
 pub fn edit_with(editor: &str, text: &str) -> Result<String, String> {
+    // The shell is the system's own; the editor it runs is the person's,
+    // so a test build lets it be only a stand-in (`host_program`).
+    let line = crate::host_program::editor_line(editor).map_err(|error| error.to_string())?;
     let path = scratch_path();
     let result = write_private(&path, text).and_then(|()| {
-        let status = shell(editor, &path)
+        let status = shell(&line, &path)
             .status()
             .map_err(|error| format!("cannot start a shell to run the editor: {error}"))?;
         if !status.success() {
@@ -106,19 +109,43 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// An editor that changes nothing, and one that fails, on this system.
-    const KEEPS: &str = if cfg!(windows) { "rem" } else { "true" };
-    const FAILS: &str = if cfg!(windows) { "exit 1" } else { "false" };
+    /// Stand-in editors, `keeps` (changes nothing) and `fails`, in a folder
+    /// of their own that the test build may start programs from.
+    fn stand_in_editors() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gridpnt-editor-stand-ins-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        #[cfg(windows)]
+        for (name, code) in [("keeps", 0), ("fails", 1)] {
+            fs::write(dir.join(format!("{name}.cmd")), format!("@exit /b {code}\r\n")).unwrap();
+        }
+        // A child writes the scripts: one this process held open for
+        // writing could be inherited by a program another test starts,
+        // and then could not run ("Text file busy").
+        #[cfg(unix)]
+        for (name, code) in [("keeps", 0), ("fails", 1)] {
+            let script = format!("printf '#!/bin/sh\\nexit {code}\\n' > \"$1\" && chmod 755 \"$1\"");
+            let status = Command::new("/bin/sh")
+                .args(["-c", &script, "sh"])
+                .arg(dir.join(name))
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        crate::host_program::allow_for_tests(&dir);
+        dir
+    }
 
     #[test]
     fn what_the_editor_saved_comes_back_and_the_file_goes() {
+        let stand_ins = stand_in_editors();
         let before = std::fs::read_dir(std::env::temp_dir()).unwrap().count();
         assert_eq!(
-            edit_with(KEEPS, "select 1\n-- a note\n").unwrap(),
+            edit_with("keeps", "select 1\n-- a note\n").unwrap(),
             "select 1\n-- a note\n"
         );
-        let error = edit_with(FAILS, "select 1").unwrap_err();
+        let error = edit_with("fails", "select 1").unwrap_err();
         assert!(error.contains("nothing was changed"), "{error}");
+        let _ = fs::remove_dir_all(stand_ins);
         let left: Vec<_> = std::fs::read_dir(std::env::temp_dir())
             .unwrap()
             .filter_map(|entry| entry.ok())

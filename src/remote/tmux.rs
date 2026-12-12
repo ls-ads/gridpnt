@@ -1,6 +1,6 @@
 //! Optional window lookup for choosing between running instances.
 
-use std::{env, process::Command};
+use std::env;
 
 fn location() -> Option<(u32, String)> {
     // TMUX ends with the server PID and session number. Pane IDs are
@@ -26,9 +26,12 @@ pub(super) fn in_caller_window(candidates: &[&str]) -> Option<usize> {
     let (server, pane) = location()?;
     // Resolve the window at send time. The editor may be in a background
     // window, so target its pane explicitly.
-    let output = Command::new("tmux")
-        .args(["list-panes", "-t", &pane, "-F", "#{pid}:#{pane_id}"])
-        .output()
+    let output = crate::host_program::command("tmux")
+        .and_then(|mut command| {
+            command
+                .args(["list-panes", "-t", &pane, "-F", "#{pid}:#{pane_id}"])
+                .output()
+        })
         .ok()?;
     if !output.status.success() {
         return None;

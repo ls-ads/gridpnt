@@ -13,8 +13,11 @@ mod dir;
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::io::{Cursor, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use dir::Dir;
 use gridpnt::audit::AuditLog;
@@ -217,7 +220,8 @@ fn a_cache_from_wider_pins_is_neither_searched_nor_kept() {
         search(4, "a", None),
     ];
     let input: String = requests.iter().map(|r| format!("{r}\n")).collect();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    let isolated = isolated::Isolated::new("pins");
+    let mut cmd = isolated.gridpnt();
     for key in [
         "APPDATA",
         "LOCALAPPDATA",

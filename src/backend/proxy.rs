@@ -68,11 +68,12 @@ pub fn for_agent() -> Option<ureq::Proxy> {
 
 /// A program for gridpnt to start, such as `duckdb` or a cloud's sign-in
 /// tool, with the proxy variables taken away once the process is bound
-/// (`for_child`).
-pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut command = Command::new(program);
+/// (`for_child`). It starts through `host_program`, so a test build can
+/// refuse to start a real one.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::io::Result<Command> {
+    let mut command = crate::host_program::command(program)?;
     for_child(&mut command);
-    command
+    Ok(command)
 }
 
 /// Once the process is bound, a program gridpnt starts gets none of the

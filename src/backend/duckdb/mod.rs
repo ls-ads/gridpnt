@@ -709,7 +709,7 @@ impl DuckDb {
         time_limit: Duration,
         temp_dir: &Path,
     ) -> Result<(Command, Option<Vec<u8>>)> {
-        let mut cmd = crate::backend::proxy::command("duckdb");
+        let mut cmd = crate::backend::proxy::command("duckdb").map_err(|e| format!("cannot run duckdb: {e}"))?;
         match &self.source {
             Source::Database { path, .. } => cmd.arg(path).arg("-readonly"),
             Source::MotherDuck { .. } | Source::DataFile { .. } | Source::Catalog(_) => cmd.arg(":memory:"),
@@ -1054,8 +1054,16 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// These tests only look at the command built, never start it; a
+    /// name for a DuckDB that does not exist lets a test build make one
+    /// (src/host_program.rs).
+    fn a_duckdb_never_started() {
+        crate::host_program::allow_for_tests(std::env::temp_dir().join("gridpnt-never-started").join("duckdb"));
+    }
+
     #[test]
     fn a_workbook_makes_only_the_views_a_statement_names() {
+        a_duckdb_never_started();
         let sheet = |name: &str| {
             (
                 name.to_string(),
@@ -1097,6 +1105,7 @@ mod tests {
 
     #[test]
     fn secrets_go_on_standard_input_never_as_arguments_and_never_into_errors() {
+        a_duckdb_never_started();
         let secret = "s3cret-'value";
         let lake = lake::Lake {
             extensions: vec!["iceberg"],

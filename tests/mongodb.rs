@@ -4,17 +4,16 @@ mod dir;
 #[path = "common/mongodb_mock.rs"]
 mod mongodb_mock;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use gridpnt::{
     backend::{Backend, Limits, NodeKind, Value, mongodb::MongoDb},
     config, exec, worker,
 };
 use mongodb_mock::{FakeMongo, Options};
 use serde_json::{Value as Json, json};
-use std::{
-    fs,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{fs, process::Stdio, time::Duration};
 
 fn cap(n: usize) -> Limits {
     Limits {
@@ -244,7 +243,8 @@ fn login_query(server: &FakeMongo, password: &str, kind: &str, trust: bool) -> S
     fs::create_dir_all(dir.0.join("gridpnt")).unwrap();
     let trust = if trust { "on" } else { "off" };
     fs::write(dir.0.join("gridpnt/connections.ini"),format!("[docs]\n{kind}\nhost=127.0.0.1:{}\nuser=reader\nauth_source=accounts\ndatabase=shop\ntrust_server_certificate={trust}\n",server.port)).unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    let isolated = isolated::Isolated::new("mongodb");
+    let mut cmd = isolated.gridpnt();
     for key in [
         "APPDATA",
         "LOCALAPPDATA",

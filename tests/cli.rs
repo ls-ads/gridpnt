@@ -8,8 +8,11 @@ mod common;
 #[path = "common/dir.rs"]
 mod dir;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::fs;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use common::TempDb;
 use dir::Dir;
@@ -20,7 +23,9 @@ use serde_json::{Value as Json, json};
 /// Run gridpnt with its config, cache and state folders in `dir`.
 fn gridpnt(dir: &Dir, args: &[&str]) -> Output {
     fs::create_dir_all(&dir.0).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("cli");
+    isolated
+        .gridpnt()
         .args(args)
         .env("XDG_CONFIG_HOME", &dir.0)
         .env("XDG_CACHE_HOME", &dir.0)
@@ -338,7 +343,9 @@ fn gridpnt_home_moves_the_files() {
         ),
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("cli");
+    let out = isolated
+        .gridpnt()
         .args(["catalog", "list", "moved", "--json"])
         .env("GRIDPNT_HOME", &home)
         .env("APPDATA", dir.0.join("not-here"))
@@ -351,7 +358,9 @@ fn gridpnt_home_moves_the_files() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(home.join("state").join("audit.jsonl").exists());
     assert!(!dir.0.join("not-here").exists());
-    let path = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("cli");
+    let path = isolated
+        .gridpnt()
         .args(["config", "path"])
         .env("GRIDPNT_HOME", &home)
         .output()
@@ -414,7 +423,9 @@ fn json_goes_before_or_after_the_command() {
 #[test]
 fn a_budget_must_be_a_size() {
     let db = common::TempDb::new(1);
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("cli");
+    let out = isolated
+        .gridpnt()
         .args([
             "query",
             "run",
@@ -443,7 +454,9 @@ fn a_budget_is_refused_where_it_cannot_be_held() {
         vec!["table", "profile", path, "people", "--budget", "1GB"],
         vec!["mcp", path, "--budget", "1GB"],
     ] {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        let isolated = isolated::Isolated::new("cli");
+        let out = isolated
+            .gridpnt()
             .args(&args)
             .stdin(std::process::Stdio::null())
             .output()

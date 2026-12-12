@@ -373,12 +373,15 @@ struct AwsExportedCreds {
 
 fn aws_cli_export_credentials(profile: Option<&str>) -> Result<AwsCredentials> {
     let program = if cfg!(windows) { "aws.cmd" } else { "aws" };
-    let mut cmd = crate::backend::proxy::command(program);
-    cmd.args(["configure", "export-credentials", "--format", "process"]);
-    if let Some(p) = profile {
-        cmd.args(["--profile", p]);
-    }
-    let out = cmd.output().map_err(|e| {
+    let out = crate::backend::proxy::command(program)
+        .and_then(|mut cmd| {
+            cmd.args(["configure", "export-credentials", "--format", "process"]);
+            if let Some(p) = profile {
+                cmd.args(["--profile", p]);
+            }
+            cmd.output()
+        })
+        .map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "no AWS credentials found in environment or ~/.aws/credentials, and AWS CLI (`aws`) was not found on PATH"
                 .into()
@@ -670,8 +673,7 @@ fn exchange_oauth_form(agent: &Agent, token_uri: &str, form_body: &str) -> Resul
 fn gcloud_access_token() -> Result<String> {
     let program = if cfg!(windows) { "gcloud.cmd" } else { "gcloud" };
     let out = crate::backend::proxy::command(program)
-        .args(["auth", "print-access-token"])
-        .output()
+        .and_then(|mut cmd| cmd.args(["auth", "print-access-token"]).output())
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 "no Google credentials found (`GOOGLE_APPLICATION_CREDENTIALS` or ADC), and `gcloud` was not found on PATH"

@@ -3,6 +3,9 @@
 #[path = "common/dir.rs"]
 mod dir;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
@@ -223,7 +226,9 @@ fn the_send_command_reaches_a_running_gridpnt() {
     let (delivered, inbox) = mpsc::channel();
     let _listener = listen_in(&run, "work", move |sql| delivered.send(sql).unwrap()).unwrap();
     let send = |args: &[&str], input: &str| {
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        let isolated = isolated::Isolated::new("remote");
+        let mut child = isolated
+            .gridpnt()
             .arg("send")
             .args(args)
             .env("GRIDPNT_HOME", &home.0)

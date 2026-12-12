@@ -233,15 +233,19 @@ jobs:
       - name: Launch to interactive under 100 ms, release build (PERF-001)
         if: runner.os == 'Linux'
         run: cargo test --release --locked --test terminal -- --nocapture --test-threads=1
-      - name: Release binary takes no test folder (IFACE-011)
-        # Test builds read GRIDPNT_TEST_OWN_FOLDER in place of the person's
-        # own folder; a release build must not, so its name must be absent.
+      - name: Release binary takes no test folder and no stand-ins (IFACE-011)
+        # Test builds read GRIDPNT_TEST_OWN_FOLDER and GRIDPNT_TEST_OWN_HOME in
+        # place of the person's own folders, and start only the programs
+        # GRIDPNT_TEST_STANDINS allows (src/host_program.rs); a release build
+        # must do none of it, so none of the names may be in it.
         shell: bash
         run: |
-          if grep -q -a GRIDPNT_TEST_OWN_FOLDER "./${{ matrix.binary }}"; then
-            echo "the release binary reads GRIDPNT_TEST_OWN_FOLDER"
-            exit 1
-          fi
+          for name in GRIDPNT_TEST_OWN_FOLDER GRIDPNT_TEST_OWN_HOME GRIDPNT_TEST_STANDINS; do
+            if grep -q -a "$name" "./${{ matrix.binary }}"; then
+              echo "the release binary reads $name"
+              exit 1
+            fi
+          done
       - name: Release binary needs only the system's own libraries (DIST-001)
         # One self-contained executable: every shared library it loads comes
         # with the operating system. Linux reads readelf's NEEDED entries,

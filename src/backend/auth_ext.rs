@@ -473,11 +473,14 @@ struct AzTokenReply {
 /// Borrow a short-lived Entra ID access token from Azure CLI (`az login`).
 pub fn az_access_token(extra_args: &[&str]) -> Result<String, String> {
     let program = if cfg!(windows) { "az.cmd" } else { "az" };
-    let mut cmd = crate::backend::proxy::command(program);
-    cmd.args(["account", "get-access-token"]);
-    cmd.args(extra_args);
-    cmd.args(["--output", "json"]);
-    let output = cmd.output().map_err(|e| {
+    let output = crate::backend::proxy::command(program)
+        .and_then(|mut cmd| {
+            cmd.args(["account", "get-access-token"])
+                .args(extra_args)
+                .args(["--output", "json"])
+                .output()
+        })
+        .map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "Azure CLI (`az`) was not found on PATH; install it and run `az login`, or supply a token via environment variable".into()
         } else {
@@ -523,13 +526,12 @@ pub fn aws_rds_auth_token(host: &str, port: u16, user: &str, instead: &str) -> R
 /// Run a cloud command-line tool that prints a login token, and return it.
 fn cli_token(program: &str, args: &[&str], what: &str, instead: &str) -> Result<String, String> {
     let output = crate::backend::proxy::command(program)
-        .args(args)
-        .output()
+        .and_then(|mut cmd| cmd.args(args).output())
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 format!("`{program}` was not found on PATH; install it or pass a token via {instead}")
             } else {
-                format!("could not run `{program}`: {e}")
+                format!("could not run `{program}` ({e}); pass a token via {instead} instead")
             }
         })?;
     if !output.status.success() {

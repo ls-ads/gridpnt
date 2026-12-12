@@ -8,9 +8,11 @@ mod dir;
 #[path = "common/pg_mock.rs"]
 mod pg_mock;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::fs;
 use std::io::Cursor;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::TempDb;
@@ -24,7 +26,9 @@ use gridpnt::privacy::AgentSession;
 use serde_json::{Value as Json, json};
 
 fn gridpnt(dir: &Dir, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("status");
+    isolated
+        .gridpnt()
         .args(args)
         .env("XDG_CONFIG_HOME", &dir.0)
         .env("XDG_CACHE_HOME", &dir.0)

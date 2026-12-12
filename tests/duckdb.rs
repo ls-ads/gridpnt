@@ -6,7 +6,7 @@ mod cli;
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
 
@@ -510,7 +510,10 @@ fn stdio_server(dir: &Path, service: &str, target: &Path, input: &[u8]) -> Vec<u
     // person's own, which only a test build lets a test choose. A file
     // cannot be granted a power, so its agent gets none.
     let named = !target.exists();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    // Isolated, with the real DuckDB the only program gridpnt may start.
+    let isolated = cli::isolated::Isolated::new(service);
+    isolated.real("duckdb").expect("the workspace found DuckDB");
+    let mut command = isolated.gridpnt();
     command.arg(service).arg(target);
     if service == "mcp" && named {
         command.arg("--allow-queries");
@@ -636,18 +639,18 @@ fn fake_old_and_hanging_duckdb_binaries_are_rejected_cleanly() {
     for (name, script, needle) in [
         ("old", "#!/bin/sh\necho 'v1.1.3 19864453f7'\n", "1.2.0"),
         ("garbage", "#!/bin/sh\necho 'not a version'\n", "1.2.0"),
-        ("hang", "#!/bin/sh\nsleep 30\n", "timed out"),
+        ("hang", "#!/bin/sh\nexec /bin/sleep 30\n", "timed out"),
     ] {
-        let bin_dir = dir.0.join(name);
-        fs::create_dir(&bin_dir).unwrap();
-        let fake = bin_dir.join("duckdb");
+        // The fake is the only program on PATH, and the only one gridpnt
+        // may start.
+        let isolated = cli::isolated::Isolated::new(name);
+        let fake = isolated.stand_ins.join("duckdb");
         fs::write(&fake, script).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let path_env = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
-        let output = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        let output = isolated
+            .gridpnt()
             .args(["mcp", csv.to_str().unwrap()])
-            .env("PATH", path_env)
             .env("XDG_CONFIG_HOME", &dir.0)
             .env("XDG_CACHE_HOME", &dir.0)
             .env("XDG_STATE_HOME", &dir.0)

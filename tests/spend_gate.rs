@@ -33,6 +33,9 @@ mod redshift_mock;
 #[path = "common/vector_mock.rs"]
 mod vector_mock;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use gridpnt::audit::AuditLog;
 use gridpnt::backend::Backend;
 use gridpnt::backend::billing::{self, Cost};
@@ -807,7 +810,9 @@ fn billed_on_gates_a_connection_on_ones_own_host_at_the_command_line() {
     )
     .unwrap();
     let run = |extra: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        let isolated = isolated::Isolated::new("spend-gate");
+        isolated
+            .gridpnt()
             .args(["query", "run", "local", "SELECT 1"])
             .args(extra)
             .env("GRIDPNT_HOME", &home)

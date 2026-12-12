@@ -4,7 +4,6 @@
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::backend::snowflake::auth as sf_auth;
 use crate::config::{self, Kind, SnowflakeAuth};
@@ -477,10 +476,8 @@ fn cmd_edit(path: &Path, input: &mut dyn BufRead, out: &mut dyn Write, terminal:
 
     let mut parts = editor.split_whitespace();
     let program = parts.next().ok_or("EDITOR is empty")?;
-    let status = Command::new(program)
-        .args(parts)
-        .arg(draft.path())
-        .status()
+    let status = crate::host_program::command(program)
+        .and_then(|mut command| command.args(parts).arg(draft.path()).status())
         .map_err(|e| format!("could not launch editor `{editor}`: {e}"))?;
     if !status.success() {
         return Err(format!("editor `{editor}` exited with {status}"));

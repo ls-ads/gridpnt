@@ -90,16 +90,17 @@ impl Access {
         self
     }
 
-    fn command(&self, program: &str) -> Command {
+    fn command(&self, program: &str) -> Result<Command> {
         match &self.tools {
-            Some(dir) => Command::new(dir.join(program)),
-            None => Command::new(program),
+            Some(dir) => crate::host_program::command(dir.join(program)),
+            None => crate::host_program::command(program),
         }
+        .map_err(spawn_error)
     }
 
     /// Run an mdbtools program on the file and keep its output, bounded.
     fn text(&self, program: &str, options: &[&str], after: &[&str], timeout: Duration) -> Result<String> {
-        let mut command = self.command(program);
+        let mut command = self.command(program)?;
         command.args(options).arg(&self.path).args(after);
         let started = Instant::now();
         self.cancelled.store(false, Ordering::SeqCst);
@@ -132,7 +133,7 @@ impl Access {
         started: Instant,
         timeout: Duration,
     ) -> Result<()> {
-        let mut command = self.command("mdb-export");
+        let mut command = self.command("mdb-export")?;
         command
             .args(["-D", "%Y-%m-%d", "-T", "%Y-%m-%d %H:%M:%S", "-b", "hex"])
             .arg(&self.path)

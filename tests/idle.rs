@@ -10,6 +10,8 @@
 #![cfg(target_os = "linux")]
 
 mod common;
+#[path = "common/isolated.rs"]
+mod isolated;
 
 use common::TempDb;
 use std::process::Command;
@@ -20,6 +22,10 @@ use std::time::{Duration, Instant};
 /// touched.
 struct Tmux {
     socket: String,
+    /// The home folders the server, and all it runs, gets: the test's own.
+    /// PATH stays the test's, since the windows run tmux, sleep and ssh
+    /// (the exception for tests that need the real tmux).
+    isolated: isolated::Isolated,
 }
 
 impl Tmux {
@@ -35,6 +41,7 @@ impl Tmux {
         }
         let tmux = Tmux {
             socket: format!("gridpnt-{name}-{}", std::process::id()),
+            isolated: isolated::Isolated::new(name),
         };
         let out = tmux.run(&["new-session", "-d", "-x", "120", "-y", "30", "-s", "t", "sleep 600"]);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -45,6 +52,7 @@ impl Tmux {
         Command::new("tmux")
             .args(["-L", &self.socket, "-f", "/dev/null"])
             .args(args)
+            .envs(self.isolated.homes())
             .env_remove("TMUX")
             .output()
             .unwrap()

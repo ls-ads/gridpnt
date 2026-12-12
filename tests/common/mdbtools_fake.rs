@@ -75,6 +75,9 @@ pub fn install(dir: &Path) -> (PathBuf, PathBuf) {
     );
     let file = dir.join("shop.mdb");
     fs::write(&file, b"not really an Access file").unwrap();
+    // These stand-ins are the only mdbtools gridpnt may start in this test
+    // process (src/host_program.rs).
+    gridpnt::host_program::allow_for_tests(&bin);
     (bin, file)
 }
 

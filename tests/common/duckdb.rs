@@ -1,9 +1,15 @@
 //! Real DuckDB fixtures shared by the backend and conformance suites.
+//!
+//! These suites check gridpnt against the real DuckDB CLI, the one program
+//! a test build lets them start: `allow_real` names exactly that program,
+//! as found on PATH, to src/host_program.rs, and nothing beside it.
 
 #![allow(dead_code)]
 
 #[path = "dir.rs"]
 mod dir;
+#[path = "isolated.rs"]
+pub mod isolated;
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -16,7 +22,16 @@ pub const SLOW: &str = "SELECT sum(sin(i)) FROM range(1000000000000) AS numbers(
 
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
+/// Let gridpnt, in this test process, start the real DuckDB CLI and no
+/// other program.
+pub fn allow_real() {
+    if let Some(duckdb) = isolated::find_on_path("duckdb") {
+        gridpnt::host_program::allow_for_tests(duckdb);
+    }
+}
+
 pub fn version() -> Option<(u64, u64, u64)> {
+    allow_real();
     let output = Command::new("duckdb")
         .args(["-init", NULL_DEVICE, "-version"])
         .stdin(Stdio::null())
@@ -60,6 +75,7 @@ pub fn workspace(name: &str) -> Option<Dir> {
         }
         Err(e) => panic!("cannot run duckdb -version: {e}"),
     }
+    allow_real();
     let dir = Dir::new(name);
     std::fs::create_dir_all(&dir.0).unwrap();
     Some(dir)

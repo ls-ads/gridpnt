@@ -22,10 +22,12 @@ mod dir;
 #[path = "common/markdown.rs"]
 mod markdown;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Deserialize;
 
@@ -369,7 +371,9 @@ fn database_grid_matches_databases_json() {
 /// own connections stay out of it.
 fn gridpnt_output(args: &[&str]) -> String {
     let dir = Dir::new(&format!("help{}", args.join("")));
-    let output = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+    let isolated = isolated::Isolated::new("docs");
+    let output = isolated
+        .gridpnt()
         .args(args)
         .env("XDG_CONFIG_HOME", &dir.0)
         .env("APPDATA", &dir.0)

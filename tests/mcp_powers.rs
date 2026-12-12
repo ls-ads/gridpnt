@@ -8,11 +8,14 @@
 //! where a power is granted stand a test folder in for the person's own
 //! through GRIDPNT_TEST_OWN_FOLDER, which only a test build reads.
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 use serde_json::{Value as Json, json};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 struct Dir(PathBuf);
 
@@ -59,7 +62,8 @@ fn gridpnt(home: &Path, args: &[&str], input: &str) -> Output {
 /// pointing at `home`, and, in a
 /// test build, `own` standing in for the person's own folder.
 fn gridpnt_owned(home: &Path, own: Option<&Path>, args: &[&str], input: &str) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    let isolated = isolated::Isolated::new("mcp-powers");
+    let mut cmd = isolated.gridpnt();
     for key in [
         "APPDATA",
         "LOCALAPPDATA",
