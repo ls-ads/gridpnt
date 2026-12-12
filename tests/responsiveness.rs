@@ -39,7 +39,16 @@ impl Backend for Stuck {
     fn relation_sql(&self, _: &[String]) -> Option<String> {
         None
     }
-    fn query(&mut self, _: &str, _: &Limits) -> Result<ResultSet> {
+    fn query(&mut self, sql: &str, _: &Limits) -> Result<ResultSet> {
+        // One quick query, so there is a result to export.
+        if sql.contains("quick") {
+            return Ok(ResultSet {
+                columns: vec!["n".into()],
+                column_types: vec!["int".into()],
+                rows: vec![vec![gridpnt::backend::Value::Integer(1)]],
+                truncated: false,
+            });
+        }
         let (lock, changed) = &*self.state;
         let mut state = lock.lock().unwrap();
         state.running = true;
@@ -156,4 +165,78 @@ fn keys_and_redraws_go_on_while_a_query_runs_and_ctrl_c_cancels_it() {
     assert!(!app.read_in_progress());
     let after = screen(&mut terminal, &mut app);
     assert!(after.contains("cancelled"), "no word of the cancel:\n{after}");
+}
+
+#[test]
+fn an_export_asked_for_during_a_stuck_query_never_holds_up_keys_and_runs_after_the_cancel() {
+    // PERF-002: writing a file is disk work; it runs on the worker, so it
+    // waits behind the stuck query without holding up keys or redraws, and
+    // is written once the query is cancelled.
+    let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
+    let (sender, responses) = mpsc::channel::<Response>();
+    let worker = Worker::spawn(
+        Box::new(Stuck {
+            state: Arc::clone(&state),
+        }),
+        move |response| {
+            let _ = sender.send(response);
+        },
+    );
+    let mut app = App::new("stuck".into(), None);
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    let hand_over = |app: &mut App| {
+        for request in app.take_requests() {
+            worker.send(request);
+        }
+        if app.take_cancel() {
+            worker.cancel();
+        }
+    };
+    let type_line = |app: &mut App, line: &str| {
+        press(app, KeyCode::Char(':'), KeyModifiers::NONE);
+        for c in line.chars() {
+            press(app, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        press(app, KeyCode::Enter, KeyModifiers::NONE);
+    };
+
+    hand_over(&mut app);
+    app.on_response(responses.recv_timeout(Duration::from_secs(10)).unwrap());
+    // A quick query leaves a result to export.
+    type_line(&mut app, "select quick");
+    hand_over(&mut app);
+    app.on_response(responses.recv_timeout(Duration::from_secs(10)).unwrap());
+    // Then a query that never answers.
+    type_line(&mut app, "select 2");
+    hand_over(&mut app);
+    wait_until(&state, |s| s.running);
+
+    // The export is asked for while the query hangs.
+    let file = std::env::temp_dir().join(format!("gridpnt-responsive-{}.csv", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let started = Instant::now();
+    type_line(&mut app, &format!("w {}", file.display()));
+    hand_over(&mut app);
+    press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+    hand_over(&mut app);
+    let help = screen(&mut terminal, &mut app);
+    assert!(help.contains("cancel, else quit"), "help not drawn:\n{help}");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "keys waited on the export: {:?}",
+        started.elapsed()
+    );
+    assert!(!file.exists(), "the export ran ahead of the stuck query");
+
+    // Ctrl-c stops the query; the export then runs and is written.
+    press(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    hand_over(&mut app);
+    wait_until(&state, |s| !s.running);
+    for _ in 0..2 {
+        app.on_response(responses.recv_timeout(Duration::from_secs(10)).unwrap());
+    }
+    let written = std::fs::read_to_string(&file).expect("the export was not written after the cancel");
+    assert!(written.contains('1'), "{written}");
+    std::fs::remove_file(&file).unwrap();
 }
