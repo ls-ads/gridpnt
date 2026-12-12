@@ -505,7 +505,8 @@ const NAMES_A_BACKEND: [(&str, &[&str], &str); 11] = [
             "dynamodb",
         ],
         "privacy mode lets gridpnt's own fixed sentences through unchanged, and knows them by \
-         the constants that hold them",
+         the constants that hold them; its table of each backend's error shapes is allowed \
+         too, as the scrubber's knowledge of how each database words an error (DB-010 ruling)",
     ),
     (
         "src/config_cli.rs",
@@ -615,9 +616,10 @@ fn backend_modules_named(file: &Path, text: &str) -> BTreeSet<String> {
 /// conformance suite; nothing outside `src/backend/<name>/` is specific to
 /// it (DB-010). This fails when code outside a backend's module names that
 /// module or its types, except where `NAMES_A_BACKEND` says why. It reads
-/// module paths, so a table keyed by a type's name as text (the
-/// configuration's `Kind`, the language server's dialects, privacy mode's
-/// error shapes) is not caught here.
+/// module paths, so a table keyed by a type's name as text is not caught
+/// here: the configuration's `Kind` and the language server's dialects are
+/// registries by nature, and privacy mode's table of error shapes is an
+/// allowed exception, named with the privacy entry below.
 #[test]
 fn no_backend_is_named_outside_its_own_module() {
     let mut backends = BTreeSet::new();
