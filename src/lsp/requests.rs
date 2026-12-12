@@ -694,7 +694,7 @@ fn execute<W: Write>(shared: &Shared, outbox: &Outbox<W>, params: &Json, snapsho
             let directive = choose(shared, outbox, &uri, |choice| choice.dialect = Some(dialect));
             Ok(json!({ "directive": directive }))
         }
-        commands::SEND | commands::SEND_OLD_NAME => {
+        commands::SEND => {
             let Some(snapshot) = snapshot else {
                 return invalid(format!("{uri} is not open"));
             };
@@ -749,6 +749,9 @@ fn execute<W: Write>(shared: &Shared, outbox: &Outbox<W>, params: &Json, snapsho
                 None => invalid(format!("`{uri}` names a connection but no object in it")),
             }
         }
+        // `run` is kept for executing (IFACE-008); the old name says what
+        // replaced it.
+        "gridpnt.run" => invalid("`gridpnt.run` is now `gridpnt.send`".into()),
         other => invalid(format!("unknown command `{other}`")),
     }
 }

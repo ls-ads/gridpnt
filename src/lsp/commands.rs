@@ -35,9 +35,6 @@ pub const USE_DIALECT: &str = "gridpnt.useDialect";
 /// Send the statement at a position, or the text of a range, to a running
 /// gridpnt: `[uri, position]` or `[uri, range]`.
 pub const SEND: &str = "gridpnt.send";
-/// The old name of `gridpnt.send`, still accepted for editor settings
-/// written before the datapnt convention kept `run` for executing (D-058).
-pub const SEND_OLD_NAME: &str = "gridpnt.run";
 /// Describe a catalog object a workspace symbol found: `[catalog URI]`.
 pub const DESCRIBE: &str = "gridpnt.describe";
 

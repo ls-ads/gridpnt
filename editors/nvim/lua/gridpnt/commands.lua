@@ -41,7 +41,7 @@ local function argument(command)
   return command.args ~= "" and command.args or nil
 end
 
---- Define :GridpntSend (and its old name :GridpntRun), :GridpntConnection,
+--- Define :GridpntSend, :GridpntConnection,
 --- :GridpntDialect, :GridpntFind
 --- and :GridpntOpen, and the reader for gridpnt://catalog/ buffers.
 function M.define()
@@ -62,8 +62,6 @@ function M.define()
     range = true,
     desc = "Send the statement under the cursor, or the lines in the range, to gridpnt",
   })
-  -- The old name, kept so existing mappings work (D-058).
-  define("GridpntRun", send, { range = true, desc = "The old name of :GridpntSend" })
 
   define("GridpntConnection", function(command)
     gridpnt().connection(argument(command), { write = command.bang })
@@ -108,10 +106,6 @@ function M.map(bufnr, keys)
   elseif type(keys) == "table" then
     local chosen = keys
     keys = vim.tbl_extend("force", M.default_keys, chosen)
-    -- `run` is the old name of `send` (D-058).
-    if chosen.run ~= nil and chosen.send == nil then
-      keys.send = chosen.run
-    end
   else
     return
   end

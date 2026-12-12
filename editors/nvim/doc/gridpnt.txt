@@ -102,9 +102,9 @@ Example: >lua
     })
 <
 ==============================================================================
-4. Sending statements                             *gridpnt-send* *gridpnt-run*
+4. Sending statements                             *gridpnt-send*
 
-                                                  *:GridpntSend* *:GridpntRun*
+                                                  *:GridpntSend*
 :GridpntSend
     Send the statement under the cursor to the gridpnt showing the buffer's
     connection, which runs it. Statements end where gridpnt's language
@@ -115,8 +115,6 @@ Example: >lua
     Send the lines in [range] instead, such as the lines of a selection
     (`:'<,'>GridpntSend`). The key in |gridpnt-keys| sends exactly the
     characters you selected.
-
-:GridpntRun is the old name of :GridpntSend, and still works.
 
 The statement goes where `gridpnt send --to CONNECTION` would send it: to the
 gridpnt showing the buffer's connection, or, for a buffer with no
@@ -222,11 +220,10 @@ A table changes some of them, by action, and false leaves one out: >lua
 ==============================================================================
 9. Lua functions                                                *gridpnt-lua*
 
-                                              *gridpnt.send()* *gridpnt.run()*
+                                              *gridpnt.send()*
 require("gridpnt").send({opts})
     |:GridpntSend|. `{ selection = true }` sends the last Visual selection,
-    exactly; `{ lines = { first, last } }` sends those lines. `run()` is its
-    old name, and still works.
+    exactly; `{ lines = { first, last } }` sends those lines.
 
                                                         *gridpnt.connection()*
 require("gridpnt").connection({name}, {opts})

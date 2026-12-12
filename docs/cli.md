@@ -175,8 +175,7 @@ answers from the catalog cache. See
 `gridpnt send [--to TARGET] [FILE]` sends SQL from `FILE`, or from standard
 input when there is no `FILE` or it is `-`, to a gridpnt running on this
 machine. That gridpnt checks it and runs it as if it had been typed at its
-`:` prompt; the results stay on its screen. `gridpnt run` is its old name
-and still works. See [Your editor](editor.md#run-sql-from-your-editor).
+`:` prompt; the results stay on its screen. See [Your editor](editor.md#run-sql-from-your-editor).
 
 ### Operations
 

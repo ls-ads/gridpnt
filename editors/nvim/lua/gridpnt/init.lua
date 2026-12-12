@@ -76,9 +76,6 @@ function M.send(opts)
   require("gridpnt.send").send(opts)
 end
 
---- The old name of send(), kept for configurations that call it (D-058).
-M.run = M.send
-
 --- Choose the current buffer's connection: `name`, or one picked from a
 --- list. `{ write = true }` also writes it into the `gridpnt:` directive.
 function M.connection(name, opts)

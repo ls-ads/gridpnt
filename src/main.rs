@@ -171,8 +171,7 @@ const SEND_USAGE: &str = "\
 usage: gridpnt send [--to TARGET] [FILE]
 
 Send SQL from FILE, or from standard input when there is no FILE or it is -,
-to a gridpnt running on this machine. `gridpnt run` is its old name and
-still works.
+to a gridpnt running on this machine.
 
   --to TARGET   a connection's name, name:NAME, or pid:NUMBER (also --to=TARGET)";
 
@@ -281,10 +280,11 @@ fn dispatch(args: &[String]) -> Result<ExitCode, Failure> {
             config_cli::run(rest)?;
             Ok(ExitCode::SUCCESS)
         }
-        // `run` is send's old name, kept so existing editor keymaps work
-        // (D-058); the convention keeps `run` for executing.
-        "send" | "run" if asks_for_help(rest) => help(SEND_USAGE),
-        "send" | "run" => {
+        // `run` was send's old name. The convention keeps `run` for
+        // executing (IFACE-008), so it is refused with the name to use.
+        "run" => Err(Failure::Usage("usage: `gridpnt run` is now `gridpnt send`".into())),
+        "send" if asks_for_help(rest) => help(SEND_USAGE),
+        "send" => {
             send(rest)?;
             Ok(ExitCode::SUCCESS)
         }

@@ -20,15 +20,24 @@ jobs:
           fetch-depth: 0
       - name: Every action is pinned to a commit
         # A tag can be moved to other code; a 40-character commit SHA
-        # cannot. Local ./ actions are ours. (datapnt family check)
+        # cannot. Local ./ actions are ours. The datapnt family step
+        # (datapnt-convention ci/actions-are-pinned.yml, a0188bb): every
+        # `uses` form (block, list item, flow mapping, quoted key) in *.yml
+        # and *.yaml, with the SHA anchored to the reference itself.
         run: |
-          unpinned=$(grep -nE '^\s*-?\s*uses:' .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null \
-            | grep -vE "uses:\s*['\"]?\./|@[0-9a-f]{40}([^0-9a-f]|$)" || true)
-          if [ -n "$unpinned" ]; then
-            echo "Actions not pinned to a 40-character commit SHA:"
-            echo "$unpinned"
-            exit 1
-          fi
+          python3 - <<'PY'
+          import glob, re, sys
+          key = re.compile(r"""(?:^|[\s{,-])(["']?)uses\1\s*:\s*(.*)$""")
+          ref = re.compile(r"""^(["']?)(?:\./[^"'\s,}#]*|[\w.-]+/[\w./-]+@[0-9a-f]{40})\1(?=$|[\s,}])""")
+          files = glob.glob(".github/workflows/*.yml") + glob.glob(".github/workflows/*.yaml")
+          bad = [f"{name}:{number}: {line.rstrip()}"
+                 for name in sorted(files)
+                 for number, line in enumerate(open(name, encoding="utf-8"), 1)
+                 if (found := key.search(line)) and not ref.match(found.group(2))]
+          if bad:
+              print("\n".join(bad))
+              sys.exit("pin every action to a full commit SHA")
+          PY
       - name: Every new commit is authored as andrew@datapnt.com
         env:
           FROM: ${{ github.event.pull_request.base.sha || github.event.before }}

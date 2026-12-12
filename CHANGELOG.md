@@ -258,6 +258,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **`gridpnt run` is gone** (IFACE-008): `run` means executing in every
+  datapnt tool, so the old name of `gridpnt send` is now a usage error that
+  names `gridpnt send`. The language server's `gridpnt.run` command, the
+  nvim plugin's `:GridpntRun`, `require('gridpnt').run()` and its `run` key
+  option go too; use `gridpnt.send`, `:GridpntSend`, `send()` and `send`.
+- **The action-pin check is the datapnt family's** (CI): it reads every
+  form of `uses` (list item, flow mapping, quoted key) in `.yml` and
+  `.yaml` files and anchors the commit SHA to the reference itself, so a
+  SHA in a comment no longer passes.
+
 - **Agents start with no power** (IFACE-011, IFACE-012, IFACE-013; D-056):
   `allow = content queries spend` (or `none`) in a connection's section
   replaces `agent_privacy`, `agent_comments` and `agent_queries`, which are

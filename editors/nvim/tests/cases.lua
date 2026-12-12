@@ -29,7 +29,7 @@ function cases.attach()
   vim.cmd("GridpntSend")
   H.message("no gridpnt language server for this buffer")
 
-  for _, command in ipairs({ "GridpntSend", "GridpntRun", "GridpntConnection", "GridpntDialect", "GridpntFind", "GridpntOpen" }) do
+  for _, command in ipairs({ "GridpntSend", "GridpntConnection", "GridpntDialect", "GridpntFind", "GridpntOpen" }) do
     H.equal(vim.fn.exists(":" .. command), 2, ":" .. command)
   end
   H.equal(vim.fn.maparg("<localleader>r", "n"), "", "a key nobody asked for")
@@ -53,14 +53,12 @@ function cases.help()
     "gridpnt-setup",
     "gridpnt-options",
     "gridpnt-send",
-    "gridpnt-run",
     "gridpnt-pane",
     "gridpnt-choose",
     "gridpnt-find",
     "gridpnt-keys",
     "gridpnt-lua",
     ":GridpntSend",
-    ":GridpntRun",
     ":GridpntConnection",
     ":GridpntDialect",
     ":GridpntFind",
@@ -91,9 +89,8 @@ function cases.run()
   vim.cmd("GridpntSend")
   H.message("gridpnt: sent")
 
-  -- The old name works too (D-058).
-  vim.cmd("2GridpntRun")
-  H.message("gridpnt: sent")
+  -- `run` is kept for executing (IFACE-008): the old name is gone.
+  H.equal(vim.fn.exists(":GridpntRun"), 0, ":GridpntRun")
 
   vim.api.nvim_win_set_cursor(0, { 2, 0 })
   H.keys("v7l<localleader>r")

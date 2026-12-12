@@ -52,7 +52,6 @@ fn every_command_answers_help_on_standard_output() {
         vec!["mcp", "--help"],
         vec!["lsp", "--help"],
         vec!["send", "-h"],
-        vec!["run", "--help"],
         vec!["erd", "--help"],
         vec!["config", "--help"],
         vec!["config", "add", "--help"],
@@ -68,7 +67,6 @@ fn every_command_answers_help_on_standard_output() {
         // Each command's own usage, not just any text saying usage.
         let own = match command[0] {
             "--help" | "-h" | "help" => "usage:\n  gridpnt <connection>".to_string(),
-            "run" => "usage: gridpnt send".to_string(),
             word => format!("usage: gridpnt {word}"),
         };
         let listed = own.replacen("usage: ", "usage:\n  ", 1);
@@ -125,11 +123,7 @@ fn usage_errors_exit_2_and_say_where_the_help_is() {
 fn flags_take_a_value_either_way() {
     let dir = Dir::new("cli-flag-forms");
     // Both forms reach the same check: there is no gridpnt running to send to.
-    for command in [
-        &["send", "--to", "nobody"][..],
-        &["send", "--to=nobody"],
-        &["run", "--to=nobody"],
-    ] {
+    for command in [&["send", "--to", "nobody"][..], &["send", "--to=nobody"]] {
         let out = gridpnt(&dir, command);
         assert_eq!(out.status.code(), Some(1), "gridpnt {command:?}: {}", text(&out.stderr));
     }
@@ -461,5 +455,21 @@ fn a_budget_is_refused_where_it_cannot_be_held() {
             "{args:?}: {stderr}"
         );
         assert!(out.stdout.is_empty(), "{args:?}: nothing ran");
+    }
+}
+
+/// `run` means executing in every datapnt tool (IFACE-008), so the old name
+/// for handing a statement to a running gridpnt is refused, in one line that
+/// names the command to use, and sends nothing.
+#[test]
+fn run_is_not_send() {
+    let dir = Dir::new("cli-run-is-not-send");
+    for command in [&["run"][..], &["run", "--help"], &["run", "--to", "nobody", "file.sql"]] {
+        let out = gridpnt(&dir, command);
+        assert_eq!(out.status.code(), Some(2), "gridpnt {command:?}");
+        assert!(out.stdout.is_empty(), "gridpnt {command:?} printed on standard output");
+        let error = text(&out.stderr);
+        assert_eq!(error.trim_end().lines().count(), 1, "{error}");
+        assert!(error.contains("gridpnt send"), "{error}");
     }
 }

@@ -386,14 +386,17 @@ fn run_hands_the_statement_to_a_running_gridpnt_without_the_directive() {
     );
     assert_eq!(sent["sent"], true);
     assert_eq!(inbox.recv_timeout(Duration::from_secs(5)).unwrap(), "SELECT 1");
-    // The command's old name still works, for editor settings written
-    // before it was renamed (D-058).
-    let sent = s.result(
+    // `run` is kept for executing (IFACE-008): the old name sends nothing
+    // and says what replaced it.
+    let old = s.call(
         "workspace/executeCommand",
         json!({ "command": "gridpnt.run", "arguments": [uri, selection] }),
     );
-    assert_eq!(sent["sent"], true);
-    assert_eq!(inbox.recv_timeout(Duration::from_secs(5)).unwrap(), "SELECT 1");
+    assert_eq!(old["error"]["message"], "`gridpnt.run` is now `gridpnt.send`");
+    assert!(
+        inbox.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the old name sent something"
+    );
     let empty = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 1, "character": 0 } });
     let nothing = s.call(
         "workspace/executeCommand",
