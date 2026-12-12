@@ -21,8 +21,9 @@
 //!
 //! A test build alone takes the folder from GRIDPNT_TEST_OWN_FOLDER, and
 //! the home from GRIDPNT_TEST_OWN_HOME, so the tests can grant a power end
-//! to end without touching the machine's own files. A release build has no
-//! such code.
+//! to end without touching the machine's own files; an empty
+//! GRIDPNT_TEST_OWN_FOLDER stands for the system giving no answer. A
+//! release build has no such code, which CI checks.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -32,6 +33,11 @@ use std::process::Command;
 pub fn config_dir() -> Result<PathBuf, String> {
     #[cfg(debug_assertions)]
     if let Some(folder) = std::env::var_os("GRIDPNT_TEST_OWN_FOLDER") {
+        // Empty, it stands for the system giving no answer, so a test can
+        // follow that failure end to end (IFACE-034).
+        if folder.is_empty() {
+            return Err("the test build was told the system gave no folder".into());
+        }
         return Ok(PathBuf::from(folder));
     }
     home_config().map(|base| base.join("gridpnt"))

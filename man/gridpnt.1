@@ -326,7 +326,9 @@ checks it and runs it as if it had been typed at its
 .B :
 prompt; the results stay on its screen.
 .B gridpnt run
-is its old name and still works.
+is not an old name for it: in every datapnt tool,
+.B run
+means executing.
 .TP
 \fBgridpnt install\fR \fItarget connection\fR [\fB\-\-allow\fR \fIlist\fR] [\fB\-\-run\fR] [\fB\-\-json\fR]
 Print how to register
@@ -441,8 +443,10 @@ with commas
 .RB ( id,email ).
 .B \-\-limit
 is 100 unless set and at most 500 for
-.BR "catalog list" ,
-50 and at most 200 for
+.B "catalog list"
+and
+.BR "proposal list" ,
+50 unless set and at most 200 for
 .BR "catalog search" ;
 a page ends with a
 .B next_cursor

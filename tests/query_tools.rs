@@ -8,6 +8,9 @@ mod common;
 #[path = "common/dir.rs"]
 mod dir;
 
+#[path = "common/lsp_session.rs"]
+mod lsp_session;
+
 use std::fs;
 use std::io::Cursor;
 use std::process::{Command, Output};
@@ -172,4 +175,127 @@ fn the_command_line_prints_what_it_makes_and_fails_on_errors() {
     let nouns = gridpnt(&dir, &["erd", "--help"]);
     assert_eq!(nouns.status.code(), Some(0));
     assert!(stdout(&nouns).contains("usage: gridpnt erd show TARGET"));
+}
+
+/// An edit's start or end as a byte offset into `text`, which is ASCII.
+fn offset(text: &str, at: &Json) -> usize {
+    let line = at["line"].as_u64().unwrap() as usize;
+    let character = at["character"].as_u64().unwrap() as usize;
+    let start: usize = text.split_inclusive('\n').take(line).map(str::len).sum();
+    (start + character).min(text.len())
+}
+
+/// `text` with the language server's edits made, last first.
+fn edited(text: &str, edits: &Json) -> String {
+    let mut text = text.to_string();
+    let mut edits: Vec<&Json> = edits.as_array().map(|e| e.iter().collect()).unwrap_or_default();
+    edits.sort_by_key(|edit| std::cmp::Reverse(offset(&text, &edit["range"]["start"])));
+    for edit in edits {
+        let (from, to) = (
+            offset(&text, &edit["range"]["start"]),
+            offset(&text, &edit["range"]["end"]),
+        );
+        text.replace_range(from..to, edit["newText"].as_str().unwrap());
+    }
+    text
+}
+
+/// The language server in an editor formats a statement as `query format`
+/// does and reports the problems `query check` reports, at the same
+/// places and in the same words (IFACE-001).
+#[test]
+fn the_language_server_formats_and_checks_as_the_operations_do() {
+    let dir = Dir::new("query-tools-lsp");
+    let db = TempDb::new(3);
+    let mut session = agent(&db, &dir);
+    // The catalog read, as the language server reads it for itself.
+    answer(&mut session, "list_catalog", json!({}));
+    answer(&mut session, "show_table", json!({ "path": ["people"] }));
+    let server = gridpnt::lsp::LspServer::launched(
+        "testdb",
+        dialect::by_name("sqlite").unwrap(),
+        false,
+        Some(Box::new(Sqlite::open(&db.path).unwrap())),
+        CatalogCache::default(),
+        true,
+    );
+    let mut lsp = lsp_session::Session::start(server);
+    lsp.initialize(json!({}));
+    let severity = |name: &str| match name {
+        "error" => 1,
+        "warning" => 2,
+        "information" => 3,
+        _ => 4,
+    };
+    for (i, sql) in [
+        "select id,name from people where id=1 order by name",
+        "select nope from people",
+        "select name from nowhere",
+        "select from where",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let uri = format!("file:///q{i}.sql");
+        lsp.open(&uri, "sql", sql);
+        let edits = lsp.result(
+            "textDocument/formatting",
+            json!({ "textDocument": { "uri": uri }, "options": { "tabSize": 4, "insertSpaces": true } }),
+        );
+        let formatted = answer(&mut session, "format_query", json!({ "sql": sql }));
+        assert_eq!(
+            edited(sql, &edits).trim_end(),
+            formatted["sql"].as_str().unwrap().trim_end(),
+            "{sql}"
+        );
+
+        let checked = answer(&mut session, "check_query", json!({ "sql": sql }));
+        let mut from_check: Vec<(u64, u64, u64, String)> = checked["problems"]
+            .as_array()
+            .map(|problems| {
+                problems
+                    .iter()
+                    .map(|p| {
+                        (
+                            p["line"].as_u64().unwrap() - 1,
+                            p["column"].as_u64().unwrap() - 1,
+                            severity(p["severity"].as_str().unwrap()),
+                            p["message"].as_str().unwrap().to_string(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The language server checks names against the catalog it has
+        // read, as `query check` does: a completion reads it, as in an
+        // editor, and the next change is checked against it.
+        lsp.diagnostics(&uri);
+        let probe = format!("file:///probe{i}.sql");
+        lsp.open(&probe, "sql", "select  from people p join ");
+        for character in [7, 27] {
+            lsp.result(
+                "textDocument/completion",
+                json!({ "textDocument": { "uri": probe }, "position": { "line": 0, "character": character } }),
+            );
+        }
+        lsp.replace(&uri, 2, sql);
+        let mut from_editor: Vec<(u64, u64, u64, String)> = lsp
+            .diagnostics(&uri)
+            .iter()
+            .filter(|d| d["severity"].as_u64().unwrap_or(1) <= 2)
+            .map(|d| {
+                (
+                    d["range"]["start"]["line"].as_u64().unwrap(),
+                    d["range"]["start"]["character"].as_u64().unwrap(),
+                    d["severity"].as_u64().unwrap_or(1),
+                    d["message"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        from_check.retain(|p| p.2 <= 2);
+        from_check.sort();
+        from_editor.sort();
+        assert_eq!(from_editor, from_check, "{sql}");
+    }
+    lsp.finish();
 }

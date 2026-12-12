@@ -216,7 +216,7 @@ A table changes some of them, by action, and false leaves one out: >lua
 
     keymaps = { send = "<leader>r", find = false }
 <
-`run` is the old name of `send`, and still works.
+There is no `run` key: in every datapnt tool, `run` means executing.
 ==============================================================================
 9. Lua functions                                                *gridpnt-lua*
 

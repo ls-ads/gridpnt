@@ -666,6 +666,31 @@ pub fn label(binding: &Binding) -> String {
     ways.join(" ")
 }
 
+/// The footer's key hints for `pane`, when it has nothing else to say
+/// (IFACE-036): the first key of each of a few commands, from this table,
+/// so a hint cannot name a key that does something else.
+pub fn hints(pane: Pane) -> String {
+    const HINTED: [(Command, &str); 5] = [
+        (Command::Help, "keys"),
+        (Command::QueryPrompt, "query"),
+        (Command::SearchPrompt, "search"),
+        (Command::OtherPane, "pane"),
+        (Command::Quit, "quit"),
+    ];
+    HINTED
+        .iter()
+        .filter_map(|(command, word)| {
+            let binding = BINDINGS
+                .iter()
+                .find(|b| b.command == *command && b.panes.contains(&pane))?;
+            let first = binding.keys.first()?;
+            let key: Vec<String> = first.iter().map(|stroke| stroke.name()).collect();
+            Some(format!("{} {word}", key.join("")))
+        })
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
 /// Width of the keys column in the overlay.
 const LABEL_WIDTH: usize = 13;
 

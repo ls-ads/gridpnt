@@ -172,7 +172,9 @@ fn instructions(session: &AgentSession) -> String {
     let powers = session.powers();
     let state = |held: bool| if held { "granted" } else { "not granted" };
     format!(
-        "Connected read-only to '{}'{env_note}. Start with status, then list_catalog or search_catalog, then show_table; \
+        "gridpnt is the person's one door to their databases: it reads the catalog, profiles tables and \
+         queues statements for the person to review, and never writes. Connected read-only to '{}'{env_note}. \
+         Start with status, then list_catalog or search_catalog, then show_table; \
          profile_table, check_key and check_duplicates count without returning values; add_proposal queues a \
          statement for the person to review and never runs it; check_query and format_query look at a statement \
          without running it. Powers: content {} (cell values, comments and \

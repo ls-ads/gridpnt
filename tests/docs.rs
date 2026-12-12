@@ -834,3 +834,151 @@ fn the_docs_say_least_privilege_is_the_real_guarantee() {
         }
     }
 }
+
+/// Every default and limit in the operation table reads the same on every
+/// face: the MCP tool's schema, `gridpnt NOUN VERB --help`, the tools
+/// table in docs/agents.md, and the sentences on `--limit` in docs/cli.md
+/// and the man page (IFACE-001).
+#[test]
+fn every_default_and_limit_is_the_same_on_every_face() {
+    use gridpnt::operations::Shape;
+    let agents = read_text(&repo().join("docs/agents.md")).expect("docs/agents.md exists");
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (cli, man) = (flat(&cli_text()), flat(&man_text()));
+    let mut problems = Vec::new();
+    for op in gridpnt::operations::OPERATIONS {
+        let schema = op.input_schema();
+        let command = op.command();
+        let mut words: Vec<&str> = command.split(' ').collect();
+        words.push("--help");
+        // A sentence may start with the limit, so case is not compared.
+        let help = gridpnt_output(&words).to_lowercase();
+        let row = agents
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{}` |", op.tool)))
+            .unwrap_or_default()
+            .to_lowercase();
+        for param in op.params {
+            let property = &schema["properties"][param.name];
+            let (said, limit) = match param.shape {
+                Shape::Count { min, max, default } => {
+                    if property["minimum"] != min || property["maximum"] != max {
+                        problems.push(format!("{}'s schema gives {} other limits", op.tool, param.name));
+                    }
+                    // The command line's sentence names the commands each
+                    // default and limit is for.
+                    let sentence = format!("{default} unless set and at most {max} for");
+                    for (face, text) in [("docs/cli.md", &cli), ("man/gridpnt.1", &man)] {
+                        let named = text.match_indices(&sentence).any(|(at, _)| {
+                            let rest = &text[at + sentence.len()..];
+                            let end = rest.find([';', '.']).unwrap_or(rest.len());
+                            rest[..end]
+                                .split(", ")
+                                .next()
+                                .unwrap_or_default()
+                                .contains(&op.command())
+                        });
+                        if !named {
+                            problems.push(format!(
+                                "{face} does not say `--{}` of `{}` is {sentence} it",
+                                param.name,
+                                op.command()
+                            ));
+                        }
+                    }
+                    (format!("{default} unless set, at most {max}"), max)
+                }
+                Shape::Names { max: Some(max), .. } => {
+                    if property["maxItems"] != max {
+                        problems.push(format!("{}'s schema gives {} another limit", op.tool, param.name));
+                    }
+                    (format!("at most {max}"), max)
+                }
+                _ => continue,
+            };
+            let described = property["description"].as_str().unwrap_or_default().to_lowercase();
+            if !described.contains(&said) {
+                problems.push(format!("{}'s schema does not say `{}` is {said}", op.tool, param.name));
+            }
+            if !help.contains(&said) {
+                problems.push(format!(
+                    "gridpnt {} --help does not say `{}` is {said}",
+                    op.command(),
+                    param.name
+                ));
+            }
+            let documented = row.contains(&format!("`{}` ({said})", param.name))
+                || row.contains(&format!("`{}` (up to {limit}", param.name));
+            if !documented {
+                problems.push(format!(
+                    "docs/agents.md does not say `{}` of `{}` is {said}",
+                    param.name, op.tool
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The docs say plainly that an agent with a shell can read the person's
+/// data through the command line (IFACE-004).
+#[test]
+fn the_docs_say_an_agent_with_a_shell_reads_data_through_the_command_line() {
+    let agents = read_text(&repo().join("docs/agents.md")).expect("docs/agents.md exists");
+    let cli = cli_text();
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat(&agents).contains("an agent that can run `gridpnt` in a shell can read your data through it"),
+        "docs/agents.md"
+    );
+    assert!(
+        flat(&cli).contains("an agent should be given `gridpnt mcp`, not a shell"),
+        "docs/cli.md"
+    );
+    assert!(
+        flat(&man_text()).contains("give an agent gridpnt mcp , not a shell"),
+        "man/gridpnt.1"
+    );
+}
+
+/// `run` means executing in every datapnt tool (IFACE-008), so no page
+/// presents it as a name for handing a statement over: not the man page,
+/// the docs, the nvim help, nor the README.
+#[test]
+fn no_page_offers_run_as_a_name_for_send() {
+    let mut files: Vec<PathBuf> = vec![
+        "README.md".into(),
+        "man/gridpnt.1".into(),
+        "editors/nvim/doc/gridpnt.txt".into(),
+    ];
+    let mut pending = vec![PathBuf::from("docs")];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|e| e == "md") {
+                files.push(path);
+            }
+        }
+    }
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+        // The man page breaks `.B gridpnt run` onto its own line.
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for old in ["GridpntRun", "gridpnt.run", "require(\"gridpnt\").run"] {
+            assert!(!flat.contains(old), "{} names {old}", file.display());
+        }
+        for said in [
+            "gridpnt run is its old name",
+            "`run` is the old name of `send`",
+            "old name for send",
+        ] {
+            assert!(
+                !flat.contains(said),
+                "{} still calls `run` an old name: {said}",
+                file.display()
+            );
+        }
+    }
+}
