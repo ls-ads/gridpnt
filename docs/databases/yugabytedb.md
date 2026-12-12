@@ -80,7 +80,7 @@ YCQL takes these:
 | `trust_server_certificate` | `on` skips the certificate check, for self-signed test servers only | `off` |
 | `pin` | Comma-separated keyspaces or `keyspace.table` names: the only ones listed | everything |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `write = on` is refused for YCQL, as are `password` and `token`. On YCQL,
 gridpnt finishes the TLS handshake before it sends a password, so a bad

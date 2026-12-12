@@ -84,7 +84,7 @@ for hosts under Azure's Redis domains.
 | `pin` | Comma-separated key patterns (`SCAN MATCH` patterns): the only keys listed | every key |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from Valkey | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 The shared TLS rules are in [TLS](../connections.md#tls). gridpnt connects
 straight to the server, so proxy variables such as `HTTPS_PROXY` do not

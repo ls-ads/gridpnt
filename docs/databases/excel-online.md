@@ -106,7 +106,7 @@ is used as it is and not renewed.
 | `pin` | Comma-separated worksheet names: the only worksheets the catalog lists | every worksheet |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt only reads from Excel Online | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `token`, `access_token`, `client_secret`, `password`, `key` and `api_key`
 are refused. A test server on this machine (`host = http://localhost:PORT`)
@@ -174,8 +174,8 @@ connection's name, or choose the connection with
 - **Values** are Excel's own: numbers keep their type, and dates are
   Excel's serial numbers, such as `45658` for 1 January 2025. Empty cells
   are NULL, and trailing empty rows are dropped.
-- **Privacy mode.** Header cells are values from the workbook, so with
-  `agent_privacy` on, agents see those columns by position, as `column_1`
+- **Privacy mode.** Header cells are values from the workbook, so without
+  the `content` power, agents see those columns by position, as `column_1`
   and so on, in results and in the catalog alike.
 - **The catalog is not remembered**, since the header cells are data. It
   is read again each time you open the connection.

@@ -71,7 +71,7 @@ on the [SQL Server](sqlserver.md#sign-in-methods) page) are accepted in
 | `pin` | Comma-separated schemas, or `schema.table` names: the only ones the catalog lists | every user schema |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` allows confirmed writes and DDL in the terminal interface ([write mode](../connections.md#write-mode)) | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `user` and `spn` are read too, but Entra ID sign-in uses neither. TLS
 follows the shared rules in [TLS](../connections.md#tls).

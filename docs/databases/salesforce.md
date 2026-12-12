@@ -112,7 +112,7 @@ Lightning pages, Visualforce and Sites, are refused, and so is an
 | `pin` | Comma-separated object API names: the only objects the catalog lists | every queryable object |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt only reads from Salesforce | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `token`, `access_token`, `password`, `security_token`, `client_secret`,
 `consumer_secret`, `refresh_token` and `sfdx_auth_url` are refused.

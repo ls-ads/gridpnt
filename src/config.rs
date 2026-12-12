@@ -105,7 +105,7 @@ pub use tdengine::{Tdengine, check_database as check_tdengine_database};
 pub use vector::{Vector, VectorEngine};
 pub use victorialogs::VictoriaLogs;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One `[section]` of an INI file and its `key = value` lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,18 +177,157 @@ pub fn parse_ini(text: &str) -> Vec<Section> {
     sections
 }
 
-/// Privacy and capability rules for `gridpnt mcp` on one connection. (D-024)
-/// Set only by the human in `connections.ini`; never changeable by an agent.
+/// The powers the person may grant an agent on one connection (IFACE-012,
+/// D-056). `allow = content queries` in the connection's section of the
+/// person's own `connections.ini` allows them; `gridpnt mcp` grants each
+/// only when started with its `--allow-` flag as well.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Powers {
+    /// Cell values, catalog comments and raw database error text.
+    pub content: bool,
+    /// The agent's own read-only queries.
+    pub queries: bool,
+    /// Operations that cost money, such as starting a stopped warehouse.
+    pub spend: bool,
+}
+
+/// Every power's name, as `allow` and the `--allow-` flags write it.
+pub const POWER_NAMES: [&str; 3] = ["content", "queries", "spend"];
+
+impl Powers {
+    /// Read `content queries`, `content,queries` or `none`.
+    pub fn parse(text: &str) -> Result<Powers, String> {
+        let mut powers = Powers::default();
+        let words: Vec<&str> = text
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|word| !word.is_empty())
+            .collect();
+        if words == ["none"] {
+            return Ok(powers);
+        }
+        for word in words {
+            match word {
+                "content" => powers.content = true,
+                "queries" => powers.queries = true,
+                "spend" => powers.spend = true,
+                other => {
+                    return Err(format!(
+                        "`{other}` is not a power; the powers are {}, or none",
+                        POWER_NAMES.join(", ")
+                    ));
+                }
+            }
+        }
+        Ok(powers)
+    }
+
+    /// The powers held, by name.
+    pub fn names(&self) -> Vec<&'static str> {
+        [
+            (self.content, "content"),
+            (self.queries, "queries"),
+            (self.spend, "spend"),
+        ]
+        .into_iter()
+        .filter_map(|(held, name)| held.then_some(name))
+        .collect()
+    }
+
+    /// How `allow =` writes them: `content queries`, or `none`.
+    pub fn to_setting(&self) -> String {
+        let names = self.names();
+        if names.is_empty() {
+            "none".into()
+        } else {
+            names.join(" ")
+        }
+    }
+
+    /// The powers in both.
+    pub fn and(&self, other: &Powers) -> Powers {
+        Powers {
+            content: self.content && other.content,
+            queries: self.queries && other.queries,
+            spend: self.spend && other.spend,
+        }
+    }
+
+    /// The powers in `self` that `before` did not have.
+    pub fn more_than(&self, before: &Powers) -> Vec<&'static str> {
+        let added = Powers {
+            content: self.content && !before.content,
+            queries: self.queries && !before.queries,
+            spend: self.spend && !before.spend,
+        };
+        added.names()
+    }
+}
+
+/// What `asked` gets on connection `name`: all of it if `file`, the
+/// person's own connections.ini, allows it for `name`; otherwise an error
+/// naming each power missing and the file read.
+pub fn grant(asked: &Powers, file: &Path, name: &str) -> Result<Powers, String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+    };
+    let allowed = match parse_ini(&text).into_iter().find(|section| section.name == name) {
+        Some(section) => match section.get("allow") {
+            Some(allow) => Powers::parse(allow).map_err(|e| format!("{}: [{name}] allow: {e}", file.display()))?,
+            None => Powers::default(),
+        },
+        None => Powers::default(),
+    };
+    let missing = asked.more_than(&allowed);
+    if missing.is_empty() {
+        return Ok(*asked);
+    }
+    // Both halves of the grant, as convention 8.3 asks.
+    let flags: Vec<String> = missing.iter().map(|power| format!("--allow-{power}")).collect();
+    let wanted = Powers::parse(
+        &allowed
+            .names()
+            .into_iter()
+            .chain(missing.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )?;
+    Err(format!(
+        "{} {} not allowed for [{name}] in {}, the connections.ini the operating system gives as yours; \
+         allow {} with `gridpnt config set {name} --allow {}`, or start `gridpnt mcp` without {}",
+        flags.join(" and "),
+        if flags.len() == 1 { "is" } else { "are" },
+        file.display(),
+        if missing.len() == 1 { "it" } else { "them" },
+        wanted.names().join(","),
+        if missing.len() == 1 { "it" } else { "them" },
+    ))
+}
+
+/// Privacy and capability rules for one agent session, from the powers the
+/// person granted it. Never changeable by an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentPolicy {
-    /// On by default: never return cell values or raw DB errors to MCP.
+    /// Never return cell values or raw database errors; on without `content`.
     pub privacy: bool,
-    /// Whether catalog/table/column comments are exposed to MCP. Defaults to
-    /// `false` in privacy mode and `true` when privacy mode is turned off.
+    /// Whether catalog, table and column comments reach the agent; on only
+    /// with `content`.
     pub comments: bool,
-    /// On by default: allow `run_query` (shape-only in privacy mode). Set to
-    /// `false` (`agent_queries = off`) to allow only schema and profiling tools.
+    /// Whether `run_query` runs; on only with `queries`.
     pub queries: bool,
+}
+
+impl AgentPolicy {
+    /// The session rules for the powers granted: content brings cell
+    /// values, comments and raw errors; queries, the agent's own queries.
+    pub fn granted(powers: &Powers) -> AgentPolicy {
+        AgentPolicy {
+            privacy: !powers.content,
+            comments: powers.content,
+            queries: powers.queries,
+        }
+    }
 }
 
 impl Default for AgentPolicy {
@@ -208,7 +347,8 @@ pub struct Connection {
     pub env: Option<String>,
     /// Opt-in guarded write mode (`write = on`). Defaults to `false` (read-only). (SAFE-001, SAFE-006)
     pub write: bool,
-    pub agent: AgentPolicy,
+    /// The powers an agent may be granted on it (`allow =`).
+    pub allow: Powers,
     pub kind: Kind,
 }
 
@@ -1519,19 +1659,27 @@ fn connection(section: &Section) -> Result<Connection, String> {
             redis.flavor.name()
         ));
     }
-    let privacy = optional_bool(section, "agent_privacy")?.unwrap_or(true);
-    let comments = optional_bool(section, "agent_comments")?.unwrap_or(!privacy);
-    let queries = optional_bool(section, "agent_queries")?.unwrap_or(true);
+    // The settings `allow` replaced granted an agent more by themselves;
+    // say what to write instead rather than quietly ignore them (D-056).
+    for old in ["agent_privacy", "agent_comments", "agent_queries"] {
+        if section.get(old).is_some() {
+            return Err(format!(
+                "connection [{name}]: `{old}` is replaced by `allow`: write `allow = content queries` (or fewer), \
+                 or run `gridpnt config set {name} --allow content,queries`, and start `gridpnt mcp` with the \
+                 matching --allow- flags"
+            ));
+        }
+    }
+    let allow = match section.get("allow") {
+        Some(text) => Powers::parse(text).map_err(|e| format!("connection [{name}]: allow: {e}"))?,
+        None => Powers::default(),
+    };
 
     Ok(Connection {
         name: name.clone(),
         env: optional("env"),
         write,
-        agent: AgentPolicy {
-            privacy,
-            comments,
-            queries,
-        },
+        allow,
         kind,
     })
 }
@@ -1639,7 +1787,21 @@ pub fn load_connections() -> Result<Vec<Connection>, String> {
     let Some(path) = config_dir().map(|dir| dir.join("connections.ini")) else {
         return Ok(Vec::new());
     };
-    match std::fs::read_to_string(&path) {
+    load_connections_from(&path)
+}
+
+/// The person's own connections.ini, in the folder the operating system
+/// gives as theirs: the only file a power is granted from, and the one a
+/// granted connection is defined by (IFACE-011, convention A12).
+pub fn own_connections_file() -> Result<PathBuf, String> {
+    crate::os_folder::config_dir()
+        .map(|dir| dir.join("connections.ini"))
+        .map_err(|why| format!("the operating system did not say where your own connections.ini is ({why})"))
+}
+
+/// The connections in `path`; none if it does not exist.
+pub fn load_connections_from(path: &Path) -> Result<Vec<Connection>, String> {
+    match std::fs::read_to_string(path) {
         Ok(text) => connections(&parse_ini(&text)).map_err(|e| format!("{}: {e}", path.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(format!("cannot read {}: {error}", path.display())),

@@ -96,7 +96,7 @@ fn handshake_notifications_and_error_codes() {
         replies[0]["result"]["instructions"]
             .as_str()
             .unwrap()
-            .contains("privacy mode ON")
+            .contains("content not granted")
     );
 
     assert_eq!(replies[1]["id"], 2);
@@ -335,7 +335,7 @@ fn run_query_respects_privacy_mode_row_bounds_guard_and_disable_flag() {
         json!({"sql": "SELECT id, name, score FROM people ORDER BY id"}),
     );
     assert!(!err, "{shape}");
-    assert_eq!(shape["privacy_mode"], true);
+    assert_eq!(shape["content"], false);
     assert_eq!(shape["row_count"], 3);
     assert!(shape.get("rows").is_none());
     assert_eq!(shape["columns"][0], json!({"name": "id", "type": "integer"}));
@@ -353,7 +353,7 @@ fn run_query_respects_privacy_mode_row_bounds_guard_and_disable_flag() {
     assert_eq!(entries[1]["classification"], "write");
     assert_eq!(entries[1]["outcome"], "refused");
 
-    // 2. Explicit `agent_privacy = off`: bounded rows returned up to MCP_ROW_CAP.
+    // 2. With content granted: bounded rows returned up to MCP_ROW_CAP.
     let open_policy = AgentPolicy {
         privacy: false,
         comments: true,
@@ -363,11 +363,13 @@ fn run_query_respects_privacy_mode_row_bounds_guard_and_disable_flag() {
     let (_db2, mut open_session, _) = sqlite_session(MCP_ROW_CAP + 5, open_policy, &dir_open);
     let (rows_res, err) = call(&mut open_session, "run_query", json!({"sql": "SELECT n FROM numbers"}));
     assert!(!err);
-    assert_eq!(rows_res["privacy_mode"], false);
+    assert_eq!(rows_res["content"], true);
+    assert_eq!(rows_res["data_note"], gridpnt::privacy::DATA_NOTE);
     assert_eq!(rows_res["returned_rows"], MCP_ROW_CAP);
     assert_eq!(rows_res["truncated"], true);
 
-    // 3. `agent_queries = off`: run_query hidden from tools/list AND refused if called directly.
+    // 3. Without queries: run_query is still listed, so the tool list never
+    // changes, and a call is refused by the power's name (convention §7.8).
     let no_query_policy = AgentPolicy {
         privacy: true,
         comments: false,
@@ -385,11 +387,15 @@ fn run_query_respects_privacy_mode_row_bounds_guard_and_disable_flag() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(!names.contains(&"run_query"));
+    assert!(names.contains(&"run_query"));
 
     let (denied, err) = call(&mut nq_session, "run_query", json!({"sql": "SELECT 1"}));
     assert!(err);
-    assert!(denied.as_str().unwrap().contains("agent_queries = off"));
+    assert_eq!(
+        denied.as_str().unwrap(),
+        "`run_query` needs --allow-queries, which the person grants when starting `gridpnt mcp` \
+         and allows for this connection with `gridpnt config set`"
+    );
     // Fixed profiling tools still work when free-form queries are disabled.
     let (prof, err) = call(&mut nq_session, "profile_table", json!({"path": ["people"]}));
     assert!(!err, "{prof}");

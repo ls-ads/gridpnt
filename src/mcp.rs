@@ -84,29 +84,26 @@ fn initialize(session: &AgentSession, params: &Json) -> Json {
         .filter(|v| SUPPORTED_VERSIONS.contains(v))
         .unwrap_or(DEFAULT_PROTOCOL_VERSION);
 
-    let policy = session.policy();
-    let mode = if policy.privacy {
-        "privacy mode ON (no cell values or raw DB errors returned)"
-    } else {
-        "privacy mode OFF (explicitly enabled in connections.ini)"
-    };
     let env_note = match session.env() {
         Some(env) => format!(" [{env}]"),
         None => String::new(),
     };
-    let query_note = if policy.queries {
-        " Use run_query for read-only statements."
-    } else {
-        " Free-form queries are disabled on this connection."
-    };
+    // Every power, granted or not, so the agent knows what it may ask the
+    // person for (IFACE-019).
+    let powers = session.powers();
+    let state = |held: bool| if held { "granted" } else { "not granted" };
     let instructions = format!(
-        "Connected read-only to '{}'{env_note} ({mode}). \
-         Use list_catalog, search_catalog, and show_table to explore schema; \
-         profile_table, check_key, and check_duplicates to profile tables; \
-         add_proposal to queue a statement for the person to review in gridpnt (never run by the call).{query_note}",
-        session.connection()
+        "Connected read-only to '{}'{env_note}. Start with list_catalog or search_catalog, then show_table; \
+         profile_table, check_key and check_duplicates count without returning values; add_proposal queues a \
+         statement for the person to review and never runs it. Powers: content {} (cell values, comments and \
+         database errors; without it only names, types, keys, counts and result shapes), queries {} (run_query), \
+         spend {} (operations that cost money). Only the person grants powers, with --allow-content, \
+         --allow-queries or --allow-spend when starting gridpnt mcp.",
+        session.connection(),
+        state(powers.content),
+        state(powers.queries),
+        state(powers.spend),
     );
-
     json!({
         "protocolVersion": version,
         "capabilities": {
@@ -178,14 +175,11 @@ fn rpc_error(id: Json, code: i64, message: &str) -> Json {
     })
 }
 
-/// The tools `tools/list` shows: the operation table. `run_query` is left
-/// out while the connection turns free-form queries off.
+/// The tools `tools/list` shows: every operation, whatever the powers, so
+/// the list never changes; a call that needs a power not granted is
+/// refused by the power's name (convention §7.8).
 pub fn listed_tools(session: &AgentSession) -> Vec<Json> {
-    let queries = session.policy().queries;
     tools(session.reaches_network())
-        .into_iter()
-        .filter(|tool| queries || tool["name"] != "run_query")
-        .collect()
 }
 
 /// Every operation as an MCP tool, for a database across a network or not.

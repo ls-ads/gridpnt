@@ -85,7 +85,7 @@ no credentials for it.
 | `name` | The name queries use for the lake (letters, digits and `_`) | the metadata file's name without its extension, else `lake` |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads lakehouse catalogs | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `password`, `token` and `secret` are refused in `connections.ini`
 ([Credentials](../connections.md#credentials)). A `data_path` with wildcard

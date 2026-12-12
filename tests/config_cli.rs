@@ -159,7 +159,7 @@ fn interactive_wizard_creates_snowflake_keypair_and_postgres_connections() {
     // Interactive Snowflake key-pair setup:
     // name -> type (by name) -> profile (empty) -> account -> user -> warehouse ->
     // role (empty) -> database (empty) -> schema (empty) -> auth (keypair) ->
-    // private_key_file -> pin -> env -> write (off) -> agent_privacy (on)
+    // private_key_file -> pin -> env -> write (off) -> allow (none)
     let answers = concat!(
         "sf_kp\n",
         "snowflake\n",
@@ -341,6 +341,38 @@ fn editor_refuses_secrets_before_replacing_the_saved_file() {
     assert_eq!(fs::read_dir(config_dir).unwrap().count(), 1);
 }
 
+#[test]
+fn editing_the_file_cannot_allow_an_agent_more_unasked() {
+    let dir = Dir::new("editor-allow");
+    let config_dir = dir.0.join("gridpnt");
+    fs::create_dir_all(&config_dir).unwrap();
+    let path = config_dir.join("connections.ini");
+    let clean = "[shop]\ntype = sqlite\npath = shop.db\n";
+    fs::write(&path, clean).unwrap();
+    // The "editor" copies in a version that allows an agent its own queries.
+    let edited = dir.0.join("edited.ini");
+    fs::write(&edited, format!("{clean}allow = queries\n")).unwrap();
+    let editor = if cfg!(windows) {
+        format!("cmd /c copy /y {}", edited.display())
+    } else {
+        format!("cp {}", edited.display())
+    };
+    let result = Command::new(env!("CARGO_BIN_EXE_gridpnt"))
+        .args(["config", "edit"])
+        .env("VISUAL", &editor)
+        .env("APPDATA", &dir.0)
+        .env("XDG_CONFIG_HOME", &dir.0)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let refused = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        refused.contains("allows an agent more of [shop] (queries)"),
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), clean);
+}
 #[test]
 fn search_choices_never_offer_writes_and_keep_aws_settings() {
     let dir = Dir::new("search-cli");
@@ -2714,30 +2746,32 @@ fn set_merges_and_agent_grants_need_the_name_typed() {
     let err = call_away(cfg.clone(), &["set", "shop", "--type", "duckdb"]).unwrap_err();
     assert!(err.contains("--force"), "{err}");
 
-    // Giving an agent more: refused away from a terminal, asked at one.
-    let err = call_away(cfg.clone(), &["set", "shop", "--agent-privacy", "off"]).unwrap_err();
+    // No power is allowed until the person says so.
+    let listed = call(cfg.clone(), &["list"], "").unwrap();
+    assert!(listed.contains("allow=none"), "{listed}");
+
+    // Allowing an agent more: refused away from a terminal, asked at one.
+    let err = call_away(cfg.clone(), &["set", "shop", "--allow", "content"]).unwrap_err();
     assert!(
         err.contains("at a terminal") && err.contains("type the connection's name"),
         "{err}"
     );
-    let err = call(cfg.clone(), &["set", "shop", "--agent-privacy", "off"], "yes\n").unwrap_err();
+    let err = call(cfg.clone(), &["set", "shop", "--allow", "content"], "yes\n").unwrap_err();
     assert!(err.contains("did not match"), "{err}");
-    assert!(!fs::read_to_string(&cfg).unwrap().contains("agent_privacy"));
-    let out = call(cfg.clone(), &["set", "shop", "--agent-privacy", "off"], "shop\n").unwrap();
+    assert!(!fs::read_to_string(&cfg).unwrap().contains("allow"));
+    let out = call(cfg.clone(), &["set", "shop", "--allow=content,queries"], "shop\n").unwrap();
     assert!(out.contains("Type the connection's name"), "{out}");
-    // Taking a grant back needs nothing.
-    call_away(
-        cfg.clone(),
-        &["set", "shop", "--agent-privacy", "on", "--agent-queries", "off"],
-    )
-    .unwrap();
-    let err = call_away(cfg.clone(), &["set", "shop", "--agent-queries", "on"]).unwrap_err();
-    assert!(err.contains("its own queries"), "{err}");
-
+    assert!(fs::read_to_string(&cfg).unwrap().contains("allow = content queries"));
+    // --allow states the whole list, so taking a power back needs nothing.
+    call_away(cfg.clone(), &["set", "shop", "--allow", "queries"]).unwrap();
     let listed = call(cfg.clone(), &["list"], "").unwrap();
-    for setting in ["agent_privacy=on", "agent_comments=off", "agent_queries=off"] {
-        assert!(listed.contains(setting), "{setting}: {listed}");
-    }
+    assert!(listed.contains("allow=queries"), "{listed}");
+    let err = call_away(cfg.clone(), &["set", "shop", "--allow", "queries,spend"]).unwrap_err();
+    assert!(err.contains("spend"), "{err}");
+    call_away(cfg.clone(), &["set", "shop", "--allow", "none"]).unwrap();
+    assert!(call(cfg.clone(), &["list"], "").unwrap().contains("allow=none"));
+    let err = call_away(cfg.clone(), &["set", "shop", "--allow", "everything"]).unwrap_err();
+    assert!(err.contains("not a power"), "{err}");
 
     assert!(
         call(cfg.clone(), &["check", "shop"], "")

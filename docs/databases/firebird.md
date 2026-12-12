@@ -58,7 +58,7 @@ choose `firebird`.
 | `pin` | Comma-separated tables and views: the only ones the catalog lists | all of them |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt only reads from Firebird | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 Firebird has no TLS, so there are no TLS settings. Its own wire encryption
 (ChaCha64, ChaCha or Arc4, whichever the server offers), keyed by the

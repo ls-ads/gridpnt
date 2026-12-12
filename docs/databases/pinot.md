@@ -60,7 +60,7 @@ A cluster without access control needs neither.
 | `pin` | Comma-separated table names: the only tables gridpnt lists | every table |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from Pinot | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 A bare host name gets HTTPS unless it is this machine; a bare Controller
 name gets port 9000. Plain `http://` to another machine is refused unless

@@ -121,7 +121,7 @@ for a local database, that is your operating-system login.
 | `pin` | Comma-separated schemas, or `SCHEMA.TABLE` names: the only ones the catalog lists | every schema but Db2's own |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` allows confirmed writes and DDL in the terminal interface ([write mode](../connections.md#write-mode)) | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 The REST service's certificate is checked against your operating system's
 trust store ([TLS](../connections.md#tls)), and proxy variables such as

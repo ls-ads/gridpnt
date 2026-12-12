@@ -12,7 +12,6 @@ use mongodb_mock::{FakeMongo, Options};
 use serde_json::{Value as Json, json};
 use std::{
     fs,
-    io::Write,
     process::{Command, Stdio},
     time::Duration,
 };
@@ -244,7 +243,7 @@ fn login_query(server: &FakeMongo, password: &str, kind: &str, trust: bool) -> S
     let dir = dir::Dir::new(&format!("mongo-login-{}", server.port));
     fs::create_dir_all(dir.0.join("gridpnt")).unwrap();
     let trust = if trust { "on" } else { "off" };
-    fs::write(dir.0.join("gridpnt/connections.ini"),format!("[docs]\n{kind}\nhost=127.0.0.1:{}\nuser=reader\nauth_source=accounts\ndatabase=shop\ntrust_server_certificate={trust}\nagent_privacy=off\n",server.port)).unwrap();
+    fs::write(dir.0.join("gridpnt/connections.ini"),format!("[docs]\n{kind}\nhost=127.0.0.1:{}\nuser=reader\nauth_source=accounts\ndatabase=shop\ntrust_server_certificate={trust}\n",server.port)).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
     for key in [
         "APPDATA",
@@ -255,19 +254,16 @@ fn login_query(server: &FakeMongo, password: &str, kind: &str, trust: bool) -> S
     ] {
         cmd.env(key, &dir.0);
     }
-    let mut child = cmd
-        .args(["mcp", "docs"])
+    // The person's own command line holds every power, so the rows come
+    // back; an agent could be granted them only from the person's real
+    // config folder, which a test cannot plant (IFACE-011).
+    let out = cmd
+        .args(["query", "run", "docs", "--sql", "db.people.find()", "--json"])
         .env("MONGODB_PASSWORD", password)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stdin(Stdio::null())
+        .output()
         .unwrap();
-    let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"db.people.find()"}}});
-    writeln!(child.stdin.take().unwrap(), "{req}").unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8(out.stdout).unwrap()
+    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
 }
 
 #[test]

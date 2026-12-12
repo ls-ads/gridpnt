@@ -190,6 +190,30 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Agents start with no power** (IFACE-011, IFACE-012, IFACE-013; D-056):
+  `allow = content queries spend` (or `none`) in a connection's section
+  replaces `agent_privacy`, `agent_comments` and `agent_queries`, which are
+  now refused with the line to write instead. `gridpnt mcp NAME` grants a
+  power only with its flag, `--allow-content`, `--allow-queries` or
+  `--allow-spend`, and only when `allow` permits it in the
+  `connections.ini` of the folder the operating system gives as yours,
+  never one an environment variable points to; otherwise it refuses to
+  start, naming the flag and the file it read. **Agents no longer run
+  queries unless granted `queries`**, which was on before: add
+  `--allow-queries` and `gridpnt config set NAME --allow queries` to keep
+  them. `run_query` is always listed, and a call without the power is
+  refused by the power's name. `gridpnt config set NAME --allow LIST`
+  states the whole list and asks for the connection's name, as does a
+  `gridpnt config edit` that allows more. A granted connection is defined
+  by that same file, so a planted one cannot point its name elsewhere.
+- **A statement the database warns about no longer runs when an agent
+  sends it again** (IFACE-015; D-057). Starting a stopped warehouse, a
+  large scan or a billed query needs the `spend` power and `confirm: true`
+  on the call; a query that only loads the server needs `confirm: true`.
+  On the command line, `--yes` confirms. Results carrying your data have
+  a `data_note`, and the `privacy_mode` field is now `content`.
+- `gridpnt query run` prints up to the grid's 10,000 rows, not an agent's
+  200.
 - **The datapnt command-line convention** (IFACE-001, IFACE-002, IFACE-004 to IFACE-009,
   IFACE-018): every command takes `-h`/`--help`, which prints on standard
   output and exits with 0; wrong arguments exit with 2, as does bare

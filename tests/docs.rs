@@ -524,6 +524,8 @@ fn documented_flags_are_ones_gridpnt_accepts() {
         .map(String::from)
         .into();
     accepted.extend(add_flags().iter().map(|(name, _)| name.to_string()));
+    // `gridpnt mcp` grants each power by a flag of its own.
+    accepted.extend(config::POWER_NAMES.iter().map(|power| format!("allow-{power}")));
     // Every operation takes its parameters as flags, and `--json`.
     accepted.extend(
         gridpnt::operations::OPERATIONS

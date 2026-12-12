@@ -86,7 +86,7 @@ read-only on the server:
 | `pin` | Comma-separated log group name prefixes, such as `/aws/lambda/`: the only log groups the catalog lists | every log group |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt only reads from CloudWatch Logs | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 Certificates are checked against your operating system's trust store
 ([TLS](../connections.md#tls)), and proxy variables such as `HTTPS_PROXY`

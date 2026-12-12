@@ -1,7 +1,9 @@
 //! Connection settings and how Databricks credentials are found.
 
 use gridpnt::backend::databricks::auth::{Credentials, TokenSource, normalise_host, resolve};
-use gridpnt::config::{self, AgentPolicy, Kind, MssqlAuth, MysqlAuth, PostgresAuth, SnowflakeAuth, SslMode, parse_ini};
+use gridpnt::config::{
+    self, AgentPolicy, Kind, MssqlAuth, MysqlAuth, PostgresAuth, Powers, SnowflakeAuth, SslMode, parse_ini,
+};
 
 const HOST: &str = "https://adb-1.azuredatabricks.net";
 
@@ -330,69 +332,52 @@ fn plain_http_is_refused_except_for_this_machine() {
 }
 
 #[test]
-fn agent_policy_defaults_to_strict_privacy_and_fails_closed_on_typos() {
+fn allow_defaults_to_no_power_and_refuses_what_it_replaced() {
     let sections = parse_ini(
         "[default_conn]
          type = sqlite
          path = /tmp/a.db
 
-         [open_dev]
+         [both]
          type = sqlite
          path = /tmp/b.db
-         agent_privacy = off
+         allow = content queries
 
-         [open_no_comments]
+         [commas]
          type = sqlite
          path = /tmp/c.db
-         agent_privacy = off
-         agent_comments = off
+         allow = spend,queries
 
-         [locked_down]
+         [nothing]
          type = sqlite
          path = /tmp/d.db
-         agent_privacy = on
-         agent_comments = on
-         agent_queries = off",
+         allow = none",
     );
     let conns = config::connections(&sections).unwrap();
-    assert_eq!(
-        conns[0].agent,
-        AgentPolicy {
-            privacy: true,
-            comments: false,
-            queries: true,
-        }
-    );
-    assert_eq!(
-        conns[1].agent,
-        AgentPolicy {
-            privacy: false,
-            comments: true,
-            queries: true,
-        }
-    );
-    assert_eq!(
-        conns[2].agent,
-        AgentPolicy {
-            privacy: false,
-            comments: false,
-            queries: true,
-        }
-    );
-    assert_eq!(
-        conns[3].agent,
-        AgentPolicy {
-            privacy: true,
-            comments: true,
-            queries: false,
-        }
-    );
+    assert_eq!(conns[0].allow, Powers::default());
+    assert_eq!(conns[1].allow.names(), ["content", "queries"]);
+    assert_eq!(conns[2].allow.names(), ["queries", "spend"]);
+    assert_eq!(conns[3].allow, Powers::default());
+    assert_eq!(conns[1].allow.to_setting(), "content queries");
+    assert_eq!(conns[3].allow.to_setting(), "none");
 
-    let typo = config::connections(&parse_ini(
-        "[bad]\ntype = sqlite\npath = /tmp/x.db\nagent_privacy = fals",
-    ))
-    .unwrap_err();
-    assert!(typo.contains("invalid `agent_privacy`"), "{typo}");
+    // An agent with no power sees only names, types and counts.
+    let strict = AgentPolicy::granted(&Powers::default());
+    assert!(strict.privacy && !strict.comments && !strict.queries);
+    let open = AgentPolicy::granted(&conns[1].allow);
+    assert!(!open.privacy && open.comments && open.queries);
+
+    let typo = config::connections(&parse_ini("[bad]\ntype = sqlite\npath = /tmp/x.db\nallow = contents")).unwrap_err();
+    assert!(typo.contains("`contents` is not a power"), "{typo}");
+
+    // The settings `allow` replaced each granted something by themselves;
+    // they are refused with the fix rather than ignored.
+    for old in ["agent_privacy = off", "agent_comments = on", "agent_queries = on"] {
+        let refused =
+            config::connections(&parse_ini(&format!("[old]\ntype = sqlite\npath = /tmp/x.db\n{old}"))).unwrap_err();
+        assert!(refused.contains("is replaced by `allow`"), "{refused}");
+        assert!(refused.contains("gridpnt config set old --allow"), "{refused}");
+    }
 
     // `write` defaults to false (read-only) and requires explicit `write = on`.
     assert!(!conns[0].write);
@@ -401,6 +386,39 @@ fn agent_policy_defaults_to_strict_privacy_and_fails_closed_on_typos() {
     let bad_write =
         config::connections(&parse_ini("[badw]\ntype = sqlite\npath = /tmp/rw.db\nwrite = maybe")).unwrap_err();
     assert!(bad_write.contains("invalid `write`"), "{bad_write}");
+}
+
+#[test]
+fn a_power_is_granted_only_where_the_persons_own_file_allows_it() {
+    let dir = std::env::temp_dir().join(format!("gridpnt-grant-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("connections.ini");
+    std::fs::write(&file, "[warehouse]\ntype = sqlite\npath = /tmp/w.db\nallow = queries\n").unwrap();
+
+    let queries = Powers::parse("queries").unwrap();
+    assert_eq!(config::grant(&queries, &file, "warehouse").unwrap(), queries);
+    assert_eq!(
+        config::grant(&Powers::default(), &file, "warehouse").unwrap(),
+        Powers::default()
+    );
+
+    let both = Powers::parse("content queries").unwrap();
+    let refused = config::grant(&both, &file, "warehouse").unwrap_err();
+    assert!(
+        refused.contains("--allow-content is not allowed for [warehouse]"),
+        "{refused}"
+    );
+    assert!(refused.contains(&file.display().to_string()), "{refused}");
+    assert!(
+        refused.contains("gridpnt config set warehouse --allow content,queries"),
+        "{refused}"
+    );
+
+    let elsewhere = config::grant(&queries, &file, "other").unwrap_err();
+    assert!(elsewhere.contains("not allowed for [other]"), "{elsewhere}");
+    let missing = config::grant(&queries, &dir.join("absent.ini"), "warehouse").unwrap_err();
+    assert!(missing.contains("not allowed"), "{missing}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

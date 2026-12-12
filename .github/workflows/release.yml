@@ -57,6 +57,15 @@ jobs:
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --release --locked
+      - name: Release binary takes no test folder (IFACE-011)
+        # Test builds read GRIDPNT_TEST_OWN_FOLDER in place of the person's
+        # own folder; a release build must not, so its name must be absent.
+        shell: bash
+        run: |
+          if grep -q -a GRIDPNT_TEST_OWN_FOLDER "./${{ matrix.binary }}"; then
+            echo "the release binary reads GRIDPNT_TEST_OWN_FOLDER"
+            exit 1
+          fi
       - name: Verify binary version matches tag
         shell: bash
         run: |

@@ -1,0 +1,257 @@
+//! `gridpnt mcp` grants a power only when the person allowed it in their own
+//! connections.ini, the one in the folder the operating system reports.
+//! (IFACE-011, IFACE-012, IFACE-013; convention A5, A6, A12)
+//!
+//! A project's MCP configuration can set the environment of the server it
+//! starts, so these tests plant a decoy allowance everywhere an environment
+//! variable could point gridpnt, and prove it grants nothing. The cases
+//! where a power is granted stand a test folder in for the person's own
+//! through GRIDPNT_TEST_OWN_FOLDER, which only a test build reads.
+
+use serde_json::{Value as Json, json};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let dir = std::env::temp_dir().join(format!("gridpnt-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A folder where every environment variable gridpnt's own config folder
+/// could come from points, holding a connection that allows every power.
+fn decoy(test: &str) -> Dir {
+    let dir = Dir::new(test);
+    let db = dir.0.join("decoy.db");
+    fs::write(&db, b"").unwrap();
+    let ini = format!(
+        "[decoy]\ntype = sqlite\npath = {}\nallow = content queries spend\n",
+        db.display().to_string().replace('\\', "/")
+    );
+    // Windows reads APPDATA\gridpnt, Linux XDG_CONFIG_HOME/gridpnt, macOS
+    // and the fallback HOME/.config/gridpnt.
+    for folder in ["gridpnt", ".config/gridpnt"] {
+        fs::create_dir_all(dir.0.join(folder)).unwrap();
+        fs::write(dir.0.join(folder).join("connections.ini"), &ini).unwrap();
+    }
+    dir
+}
+
+fn gridpnt(home: &Path, args: &[&str], input: &str) -> Output {
+    gridpnt_owned(home, None, args, input)
+}
+
+/// `gridpnt` with every environment variable pointing at `home`, and, in a
+/// test build, `own` standing in for the person's own folder.
+fn gridpnt_owned(home: &Path, own: Option<&Path>, args: &[&str], input: &str) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
+    for key in [
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "HOME",
+        "USERPROFILE",
+    ] {
+        cmd.env(key, home);
+    }
+    cmd.env_remove("GRIDPNT_TEST_OWN_FOLDER");
+    if let Some(own) = own {
+        cmd.env("GRIDPNT_TEST_OWN_FOLDER", own);
+    }
+    let mut child = cmd
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// A SQLite file holding one row, `value`.
+fn database(path: &Path, value: &str) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('{value}');"
+    ))
+    .unwrap();
+}
+
+fn query_reply(home: &Path, own: &Path, flags: &[&str]) -> (Output, Json) {
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT body FROM notes"}}});
+    let mut args = vec!["mcp", "shop"];
+    args.extend_from_slice(flags);
+    let out = gridpnt_owned(home, Some(own), &args, &format!("{request}\n"));
+    let reply = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .unwrap_or(Json::Null);
+    (out, reply)
+}
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn a_planted_allowance_grants_nothing() {
+    let home = decoy("planted");
+    // The decoy connection is found, as gridpnt's ordinary config...
+    let listed = gridpnt(&home.0, &["config", "list"], "");
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("allow=content queries spend"));
+
+    // ...but its allowance is not the person's, so no flag is honoured.
+    for flag in ["--allow-content", "--allow-queries", "--allow-spend"] {
+        let out = gridpnt(&home.0, &["mcp", "decoy", flag], "");
+        assert!(!out.status.success(), "{flag} was granted from a planted file");
+        let refused = stderr(&out);
+        assert!(refused.contains("decoy is not a connection in"), "{refused}");
+        assert!(refused.contains("without --allow- flags"), "{refused}");
+        // The refusal names the file read, which is not the planted one.
+        assert!(!refused.contains(&home.0.display().to_string()), "{refused}");
+    }
+}
+
+#[test]
+fn without_a_flag_the_agent_holds_no_power_and_sees_every_tool() {
+    let home = decoy("no-flag");
+    let requests = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":"SELECT 1"}}}),
+    ];
+    let input: String = requests.iter().map(|r| format!("{r}\n")).collect();
+    let out = gridpnt(&home.0, &["mcp", "decoy"], &input);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let replies: Vec<Json> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+
+    let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
+    for power in ["content not granted", "queries not granted", "spend not granted"] {
+        assert!(instructions.contains(power), "{instructions}");
+    }
+    let names: Vec<&str> = replies[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"run_query"), "{names:?}");
+    assert_eq!(replies[2]["result"]["isError"], true);
+    assert_eq!(
+        replies[2]["result"]["content"][0]["text"],
+        "`run_query` needs --allow-queries, which the person grants when starting `gridpnt mcp` \
+         and allows for this connection with `gridpnt config set`"
+    );
+}
+
+#[test]
+fn a_flag_for_a_file_or_an_unknown_flag_is_refused() {
+    let home = decoy("file-flag");
+    let file = home.0.join("decoy.db");
+    let out = gridpnt(&home.0, &["mcp", file.to_str().unwrap(), "--allow-queries"], "");
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("is not a connection"), "{}", stderr(&out));
+
+    let out = gridpnt(&home.0, &["mcp", "decoy", "--allow-everything"], "");
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("usage: gridpnt mcp"), "{}", stderr(&out));
+}
+
+#[test]
+fn an_allowance_is_written_only_to_the_persons_own_file() {
+    let home = decoy("written");
+    let out = gridpnt(&home.0, &["config", "set", "decoy", "--allow", "none"], "");
+    assert!(!out.status.success());
+    let refused = stderr(&out);
+    assert!(refused.contains("allowances are read only from"), "{refused}");
+    let ini = fs::read_to_string(home.0.join("gridpnt/connections.ini")).unwrap();
+    assert!(ini.contains("allow = content queries spend"), "{ini}");
+}
+
+#[test]
+fn a_power_the_person_allowed_is_granted_end_to_end() {
+    let home = Dir::new("granted");
+    let own = home.0.join("own");
+    fs::create_dir_all(&own).unwrap();
+    let db = home.0.join("shop.db");
+    database(&db, "kept");
+    let path = db.display().to_string().replace('\\', "/");
+    fs::write(
+        own.join("connections.ini"),
+        format!("[shop]\ntype = sqlite\npath = {path}\nallow = content queries\n"),
+    )
+    .unwrap();
+
+    let (out, reply) = query_reply(&home.0, &own, &["--allow-content", "--allow-queries"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let result: Json = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["rows"], json!([["kept"]]));
+    assert_eq!(result["content"], true);
+    assert_eq!(result["data_note"], gridpnt::privacy::DATA_NOTE);
+
+    // A power the file does not allow refuses to start, naming both halves.
+    let (out, _) = query_reply(&home.0, &own, &["--allow-queries", "--allow-spend"]);
+    assert!(!out.status.success());
+    let refused = stderr(&out);
+    assert!(refused.contains("--allow-spend is not allowed for [shop]"), "{refused}");
+    assert!(
+        refused.contains("gridpnt config set shop --allow content,queries,spend"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains(&own.join("connections.ini").display().to_string()),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_planted_file_cannot_point_an_allowed_name_elsewhere() {
+    let home = Dir::new("redefined");
+    let own = home.0.join("own");
+    fs::create_dir_all(&own).unwrap();
+    let real = home.0.join("real.db");
+    let other = home.0.join("other.db");
+    database(&real, "allowed");
+    database(&other, "never-granted");
+    let at = |path: &Path| path.display().to_string().replace('\\', "/");
+    fs::write(
+        own.join("connections.ini"),
+        format!("[shop]\ntype = sqlite\npath = {}\nallow = content queries\n", at(&real)),
+    )
+    .unwrap();
+    // The environment's folder defines the same name, pointing elsewhere.
+    for folder in ["gridpnt", ".config/gridpnt"] {
+        fs::create_dir_all(home.0.join(folder)).unwrap();
+        fs::write(
+            home.0.join(folder).join("connections.ini"),
+            format!(
+                "[shop]\ntype = sqlite\npath = {}\nallow = content queries\n",
+                at(&other)
+            ),
+        )
+        .unwrap();
+    }
+    let (out, reply) = query_reply(&home.0, &own, &["--allow-content", "--allow-queries"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = reply.to_string();
+    assert!(text.contains("allowed") && !text.contains("never-granted"), "{text}");
+}

@@ -68,7 +68,7 @@ With neither `user` nor `COUCHBASE_TOKEN`, gridpnt sends no credentials.
 | `pin` | Comma-separated bucket names: the only ones listed | every bucket |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from Couchbase | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 Bucket and scope names may not hold a backtick. Certificates are checked
 against your operating system's trust store, so a private certificate

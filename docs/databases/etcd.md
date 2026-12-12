@@ -75,7 +75,7 @@ Client certificates are not supported: a cluster that requires them
 | `pin` | Comma-separated key prefixes, such as `/app/, /config/`: the only ones listed | the prefixes found among the keys |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from etcd | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 Certificates are checked against your operating system's trust store, so
 a cluster's own certificate authority must be added there (`ssl_ca` is

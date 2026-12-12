@@ -108,7 +108,7 @@ else `GCLOUD_PROJECT`.
 | `dialect` | The dialect `gridpnt lsp` reads the connection's documents in: `googlesql` (also `google_standard_sql`), or `postgresql` (also `postgres` or `pg`) for a database in Spanner's PostgreSQL dialect ([In your editor](#in-your-editor)). Anything else is refused. gridpnt itself finds a database's dialect when it connects. `gridpnt config set` sets it with `--dialect` | `googlesql` |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from Spanner | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 A `host` that is neither under `googleapis.com` nor on this machine is
 refused, so a Google token cannot be sent elsewhere. Certificates are

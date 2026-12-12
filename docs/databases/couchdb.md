@@ -66,7 +66,7 @@ See [Credentials](../connections.md#credentials).
 | `pin` | Comma-separated database names: the only ones listed, and the list itself when the user may not see it | every database |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from CouchDB | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 A database name follows CouchDB's rule: a lower-case letter, then
 lower-case letters, digits and `_ $ ( ) + - /`. Certificates are checked

@@ -82,7 +82,7 @@ connections. Its commands below never store a password or token.
 
 Without options, at a terminal, it runs the wizard: it asks for `NAME`
 (unless given), the database, then only what that database needs, an
-environment label, write mode and privacy mode. Type the database's name,
+environment label, write mode and the powers an agent may be granted. Type the database's name,
 any name `--type` takes, or choose a kind of database by number and then
 one of its databases. The wizard saves the name you type. Away from a
 terminal, it needs options.
@@ -91,10 +91,12 @@ With options, `NAME` must come first and nothing is asked. For an existing
 connection, the settings given replace those of the same name and the rest
 stay; `--force` replaces all of them with the ones given.
 
-A change that gives an agent more of a connection (privacy mode off,
-catalog comments on, or the agent's own queries on) asks you to type the
-connection's name, and is refused away from a terminal, so an agent with a
-shell cannot grant itself more.
+A change that allows an agent more of a connection (`--allow` naming a
+power the connection did not allow) asks you to type the connection's
+name, and is refused away from a terminal, so an agent with a shell cannot
+grant itself more. `--allow` is refused when gridpnt's `connections.ini`
+is not in the folder your operating system gives as yours, since
+`gridpnt mcp` reads allowances only from there.
 
 Either way, it checks the connection as `gridpnt config check` would,
 saves it without touching the rest of the file, and prints the
@@ -104,8 +106,8 @@ its old name and still works.
 ### `gridpnt config list`
 
 Lists the connections: name, type, where each points, its `env` and
-`write` settings, and every agent setting (`agent_privacy`,
-`agent_comments` and `agent_queries`), on or off.
+`write` settings, and the powers an agent may be granted there (`allow`),
+`none` included.
 
 ### `gridpnt config show`
 
@@ -140,10 +142,13 @@ Prints the path of `connections.ini`.
 
 ### `gridpnt mcp`
 
-`gridpnt mcp TARGET` runs a Model Context Protocol server for one
-connection or file on standard input and output, for an AI agent. It is
-read-only even on a connection in write mode, and privacy mode is on
-unless the connection turns it off. Every statement an agent runs, proposes
+`gridpnt mcp TARGET [--allow-content] [--allow-queries] [--allow-spend]`
+runs a Model Context Protocol server for one connection or file on
+standard input and output, for an AI agent. It is read-only even on a
+connection in write mode. The agent holds no power unless a flag grants
+it, and a flag works only for a power the connection's `allow` setting
+allows; otherwise the server refuses to start, naming the flag and the
+file it read. See [Privacy mode](connections.md#privacy-mode). Every statement an agent runs, proposes
 or has refused goes to the audit log. See [AI agents](agents.md).
 
 ### `gridpnt lsp`
@@ -180,17 +185,19 @@ That is why an agent should be given `gridpnt mcp`, not a shell.
 | `gridpnt catalog list TARGET [PATH] [--refresh] [--limit N] [--cursor CURSOR]` | `list_catalog` | Lists what the catalog holds under `PATH`, one level down. |
 | `gridpnt catalog search TARGET PATTERN [--path PATH] [--limit N] [--cursor CURSOR]` | `search_catalog` | Finds names containing `PATTERN` in the parts of the catalog already read. |
 | `gridpnt table show TARGET PATH [--refresh]` | `show_table` | Shows a table's or view's columns and their types and keys. |
-| `gridpnt table profile TARGET PATH [--columns COLUMNS]` | `profile_table` | Profiles a whole table: row count, and nulls and distinct values per column. |
-| `gridpnt key check TARGET PATH --columns COLUMNS` | `check_key` | Checks whether the columns form a candidate key. |
-| `gridpnt duplicates check TARGET PATH --columns COLUMNS` | `check_duplicates` | Counts the duplicate combinations of the columns. |
-| `gridpnt query run TARGET [SQL]` | `run_query` | Runs one read-only statement, from `SQL` or standard input, and prints its rows. |
+| `gridpnt table profile TARGET PATH [--columns COLUMNS] [--yes]` | `profile_table` | Profiles a whole table: row count, and nulls and distinct values per column. |
+| `gridpnt key check TARGET PATH --columns COLUMNS [--yes]` | `check_key` | Checks whether the columns form a candidate key. |
+| `gridpnt duplicates check TARGET PATH --columns COLUMNS [--yes]` | `check_duplicates` | Counts the duplicate combinations of the columns. |
+| `gridpnt query run TARGET [SQL] [--yes]` | `run_query` | Runs one read-only statement, from `SQL` or standard input, and prints its rows. |
 | `gridpnt proposal add TARGET [SQL] [--reason TEXT]` | `add_proposal` | Queues a statement for you to review in the grid. |
 
 `PATH` is written with dots (`main.sales.orders`) and `COLUMNS` with
 commas (`id,email`). `--limit` is 100 unless set and at most 500 for
 `catalog list`, 50 and at most 200 for `catalog search`; a page ends with
 a `next_cursor` to pass back as `--cursor`. `--refresh` reads from the
-database instead of the catalog cache. `--json` prints the result exactly
+database instead of the catalog cache. `--yes` goes ahead with a statement
+the database warns about, such as one that starts a stopped warehouse;
+without it such a statement does not run. The MCP tools call it `confirm`. `--json` prints the result exactly
 as the MCP tool returns it; without it, the result is printed as text.
 `gridpnt NOUN VERB --help` shows one operation's parameters.
 
@@ -265,9 +272,7 @@ read each setting; each database's page in the
 | `--env LABEL` | The environment label shown in the status line, such as `prod`. |
 | `--pin LIST` | The only parts of the catalog to list, separated by commas. Most network databases. |
 | `--write on\|off` | Write mode in the grid, for the SQL databases that offer it. Off unless set. |
-| `--agent-privacy on\|off` | Privacy mode for `gridpnt mcp`. On unless set. |
-| `--agent-comments on\|off` | Whether agents see catalog comments. Off unless set, but on by default when privacy mode is off. |
-| `--agent-queries on\|off` | Whether agents may run queries of their own. On unless set. |
+| `--allow LIST` | The powers `gridpnt mcp` may grant an agent here, the whole list: `content`, `queries`, `spend`, separated by commas, or `none`. |
 | `-f`, `--force` | Replace an existing connection without asking. Takes no value. |
 
 **Where the database is**

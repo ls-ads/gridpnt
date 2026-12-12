@@ -122,16 +122,18 @@ the details.
 
 ## Privacy mode
 
-Privacy mode governs what an AI agent sees through `gridpnt mcp`. It is on
-unless you turn it off in `connections.ini`, and an agent cannot change it.
-While it is on:
+Privacy mode governs what an AI agent sees through `gridpnt mcp`. An agent
+works in it unless you grant the `content` power, both in your own
+`connections.ini` and when the server starts (see
+[Privacy mode](connections.md#privacy-mode)); an agent cannot change
+either. While it is on:
 
 - `run_query` returns the shape of a result (column names and types, the
   row count, whether it was cut short and how long it took), never a cell
   value.
 - Database error messages are replaced by fixed ones, both in replies and
   in the audit log, so an error that quotes a value cannot leak it.
-- Catalog comments are left out, unless `agent_comments = on`.
+- Catalog comments are left out.
 - Columns that a database names after stored values, such as a
   spreadsheet's header row or the keys of a document, are named by
   position instead (`column_1`, `column_2` and so on), in results and in
@@ -147,10 +149,10 @@ They never return minimums, maximums, sample rows or the duplicated values.
 an agent may run its own queries, a hostile or prompt-injected agent can
 still learn individual facts slowly, from row counts, errors or timing
 (`WHERE salary > 100000` returns a count, after all). On sensitive
-connections, set `agent_queries = off` to leave only the catalog and
+connections, grant no `queries` power, leaving only the catalog and
 profiling tools, and rely on read-only credentials, views and column masks
 as the real boundary. [Privacy mode](connections.md#privacy-mode) lists
-the settings, and [AI agents](agents.md) the tools.
+the powers, and [AI agents](agents.md) the tools.
 
 ## Audit log
 

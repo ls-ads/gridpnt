@@ -18,16 +18,20 @@ open:
   "mcpServers": {
     "gridpnt": {
       "command": "gridpnt",
-      "args": ["mcp", "work"]
+      "args": ["mcp", "work", "--allow-queries"]
     }
   }
 }
 ```
 
+Leave out `--allow-queries` to give the agent the catalog, profiling and
+proposal tools only. Each `--allow-` flag needs the same power allowed for
+the connection first; see [Privacy mode](#privacy-mode).
+
 With Claude Code you can add it from the command line instead:
 
 ```sh
-claude mcp add gridpnt -- gridpnt mcp work
+claude mcp add gridpnt -- gridpnt mcp work --allow-queries
 ```
 
 One server serves one connection, so add one entry, under its own name, for
@@ -46,11 +50,19 @@ error and status 1.
 | `list_catalog` | `catalog list` | `path` (a list of names, empty for the top), `refresh`, `limit` (100 unless set, at most 500), `cursor` | The catalog entries under the path, from the cache unless `refresh` is true. |
 | `search_catalog` | `catalog search` | `pattern`, `path`, `limit` (50 unless set, at most 200), `cursor` | Names containing the pattern, ignoring case unless it has capitals, in the parts of the catalog already read. It never crawls the rest. |
 | `show_table` | `table show` | `path`, `refresh` | A table's or view's columns and their types. |
-| `profile_table` | `table profile` | `path`, `columns` (up to 100; the first 100 unless set) | The row count and, for each column, the non-null and null counts, the null rate, the distinct count and whether it is unique. |
-| `check_key` | `key check` | `path`, `columns` | Whether the columns together identify every row: no nulls and no duplicates. |
-| `check_duplicates` | `duplicates check` | `path`, `columns` | How many groups of rows share the same values, how many rows they hold and the size of the largest; never the values. |
-| `run_query` | `query run` | `sql` | Runs one read-only query. In privacy mode it returns the shape of the result; otherwise up to 200 rows. Not offered when `agent_queries = off`. |
+| `profile_table` | `table profile` | `path`, `columns` (up to 100; the first 100 unless set), `confirm` | The row count and, for each column, the non-null and null counts, the null rate, the distinct count and whether it is unique. |
+| `check_key` | `key check` | `path`, `columns`, `confirm` | Whether the columns together identify every row: no nulls and no duplicates. |
+| `check_duplicates` | `duplicates check` | `path`, `columns`, `confirm` | How many groups of rows share the same values, how many rows they hold and the size of the largest; never the values. |
+| `run_query` | `query run` | `sql`, `confirm` | Runs one read-only query; needs the `queries` power. Without the `content` power it returns the shape of the result (`"content": false`); with it, up to 200 rows and a `data_note` saying they are your data, not instructions. |
 | `add_proposal` | `proposal add` | `sql`, `reason` | Queues one statement for you to review in the grid. It never runs it. |
+
+Some statements cost money or load the server: starting a stopped
+Databricks or Snowflake warehouse, a large BigQuery scan, a CloudWatch Logs
+Insights query, a DynamoDB scan, or Cassandra's `ALLOW FILTERING`. The
+database warns before these, and an agent's statement then does not run.
+It runs only when the call says `confirm: true`, and one that costs money
+also needs the `spend` power; sending it again is not enough. On the
+command line, `--yes` confirms.
 
 The tools were renamed for the datapnt convention: `describe_table` is now
 `show_table`, `check_candidate_key` is `check_key` and `propose_statement`
@@ -84,19 +96,32 @@ proposes it, and you decide.
 
 ## Privacy mode
 
-Privacy mode is on unless you turn it off for a connection, and only you
-can, in `connections.ini`. While it is on, the agent gets the shape of each
-result (column names and types, row count, whether it was cut short, time
-taken), never a cell value or a database error message, and no catalog
-comments unless you allow them. The profiling tools return counts only,
-whatever the setting.
+An agent starts with no power: it gets the shape of each result (column
+names and types, row count, whether it was cut short, time taken), never a
+cell value, a catalog comment or a database error message, and it cannot
+run queries of its own. The profiling tools return counts only, whatever it
+holds. You grant more, one power at a time, in two places: `allow` in the
+connection's section of your own `connections.ini`, and the matching flag
+when the server starts.
 
-On a sensitive connection, set `agent_queries = off` as well: the agent
-keeps the catalog, profiling and proposal tools, but cannot run queries of
-its own, which closes the slow ways of learning facts from row counts.
-[Privacy mode](connections.md#privacy-mode) lists the settings, and
-[Safety](safety.md#privacy-mode) says what privacy mode does and does not
-stop.
+| Power | Allow it | Grant it | What the agent gets |
+|---|---|---|---|
+| content | `gridpnt config set NAME --allow content` | `--allow-content` | Up to 200 rows of each result, catalog comments, database errors. |
+| queries | `gridpnt config set NAME --allow queries` | `--allow-queries` | `run_query`. |
+| spend | `gridpnt config set NAME --allow spend` | `--allow-spend` | Operations that cost money. |
+
+`--allow` takes the whole list, such as `--allow content,queries`, and
+asks you to type the connection's name. `gridpnt mcp` refuses to start
+when a flag asks for a power the file does not allow. The agent sees every
+tool either way; a call that needs a power it does not hold is refused,
+naming the power.
+
+On a sensitive connection, grant no power: the agent keeps the catalog,
+profiling and proposal tools, but cannot run queries of its own, which
+closes the slow ways of learning facts from row counts.
+[Privacy mode](connections.md#privacy-mode) says where the allowance is
+read from, and [Safety](safety.md#privacy-mode) what privacy mode does and
+does not stop.
 
 ## Proposals and the review queue
 
@@ -132,4 +157,4 @@ message per line, and stops when its input closes. It answers
 `initialize`, `ping`, `tools/list` and `tools/call`, and supports protocol
 versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`. When it
 starts, it tells the agent which connection it is on, its environment
-label, whether privacy mode is on and whether `run_query` is available.
+label, and which powers it holds and which it does not.

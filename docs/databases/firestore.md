@@ -107,7 +107,7 @@ else `GCLOUD_PROJECT`.
 | `pin` | Comma-separated top-level collection ids: the only ones listed | every collection |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from Firestore | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 A `host` that is neither under `googleapis.com` nor on this machine is
 refused, so a Google token cannot be sent elsewhere. Certificates are

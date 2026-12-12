@@ -76,9 +76,7 @@ connection, and `gridpnt config check` cannot report them.
 | `env` | A label such as `prod` or `dev`, always shown. See [Environment labels](#environment-labels). | None |
 | `pin` | The only parts of the catalog to list, separated by commas. See [Pins](#pins). | Everything |
 | `write` | `on` lets you run confirmed writes in the grid. See [Write mode](#write-mode). | `off` |
-| `agent_privacy` | Privacy mode for `gridpnt mcp`. See [Privacy mode](#privacy-mode). | `on` |
-| `agent_comments` | Whether agents see catalog comments. | `off` while privacy mode is on, otherwise `on` |
-| `agent_queries` | Whether agents may run queries of their own. | `on` |
+| `allow` | The powers `gridpnt mcp` may grant an AI agent here. See [Privacy mode](#privacy-mode). | `none` |
 
 ### Pins
 
@@ -106,7 +104,7 @@ pin = main.sales, main.finance
 3. the settings that database needs, with defaults in brackets. Press
    `Enter` to leave an optional one out;
 4. an environment label, write mode (only for databases that can write),
-   and privacy mode for agents.
+   and the powers an agent may be granted.
 
 For Databricks and Snowflake it offers the profiles it finds in
 `~/.databrickscfg` and `~/.snowflake/connections.toml` (or `config.toml`).
@@ -285,22 +283,52 @@ only reads refuses `write = on` with an error when the file is loaded.
 
 ## Privacy mode
 
-Privacy mode decides what an AI agent connected through `gridpnt mcp` may
-see. It is on unless you turn it off, and only you can change it, here;
-nothing an agent sends can.
+An AI agent connected through `gridpnt mcp` works in privacy mode: it gets
+names, types, keys, counts and the shape of each result (column names and
+types, row count, whether it was cut short, time taken), and never a cell
+value, a catalog comment or a database's own error message. It cannot run
+queries of its own. Only you can give it more, one power at a time, and it
+takes two steps, so a file or a launch command planted by someone else
+cannot do it alone:
 
-```ini
-agent_privacy = on    ; the default
-agent_comments = off  ; the default while privacy mode is on
-agent_queries = on    ; the default
-```
+| Power | What the agent gets |
+|---|---|
+| `content` | Up to 200 rows of each result, each cell cut at 500 characters, catalog comments, and the database's error messages. |
+| `queries` | Read-only queries of its own with `run_query`. |
+| `spend` | Statements that cost money, such as starting a stopped warehouse or a large scan, each one only when the call confirms it. |
 
-| Setting | `on` | `off` |
-|---|---|---|
-| `agent_privacy` | Agents get the shape of each result (column names and types, row count, whether it was cut short, time taken) and never a cell value or a database's own error message. The default. | Agents get up to 200 rows of each result, each cell cut at 500 characters, and the database's error messages. |
-| `agent_comments` | Agents see catalog comments. The default when privacy mode is off. | Comments are left out. The default while privacy mode is on. |
-| `agent_queries` | Agents may run read-only queries of their own with `run_query`. The default. | `run_query` is gone; agents keep the catalog, profiling and proposal tools. |
+1. Allow the power for the connection, in the `connections.ini` in your own
+   config folder:
 
-Turn privacy mode off only for data you would be happy to paste into the
-agent yourself. [Safety](safety.md#privacy-mode) says what privacy mode
+   ```sh
+   gridpnt config set warehouse --allow content,queries
+   ```
+
+   This writes `allow = content queries` in the connection's section, after
+   you type the connection's name at a terminal. `--allow` gives the whole
+   list each time, so `--allow queries` takes `content` back, and
+   `--allow none` takes everything back.
+2. Grant it when you start the server, in your agent's MCP configuration:
+
+   ```sh
+   gridpnt mcp warehouse --allow-content --allow-queries
+   ```
+
+An agent holds a power only when both say so. `gridpnt mcp` refuses to
+start when a flag asks for a power the file does not allow, naming the
+flag and the file it read. It reads that file from the folder your
+operating system gives as yours, never from a folder named by
+`APPDATA`, `XDG_CONFIG_HOME` or `HOME`, which a project's own MCP
+configuration could set; when the system cannot say, no power is granted.
+
+The agent always sees every tool. A call that needs a power it does not
+hold is refused with the power's name, and the server's instructions list
+which powers it holds.
+
+The settings `agent_privacy`, `agent_comments` and `agent_queries` are
+gone. A connection that still has one is refused with the `allow` line to
+write instead.
+
+Allow `content` only for data you would be happy to paste into the agent
+yourself. [Safety](safety.md#privacy-mode) says what privacy mode
 does and does not stop, and [AI agents](agents.md) describes the tools.

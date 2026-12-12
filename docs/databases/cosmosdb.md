@@ -91,7 +91,7 @@ certificate. An Entra token is never sent over plain HTTP.
 | `pin` | Comma-separated databases or `database.container` names: the only ones listed | everything |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from Cosmos DB | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 Database and container names may not contain `/`, `\`, `?`, `#` or
 control characters, nor end with a space, as in Cosmos DB itself.

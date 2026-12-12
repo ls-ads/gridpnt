@@ -155,7 +155,7 @@ to hosts under `redis.azure.net` or `redis.cache.windows.net`.
 | `pin` | Comma-separated key patterns (`SCAN MATCH` patterns such as `user:*`): the only keys listed | every key |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from Redis | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 Plain TCP is used without `sslmode` only when the host's name is this
 machine and the address it reaches is too. `~/` at the start of `ssl_ca`

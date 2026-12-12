@@ -73,7 +73,7 @@ only the presigned file URLs the server hands out.
 | `sslmode` | `require` (also `verify-full`), `prefer` or `disable` for the sharing server | HTTPS, or plain HTTP for this machine |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads lakehouse catalogs | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 Certificates are checked against your operating system's trust store, and
 plain `http://` to another machine is refused unless `sslmode = disable`

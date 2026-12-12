@@ -172,7 +172,7 @@ Environment variables gridpnt reads for Prometheus:
 | `pin` | Comma-separated metric name prefixes: the only metrics the catalog lists | every metric |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt only reads from Prometheus | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 Certificates are checked against your operating system's trust store
 ([TLS](../connections.md#tls)), and proxy variables such as `HTTPS_PROXY`

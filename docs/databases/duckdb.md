@@ -51,7 +51,7 @@ credentials see [Files](files.md).
 | `path` | The database file. Use a full path: `~` is not expanded, and a relative path is taken from the directory you start gridpnt in. A data file, URL or `md:` name also works here (see [Files](files.md) and [MotherDuck](motherduck.md)) | required |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt does not write to DuckDB | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `token`, `motherduck_token` and `password` lines are refused, as is a
 token written into `path`.

@@ -332,7 +332,10 @@ fn mcp_query(server: &FakeRedis, label: &str, settings: &str, vars: &[(&str, &st
     fs::create_dir_all(&cfg_dir).unwrap();
     fs::write(
         cfg_dir.join("connections.ini"),
-        format!("[cache]\nhost=127.0.0.1\nport={}\n{settings}\n", server.port),
+        format!(
+            "[cache]\nhost=127.0.0.1\nport={}\nallow=queries\n{settings}\n",
+            server.port
+        ),
     )
     .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gridpnt"));
@@ -351,8 +354,11 @@ fn mcp_query(server: &FakeRedis, label: &str, settings: &str, vars: &[(&str, &st
     for (k, v) in vars {
         cmd.env(k, v);
     }
+    // The test folder stands in for the person's own, which only a test
+    // build lets a test choose, so the agent may be granted queries.
     let mut child = cmd
-        .args(["mcp", "cache"])
+        .env("GRIDPNT_TEST_OWN_FOLDER", &cfg_dir)
+        .args(["mcp", "cache", "--allow-queries"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

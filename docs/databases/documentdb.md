@@ -69,7 +69,7 @@ IAM authentication is not supported: create a password user for gridpnt.
 | `pin` | Comma-separated databases or `database.collection` names: the only ones listed | every database except `admin`, `local` and `config` |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from DocumentDB | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `~/` at the start of `ssl_ca` is your home directory. The shared TLS rules
 are in [TLS](../connections.md#tls). gridpnt connects straight to the

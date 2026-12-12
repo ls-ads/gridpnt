@@ -84,7 +84,7 @@ that can be read without signing in work.
 | `path` | The file or URL. Use a full path: `~` is not expanded, and a relative path is taken from the directory you start gridpnt in | required |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt does not write through DuckDB | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 ### What `path` can name
 

@@ -6,6 +6,7 @@
 //! - `backend` — one module per database, all behind the `Backend` trait.
 //! - `cache`   — the catalog remembered on disk between runs.
 //! - `config`  — the user's connections.
+//! - `os_folder` — the person's own config folder, as the system reports it.
 //! - `guard`   — classifies SQL so read-only mode can refuse non-reads.
 //! - `exec`    — the single path by which SQL reaches a backend.
 //! - `export`  — formats query results as CSV, JSON, or Markdown.
@@ -35,6 +36,7 @@ pub mod guard;
 pub mod lsp;
 pub mod mcp;
 pub mod operations;
+pub mod os_folder;
 pub mod privacy;
 mod private_file;
 pub mod profile;

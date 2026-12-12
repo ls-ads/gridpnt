@@ -64,7 +64,7 @@ with `user:password@`. See [Credentials](../connections.md#credentials).
 | `pin` | Comma-separated key patterns (`SCAN MATCH` patterns): the only keys listed | every key |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from Garnet | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `auth`, `cache_name`, `serverless`, `region` and `profile` are read too,
 for the managed Redis services' logins on the

@@ -57,15 +57,31 @@ fn every_command_answers_help_on_standard_output() {
         vec!["config", "--help"],
         vec!["config", "add", "--help"],
         vec!["config", "show", "-h"],
+        // Help after a target or flags is still help.
+        vec!["mcp", "somewhere", "--help"],
+        vec!["mcp", "somewhere", "--allow-queries", "-h"],
+        vec!["erd", "somewhere", "--help"],
+        vec!["send", "--to", "somewhere", "--help"],
     ] {
         let out = gridpnt(&dir, &command);
         assert_eq!(out.status.code(), Some(0), "gridpnt {command:?}: {}", text(&out.stderr));
+        // Each command's own usage, not just any text saying usage.
+        let own = match command[0] {
+            "--help" | "-h" | "help" => "usage:\n  gridpnt <connection>".to_string(),
+            "run" => "usage: gridpnt send".to_string(),
+            word => format!("usage: gridpnt {word}"),
+        };
+        let listed = own.replacen("usage: ", "usage:\n  ", 1);
+        let stdout = text(&out.stdout);
         assert!(
-            text(&out.stdout).to_lowercase().contains("usage"),
-            "gridpnt {command:?}: {}",
-            text(&out.stdout)
+            stdout.contains(&own) || stdout.contains(&listed),
+            "gridpnt {command:?}: {stdout}"
         );
         assert!(out.stderr.is_empty(), "gridpnt {command:?}: {}", text(&out.stderr));
+    }
+    let mcp = text(&gridpnt(&dir, &["mcp", "--help"]).stdout);
+    for flag in ["--allow-content", "--allow-queries", "--allow-spend"] {
+        assert!(mcp.contains(flag), "{mcp}");
     }
 }
 
@@ -75,7 +91,7 @@ fn usage_errors_exit_2_and_say_where_the_help_is() {
     let bare = gridpnt(&dir, &[]);
     assert_eq!(bare.status.code(), Some(2));
     assert!(bare.stdout.is_empty(), "bare gridpnt writes nothing on standard output");
-    assert!(text(&bare.stderr).contains("Usage:"), "{}", text(&bare.stderr));
+    assert!(text(&bare.stderr).contains("usage:"), "{}", text(&bare.stderr));
 
     for command in [
         vec!["mcp"],

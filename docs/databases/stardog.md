@@ -72,7 +72,7 @@ credentials.
 | `pin` | Comma-separated class IRIs: the only classes the catalog lists | the classes in the database |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt only sends SPARQL queries, never updates | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `auth`, `region` and `profile` are read as for every SPARQL endpoint, but
 `auth = iam` is for [Amazon Neptune](neptune.md) only.

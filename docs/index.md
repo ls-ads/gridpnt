@@ -39,8 +39,9 @@ connection and dialect the file uses. See [Your editor](editor.md).
 
 `gridpnt mcp` is a Model Context Protocol server for one connection. An
 agent can explore the catalog, profile tables, run read-only queries and
-propose statements for you to review in the grid. Privacy mode is on by
-default: the agent sees column names, types and counts, never cell values.
+propose statements for you to review in the grid. By default the
+agent sees column names, types and counts, never cell values, and runs no
+queries of its own; only you can grant it more.
 An agent can never write. See [AI agents](agents.md).
 
 ## Safe by default

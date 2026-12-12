@@ -49,7 +49,7 @@ no setting for an Access database password.
 | `mdbtools` | Directory holding `mdb-tables`, `mdb-schema` and `mdb-export` | your `PATH` |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt only reads Access files | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `gridpnt config set NAME --type access --path FILE --mdbtools DIR` sets
 `mdbtools`; the wizard (`gridpnt config set` with no flags, then `access`)

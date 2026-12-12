@@ -64,7 +64,7 @@ Grant `READ` on each database the user may see.
 | `pin` | Comma-separated database names: the only ones the catalog lists | every database except `information_schema` and `performance_schema` |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt only reads from TDengine | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 Certificates are checked against your operating system's trust store
 ([TLS](../connections.md#tls)), and proxy variables such as `HTTPS_PROXY`

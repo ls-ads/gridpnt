@@ -60,7 +60,7 @@ A server whose user has no password, such as a fresh local server's
 | `pin` | Comma-separated `database` or `database.table` names: the only parts of the catalog gridpnt lists | everything |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` allows confirmed writes and DDL in the terminal interface ([write mode](../connections.md#write-mode)) | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 A bare host name gets HTTPS unless it is this machine. Plain `http://` to
 another machine is refused unless you set `sslmode = disable`. Certificates

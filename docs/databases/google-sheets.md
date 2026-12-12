@@ -115,7 +115,7 @@ Google Cloud machine is not used.
 | `pin` | Comma-separated sheet names: the only sheets the catalog lists | every sheet |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt only reads from Google Sheets | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `private_key`, `token`, `access_token`, `client_secret`, `password` and
 `key` are refused: an API key is a secret too. Certificates are checked
@@ -190,8 +190,8 @@ choose the connection with
   TRUNCATED mark.
 - **Values.** Numbers keep their type, without the sheet's formatting.
   Dates and times show as the sheet formats them. Empty cells are NULL.
-- **Privacy mode.** Header cells are values from the sheet, so with
-  `agent_privacy` on, agents see those columns by position, as `column_1`
+- **Privacy mode.** Header cells are values from the sheet, so without
+  the `content` power, agents see those columns by position, as `column_1`
   and so on, in results and in the catalog alike.
 - **The catalog is not remembered**, since the header cells are data. It
   is read again each time you open the connection.

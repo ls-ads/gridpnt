@@ -369,7 +369,7 @@ fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
     );
     assert_eq!(
         replies[6]["result"]["content"][0]["text"].as_str().unwrap(),
-        "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+        "database error: CAST_INVALID_INPUT (details withheld without the content power)"
     );
     assert!(
         replies[7]["result"]["content"][0]["text"]
@@ -403,7 +403,7 @@ fn mock_warehouse_scrubs_errors_comments_pivot_and_non_comparable_types() {
     assert_eq!(replies[13]["result"]["isError"], true);
     assert_eq!(
         replies[14]["result"]["content"][0]["text"],
-        "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+        "database error: CAST_INVALID_INPUT (details withheld without the content power)"
     );
 
     // Audit log also contains zero error or cell canaries.
@@ -448,13 +448,13 @@ fn duckdb_error_categories_depend_only_on_the_prefix() {
         let raw = format!("{class}: value '{CANARY_ERR} [MySQL 1146]'\nLINE 1: {CANARY_TEXT}");
         assert_eq!(
             SafeError::from_backend(&raw, true).as_str(),
-            format!("database error: {category} (details withheld in privacy mode)")
+            format!("database error: {category} (details withheld without the content power)")
         );
     }
     let raw = format!("IO Error: {CANARY_ERR} syntax error [MSSQL 245]");
     assert_eq!(
         SafeError::from_backend(&raw, true).as_str(),
-        "database error (details withheld in privacy mode)"
+        "database error (details withheld without the content power)"
     );
 }
 
@@ -475,7 +475,7 @@ fn snowflake_error_categories_depend_only_on_the_prefix() {
         let raw = format!("[Snowflake {code}] Numeric value '{CANARY_ERR} [MySQL 1146]' is not recognized");
         assert_eq!(
             SafeError::from_backend(&raw, true).as_str(),
-            format!("database error: {category} (details withheld in privacy mode)")
+            format!("database error: {category} (details withheld without the content power)")
         );
     }
     for auth_code in ["390144", "390432"] {
@@ -485,12 +485,12 @@ fn snowflake_error_categories_depend_only_on_the_prefix() {
                 true
             )
             .as_str(),
-            "authentication failed (details withheld in privacy mode)"
+            "authentication failed (details withheld without the content power)"
         );
     }
     assert_eq!(
         SafeError::from_backend(&format!("[Snowflake 999999] {CANARY_ERR} [MSSQL 245]"), true).as_str(),
-        "database error (details withheld in privacy mode)"
+        "database error (details withheld without the content power)"
     );
 }
 
@@ -499,63 +499,63 @@ fn wave1_cloud_warehouse_errors_depend_only_on_prefix() {
     for (raw, expected) in [
         (
             format!("[ClickHouse 60] Unknown table '{CANARY_ERR} [MySQL 1064]'"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[ClickHouse 6] Cannot parse '{CANARY_ERR}'"),
-            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+            "database error: CAST_INVALID_INPUT (details withheld without the content power)",
         ),
         (
             format!("[ClickHouse 153] Division by zero '{CANARY_ERR}'"),
-            "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",
+            "database error: DIVIDE_BY_ZERO (details withheld without the content power)",
         ),
         (
             format!("[BigQuery notFound] Not found: '{CANARY_ERR} [Snowflake 001003]'"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[BigQuery invalidQuery] Bad cast '{CANARY_ERR}'"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Trino TABLE_NOT_FOUND] Table '{CANARY_ERR}' does not exist"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Trino INVALID_CAST_ARGUMENT] Cannot cast '{CANARY_ERR}'"),
-            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+            "database error: CAST_INVALID_INPUT (details withheld without the content power)",
         ),
         (
             format!("[Athena TABLE_NOT_FOUND] Missing '{CANARY_ERR}'"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Athena AccessDeniedException] Denied '{CANARY_ERR}'"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[libSQL SQLITE_ERROR_NO_TABLE] no such table: '{CANARY_ERR} [MySQL 1064]'"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[libSQL SQL_PARSE_ERROR] near '{CANARY_ERR}': syntax error"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[libSQL SQLITE_READONLY] attempt to write '{CANARY_ERR}'"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Redshift RELATION_NOT_FOUND] relation '{CANARY_ERR}' does not exist"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Redshift CAST_INVALID_INPUT] invalid input '{CANARY_ERR} [Snowflake 001003]'"),
-            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+            "database error: CAST_INVALID_INPUT (details withheld without the content power)",
         ),
         (
             format!("[Redshift AccessDeniedException] denied '{CANARY_ERR}'"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
     ] {
         let scrubbed = SafeError::from_backend(&raw, true);
@@ -597,14 +597,14 @@ fn enterprise_errors_use_only_the_initial_vendor_code() {
             assert!(!safe.as_str().contains(CANARY_ERR));
             assert_eq!(
                 SafeError::from_backend(&format!("cell: [{tag}]"), true).as_str(),
-                "database error (details withheld in privacy mode)"
+                "database error (details withheld without the content power)"
             );
         }
     }
     for invalid in ["[Oracle ORA-42", "[Db2 SQL-2040]", "[HANA 259x]"] {
         assert_eq!(
             SafeError::from_backend(&format!("{invalid} syntax error [MySQL 1146]"), true).as_str(),
-            "database error (details withheld in privacy mode)"
+            "database error (details withheld without the content power)"
         );
     }
 }
@@ -614,19 +614,19 @@ fn search_engine_errors_depend_only_on_the_type_prefix() {
     for (raw, expected) in [
         (
             format!("[Elasticsearch verification_exception] Unknown column [{CANARY_ERR}] [MySQL 1146]"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Elasticsearch index_not_found_exception] no such index [{CANARY_ERR}]"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Elasticsearch parsing_exception] line 1:1: '{CANARY_ERR}' [ClickHouse 60]"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Elasticsearch authentication_failed] unable to authenticate user [{CANARY_ERR}]"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Elasticsearch task_cancelled_exception] by user request {CANARY_ERR}"),
@@ -634,19 +634,19 @@ fn search_engine_errors_depend_only_on_the_type_prefix() {
         ),
         (
             format!("[OpenSearch SemanticCheckException] Invalid SQL query: can't resolve '{CANARY_ERR}'"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[OpenSearch NumberFormatException] Invalid SQL query: For input string: \"{CANARY_ERR}\""),
-            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+            "database error: CAST_INVALID_INPUT (details withheld without the content power)",
         ),
         (
             format!("[OpenSearch http_502] <html>{CANARY_ERR} [Snowflake 002003]</html>"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
         (
             format!("[Elasticsearch weird]security_exception] {CANARY_ERR}"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -693,7 +693,7 @@ fn elasticsearch_agent_sessions_are_shape_only_and_never_profile() {
     assert!(text(1).contains("\"s\"") && !text(1).contains("Ada"), "{}", text(1));
     assert_eq!(
         text(2),
-        "database error: INVALID_QUERY (details withheld in privacy mode)"
+        "database error: INVALID_QUERY (details withheld without the content power)"
     );
     // SQL is refused by the ES|QL guard before it reaches the cluster.
     assert!(text(3).starts_with("refused (read-only)"), "{}", text(3));
@@ -710,31 +710,31 @@ fn firebird_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[Firebird 335544580] Dynamic SQL error; table unknown; {CANARY_ERR} [MySQL 1054]"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Firebird 335544578] Dynamic SQL error; column unknown; {CANARY_ERR}"),
-            "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "database error: UNRESOLVED_COLUMN (details withheld without the content power)",
         ),
         (
             format!("[Firebird 335544634] unexpected token at line 1, column 8; {CANARY_ERR}"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Firebird 335544334] cannot convert the string \"{CANARY_ERR}\""),
-            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+            "database error: CAST_INVALID_INPUT (details withheld without the content power)",
         ),
         (
             format!("[Firebird 335544778] arithmetic error; integer division by zero {CANARY_ERR}"),
-            "database error: DIVIDE_BY_ZERO (details withheld in privacy mode)",
+            "database error: DIVIDE_BY_ZERO (details withheld without the content power)",
         ),
         (
             format!("[Firebird 335544352] no SELECT permission on TABLE {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Firebird 335544472] the user name or password is not valid {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             "[Firebird 335544794] the operation was cancelled".to_string(),
@@ -742,7 +742,7 @@ fn firebird_errors_depend_only_on_the_code() {
         ),
         (
             format!("[Firebird 335544517] exception E_SECRET; {CANARY_ERR} [Cassandra 2000] syntax error"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -798,12 +798,12 @@ fn firebird_agent_sessions_are_shape_only() {
     assert!(text(1).contains("\"NAME\"") && !text(1).contains("Ada"), "{}", text(1));
     assert_eq!(
         text(2),
-        "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)"
+        "database error: UNRESOLVED_COLUMN (details withheld without the content power)"
     );
     assert!(text(3).contains("\"row_count\":150"), "{}", text(3));
     assert_eq!(
         text(4),
-        "database error: CAST_INVALID_INPUT (details withheld in privacy mode)"
+        "database error: CAST_INVALID_INPUT (details withheld without the content power)"
     );
     assert!(text(5).starts_with("refused (read-only)"), "{}", text(5));
     // Without `agent_comments = on` the table's comment is left out.
@@ -819,27 +819,27 @@ fn cassandra_errors_depend_only_on_the_code_prefix() {
     for (raw, expected) in [
         (
             format!("[Cassandra 2200] Undefined column name '{CANARY_ERR}' [MySQL 1146]"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Cassandra 2000] line 1:7 no viable alternative at '{CANARY_ERR}'"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Cassandra 2100] User {CANARY_ERR} has no SELECT permission"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Cassandra 0100] Provided username {CANARY_ERR} is incorrect"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Cassandra 1200] Operation timed out reading {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Cassandra 1400] function failed on '{CANARY_ERR}' [Snowflake 002003]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -883,7 +883,7 @@ fn cassandra_agent_sessions_are_shape_only_and_never_profile() {
     assert!(text(1).contains("\"s\"") && !text(1).contains("Ada"), "{}", text(1));
     assert_eq!(
         text(2),
-        "database error: INVALID_QUERY (details withheld in privacy mode)"
+        "database error: INVALID_QUERY (details withheld without the content power)"
     );
     assert!(text(3).contains("profiling is not available"), "{}", text(3));
     assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
@@ -915,7 +915,7 @@ fn redis_errors_use_only_the_leading_code() {
         let raw = format!("[Redis {code}] {CANARY_ERR} Binder Error: [Snowflake 002003] Permission denied");
         assert_eq!(
             SafeError::from_backend(&raw, true).as_str(),
-            format!("{category} (details withheld in privacy mode)")
+            format!("{category} (details withheld without the content power)")
         );
     }
 }
@@ -973,27 +973,27 @@ fn neo4j_errors_depend_only_on_the_status_code() {
     for (raw, expected) in [
         (
             format!("[Neo4j Neo.ClientError.Statement.SyntaxError] Invalid input '{CANARY_ERR}'"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Neo4j Neo.ClientError.Statement.SemanticError] Variable `{CANARY_ERR}` not defined"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Neo4j Neo.ClientError.Security.Forbidden] Read on '{CANARY_ERR}' is not allowed"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Neo4j Neo.ClientError.Statement.AccessMode] Writing to {CANARY_ERR} not allowed"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Neo4j Neo.ClientError.Security.Unauthorized] user {CANARY_ERR} failed"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Neo4j Neo.ClientError.Database.DatabaseNotFound] Graph not found: {CANARY_ERR}"),
-            "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+            "database error: SCHEMA_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Neo4j Neo.ClientError.Transaction.Terminated] {CANARY_ERR}"),
@@ -1001,7 +1001,7 @@ fn neo4j_errors_depend_only_on_the_status_code() {
         ),
         (
             format!("[Neo4j Neo.DatabaseError.General.UnknownError] '{CANARY_ERR}' [Cassandra 2000]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1047,7 +1047,7 @@ fn neo4j_agent_sessions_are_shape_only_and_never_profile() {
     assert!(text(1).contains("\"name\"") && !text(1).contains("Ada"), "{}", text(1));
     assert_eq!(
         text(2),
-        "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)"
+        "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)"
     );
     assert!(text(3).contains("profiling is not available"), "{}", text(3));
     assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
@@ -1129,27 +1129,27 @@ fn dynamodb_errors_depend_only_on_the_exception_name() {
     for (raw, expected) in [
         (
             format!("[DynamoDB ValidationException] Unexpected token '{CANARY_ERR}'"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[DynamoDB ResourceNotFoundException] {CANARY_ERR} not found"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[DynamoDB AccessDeniedException] user {CANARY_ERR} is not authorized"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[DynamoDB UnrecognizedClientException] key {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[DynamoDB ProvisionedThroughputExceededException] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[DynamoDB InternalServerError] '{CANARY_ERR}' [Cassandra 2000]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1200,13 +1200,13 @@ fn dynamodb_agent_sessions_are_shape_only_and_never_profile() {
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("partition key"), "{}", text(0));
     assert!(
-        text(1).contains("\"secret\"") && text(1).contains("privacy_mode"),
+        text(1).contains("\"secret\"") && text(1).contains("\"content\":false"),
         "{}",
         text(1)
     );
     assert_eq!(
         text(2),
-        "database error: INVALID_QUERY (details withheld in privacy mode)"
+        "database error: INVALID_QUERY (details withheld without the content power)"
     );
     assert!(text(3).contains("profiling is not available"), "{}", text(3));
     assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
@@ -1221,19 +1221,19 @@ fn d1_errors_depend_only_on_the_cloudflare_code() {
     for (raw, expected) in [
         (
             format!("[D1 7500] no such column: {CANARY_ERR}: SQLITE_ERROR"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[D1 10000] Authentication error {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[D1 http_429] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[D1 7404] '{CANARY_ERR}' [Cassandra 2000]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1273,13 +1273,13 @@ fn d1_agent_sessions_are_shape_only() {
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("pk"), "{}", text(0));
     assert!(
-        text(1).contains("\"secret\"") && text(1).contains("privacy_mode"),
+        text(1).contains("\"secret\"") && text(1).contains("\"content\":false"),
         "{}",
         text(1)
     );
     assert_eq!(
         text(2),
-        "database error: INVALID_QUERY (details withheld in privacy mode)"
+        "database error: INVALID_QUERY (details withheld without the content power)"
     );
     assert!(text(3).starts_with("refused (read-only)"), "{}", text(3));
     let server_only = [d1_mock::SERVER_SECRET];
@@ -1293,31 +1293,31 @@ fn kusto_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[Kusto SYN0002] Query could not be parsed at '{CANARY_ERR}'"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Kusto SEM0100] Failed to resolve column named '{CANARY_ERR}'"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Kusto BadRequest_EntityNotFound] '{CANARY_ERR}' not found"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Kusto Forbidden] principal {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Kusto http_401] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Kusto LowMemoryCondition] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Kusto E_UNKNOWN] '{CANARY_ERR}' [Cassandra 2000]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1353,12 +1353,12 @@ fn kusto_agent_sessions_are_shape_only_and_refuse_data_named_columns() {
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("\"id\""), "{}", text(0));
-    assert!(text(1).contains("privacy_mode"), "{}", text(1));
+    assert!(text(1).contains("\"content\":false"), "{}", text(1));
     assert_eq!(
         text(2),
-        "database error: INVALID_QUERY (details withheld in privacy mode)"
+        "database error: INVALID_QUERY (details withheld without the content power)"
     );
-    assert!(text(3).starts_with("refused (privacy mode)"), "{}", text(3));
+    assert!(text(3).starts_with("refused (no content power)"), "{}", text(3));
     assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
     assert!(text(5).contains("profiling is not available"), "{}", text(5));
     let server_only = [kusto_mock::SERVER_SECRET, kusto_mock::CELL_SECRET];
@@ -1372,27 +1372,27 @@ fn cosmos_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[Cosmos SC1001] Syntax error, incorrect syntax near '{CANARY_ERR}'."),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Cosmos NotFound] Resource {CANARY_ERR} Not Found"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Cosmos Forbidden] principal {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Cosmos Unauthorized] key {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Cosmos TooManyRequests] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Cosmos ServiceUnavailable] '{CANARY_ERR}' [Cassandra 2000]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1426,7 +1426,7 @@ fn cosmos_agent_sessions_are_shape_only_and_hide_keys_taken_from_data() {
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("\"id\""), "{}", text(0));
-    assert!(text(1).contains("privacy_mode"), "{}", text(1));
+    assert!(text(1).contains("\"content\":false"), "{}", text(1));
     assert!(text(2).contains("column_1"), "{}", text(2));
     assert!(text(3).starts_with("database error"), "{}", text(3));
     assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
@@ -1447,27 +1447,30 @@ fn google_errors_depend_only_on_the_status_name() {
         for (status, expected) in [
             (
                 "INVALID_ARGUMENT",
-                "database error: INVALID_QUERY (details withheld in privacy mode)",
+                "database error: INVALID_QUERY (details withheld without the content power)",
             ),
             (
                 "NOT_FOUND",
-                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+                "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
             ),
             (
                 "PERMISSION_DENIED",
-                "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+                "database error: PERMISSION_DENIED (details withheld without the content power)",
             ),
             (
                 "UNAUTHENTICATED",
-                "authentication failed (details withheld in privacy mode)",
+                "authentication failed (details withheld without the content power)",
             ),
             (
                 "RESOURCE_EXHAUSTED",
-                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+                "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
             ),
             ("DEADLINE_EXCEEDED", "query timed out and was cancelled"),
             ("CANCELLED", "cancelled"),
-            ("INTERNAL", "database error (details withheld in privacy mode)"),
+            (
+                "INTERNAL",
+                "database error (details withheld without the content power)",
+            ),
         ] {
             let raw = format!("[{engine} {status}] value '{CANARY_ERR}' [Cassandra 2000]");
             assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1532,7 +1535,7 @@ fn spanner_and_firestore_agent_sessions_are_shape_only() {
         );
         let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
-        assert!(text(0).contains("privacy_mode"), "{}", text(0));
+        assert!(text(0).contains("\"content\":false"), "{}", text(0));
         assert!(text(1).starts_with("database error"), "{}", text(1));
         let server_only = [gcp_mock::SERVER_SECRET];
         assert_no_canaries(&output, "GCP MCP output", &server_only);
@@ -1546,23 +1549,23 @@ fn druid_errors_depend_only_on_the_category() {
     for (raw, expected) in [
         (
             format!("[Druid SQL_PARSE_FAILED] Encountered \"{CANARY_ERR}\""),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Druid INVALID_INPUT] Object '{CANARY_ERR}' not found"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Druid UNAUTHORIZED] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Druid FORBIDDEN] {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Druid CAPACITY_EXCEEDED] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Druid TIMEOUT] {CANARY_ERR}"),
@@ -1570,7 +1573,7 @@ fn druid_errors_depend_only_on_the_category() {
         ),
         (
             format!("[Druid truncated] {CANARY_ERR} [Pinot 150]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1582,24 +1585,24 @@ fn pinot_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[Pinot 150] SQLParsingError: {CANARY_ERR}"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Pinot 190] TableDoesNotExistError: {CANARY_ERR}"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Pinot 710] UnknownColumnError: {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Pinot http_401] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (format!("[Pinot 250] {CANARY_ERR}"), "query timed out and was cancelled"),
         (
             format!("[Pinot 200] {CANARY_ERR} [Druid TIMEOUT]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1658,7 +1661,7 @@ fn assert_shape_only_with_canaries(
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("secret"), "{}", text(0));
     assert!(
-        text(1).contains("\"secret\"") && text(1).contains("privacy_mode"),
+        text(1).contains("\"secret\"") && text(1).contains("\"content\":false"),
         "{}",
         text(1)
     );
@@ -1702,32 +1705,32 @@ fn dremio_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[Dremio http_400] Failure parsing {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Dremio http_401] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Dremio http_404] {CANARY_ERR}"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (format!("[Dremio CANCELED] {CANARY_ERR}"), "cancelled"),
         (
             format!("[Dremio PARSE] Encountered \"{CANARY_ERR}\""),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Dremio NOT_FOUND] Object '{CANARY_ERR}' not found"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Dremio FUNCTION] FUNCTION ERROR: Failed to cast the string {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Dremio FAILED] Table '{CANARY_ERR}' not found [Druid TIMEOUT]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1759,27 +1762,27 @@ fn teradata_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[Teradata 3706] Syntax error: {CANARY_ERR}"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Teradata 3807] Object '{CANARY_ERR}' does not exist."),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Teradata 3523] user {CANARY_ERR} does not have SELECT access"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Teradata 8017] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Teradata 2646] No more spool space in {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Teradata 9999] {CANARY_ERR} [Dremio PARSE]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1804,46 +1807,46 @@ fn hiveserver2_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[Hive 42S02] Table not found '{CANARY_ERR}'"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Spark 42000] cannot recognize input near '{CANARY_ERR}'"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Impala auth] login failed: {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (format!("[Hive CANCELED] {CANARY_ERR}"), "cancelled"),
         // Spark answers with standard SQLSTATEs.
         (
             format!("[Spark 42P01] The table or view `{CANARY_ERR}` cannot be found"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Spark 42703] A column with name `{CANARY_ERR}` cannot be resolved"),
-            "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "database error: UNRESOLVED_COLUMN (details withheld without the content power)",
         ),
         (
             format!("[Spark 42601] Syntax error at or near '{CANARY_ERR}'"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Spark 22018] The value '{CANARY_ERR}' cannot be cast"),
-            "database error: CAST_INVALID_INPUT (details withheld in privacy mode)",
+            "database error: CAST_INVALID_INPUT (details withheld without the content power)",
         ),
         // A vendor prefix decides, even when the message reads like DuckDB's.
         (
             format!("[Hive http_401] HTTP 401 Authentication Error: {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Druid INVALID_INPUT] Catalog Error: {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Hive 08S01] Execution Error {CANARY_ERR} [Hive 42S02]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1862,11 +1865,11 @@ fn prometheus_errors_depend_only_on_the_error_type() {
     for (raw, expected) in [
         (
             format!("[Prometheus bad_data] 1:5: parse error: unexpected {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[VictoriaMetrics bad_data] cannot parse {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Prometheus timeout] {CANARY_ERR}"),
@@ -1875,15 +1878,15 @@ fn prometheus_errors_depend_only_on_the_error_type() {
         (format!("[Prometheus canceled] {CANARY_ERR}"), "cancelled"),
         (
             format!("[Prometheus cost_limit] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Prometheus http_401] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Prometheus execution] {CANARY_ERR} [Hive 42S02]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1926,13 +1929,13 @@ fn prometheus_agent_sessions_are_shape_only() {
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("secret"), "{}", text(0));
     assert!(
-        text(1).contains("privacy_mode") && text(1).contains("\"secret\""),
+        text(1).contains("\"content\":false") && text(1).contains("\"secret\""),
         "{}",
         text(1)
     );
     assert_eq!(
         text(2),
-        "database error: INVALID_QUERY (details withheld in privacy mode)"
+        "database error: INVALID_QUERY (details withheld without the content power)"
     );
     assert!(text(3).starts_with("refused (read-only)"), "{}", text(3));
     let server_only = [prometheus_mock::SERVER_SECRET];
@@ -1946,15 +1949,15 @@ fn questdb_errors_depend_only_on_the_kind() {
     for (raw, expected) in [
         (
             format!("[QuestDB NOT_FOUND] table does not exist [table={CANARY_ERR}]"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[QuestDB COLUMN] Invalid column: {CANARY_ERR}"),
-            "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "database error: UNRESOLVED_COLUMN (details withheld without the content power)",
         ),
         (
             format!("[QuestDB INVALID] unexpected token {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[QuestDB CANCELLED] cancelled by user {CANARY_ERR}"),
@@ -1966,7 +1969,7 @@ fn questdb_errors_depend_only_on_the_kind() {
         ),
         (
             format!("[QuestDB http_500] {CANARY_ERR} [Hive 42S02]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -1991,23 +1994,23 @@ fn influxdb_errors_depend_only_on_the_kind() {
     for (raw, expected) in [
         (
             format!("[InfluxDB PARSE] error parsing query: found {CANARY_ERR}"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[InfluxDB DATABASE_NOT_FOUND] database not found: {CANARY_ERR}"),
-            "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+            "database error: SCHEMA_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[InfluxDB NOT_FOUND] table '{CANARY_ERR}' not found"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[InfluxDB AUTH] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[InfluxDB QUERY] {CANARY_ERR} [QuestDB NOT_FOUND]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -2037,23 +2040,23 @@ fn surrealdb_errors_depend_only_on_the_kind() {
     for (raw, expected) in [
         (
             format!("[SurrealDB NotFound] The table '{CANARY_ERR}' does not exist"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[SurrealDB PARSE] Parse error: unexpected {CANARY_ERR}"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[SurrealDB Validation] Specify a namespace {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[SurrealDB NotAllowed] IAM error: {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[SurrealDB AUTH] There was a problem with authentication {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[SurrealDB TimedOut] exceeded the timeout {CANARY_ERR}"),
@@ -2062,11 +2065,11 @@ fn surrealdb_errors_depend_only_on_the_kind() {
         (format!("[SurrealDB Cancelled] {CANARY_ERR}"), "cancelled"),
         (
             format!("[SurrealDB Thrown] An error occurred: {CANARY_ERR}"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
         (
             format!("[SurrealDB Internal] {CANARY_ERR} [QuestDB NOT_FOUND]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -2078,40 +2081,40 @@ fn arangodb_errors_depend_only_on_the_number() {
     for (raw, expected) in [
         (
             format!("[ArangoDB 1203] AQL: collection or view not found: {CANARY_ERR}"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[ArangoDB 1228] database not found {CANARY_ERR}"),
-            "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+            "database error: SCHEMA_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[ArangoDB 1501] syntax error, unexpected {CANARY_ERR}"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[ArangoDB 1552] bind parameter undeclared {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[ArangoDB 1540] usage of unknown function {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (format!("[ArangoDB 1500] AQL: query killed {CANARY_ERR}"), "cancelled"),
         (
             format!("[ArangoDB 32] resource limit exceeded {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[ArangoDB 11] forbidden {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[ArangoDB http_401] not authorized {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[ArangoDB 1562] division by zero {CANARY_ERR} [Hive 42S02]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -2123,31 +2126,31 @@ fn couchdb_errors_depend_only_on_the_error_name() {
     for (raw, expected) in [
         (
             format!("[CouchDB not_found] Database does not exist. {CANARY_ERR}"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[CouchDB invalid_selector_json] Selector must be {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[CouchDB no_usable_index] No index exists for this sort {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[CouchDB bad_request] {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[CouchDB invalid_operator] Invalid operator: {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[CouchDB unauthorized] Name or password is incorrect. {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[CouchDB forbidden] You are not allowed {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[CouchDB timeout] {CANARY_ERR}"),
@@ -2155,11 +2158,11 @@ fn couchdb_errors_depend_only_on_the_error_name() {
         ),
         (
             format!("[CouchDB too_many_requests] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[CouchDB http_500] {CANARY_ERR} [Hive 42S02]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -2307,31 +2310,31 @@ fn couchbase_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[Couchbase 12003] Keyspace not found in CB datastore: default:{CANARY_ERR}"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Couchbase 3000] syntax error - near '{CANARY_ERR}'"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Couchbase 3080] Ambiguous reference to field {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Couchbase 4000] No index available on keyspace {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Couchbase 1000] The server or request is read-only {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Couchbase 13014] User does not have credentials {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Couchbase 2120] Error authorizing against cluster {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Couchbase 1080] Timeout 1s exceeded {CANARY_ERR}"),
@@ -2343,11 +2346,11 @@ fn couchbase_errors_depend_only_on_the_code() {
         ),
         (
             format!("[Couchbase http_401] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Couchbase 5010] Error evaluating projection {CANARY_ERR} [Hive 42S02]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -2400,7 +2403,7 @@ fn neptune_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[Neptune MalformedQueryException] Unexpected token {CANARY_ERR}"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Neptune TimeLimitExceededException] {CANARY_ERR}"),
@@ -2409,31 +2412,31 @@ fn neptune_errors_depend_only_on_the_code() {
         (format!("[Neptune CancelledByUserException] {CANARY_ERR}"), "cancelled"),
         (
             format!("[Neptune AccessDeniedException] {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Neptune ReadOnlyViolationException] {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Neptune MemoryLimitExceededException] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Neptune TooManyRequestsException] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Neptune InvalidParameterException] {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Neptune http_403] Missing Authentication Token {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Neptune InternalFailureException] {CANARY_ERR} [Hive 42S02]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -2466,12 +2469,12 @@ fn neptune_agent_sessions_are_shape_only() {
 
 #[test]
 fn vector_store_errors_depend_only_on_the_code() {
-    let not_found = "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)";
-    let invalid = "database error: INVALID_QUERY (details withheld in privacy mode)";
-    let login = "authentication failed (details withheld in privacy mode)";
-    let denied = "database error: PERMISSION_DENIED (details withheld in privacy mode)";
-    let limit = "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)";
-    let other = "database error (details withheld in privacy mode)";
+    let not_found = "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)";
+    let invalid = "database error: INVALID_QUERY (details withheld without the content power)";
+    let login = "authentication failed (details withheld without the content power)";
+    let denied = "database error: PERMISSION_DENIED (details withheld without the content power)";
+    let limit = "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)";
+    let other = "database error (details withheld without the content power)";
     for (prefix, expected) in [
         ("[Qdrant http_404]", not_found),
         ("[Qdrant http_400]", invalid),
@@ -2539,15 +2542,15 @@ fn loki_and_victorialogs_errors_depend_only_on_the_kind() {
     for (raw, expected) in [
         (
             format!("[Loki http_400] parse error at line 1, col 2: unexpected {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Loki bad_data] {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[VictoriaLogs http_400] cannot parse query [{CANARY_ERR}]"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Loki timeout] {CANARY_ERR}"),
@@ -2559,19 +2562,19 @@ fn loki_and_victorialogs_errors_depend_only_on_the_kind() {
         ),
         (
             format!("[Loki http_401] no org id {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[VictoriaLogs http_403] {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[VictoriaLogs http_503] too many concurrent queries {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Loki bad_reply] {CANARY_ERR} [MySQL 1146]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -2584,23 +2587,23 @@ fn cloudwatch_errors_depend_only_on_the_exception_name() {
     for (raw, expected) in [
         (
             format!("[CloudWatch MalformedQueryException] unexpected symbol {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[CloudWatch ResourceNotFoundException] log group {CANARY_ERR} does not exist"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[CloudWatch AccessDeniedException] user {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[CloudWatch UnrecognizedClientException] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[CloudWatch LimitExceededException] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[CloudWatch QueryTimeout] {CANARY_ERR}"),
@@ -2609,7 +2612,7 @@ fn cloudwatch_errors_depend_only_on_the_exception_name() {
         (format!("[CloudWatch QueryCancelled] {CANARY_ERR}"), "cancelled"),
         (
             format!("[CloudWatch QueryFailed] {CANARY_ERR} [Hive 42S02]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -2701,11 +2704,11 @@ fn log_fields_named_by_the_logs_themselves_become_positional() {
 }
 
 #[test]
-fn cloudwatch_agent_sessions_are_warned_once_then_shape_only() {
+fn cloudwatch_agents_need_spend_and_confirm_then_get_shape_only() {
     use gridpnt::backend::cloud_auth::AwsCredentials;
     use gridpnt::backend::cloudwatchlogs::{CloudWatchLogs, Credentials};
     let server = cloudwatchlogs_mock::FakeCloudWatch::start();
-    let creds = Credentials {
+    let creds = || Credentials {
         base_url: server.url(),
         region: "us-east-1".into(),
         aws: AwsCredentials {
@@ -2717,42 +2720,75 @@ fn cloudwatch_agent_sessions_are_warned_once_then_shape_only() {
     };
     let dir = Dir::new("privacy-cloudwatch");
     let audit_file = dir.0.join("audit.jsonl");
-    let mut session = AgentSession::with_cache(
-        Box::new(CloudWatchLogs::new("aws".into(), creds, &[], &[])),
-        "aws".into(),
-        None,
-        AgentPolicy::default(),
-        CatalogCache::default(),
-        AuditLog::at(audit_file.clone()),
-    );
+    let session = |creds: Credentials, spend: bool| {
+        AgentSession::with_cache(
+            Box::new(CloudWatchLogs::new("aws".into(), creds, &[], &[])),
+            "aws".into(),
+            None,
+            AgentPolicy::default(),
+            CatalogCache::default(),
+            AuditLog::at(audit_file.clone()),
+        )
+        .with_spend(spend)
+    };
     let read = "-- log groups: vault\nfields @timestamp, secret, @message | filter @message like /vault/";
     let broken = "-- log groups: vault\nfields @message | filter @message like /boom/";
-    let call = |id: u64, sql: &str| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":sql}}});
+    let call = |id: u64, sql: &str, confirm: bool| {
+        let mut arguments = json!({"sql": sql});
+        if confirm {
+            arguments["confirm"] = json!(true);
+        }
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"run_query","arguments":arguments}})
+    };
+
+    // Without the spend power, a billed query never runs, however often
+    // it is sent, confirmed or not (IFACE-015).
     let output = run_mcp(
-        &mut session,
+        &mut session(creds(), false),
+        &[call(1, read, false), call(2, read, false), call(3, read, true)],
+    );
+    let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    for reply in &replies {
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert_eq!(
+            reply["result"]["content"][0]["text"],
+            "`run_query` needs --allow-spend, which the person grants when starting `gridpnt mcp` \
+             and allows for this connection with `gridpnt config set`"
+        );
+    }
+
+    // With it, the query runs only when confirmed; repeating it is not enough.
+    let output = run_mcp(
+        &mut session(creds(), true),
         &[
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_table","arguments":{"path":["vault"]}}}),
-            call(2, read),
-            call(3, read),
-            call(4, broken),
-            call(5, broken),
-            call(6, "fields @message"),
-            call(7, "DELETE FROM people"),
+            call(2, read, false),
+            call(3, read, false),
+            call(4, read, true),
+            call(5, broken, true),
+            call(6, "fields @message", false),
+            call(7, "DELETE FROM people", false),
         ],
     );
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("secret"), "{}", text(0));
-    assert!(text(1).contains("run the query again"), "{}", text(1));
+    for i in [1, 2] {
+        assert!(
+            text(i).contains("Nothing ran, since this costs money") && text(i).contains("confirm: true"),
+            "{}",
+            text(i)
+        );
+        assert!(!text(i).contains("run the query again"), "{}", text(i));
+    }
     assert!(
-        text(2).contains("privacy_mode") && text(2).contains("\"secret\""),
+        text(3).contains("\"content\":false") && text(3).contains("\"secret\""),
         "{}",
-        text(2)
+        text(3)
     );
-    assert!(text(3).contains("run the query again"), "{}", text(3));
     assert_eq!(
         text(4),
-        "database error: INVALID_QUERY (details withheld in privacy mode)"
+        "database error: INVALID_QUERY (details withheld without the content power)"
     );
     assert!(text(5).contains("-- log groups:"), "{}", text(5));
     assert!(text(6).starts_with("refused (read-only)"), "{}", text(6));
@@ -2764,8 +2800,8 @@ fn cloudwatch_agent_sessions_are_warned_once_then_shape_only() {
 
 #[test]
 fn splunk_errors_depend_only_on_the_code() {
-    let invalid = "database error: INVALID_QUERY (details withheld in privacy mode)";
-    let other = "database error (details withheld in privacy mode)";
+    let invalid = "database error: INVALID_QUERY (details withheld without the content power)";
+    let other = "database error (details withheld without the content power)";
     for (raw, expected) in [
         (
             format!("[Splunk http_400] Error in 'search' command: near '{CANARY_ERR}'"),
@@ -2778,15 +2814,15 @@ fn splunk_errors_depend_only_on_the_code() {
         (format!("[Splunk ERROR] {CANARY_ERR}"), invalid),
         (
             format!("[Splunk http_401] call not properly authenticated {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Splunk http_403] {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Splunk http_503] the maximum number of searches {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (format!("[Splunk cancelled] {CANARY_ERR}"), "cancelled"),
         (
@@ -2875,7 +2911,7 @@ fn splunk_fields_named_by_the_events_become_positional() {
     );
     assert_eq!(
         text(2),
-        "database error: INVALID_QUERY (details withheld in privacy mode)"
+        "database error: INVALID_QUERY (details withheld without the content power)"
     );
     assert!(text(3).contains("secrets"), "{}", text(3));
     let server_only = [splunk_mock::SERVER_SECRET];
@@ -2889,27 +2925,27 @@ fn azure_monitor_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[AzureMonitor SyntaxError] Query could not be parsed at '{CANARY_ERR}'"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[AzureMonitor SemanticError] '{CANARY_ERR}' failed to resolve"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[AzureMonitor WorkspaceNotFoundError] {CANARY_ERR}"),
-            "database error: SCHEMA_NOT_FOUND (details withheld in privacy mode)",
+            "database error: SCHEMA_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[AzureMonitor InsufficientAccessError] principal {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[AzureMonitor http_401] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[AzureMonitor Unexpected] {CANARY_ERR} Binder Error: x"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -2942,10 +2978,10 @@ fn azure_monitor_agent_sessions_are_shape_only_and_refuse_data_named_columns() {
     let replies: Vec<Json> = output.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("\"secret\""), "{}", text(0));
-    assert!(text(1).contains("privacy_mode"), "{}", text(1));
+    assert!(text(1).contains("\"content\":false"), "{}", text(1));
     assert_eq!(
         text(2),
-        "database error: INVALID_QUERY (details withheld in privacy mode)"
+        "database error: INVALID_QUERY (details withheld without the content power)"
     );
     assert!(text(3).contains("pivot and bag_unpack"), "{}", text(3));
     assert!(text(4).starts_with("refused (read-only)"), "{}", text(4));
@@ -2961,43 +2997,43 @@ fn solr_errors_depend_only_on_the_kind() {
     for (raw, expected) in [
         (
             format!("[Solr SyntaxError] Cannot parse 'name:({CANARY_ERR}'"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Solr parse_error] Encountered \"{CANARY_ERR}\" at line 1"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Solr not_found] Object '{CANARY_ERR}' not found"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Solr http_404] Collection {CANARY_ERR} not found"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Solr http_400] undefined field {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Solr sql_error] {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Solr http_401] require authentication {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Solr http_403] user {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Solr http_503] no servers hosting shard {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Solr NullPointerException] {CANARY_ERR} [Hive 42S02]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -3033,55 +3069,55 @@ fn sheets_excel_salesforce_and_firebase_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[Sheets INVALID_ARGUMENT] Unable to parse range: '{CANARY_ERR}'!A1"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Sheets PERMISSION_DENIED] The caller {CANARY_ERR} does not have permission"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[ExcelOnline ItemNotFound] The worksheet {CANARY_ERR} could not be found"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[ExcelOnline invalidRange] {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[ExcelOnline accessDenied] {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[ExcelOnline InvalidAuthenticationToken] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[ExcelOnline http_429] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Salesforce MALFORMED_QUERY] Name = '{CANARY_ERR}' ^ ERROR at Row:1"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[Salesforce INVALID_FIELD] No such column '{CANARY_ERR}'"),
-            "database error: UNRESOLVED_COLUMN (details withheld in privacy mode)",
+            "database error: UNRESOLVED_COLUMN (details withheld without the content power)",
         ),
         (
             format!("[Salesforce INVALID_TYPE] sObject type '{CANARY_ERR}' is not supported"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Salesforce INSUFFICIENT_ACCESS] {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Salesforce INVALID_SESSION_ID] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Salesforce REQUEST_LIMIT_EXCEEDED] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Salesforce QUERY_TIMEOUT] {CANARY_ERR}"),
@@ -3089,23 +3125,23 @@ fn sheets_excel_salesforce_and_firebase_errors_depend_only_on_the_code() {
         ),
         (
             format!("[Firebase permission_denied] Permission denied {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[Firebase index_not_defined] Index not defined, add \".indexOn\": \"{CANARY_ERR}\""),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Firebase http_401] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[Firebase too_big] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[Firebase http_500] {CANARY_ERR} [Solr SyntaxError]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -3146,7 +3182,7 @@ fn assert_header_cells_stay_hidden(backend: Box<dyn Backend>, name: &str) {
     assert!(text(1).contains("column_1"), "{}", text(1));
     assert!(text(2).contains("\"items\":[]"), "{}", text(2));
     assert!(
-        text(3).contains("column_2") && text(3).contains("privacy_mode"),
+        text(3).contains("column_2") && text(3).contains("\"content\":false"),
         "{}",
         text(3)
     );
@@ -3279,13 +3315,13 @@ fn firebase_keys_and_field_names_never_reach_an_agent() {
     assert!(text(1).contains("$key") && text(1).contains("column_2"), "{}", text(1));
     assert!(text(2).contains("\"items\":[]"), "{}", text(2));
     assert!(
-        text(3).contains("$key") && text(3).contains("column_2") && text(3).contains("privacy_mode"),
+        text(3).contains("$key") && text(3).contains("column_2") && text(3).contains("\"content\":false"),
         "{}",
         text(3)
     );
     assert_eq!(
         text(4),
-        "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+        "database error: PERMISSION_DENIED (details withheld without the content power)"
     );
     assert!(text(5).starts_with("refused (read-only)"), "{}", text(5));
     let server_only = [SERVER_SECRET, KEY_SECRET, FIELD_SECRET];
@@ -3299,23 +3335,23 @@ fn delta_sharing_errors_depend_only_on_the_code() {
     for (raw, expected) in [
         (
             format!("[DeltaSharing RESOURCE_DOES_NOT_EXIST] share {CANARY_ERR} not found"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[DeltaSharing UNAUTHENTICATED] token for {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[DeltaSharing PERMISSION_DENIED] {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[DeltaSharing INVALID_PARAMETER_VALUE] {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[DeltaSharing INTERNAL_ERROR] {CANARY_ERR} [Hive 42S02]"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -3333,81 +3369,81 @@ fn rest_store_errors_depend_only_on_their_prefix() {
     for (raw, expected) in [
         (
             format!("[etcd OutOfRange] etcdserver: mvcc: required revision has been compacted {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[etcd PermissionDenied] key {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[etcd auth_failed] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[etcd Unavailable] {CANARY_ERR}"),
-            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld in privacy mode)",
+            "database error: RESOURCE_LIMIT_EXCEEDED (details withheld without the content power)",
         ),
         (
             format!("[AzureTable TableNotFound] {CANARY_ERR}"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[AzureTable InvalidInput] '{CANARY_ERR}'"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[AzureTable AuthenticationFailed] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[AzureTable AuthorizationPermissionMismatch] {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[TDengine 0x2600] syntax error near \"{CANARY_ERR}\""),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[TDengine 0x2603] Table does not exist: {CANARY_ERR}"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[TDengine http_401] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[rqlite no_such_table] no such table: {CANARY_ERR}"),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[rqlite syntax_error] near \"{CANARY_ERR}\": syntax error"),
-            "database error: PARSE_SYNTAX_ERROR (details withheld in privacy mode)",
+            "database error: PARSE_SYNTAX_ERROR (details withheld without the content power)",
         ),
         (
             format!("[rqlite sql_error] {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Meilisearch index_not_found] Index `{CANARY_ERR}` not found."),
-            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld in privacy mode)",
+            "database error: TABLE_OR_VIEW_NOT_FOUND (details withheld without the content power)",
         ),
         (
             format!("[Meilisearch invalid_search_filter] Attribute `{CANARY_ERR}` is not filterable."),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[Meilisearch invalid_api_key] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         // An unknown code, or a missing bracket, never reaches another
         // engine's heuristics.
         (
             format!("[TDengine 0x9999] {CANARY_ERR} no such table: x"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
         (
             format!("[rqlite {CANARY_ERR} syntax error"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");
@@ -3502,13 +3538,13 @@ fn etcd_agent_sessions_are_shape_only() {
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
     assert!(text(0).contains("\"value\""), "{}", text(0));
     assert!(
-        text(1).contains("\"mod_revision\"") && text(1).contains("privacy_mode"),
+        text(1).contains("\"mod_revision\"") && text(1).contains("\"content\":false"),
         "{}",
         text(1)
     );
     assert_eq!(
         text(2),
-        "database error: PERMISSION_DENIED (details withheld in privacy mode)"
+        "database error: PERMISSION_DENIED (details withheld without the content power)"
     );
     assert!(text(3).starts_with("refused (read-only)"), "{}", text(3));
     assert!(text(4).contains("/vault/"), "{}", text(4));
@@ -3523,11 +3559,11 @@ fn access_errors_hold_no_file_text() {
     for (raw, expected) in [
         (
             format!("[Access mdbtools] Error: Table {CANARY_ERR} does not exist"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
         (
             format!("[Access load] {CANARY_ERR}"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
         (
             "[Access too_large] the tables this query names are too large to load (256 MiB)".to_string(),
@@ -3548,15 +3584,15 @@ fn sparql_errors_depend_only_on_the_status() {
     for (raw, expected) in [
         (
             format!("[SPARQL http_400] Parse error at {CANARY_ERR}"),
-            "database error: INVALID_QUERY (details withheld in privacy mode)",
+            "database error: INVALID_QUERY (details withheld without the content power)",
         ),
         (
             format!("[SPARQL http_401] {CANARY_ERR}"),
-            "authentication failed (details withheld in privacy mode)",
+            "authentication failed (details withheld without the content power)",
         ),
         (
             format!("[SPARQL http_403] {CANARY_ERR}"),
-            "database error: PERMISSION_DENIED (details withheld in privacy mode)",
+            "database error: PERMISSION_DENIED (details withheld without the content power)",
         ),
         (
             format!("[SPARQL http_504] {CANARY_ERR}"),
@@ -3564,7 +3600,7 @@ fn sparql_errors_depend_only_on_the_status() {
         ),
         (
             format!("[SPARQL bad_reply] {CANARY_ERR}"),
-            "database error (details withheld in privacy mode)",
+            "database error (details withheld without the content power)",
         ),
     ] {
         assert_eq!(SafeError::from_backend(&raw, true).as_str(), expected, "{raw}");

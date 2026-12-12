@@ -72,12 +72,14 @@ use gridpnt::{config_cli, erd, mcp, remote, tui};
 const USAGE: &str = "\
 gridpnt — one safe, fast door to every database
 
-Usage:
+usage:
   gridpnt <connection>   open a connection from connections.ini in the grid
   gridpnt <file>         open a SQLite, DuckDB or Access database, or a data file
   gridpnt view <target>  open a connection or file in the grid, whatever its name
-  gridpnt config [...]   add, list, show, edit, remove, or validate connections.ini
-  gridpnt mcp <target>   run an MCP server on stdio for a connection or file
+  gridpnt config [...]   path, list, show, set, edit, check or remove connections
+  gridpnt mcp <target> [--allow-content] [--allow-queries] [--allow-spend]
+                         run an MCP server on stdio for a connection or file;
+                         an agent holds only the powers granted (see mcp --help)
   gridpnt lsp [target]   run the language server on stdio
   gridpnt send [--to TARGET] [FILE]
                          send SQL (from FILE or standard input) to a
@@ -115,11 +117,19 @@ Open a connection or a file in the grid. Use it for a connection whose name
 is also a command word.";
 
 const MCP_USAGE: &str = "\
-usage: gridpnt mcp <connection|file>
+usage: gridpnt mcp <connection|file> [--allow-content] [--allow-queries] [--allow-spend]
 
 Run a Model Context Protocol server on standard input and output for one
-connection or file. It is read-only, and privacy mode is on unless the
-connection turns it off.";
+connection or file. It is read-only, and the agent holds no power unless a
+flag grants it:
+
+  --allow-content    cell values, catalog comments and database errors
+  --allow-queries    its own read-only queries (run_query)
+  --allow-spend      operations that cost money
+
+Each flag needs the same power allowed for the connection first, with
+`gridpnt config set NAME --allow LIST`, in the connections.ini of the folder
+the operating system gives as yours; otherwise the server refuses to start.";
 
 const LSP_USAGE: &str = "\
 usage: gridpnt lsp [<connection|file>]
@@ -190,8 +200,10 @@ fn main() -> ExitCode {
 }
 
 /// Whether a command's arguments ask for its help.
+/// Whether `-h` or `--help` is among a command's words, wherever it is:
+/// `gridpnt mcp NAME --help` asks for help as `gridpnt mcp --help` does.
 fn asks_for_help(args: &[String]) -> bool {
-    matches!(args, [flag] if flag == "--help" || flag == "-h")
+    args.iter().any(|arg| arg == "--help" || arg == "-h")
 }
 
 /// Print a command's help on standard output: asked for, it is not an error.
@@ -335,20 +347,15 @@ fn run_operation(noun: &str, rest: &[String]) -> Result<ExitCode, Failure> {
     let connection = resolve(target)?;
     let network = reaches_network(&connection.kind);
     let opened = open(connection, false)?;
-    // The person holds every power: content, comments and queries.
-    let everything = AgentPolicy {
-        privacy: false,
-        comments: true,
-        queries: true,
-    };
     let mut session = AgentSession::new(
         opened.backend,
         opened.name,
         opened.env,
-        everything,
+        AgentPolicy::default(),
         AuditLog::default_location(),
     )
-    .with_network(network);
+    .with_network(network)
+    .as_the_person();
     let value = operations::run(&mut session, op, &args).map_err(|e| e.as_str().to_string())?;
     if json_out {
         println!("{value}");
@@ -370,7 +377,6 @@ struct Opened {
     name: String,
     env: Option<String>,
     write_enabled: bool,
-    agent: AgentPolicy,
 }
 
 /// All three interfaces give a named connection priority over a file path.
@@ -386,7 +392,7 @@ fn resolve(target: &str) -> Result<Connection, String> {
             .unwrap_or_else(|| target.into()),
         env: None,
         write: false,
-        agent: AgentPolicy::default(),
+        allow: config::Powers::default(),
         kind: if gridpnt::backend::access::recognizes(path) {
             Kind::Access {
                 path: path.into(),
@@ -404,11 +410,7 @@ fn resolve(target: &str) -> Result<Connection, String> {
 /// enforcing `AGENT-002` at the backend handle level).
 fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
     let Connection {
-        name,
-        env,
-        write,
-        agent,
-        kind,
+        name, env, write, kind, ..
     } = connection;
     let write_enabled = allow_write && write;
     let backend: Box<dyn Backend> = match kind {
@@ -531,29 +533,62 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
         name,
         env,
         write_enabled,
-        agent,
     })
 }
 
-/// `gridpnt mcp <target>`: run an MCP server on stdio for one connection or file.
+/// `gridpnt mcp <target> [--allow-content] [--allow-queries] [--allow-spend]`:
+/// run an MCP server on stdio for one connection or file.
 fn serve_mcp(args: &[String]) -> Result<(), String> {
-    let [target] = args else {
-        return Err("usage: gridpnt mcp <connection|file>; see gridpnt mcp --help".into());
-    };
-    if target.starts_with('-') {
-        return Err("usage: gridpnt mcp <connection|file>; see gridpnt mcp --help".into());
+    const USAGE: &str = "usage: gridpnt mcp <connection|file> [--allow-content] [--allow-queries] [--allow-spend]; \
+                         see gridpnt mcp --help";
+    let mut target = None;
+    let mut asked = config::Powers::default();
+    for arg in args {
+        match arg.as_str() {
+            "--allow-content" => asked.content = true,
+            "--allow-queries" => asked.queries = true,
+            "--allow-spend" => asked.spend = true,
+            other if !other.starts_with('-') && target.is_none() => target = Some(other),
+            _ => return Err(USAGE.into()),
+        }
     }
-    let connection = resolve(target)?;
+    let target = target.ok_or(USAGE)?;
+    let connection = if asked.names().is_empty() {
+        resolve(target)?
+    } else {
+        // A power is granted to a connection as the person's own file
+        // defines it, so a connections.ini planted where APPDATA or HOME
+        // points cannot point an allowed name at another database
+        // (IFACE-011).
+        let own = config::own_connections_file().map_err(|why| {
+            format!("no power can be granted: {why}; start `gridpnt mcp {target}` without --allow- flags")
+        })?;
+        let defined = config::load_connections_from(&own)?
+            .into_iter()
+            .find(|c| c.name == target);
+        let Some(connection) = defined else {
+            return Err(format!(
+                "{target} is not a connection in {}, the connections.ini the operating system gives as yours, \
+                 so no power can be granted for it; add it there with `gridpnt config set {target} --type ... \
+                 --allow ...`, or start `gridpnt mcp {target}` without --allow- flags",
+                own.display()
+            ));
+        };
+        config::grant(&asked, &own, target)?;
+        connection
+    };
+    let granted = asked;
     let network = reaches_network(&connection.kind);
     let opened = open(connection, false)?;
     let session = AgentSession::new(
         opened.backend,
         opened.name,
         opened.env,
-        opened.agent,
+        AgentPolicy::granted(&granted),
         AuditLog::default_location(),
     )
-    .with_network(network);
+    .with_network(network)
+    .with_spend(granted.spend);
     mcp::run(session).map_err(|e| e.to_string())
 }
 

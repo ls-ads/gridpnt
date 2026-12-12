@@ -18,19 +18,19 @@ use menu::Form;
 const CONFIG_USAGE: &str = "\
 gridpnt config — manage connections.ini (never stores passwords or tokens)
 
-Usage:
+usage:
   gridpnt config                    show config paths and configured connections
   gridpnt config set [NAME] [FLAGS] add a connection, or change the settings given of one;
                                     with only a name, asks its questions at a terminal
-  gridpnt config list               list the connections, with every agent setting
+  gridpnt config list               list the connections, with what an agent may be allowed
   gridpnt config show NAME          print one connection's block from connections.ini
   gridpnt config remove NAME [--yes]  remove a connection; asks first unless --yes
   gridpnt config path               print the path to connections.ini
   gridpnt config edit               open connections.ini in $VISUAL / $EDITOR and validate it
   gridpnt config check [NAME]       validate connections.ini and colors.ini, or one connection
 
-`gridpnt config add` is the old name of `set`. A change that gives an agent more (privacy
-off, comments or queries on) asks for the connection's name, typed at a terminal.
+`gridpnt config add` is the old name of `set`. A change that lets an agent be granted more
+(`--allow`) asks for the connection's name, typed at a terminal.
 
 Flags for `gridpnt config set NAME` (`--host=x` works as `--host x`, and `_` as `-`).
 Each database's page says which settings it reads.
@@ -39,9 +39,9 @@ Every connection:
   --env LABEL        environment label shown in the status line (e.g. prod, dev)
   --pin LIST         the only parts of the catalog to list, comma-separated (most network databases)
   --write on|off     guarded write mode in the grid (default off; the SQL databases that offer it)
-  --agent-privacy on|off  privacy mode for `gridpnt mcp` (default on)
-  --agent-comments on|off  catalog comments for agents (default on only without privacy mode)
-  --agent-queries on|off  agents' own read-only queries (default on)
+  --allow LIST       the powers `gridpnt mcp` may grant an agent here, the whole list:
+                     content (cell values, comments, database errors), queries (its own
+                     read-only queries), spend (operations that cost money), or none
   -f, --force        replace an existing connection's settings rather than change them
   --type TYPE        the kind of database, one of:";
 
@@ -226,7 +226,33 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let terminal = stdin.is_terminal();
+    if args.iter().any(|arg| arg == "--allow" || arg.starts_with("--allow=")) {
+        check_allowance_folder()?;
+    }
     run_at(args, None, &mut stdin.lock(), &mut stdout.lock(), terminal)
+}
+
+/// `gridpnt mcp` reads allowances only from the connections.ini in the
+/// folder the operating system gives as the person's own (convention A12).
+/// Refuse to write one anywhere else, where it would never be honoured.
+fn check_allowance_folder() -> Result<(), String> {
+    let own = crate::os_folder::config_dir().map_err(|why| {
+        format!("cannot set an allowance: the operating system did not say where your own folder is ({why})")
+    })?;
+    let used = config::config_dir().ok_or("cannot determine gridpnt's config folder")?;
+    let same = |a: &Path, b: &Path| match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
+    };
+    if !same(&own, &used) {
+        return Err(format!(
+            "allowances are read only from {}, the folder the operating system gives as yours; \
+             this connections.ini is in {}",
+            own.join("connections.ini").display(),
+            used.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Testable entry point with explicit config file override and stdio
@@ -280,7 +306,7 @@ pub fn run_at(
             [_, name] => cmd_check(&path, Some(name), out),
             _ => Err("usage: gridpnt config check [<connection>]".into()),
         },
-        Some("edit") => cmd_edit(&path, out),
+        Some("edit") => cmd_edit(&path, input, out, terminal),
         // `add` is the old name of `set`, kept because so much shows it.
         Some("set" | "add") => cmd_set(&path, &args[1..], input, out, terminal),
         // The other old names say what replaced them.
@@ -329,11 +355,8 @@ fn cmd_list(path: &Path, out: &mut dyn Write) -> Result<(), String> {
         if conn.write {
             tags.push("write=on".into());
         }
-        // Every agent setting, granted or not (IFACE-009).
-        let on_off = |on: bool| if on { "on" } else { "off" };
-        tags.push(format!("agent_privacy={}", on_off(conn.agent.privacy)));
-        tags.push(format!("agent_comments={}", on_off(conn.agent.comments)));
-        tags.push(format!("agent_queries={}", on_off(conn.agent.queries)));
+        // What an agent may be granted, even when it is nothing (IFACE-009).
+        tags.push(format!("allow={}", conn.allow.to_setting()));
         let suffix = format!(" [{}]", tags.join(", "));
         writeln!(
             out,
@@ -423,7 +446,7 @@ fn cmd_check(path: &Path, name: Option<&String>, out: &mut dyn Write) -> Result<
     .map_err(|e| e.to_string())
 }
 
-fn cmd_edit(path: &Path, out: &mut dyn Write) -> Result<(), String> {
+fn cmd_edit(path: &Path, input: &mut dyn BufRead, out: &mut dyn Write, terminal: bool) -> Result<(), String> {
     let original = read_existing(path)?;
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -451,9 +474,23 @@ fn cmd_edit(path: &Path, out: &mut dyn Write) -> Result<(), String> {
     }
     let edited = fs::read_to_string(draft.path()).map_err(|e| format!("cannot read edited config: {e}"))?;
     validate_ini_syntax(&edited)?;
-    config::connections(&config::parse_ini(&edited))?;
+    let after = config::connections(&config::parse_ini(&edited))?;
     if read_existing(path)? != original {
         return Err("connections.ini changed while the editor was open".into());
+    }
+    // Editing the file by hand is a route to allowing an agent more, so it
+    // asks what `config set --allow` asks (convention 4).
+    let before = config::connections(&config::parse_ini(&original)).unwrap_or_default();
+    for conn in &after {
+        let was = before
+            .iter()
+            .find(|c| c.name == conn.name)
+            .map(|c| c.allow)
+            .unwrap_or_default();
+        let added = conn.allow.more_than(&was);
+        if !added.is_empty() {
+            confirm_grant(&conn.name, &added, input, out, terminal)?;
+        }
     }
     write_config_file(path, &edited)?;
     cmd_check(path, None, out)
@@ -476,7 +513,13 @@ fn cmd_set(
     out: &mut dyn Write,
     terminal: bool,
 ) -> Result<(), String> {
-    let parsed = parse_add_args(args)?;
+    let mut parsed = parse_add_args(args)?;
+    // `--allow content,queries` is written as `allow = content queries`.
+    for (key, value) in &mut parsed.entries {
+        if key == "allow" {
+            *value = config::Powers::parse(value)?.to_setting();
+        }
+    }
     let existing_text = read_existing(path)?;
     let existing_sections = config::parse_ini(&existing_text);
 
@@ -535,22 +578,11 @@ fn cmd_set(
     let before = config::connections(&existing_sections)
         .ok()
         .and_then(|conns| conns.into_iter().find(|c| c.name == name))
-        .map_or_else(config::AgentPolicy::default, |c| c.agent);
-    let granted = agent_grants(&before, &saved.agent);
+        .map(|c| c.allow)
+        .unwrap_or_default();
+    let granted = saved.allow.more_than(&before);
     if !granted.is_empty() {
-        if !terminal {
-            return Err(format!(
-                "this gives an agent more of [{name}] ({}); run it at a terminal and type the connection's name",
-                granted.join(", ")
-            ));
-        }
-        let question = format!(
-            "This gives an agent more of [{name}]: {}. Type the connection's name to confirm",
-            granted.join(", ")
-        );
-        if prompt_optional(input, out, &question)?.as_deref() != Some(name.as_str()) {
-            return Err("cancelled: the name typed did not match".into());
-        }
+        confirm_grant(&name, &granted, input, out, terminal)?;
     }
 
     write_config_file(path, &updated)?;
@@ -559,6 +591,31 @@ fn cmd_set(
     writeln!(out, "\nOpen with: gridpnt {name}").map_err(|e| e.to_string())?;
     if let Some(hint) = credential_hint(&saved.kind) {
         writeln!(out, "Auth hint: {hint}").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Allowing an agent more of a connection needs its name typed at a
+/// terminal: never a flag, never away from one (convention 8.7).
+fn confirm_grant(
+    name: &str,
+    powers: &[&str],
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    terminal: bool,
+) -> Result<(), String> {
+    if !terminal {
+        return Err(format!(
+            "this allows an agent more of [{name}] ({}); run it at a terminal and type the connection's name",
+            powers.join(", ")
+        ));
+    }
+    let question = format!(
+        "This allows an agent more of [{name}]: {}. Type the connection's name to confirm",
+        powers.join(", ")
+    );
+    if prompt_optional(input, out, &question)?.as_deref() != Some(name) {
+        return Err("cancelled: the name typed did not match".into());
     }
     Ok(())
 }
@@ -574,21 +631,6 @@ fn merge(existing: &[(String, String)], given: Vec<(String, String)>) -> Vec<(St
         }
     }
     merged
-}
-
-/// What `after` lets an agent have that `before` did not.
-fn agent_grants(before: &config::AgentPolicy, after: &config::AgentPolicy) -> Vec<&'static str> {
-    let mut granted = Vec::new();
-    if before.privacy && !after.privacy {
-        granted.push("privacy mode off: cell values and database errors");
-    }
-    if !before.comments && after.comments {
-        granted.push("catalog comments");
-    }
-    if !before.queries && after.queries {
-        granted.push("its own queries");
-    }
-    granted
 }
 
 fn parse_add_args(args: &[String]) -> Result<AddFlags, String> {
@@ -678,8 +720,7 @@ pub fn add_flags() -> &'static [(&'static str, &'static str)] {
         ("secret-arn", "secret_arn"), ("output-location", "output_location"),
         ("client-id", "client_id"), ("sslmode", "sslmode"), ("sslcert", "sslcert"),
         ("sslkey", "sslkey"), ("spn", "spn"), ("trust-server-certificate", "trust_server_certificate"),
-        ("pin", "pin"), ("env", "env"), ("write", "write"), ("agent-privacy", "agent_privacy"),
-        ("agent-comments", "agent_comments"), ("agent-queries", "agent_queries"),
+        ("pin", "pin"), ("env", "env"), ("write", "write"), ("allow", "allow"),
         ("workspace", "workspace"), ("app", "app"), ("timespan", "timespan"),
         ("oauth2-server-uri", "oauth2_server_uri"), ("oauth2-scope", "oauth2_scope"), ("name", "name"),
         ("protocol", "protocol"), ("version", "version"), ("language", "language"), ("dialect", "dialect"),
@@ -2375,12 +2416,16 @@ fn interactive_add(
             entries.push(("write".into(), "on".into()));
         }
     }
-    let privacy = prompt_optional(input, out, "MCP privacy mode (on / off) [on]")?;
-    if privacy
-        .as_deref()
-        .is_some_and(|v| v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("no"))
-    {
-        entries.push(("agent_privacy".into(), "off".into()));
+    let allow = prompt_optional(
+        input,
+        out,
+        "Powers gridpnt mcp may grant an agent (content, queries, spend, or none) [none]",
+    )?;
+    if let Some(allow) = allow {
+        let powers = config::Powers::parse(&allow)?;
+        if !powers.names().is_empty() {
+            entries.push(("allow".into(), powers.to_setting()));
+        }
     }
 
     Ok((name, entries))
@@ -3342,6 +3387,10 @@ mod tests {
         "resource",          // `oauth_resource`, for Azure Data Explorer
         "spreadsheet_id",    // `spreadsheet`, for Google Sheets
         "target_org",        // `org`, for Salesforce
+        // Settings that `allow` replaced, read only to refuse them with the fix.
+        "agent_privacy",
+        "agent_comments",
+        "agent_queries",
         // Secrets that `config::secret_key` does not know by name. The
         // parsers read these only to refuse them.
         "access_key_id",     // the ID half of an AWS access key

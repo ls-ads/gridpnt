@@ -70,7 +70,7 @@ The only method. Leave `auth` out, or set it to `entra` (also `azure` or
 | `pin` | Comma-separated schemas, or `schema.table` names: the only ones the catalog lists | every schema |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | Refused: gridpnt only reads from Dataverse | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 `user` and `spn` are read too, but Entra ID sign-in uses neither. TLS
 follows the shared rules in [TLS](../connections.md#tls).

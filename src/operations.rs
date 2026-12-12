@@ -99,6 +99,18 @@ const REFRESH: Param = Param {
     description: "Read again from the database instead of the catalog cache.",
 };
 
+/// Going ahead with something the database warned about: what costs money
+/// (with the spend power) or loads the server. `--yes` on the command line
+/// (convention 8.7).
+const CONFIRM: Param = Param {
+    name: "confirm",
+    shape: Shape::Flag,
+    required: false,
+    non_empty: false,
+    positional: false,
+    description: "Go ahead with a statement the database warned about: one that costs money, such as starting a stopped warehouse or a large scan (which also needs the spend power), or one that loads the server. Without it such a statement is refused and nothing runs.",
+};
+
 const fn cursor() -> Param {
     Param {
         name: "cursor",
@@ -211,6 +223,7 @@ pub const OPERATIONS: &[Operation] = &[
                 false,
                 Some(MAX_PROFILE_COLUMNS as u64),
             ),
+            CONFIRM,
         ],
         reads: true,
         asks_database: true,
@@ -223,6 +236,7 @@ pub const OPERATIONS: &[Operation] = &[
         params: &[
             path(PATH, true),
             columns("The columns that would form the key.", true, None),
+            CONFIRM,
         ],
         reads: true,
         asks_database: true,
@@ -232,7 +246,11 @@ pub const OPERATIONS: &[Operation] = &[
         verb: "check",
         tool: "check_duplicates",
         description: "Count the duplicate combinations of columns: how many groups, how many rows are in them, and the largest. Never returns the duplicated values.",
-        params: &[path(PATH, true), columns("The columns to group by.", true, None)],
+        params: &[
+            path(PATH, true),
+            columns("The columns to group by.", true, None),
+            CONFIRM,
+        ],
         reads: true,
         asks_database: true,
     },
@@ -240,8 +258,8 @@ pub const OPERATIONS: &[Operation] = &[
         noun: "query",
         verb: "run",
         tool: "run_query",
-        description: "Run one read-only statement. Without content access (privacy mode) it returns the result's shape only: column names, types, the row count and whether it was cut off, never cell values.",
-        params: &[sql("One read-only statement.")],
+        description: "Run one read-only statement; needs the queries power. Without the content power it returns the result's shape only: column names, types, the row count and whether it was cut off, never cell values.",
+        params: &[sql("One read-only statement."), CONFIRM],
         reads: true,
         asks_database: true,
     },
@@ -294,6 +312,12 @@ pub fn renamed_tool(old: &str) -> Option<&'static str> {
 }
 
 impl Param {
+    /// Its name on the command line: `confirm` is `--yes` there, as every
+    /// datapnt tool spells it (convention 8.7).
+    pub fn flag_name(&self) -> &'static str {
+        if self.name == "confirm" { "yes" } else { self.name }
+    }
+
     fn schema(&self) -> Json {
         let mut schema = match self.shape {
             Shape::Text => json!({ "type": "string" }),
@@ -373,7 +397,7 @@ impl Operation {
             words.push(match (param.positional, param.required, param.shape) {
                 (true, true, _) => value,
                 (true, false, _) => format!("[{value}]"),
-                (false, _, Shape::Flag) => format!("[--{}]", param.name),
+                (false, _, Shape::Flag) => format!("[--{}]", param.flag_name()),
                 (false, true, _) => format!("--{} {value}", param.name),
                 (false, false, _) => format!("[--{} {value}]", param.name),
             });
@@ -390,7 +414,7 @@ impl Operation {
                 param.name.to_uppercase()
             } else {
                 match param.shape {
-                    Shape::Flag => format!("--{}", param.name),
+                    Shape::Flag => format!("--{}", param.flag_name()),
                     _ => format!("--{} {}", param.name, param.name.to_uppercase()),
                 }
             };
@@ -486,6 +510,14 @@ pub fn check_arguments(op: &Operation, args: &Json) -> Result<(), SafeError> {
 /// Run an operation whose arguments `check_arguments` passed, returning
 /// its result as JSON: the one schema every face shows.
 pub fn run(session: &mut AgentSession, op: &Operation, args: &Json) -> Result<Json, SafeError> {
+    // Confirmation holds for this call only.
+    session.set_confirm(args.get("confirm").and_then(Json::as_bool).unwrap_or(false));
+    let result = run_confirmed(session, op, args);
+    session.set_confirm(false);
+    result
+}
+
+fn run_confirmed(session: &mut AgentSession, op: &Operation, args: &Json) -> Result<Json, SafeError> {
     let text = |key: &str| args.get(key).and_then(Json::as_str);
     let names = |key: &str| -> Option<Vec<String>> {
         args.get(key)
@@ -575,7 +607,7 @@ pub fn parse_command_line(op: &Operation, words: &[String]) -> Result<(Json, boo
             Some((name, value)) => (name, Some(value.to_string())),
             None => (flag, None),
         };
-        let param = op.params.iter().find(|p| p.name == name).ok_or_else(usage)?;
+        let param = op.params.iter().find(|p| p.flag_name() == name).ok_or_else(usage)?;
         if args.contains_key(param.name) {
             return Err(usage());
         }

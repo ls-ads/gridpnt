@@ -155,7 +155,7 @@ pub fn binary(kind: &str, server: &Server) {
     std::fs::write(
         path.join("connections.ini"),
         format!(
-            "[wave]\ntype={kind}\nhost={}\nschema=app\nuser=reader\nwrite=on\n",
+            "[wave]\ntype={kind}\nhost={}\nschema=app\nuser=reader\nwrite=on\nallow=queries\n",
             server.url
         ),
     )
@@ -182,7 +182,10 @@ pub fn binary(kind: &str, server: &Server) {
         _ => "HDB_TOKEN",
     };
     let mut child = cmd
-        .args(["mcp", "wave"])
+        // The test folder stands in for the person's own, which only a
+        // test build lets a test choose, so the agent may run queries.
+        .args(["mcp", "wave", "--allow-queries"])
+        .env("GRIDPNT_TEST_OWN_FOLDER", &path)
         .env("XDG_CONFIG_HOME", &dir.0)
         .env("XDG_CACHE_HOME", &dir.0)
         .env("APPDATA", &dir.0)

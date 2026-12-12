@@ -98,7 +98,7 @@ set.
 | `pin` | Comma-separated paths to list instead of the root's keys, such as `users, chats/public` | the root's keys |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from the Firebase Realtime Database | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 Certificates are checked against your operating system's trust store; see
 [TLS](../connections.md#tls) and [Proxies](../connections.md#proxies).

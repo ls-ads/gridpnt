@@ -84,7 +84,7 @@ AWS secrets are refused in `connections.ini`: `aws_access_key_id`,
 | `pin` | Comma-separated table names: the only ones listed | every table |
 | `env` | Label shown in the status line ([environment labels](../connections.md#environment-labels)) | none |
 | `write` | `on` is refused: gridpnt only reads from DynamoDB | `off` |
-| `agent_privacy`, `agent_comments`, `agent_queries` | What AI agents may see and run ([privacy mode](../connections.md#privacy-mode)) | `on`, `off`, `on` |
+| `allow` | The powers `gridpnt mcp` may grant AI agents ([privacy mode](../connections.md#privacy-mode)) | `none` |
 
 Certificates are checked against your operating system's trust store; see
 [TLS](../connections.md#tls) and [Proxies](../connections.md#proxies).
