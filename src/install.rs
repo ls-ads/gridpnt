@@ -109,6 +109,12 @@ pub fn snippet(target: &str, connection: Option<&str>, powers: &Powers, scope: S
             TARGETS.join(", ")
         ));
     }
+    // Queries and spend are on by default (IFACE-040): only content takes
+    // a flag and an allowance, so a request for the others asks nothing.
+    let powers = &Powers {
+        content: powers.content,
+        ..Powers::default()
+    };
     let mut out = json!({
         "target": target,
         "connection": connection,
@@ -116,7 +122,8 @@ pub fn snippet(target: &str, connection: Option<&str>, powers: &Powers, scope: S
     });
     if powers.names().is_empty() {
         out["with_powers"] = json!(
-            "install again with --allow content,queries,spend (or fewer) for the flags and the allowance they need"
+            "queries and spend are on unless denied (--deny-queries, --deny-spend); install again with \
+             --allow content to share cell values too, with the allowance that needs"
         );
     } else {
         let how = match connection {

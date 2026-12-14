@@ -237,7 +237,7 @@ fn an_agent_confirms_allow_filtering_without_the_spend_power() {
     let sql = "SELECT * FROM t WHERE v > 1 ALLOW FILTERING";
     let refused = session.run_query(sql).unwrap_err();
     assert!(refused.as_str().contains("confirm: true"), "{refused}");
-    assert!(!refused.as_str().contains("allow-spend"), "{refused}");
+    assert!(!refused.as_str().contains("spend power"), "{refused}");
     assert!(server.queries().is_empty());
     session.set_confirm(true);
     session.run_query(sql).unwrap();

@@ -212,8 +212,10 @@ fn instructions(session: &AgentSession) -> String {
          statement for the person to review and never runs it; check_query and format_query look at a statement \
          without running it. Powers: content {} (cell values, comments and \
          database errors; without it only names, types, keys, counts and result shapes), queries {} (run_query), \
-         spend {} (operations that cost money). Only the person grants powers, with --allow-content, \
-         --allow-queries or --allow-spend when starting gridpnt mcp.",
+         spend {} (operations that cost money, each with confirm: true). Content is granted only by the \
+         person, with --allow-content and the connection's `gridpnt config set NAME --allow content`; queries and \
+         spend are on unless the person denies them with --deny-queries, --deny-spend or \
+         `gridpnt config set NAME --deny ...`. An agent never writes to a database.",
         session.connection(),
         state(powers.content),
         state(powers.queries),

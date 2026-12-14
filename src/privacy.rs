@@ -1883,9 +1883,18 @@ pub struct ErdView {
 /// The one sentence every datapnt tool refuses with when a call needs a
 /// power the person has not granted (convention A6).
 pub fn needs_power(tool: &str, power: &str) -> String {
+    if power == "content" {
+        return format!(
+            "`{tool}` needs --allow-{power}, which the person grants when starting `gridpnt mcp` \
+             and allows for this connection with `gridpnt config set`"
+        );
+    }
+    // On by default where the connection is the person's own (IFACE-040):
+    // held back, it was denied, or the connection is not theirs.
     format!(
-        "`{tool}` needs --allow-{power}, which the person grants when starting `gridpnt mcp` \
-         and allows for this connection with `gridpnt config set`"
+        "`{tool}` needs the {power} power, which is on for a connection in the person's own connections.ini \
+         unless denied: the person lifts a denial by starting `gridpnt mcp` without --deny-{power}, or with \
+         `gridpnt config set NAME --deny ...` leaving {power} out"
     )
 }
 
@@ -2228,7 +2237,7 @@ impl AgentSession {
         let otherwise = if self.spend {
             format!("call `{tool}` again with confirm: true to go ahead")
         } else {
-            format!("`{tool}` needs --allow-spend and confirm: true to go ahead")
+            format!("`{tool}` needs the spend power, which is denied here, and confirm: true to go ahead")
         };
         Err(Refusal::Own(SafeError::own(format!(
             "Nothing ran, since {reason}: if it bills nothing, the person runs \
@@ -3544,7 +3553,7 @@ mod warning_tests {
         let mut money = session(Warning::Money, "this is slow. Run the query again to go ahead.");
         money.set_confirm(true);
         let refused = money.run_query("SELECT 1").unwrap_err();
-        assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+        assert!(refused.as_str().contains("needs the spend power"), "{refused}");
 
         // Not a warning at all, whatever it says, when the backend gives no
         // kind: the error is the database's, and nothing is sent again.

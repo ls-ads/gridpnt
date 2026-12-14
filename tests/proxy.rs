@@ -155,8 +155,10 @@ fn an_allowed_connection_ignores_the_proxy_the_environment_names() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // A connection with no allowance follows the environment as before.
-    let out = mcp("env-unallowed", CLICKHOUSE, &[], &env);
+    // A connection the agent holds nothing on, its defaults denied, follows
+    // the environment as before (IFACE-040).
+    let unallowed = format!("{CLICKHOUSE}deny = queries spend\n");
+    let out = mcp("env-unallowed", &unallowed, &[], &env);
     let line = lines
         .recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("the proxy was not asked\n{}", String::from_utf8_lossy(&out.stderr)));

@@ -84,25 +84,25 @@ gridpnt lsp work      # documents use work unless they choose another
 ## For agents
 
 ```sh
-gridpnt install mcp-claude-code --allow content,queries --run   # once per machine
+gridpnt install mcp-claude-code --run   # once per machine
 ```
 
-One registration serves every session, each call naming its connection.
-An agent with no powers gets the catalog, profiling, proposals and the
-shape of each result. Each power is allowed per connection with
-`gridpnt config set NAME --allow ...`, within the flags on `gridpnt mcp`:
+One registration serves every session; each call names its connection,
+one you made reachable with `gridpnt config set NAME --deny none` (or
+`--allow content`). Powers, per connection:
 
-- content: up to 200 rows of each result, comments and errors (`--allow-content`)
-- queries: run read-only queries (`--allow-queries`)
-- spend: operations that cost money, such as statements on a billed service (`--allow-spend`)
+- queries: on from the start; run read-only queries (deny with `--deny-queries` or `config set NAME --deny queries`)
+- spend: on from the start; billed work, each with `confirm: true` (deny with `--deny-spend` or `config set NAME --deny spend`)
+- content: off until granted; cell values, comments and errors need `--allow-content` and `config set NAME --allow content`
 
 The command line and the MCP server offer the same operations.
 [AI agents](docs/agents.md) covers billed services and the review queue.
 
 ## Security and privacy
 
-Every connection is read-only by default, and an agent sees no data until
-the person grants the content power. gridpnt stores no passwords or tokens.
+Every connection is read-only by default, and an agent never writes to a
+database: it may run read-only queries and billed work unless the person
+denies them, and sees no cell value until the person grants content. gridpnt stores no passwords or tokens.
 Its checks are defence in depth, a second line behind the
 database's own permissions, not a replacement for them: least-privilege
 credentials are the real guarantee. See [SECURITY.md](SECURITY.md).

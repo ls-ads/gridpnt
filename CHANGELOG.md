@@ -285,6 +285,18 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **An agent starts with queries and spending on** (IFACE-040): on a
+  connection in your own connections.ini, or a file, `gridpnt mcp` lets an
+  agent run read-only queries and billed work (each still with
+  `confirm: true`) with no flag or allowance. Deny them with
+  `--deny-queries`, `--deny-spend` or `gridpnt config set NAME --deny
+  queries,spend`. Cell values still need `--allow-content` and the
+  connection's `allow = content`, and an agent still never writes.
+  `--allow-queries` and `--allow-spend` are accepted and change nothing. An
+  agent now holding a power on a connection binds it as an allowed one: its
+  host, files, proxy and catalog cache come from its definition and the
+  folders the system reports, not from the environment.
+
 - gridpnt is released as one alpha, `v0.1.0-alpha`, rebuilt from `main` and
   overwritten each time a change passes CI; the release-candidate releases
   are gone. `gridpnt --version` now names the commit and its date, such as

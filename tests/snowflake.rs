@@ -631,6 +631,6 @@ fn a_warehouse_whose_state_cannot_be_told_is_warned_about() {
         AuditLog::disabled(),
     );
     let refused = session.run_query("SELECT 1").unwrap_err();
-    assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+    assert!(refused.as_str().contains("needs the spend power"), "{refused}");
     assert!(resuming_statements(&server).is_empty());
 }

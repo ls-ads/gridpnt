@@ -168,10 +168,12 @@ fn a_call_names_its_connection_and_gets_that_connections_powers() {
     assert!(!is_error(&shop), "{shop}");
     assert!(text(&shop).contains("a shop row"), "{shop}");
 
-    // `notes` allows nothing: the no-power answers, whatever the flags.
+    // `notes` allows nothing beyond the defaults (IFACE-040): its queries
+    // run, and its cell values stay withheld whatever the flags.
     let notes = machine.call(&all, "run_query", json!({"connection": "notes", "sql": QUERY}));
-    assert!(is_error(&notes), "{notes}");
-    assert!(text(&notes).contains("queries"), "{notes}");
+    assert!(!is_error(&notes), "{notes}");
+    assert!(!text(&notes).contains("a notes row"), "{notes}");
+    assert!(text(&notes).contains("\"content\":false"), "{notes}");
     let listed = machine.call(&all, "list_catalog", json!({"connection": "notes"}));
     assert!(!is_error(&listed), "{listed}");
     assert!(text(&listed).contains("notes"), "{listed}");
@@ -289,11 +291,20 @@ fn the_folders_project_file_names_the_default_connection() {
     assert!(!is_error(&reply), "{reply}");
     assert!(text(&reply).contains("a shop row"), "{reply}");
 
-    // A default the person has not allowed is refused like any other name.
+    // The folder's own connection needs no entry: it gets the defaults, so
+    // its queries run and its cell values stay withheld (IFACE-040).
     fs::write(project.0.join(".gridpnt.ini"), "connection = hidden\n").unwrap();
-    let reply = machine.call_in(&project.0, &["--allow-queries"], "run_query", json!({"sql": QUERY}));
-    assert!(is_error(&reply), "{reply}");
+    let reply = machine.call_in(&project.0, &["--allow-content"], "run_query", json!({"sql": QUERY}));
+    assert!(!is_error(&reply), "{reply}");
     assert!(!text(&reply).contains("a hidden row"), "{reply}");
+    // A name it does not hold is still refused.
+    let missing = machine.call_in(
+        &project.0,
+        &[],
+        "run_query",
+        json!({"connection": "nosuch", "sql": QUERY}),
+    );
+    assert!(is_error(&missing), "{missing}");
 }
 
 #[test]
@@ -362,6 +373,8 @@ fn install_with_no_connection_registers_once_for_the_person() {
             "claude", "mcp", "add", "--scope", "user", "gridpnt", "--", "gridpnt", "mcp"
         ]
     );
+    // Queries and spend are on by default (IFACE-040), so only content
+    // needs a flag and an allowance.
     let powers = run(&["install", "mcp-claude-code", "--allow", "content,queries", "--json"]);
     assert_eq!(
         words(&powers["register"]["command"]),
@@ -375,14 +388,19 @@ fn install_with_no_connection_registers_once_for_the_person() {
             "--",
             "gridpnt",
             "mcp",
-            "--allow-content",
-            "--allow-queries"
+            "--allow-content"
         ]
     );
     assert_eq!(
         words(&powers["allowance"]["command"]),
-        ["gridpnt", "config", "set", "NAME", "--allow", "content,queries"]
+        ["gridpnt", "config", "set", "NAME", "--allow", "content"]
     );
+    let queries = run(&["install", "mcp-claude-code", "--allow", "queries", "--json"]);
+    assert_eq!(
+        words(&queries["register"]["command"]),
+        words(&once["register"]["command"])
+    );
+    assert!(queries.get("allowance").is_none(), "{queries}");
     let project = run(&["install", "mcp-claude-code", "--scope", "project", "--json"]);
     assert_eq!(
         words(&project["register"]["command"]),
@@ -396,4 +414,118 @@ fn install_with_no_connection_registers_once_for_the_person() {
         words(&pinned["register"]["command"]),
         ["claude", "mcp", "add", "gridpnt-shop", "--", "gridpnt", "mcp", "shop"]
     );
+}
+
+// Powers on by default (IFACE-040, convention A20).
+
+/// One connection, `plain`, in the person's own file, with `extra` lines.
+fn plain(test: &str, extra: &str) -> Machine {
+    let machine = Machine::new(test, "");
+    let db = machine.own.0.join("plain.db");
+    database(&db, "a plain row");
+    fs::write(
+        machine.own.0.join("connections.ini"),
+        format!("[plain]\ntype = sqlite\npath = {}\n{extra}", slash(&db)),
+    )
+    .unwrap();
+    machine
+}
+
+fn instructions(machine: &Machine, args: &[&str]) -> String {
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}});
+    let reply = machine.serve(&machine.home.0, args, &[init]).remove(0);
+    reply
+        .pointer("/result/instructions")
+        .and_then(Json::as_str)
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn queries_and_spend_are_on_with_no_flag_and_content_stays_withheld() {
+    let machine = plain("defaults", "");
+    for args in [
+        vec!["mcp", "plain"],
+        vec!["mcp", "plain", "--allow-queries", "--allow-spend"],
+    ] {
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":QUERY}}});
+        let reply = machine.serve(&machine.home.0, &args, &[request]).remove(0);
+        assert!(!is_error(&reply), "{args:?}: {reply}");
+        assert!(!text(&reply).contains("a plain row"), "{reply}");
+        assert!(text(&reply).contains("\"content\":false"), "{reply}");
+    }
+    let said = instructions(&machine, &["mcp", "plain"]);
+    for power in ["content not granted", "queries granted", "spend granted"] {
+        assert!(said.contains(power), "{said}");
+    }
+}
+
+#[test]
+fn the_person_denies_a_power_at_launch_or_in_the_connection() {
+    let machine = plain("deny-flag", "");
+    let request =
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_query","arguments":{"sql":QUERY}}});
+    let reply = machine
+        .serve(
+            &machine.home.0,
+            &["mcp", "plain", "--deny-queries"],
+            std::slice::from_ref(&request),
+        )
+        .remove(0);
+    assert!(is_error(&reply), "{reply}");
+    assert!(text(&reply).contains("--deny-queries"), "{reply}");
+    let said = instructions(&machine, &["mcp", "plain", "--deny-spend"]);
+    assert!(
+        said.contains("spend not granted") && said.contains("queries granted"),
+        "{said}"
+    );
+
+    let machine = plain("deny-setting", "deny = queries\n");
+    let reply = machine
+        .serve(&machine.home.0, &["mcp", "plain"], std::slice::from_ref(&request))
+        .remove(0);
+    assert!(is_error(&reply), "{reply}");
+    assert!(text(&reply).contains("--deny"), "{reply}");
+    // A `deny` entry makes the connection reachable unpinned too.
+    let reply = machine.call(&[], "list_catalog", json!({"connection": "plain"}));
+    assert!(!is_error(&reply), "{reply}");
+    let reply = machine.call(&[], "run_query", json!({"connection": "plain", "sql": QUERY}));
+    assert!(is_error(&reply), "{reply}");
+}
+
+#[test]
+fn unpinned_content_is_withheld_where_the_connection_does_not_allow_it_and_says_how() {
+    let machine = plain("withheld", "deny = none\n");
+    let reply = machine.call(
+        &["--allow-content"],
+        "run_query",
+        json!({"connection": "plain", "sql": QUERY}),
+    );
+    assert!(!is_error(&reply), "{reply}");
+    assert!(!text(&reply).contains("a plain row"), "{reply}");
+    let said = instructions(&machine, &["mcp", "--allow-content"]);
+    assert!(said.contains("gridpnt config set NAME --allow content"), "{said}");
+}
+
+#[test]
+fn config_set_writes_a_denial_and_content_cannot_be_denied() {
+    let machine = plain("config-deny", "");
+    let isolated = isolated::Isolated::new("mcp-unpinned-config");
+    let config = |args: &[&str]| {
+        let mut cmd = isolated.gridpnt();
+        for key in ["APPDATA", "XDG_CONFIG_HOME", "HOME", "USERPROFILE"] {
+            cmd.env(key, &machine.home.0);
+        }
+        cmd.env("GRIDPNT_HOME", machine.home.0.join("gridpnt"));
+        cmd.args(args).output().unwrap()
+    };
+    let out = config(&["config", "set", "decoy", "--deny", "queries,spend"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let written: String = ["gridpnt", ".config/gridpnt", "gridpnt/gridpnt"]
+        .iter()
+        .filter_map(|folder| fs::read_to_string(machine.home.0.join(folder).join("connections.ini")).ok())
+        .collect();
+    assert!(written.contains("deny = queries spend"), "{written}");
+    let out = config(&["config", "set", "decoy", "--deny", "content"]);
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
 }

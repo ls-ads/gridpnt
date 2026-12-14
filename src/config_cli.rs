@@ -39,9 +39,11 @@ Every connection:
   --env LABEL        environment label shown in the status line (e.g. prod, dev)
   --pin LIST         the only parts of the catalog to list, comma-separated (most network databases)
   --write on|off     guarded write mode in the grid (default off; the SQL databases that offer it)
-  --allow LIST       the powers `gridpnt mcp` may grant an agent here, the whole list:
-                     content (cell values, comments, database errors), queries (its own
-                     read-only queries), spend (operations that cost money), or none
+  --allow LIST       content to let `gridpnt mcp --allow-content` give an agent cell values,
+                     comments and database errors here; queries and spend are on by default
+  --deny LIST        the powers on by default to keep from an agent here, the whole list:
+                     queries (its own read-only queries), spend (operations that cost
+                     money), or none
   --audit-statements placeholders|full
                      keep statements in the audit log with values as ? (default) or
                      whole; full is asked at a terminal with the name typed
@@ -548,6 +550,13 @@ fn cmd_set(
         if key == "allow" {
             *value = config::Powers::parse(value)?.to_setting();
         }
+        // `--deny queries,spend` narrows what an agent gets by default
+        // (IFACE-040); it is written as `deny = queries spend`.
+        if key == "deny" {
+            *value = config::Powers::parse_denial(value)
+                .map_err(|e| format!("usage: {e}"))?
+                .to_setting();
+        }
     }
     let existing_text = read_existing(path)?;
     let existing_sections = config::parse_ini(&existing_text);
@@ -860,7 +869,7 @@ pub fn add_flags() -> &'static [(&'static str, &'static str)] {
         ("secret-arn", "secret_arn"), ("output-location", "output_location"),
         ("client-id", "client_id"), ("sslmode", "sslmode"), ("sslcert", "sslcert"),
         ("sslkey", "sslkey"), ("spn", "spn"), ("trust-server-certificate", "trust_server_certificate"),
-        ("pin", "pin"), ("env", "env"), ("write", "write"), ("allow", "allow"),
+        ("pin", "pin"), ("env", "env"), ("write", "write"), ("allow", "allow"), ("deny", "deny"),
         ("audit-statements", "audit_statements"), ("proxy", "proxy"),
         ("workspace", "workspace"), ("app", "app"), ("timespan", "timespan"),
         ("oauth2-server-uri", "oauth2_server_uri"), ("oauth2-scope", "oauth2_scope"), ("name", "name"),

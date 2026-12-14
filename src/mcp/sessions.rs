@@ -15,9 +15,9 @@ use crate::config::Powers;
 use crate::privacy::AgentSession;
 
 /// The sentence every tool answers when no connection is open to an agent.
-const NOTHING: &str = "No connection is open to an agent yet: the person allows one at a terminal with \
-                       `gridpnt config set NAME --allow none` (or the powers to grant), and any session can then \
-                       use it";
+const NOTHING: &str = "No connection is open to an agent yet: the person makes one reachable at a terminal \
+                       with `gridpnt config set NAME --deny none`, or `--allow content` to share its cell values \
+                       too, and any session can then use it";
 
 /// Opens the session for a connection, as `gridpnt mcp NAME` would.
 pub type Open = Box<dyn FnMut(&str) -> Result<AgentSession, String>>;
@@ -27,7 +27,7 @@ pub struct Sessions {
     names: Vec<String>,
     /// The folder's default connection, if it names one.
     default: Option<String>,
-    /// The launch flags: the most any connection may be granted.
+    /// The most any connection is granted: the launch's defaults and flags.
     ceiling: Powers,
     /// Whether any connection is across a network, for the tools' hints.
     network: bool,
@@ -117,9 +117,11 @@ impl Served for Sessions {
              Start with status, then list_catalog or search_catalog, then show_table; \
              profile_table, check_key and check_duplicates count without returning values; add_proposal queues a \
              statement for the person to review and never runs it; check_query and format_query look at a \
-             statement without running it. Powers are each connection's own, as the person allowed it, and never \
-             more than this server was started with: content {} (cell values, comments and database errors), \
-             queries {} (run_query), spend {} (operations that cost money). Only the person grants powers.",
+             statement without running it. Powers, at most: content {} (cell values, comments and database \
+             errors; only where the connection allows it too, which the person sets with \
+             `gridpnt config set NAME --allow content`), queries {} (run_query) and spend {} (operations that cost \
+             money, each with confirm: true), both on unless the person denies them with `--deny-queries`, \
+             `--deny-spend` or `gridpnt config set NAME --deny ...`. An agent never writes to a database.",
             state(self.ceiling.content),
             state(self.ceiling.queries),
             state(self.ceiling.spend),

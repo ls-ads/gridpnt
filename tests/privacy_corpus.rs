@@ -2816,8 +2816,7 @@ fn cloudwatch_agents_need_spend_and_confirm_then_get_shape_only() {
         assert_eq!(reply["result"]["isError"], true, "{reply}");
         assert_eq!(
             reply["result"]["content"][0]["text"],
-            "`run_query` needs --allow-spend, which the person grants when starting `gridpnt mcp` \
-             and allows for this connection with `gridpnt config set`"
+            gridpnt::privacy::needs_power("run_query", "spend")
         );
     }
 

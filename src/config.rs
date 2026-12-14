@@ -265,21 +265,42 @@ impl Powers {
         added.names()
     }
 
-    /// The powers both `self` and `other` hold: what an unpinned server
-    /// grants on a connection, its flags being the ceiling (IFACE-039).
-    pub fn within(&self, other: &Powers) -> Powers {
+    /// Read a denial, `queries spend` or `none`: content is off unless
+    /// allowed, so it is no power to deny (IFACE-040).
+    pub fn parse_denial(text: &str) -> Result<Powers, String> {
+        let powers = Powers::parse(text)?;
+        if powers.content {
+            return Err("content cannot be denied: an agent gets it only where it is allowed".into());
+        }
+        Ok(powers)
+    }
+
+    /// What an agent holds on a connection: content only where both the
+    /// launch and the connection allow it; queries and spend unless the
+    /// launch or the connection denies them, and only where `defaults`,
+    /// the connection being the person's own or a local file (IFACE-040).
+    pub fn for_agent(content: bool, allow: &Powers, denied: &Powers, defaults: bool) -> Powers {
         Powers {
-            content: self.content && other.content,
-            queries: self.queries && other.queries,
-            spend: self.spend && other.spend,
+            content: content && allow.content,
+            queries: defaults && !denied.queries,
+            spend: defaults && !denied.spend,
         }
     }
 }
 
-/// Each connection with an `allow` entry in `file`, the person's own
-/// connections.ini, and what it allows; `allow = none` is an entry that
-/// allows nothing. A missing file has none (IFACE-039).
-pub fn agent_allowances(file: &Path) -> Result<Vec<(String, Powers)>, String> {
+/// A connection the person made reachable to an unpinned server, with
+/// what it allows and denies an agent.
+#[derive(Debug, Clone)]
+pub struct AgentEntry {
+    pub name: String,
+    pub allow: Powers,
+    pub deny: Powers,
+}
+
+/// Each connection with an `allow` or `deny` entry in `file`, the person's
+/// own connections.ini; `deny = none` is an entry that changes nothing
+/// else. A missing file has none (IFACE-039, IFACE-040).
+pub fn agent_entries(file: &Path) -> Result<Vec<AgentEntry>, String> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -287,13 +308,21 @@ pub fn agent_allowances(file: &Path) -> Result<Vec<(String, Powers)>, String> {
     };
     parse_ini(&text)
         .into_iter()
-        .filter_map(|section| {
-            let allow = section.get("allow")?;
-            Some(
-                Powers::parse(allow)
-                    .map(|powers| (section.name.clone(), powers))
-                    .map_err(|e| format!("{}: [{}] allow: {e}", file.display(), section.name)),
-            )
+        .filter(|section| section.get("allow").is_some() || section.get("deny").is_some())
+        .map(|section| {
+            let read = |key: &str, parse: fn(&str) -> Result<Powers, String>| {
+                section
+                    .get(key)
+                    .map(parse)
+                    .transpose()
+                    .map(Option::unwrap_or_default)
+                    .map_err(|e| format!("{}: [{}] {key}: {e}", file.display(), section.name))
+            };
+            Ok(AgentEntry {
+                name: section.name.clone(),
+                allow: read("allow", Powers::parse)?,
+                deny: read("deny", Powers::parse_denial)?,
+            })
         })
         .collect()
 }
@@ -395,6 +424,9 @@ pub struct Connection {
     pub write: bool,
     /// The powers an agent may be granted on it (`allow =`).
     pub allow: Powers,
+    /// The powers on by default that the person turned off for an agent
+    /// (`deny =`, IFACE-040).
+    pub deny: Powers,
     /// `trust_server_certificate = on`: the person turned certificate
     /// checks off for this connection, so it says so wherever it shows.
     pub tls_unverified: bool,
@@ -1783,12 +1815,17 @@ pub(crate) fn connection(section: &Section) -> Result<Connection, String> {
         Some(text) => Powers::parse(text).map_err(|e| format!("connection [{name}]: allow: {e}"))?,
         None => Powers::default(),
     };
+    let deny = match section.get("deny") {
+        Some(text) => Powers::parse_denial(text).map_err(|e| format!("connection [{name}]: deny: {e}"))?,
+        None => Powers::default(),
+    };
 
     Ok(Connection {
         name: name.clone(),
         env: optional("env"),
         write,
         allow,
+        deny,
         tls_unverified: optional_bool(section, "trust_server_certificate")?.unwrap_or(false),
         tls: tls_state(section, &kind)?,
         audit_full_statements: match section.get("audit_statements").map(str::trim) {

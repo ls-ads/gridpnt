@@ -23,8 +23,8 @@ gridpnt \- one safe, fast door to every database
 .B gridpnt mcp
 .RI [ target ]
 .RB [ \-\-allow\-content ]
-.RB [ \-\-allow\-queries ]
-.RB [ \-\-allow\-spend ]
+.RB [ \-\-deny\-queries ]
+.RB [ \-\-deny\-spend ]
 .RB [ \-\-budget
 .IR size ]
 .br
@@ -184,6 +184,13 @@ A change that allows an agent more of a connection
 .RB ( \-\-allow
 naming a power the connection did not allow) asks you to type the
 connection's name, and is refused away from a terminal.
+.B \-\-deny
+.I list
+keeps the powers on by default,
+.B queries
+and
+.BR spend ,
+from an agent on the connection; it only narrows, so it asks nothing.
 So does
 .B \-\-audit\-statements full ,
 which keeps whole statements, values included, in the audit log; by
@@ -279,10 +286,22 @@ each call naming its connection, or the
 a
 .I .gridpnt.ini
 in its folder names; with one, it serves that connection or file alone.
-It is read-only even on a connection in write mode.
-The agent holds no power unless a flag grants it: content (cell values,
-comments and database errors), queries (its own read-only queries) or
-spend (operations that cost money).
+It is read-only even on a connection in write mode: an agent never writes.
+On a connection in your own
+.IR connections.ini ,
+or a file, the agent may run its own read-only queries and operations that
+cost money, each confirmed, unless
+.BR \-\-deny\-queries ,
+.B \-\-deny\-spend
+or the connection's
+.B deny
+says otherwise;
+.B \-\-allow\-queries
+and
+.B \-\-allow\-spend
+are accepted and change nothing.
+It sees content (cell values, comments and database errors) only with
+.BR \-\-allow\-content .
 .B \-\-budget
 .I size
 (10GB, 2GiB, or bytes) is the most one statement may bill where the
@@ -290,12 +309,14 @@ database can say so in advance (BigQuery); over it nothing runs, confirmed
 or not. Every operation takes
 .B \-\-budget
 too.
-A flag works only for a power the connection's
+.B \-\-allow\-content
+works only where the connection's
 .B allow
-setting allows, in the
+setting names content, in the
 .I connections.ini
-of the folder the operating system gives as yours; otherwise the server
-refuses to start, naming the flag and the file it read.
+of the folder the operating system gives as yours; otherwise a server for
+one connection refuses to start, naming the flag and the file it read, and
+a server for every connection withholds content there.
 Every statement an agent runs, proposes or has refused goes to the audit
 log.
 .TP

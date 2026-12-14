@@ -59,13 +59,12 @@ fn install_prints_both_halves_of_a_grant_and_registers_only_with_run() {
             "gridpnt",
             "mcp",
             "warehouse",
-            "--allow-content",
-            "--allow-queries"
+            "--allow-content"
         ])
     );
     assert_eq!(
         granted["allowance"]["command"],
-        json!(["gridpnt", "config", "set", "warehouse", "--allow", "content,queries"])
+        json!(["gridpnt", "config", "set", "warehouse", "--allow", "content"])
     );
     assert_eq!(
         granted["without_powers"]["command"],
@@ -162,7 +161,7 @@ fn install_run_registers_with_claude_through_a_stand_in() {
             "mcp-claude-code",
             "warehouse",
             "--allow",
-            "queries",
+            "content",
             "--run",
             "--json",
         ],
@@ -171,7 +170,7 @@ fn install_run_registers_with_claude_through_a_stand_in() {
     assert_eq!(done["target"], "mcp-claude-code");
     assert_eq!(
         dir.calls("claude"),
-        "mcp add gridpnt-warehouse -- gridpnt mcp warehouse --allow-queries\n"
+        "mcp add gridpnt-warehouse -- gridpnt mcp warehouse --allow-content\n"
     );
     // The allowance stays the person's to give.
     assert_eq!(done["allowance"]["command"][4], "--allow");
@@ -218,7 +217,7 @@ fn claude_code_is_registered_through_claude_mcp_add_only_with_run() {
             "mcp-claude-code",
             "warehouse",
             "--allow",
-            "queries",
+            "content",
             "--json",
         ],
     ] {
@@ -234,7 +233,7 @@ fn claude_code_is_registered_through_claude_mcp_add_only_with_run() {
             "mcp-claude-code",
             "warehouse",
             "--allow",
-            "queries",
+            "content",
             "--run",
             "--json",
         ],
@@ -256,12 +255,12 @@ fn claude_code_is_registered_through_claude_mcp_add_only_with_run() {
             "gridpnt",
             "mcp",
             "warehouse",
-            "--allow-queries"
+            "--allow-content"
         ]
     );
     assert_eq!(done["registered"], "warehouse");
     assert_eq!(
         done["allowance"]["command"],
-        json!(["gridpnt", "config", "set", "warehouse", "--allow", "queries"])
+        json!(["gridpnt", "config", "set", "warehouse", "--allow", "content"])
     );
 }

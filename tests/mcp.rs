@@ -402,8 +402,7 @@ fn run_query_respects_privacy_mode_row_bounds_guard_and_disable_flag() {
     assert!(err);
     assert_eq!(
         denied.as_str().unwrap(),
-        "`run_query` needs --allow-queries, which the person grants when starting `gridpnt mcp` \
-         and allows for this connection with `gridpnt config set`"
+        gridpnt::privacy::needs_power("run_query", "queries")
     );
     // Fixed profiling tools still work when free-form queries are disabled.
     let (prof, err) = call(&mut nq_session, "profile_table", json!({"path": ["people"]}));

@@ -506,9 +506,9 @@ fn oversized_windows_command_line_is_explained() {
 }
 
 fn stdio_server(dir: &Path, service: &str, target: &Path, input: &[u8]) -> Vec<u8> {
-    // A named connection is granted queries: its folder stands in for the
-    // person's own, which only a test build lets a test choose. A file
-    // cannot be granted a power, so its agent gets none.
+    // A named connection's folder stands in for the person's own, which
+    // only a test build lets a test choose; `--allow-queries` is accepted
+    // and changes nothing, queries being on by default (IFACE-040).
     let named = !target.exists();
     // Isolated, with the real DuckDB the only program gridpnt may start.
     let isolated = cli::isolated::Isolated::new(service);
@@ -575,16 +575,12 @@ fn mcp_and_lsp_open_paths_and_named_connections() {
     ] {
         let output = stdio_server(&dir.0, "mcp", target, format!("{request}\n").as_bytes());
         let reply: Json = serde_json::from_slice(&output).unwrap();
-        if target.exists() {
-            // A file opens, but its agent holds no power to run queries.
-            assert_eq!(reply["result"]["isError"], true, "{reply}");
-            assert!(reply.to_string().contains("needs --allow-queries"), "{reply}");
-        } else {
-            assert_eq!(reply["result"]["isError"], false, "{reply}");
-            let shape: Json = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-            assert_eq!(shape["row_count"], count);
-            assert!(shape.get("rows").is_none());
-        }
+        // A file and a named connection alike hold the queries power by
+        // default (IFACE-040), and neither shows a cell value.
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let shape: Json = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(shape["row_count"], count);
+        assert!(shape.get("rows").is_none());
 
         let document = json!({"uri":"file:///query.sql","text":format!("SELECT p. FROM {relation} p")});
         let mut input = Vec::new();

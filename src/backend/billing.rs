@@ -890,7 +890,7 @@ mod tests {
                 match word {
                     "yes" | "unknown" | WHEN_A_WAREHOUSE_STARTS => {
                         assert!(
-                            error.contains("--allow-spend"),
+                            error.contains("the spend power"),
                             "an agent without spend was not refused where status says {word} \
                              ({billed:?}): {error}\n{text}"
                         );
@@ -955,7 +955,7 @@ mod tests {
             let conn = connection(&parse_ini(&text).remove(0)).unwrap();
             assert_eq!(status_word(conn.billed, &conn.kind), "yes", "{text}");
             let refused = gate(&conn.kind, conn.billed).run_query("fields @message").unwrap_err();
-            assert!(refused.as_str().contains("--allow-spend"), "{text}: {refused}");
+            assert!(refused.as_str().contains("the spend power"), "{text}: {refused}");
         }
     }
 

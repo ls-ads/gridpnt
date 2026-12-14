@@ -94,7 +94,7 @@ fn assert_each_statement_is_gated(open: impl Fn() -> Box<dyn Backend>, statement
     for confirm in [false, true] {
         without.set_confirm(confirm);
         let refused = without.run_query(statement).unwrap_err();
-        assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+        assert!(refused.as_str().contains("needs the spend power"), "{refused}");
     }
     assert_eq!(billed(), 0, "nothing billed was sent without the spend power");
 
@@ -169,9 +169,9 @@ fn athena_profiling_passes_the_same_gate() {
     let mut without = session(Box::new(athena(&server)), false);
     without.set_confirm(true);
     let refused = without.profile_table(&path, None).unwrap_err();
-    assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+    assert!(refused.as_str().contains("needs the spend power"), "{refused}");
     let refused = without.check_duplicates(&path, &["name".into()]).unwrap_err();
-    assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+    assert!(refused.as_str().contains("needs the spend power"), "{refused}");
 
     let mut unconfirmed = session(Box::new(athena(&server)), true);
     let refused = unconfirmed.profile_table(&path, None).unwrap_err();
@@ -452,7 +452,7 @@ fn refreshing_the_catalog_of_a_billed_connection_needs_spend_and_confirm() {
     let gated = |refused: gridpnt::privacy::SafeError, what: &str| {
         let text = refused.as_str();
         assert!(
-            text.contains("--allow-spend") || text.contains("confirm: true"),
+            text.contains("the spend power") || text.contains("confirm: true"),
             "{what}: {text}"
         );
     };
@@ -689,7 +689,7 @@ fn firebase_samples_fields_only_with_spend_and_confirm() {
 fn assert_refused_unsent(backend: Box<dyn Backend>, statement: &str) {
     assert!(backend.statement_cost().is_some(), "may be billed");
     let refused = session(backend, false).run_query(statement).unwrap_err();
-    assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+    assert!(refused.as_str().contains("needs the spend power"), "{refused}");
 }
 
 /// A connection whose type a billed service speaks, at a host that is not
@@ -894,7 +894,7 @@ fn billed_on_makes_a_known_cost_of_any_connection() {
             .with_billed(Billed::On)
             .run_query("SELECT 1")
             .unwrap_err();
-        assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+        assert!(refused.as_str().contains("needs the spend power"), "{refused}");
         let (_db, backend) = priced(cost);
         let refused = session(backend, false)
             .as_the_person()
@@ -977,7 +977,7 @@ fn the_first_listing_of_a_billed_connection_needs_spend_and_confirm() {
             let refused = list(&mut agent, tool, args).unwrap_err();
             let text = refused.as_str();
             assert!(
-                text.contains("--allow-spend") || text.contains("confirm: true"),
+                text.contains("the spend power") || text.contains("confirm: true"),
                 "{what}: {text}"
             );
             assert_eq!(server.commands().len(), sent, "{what}: nothing sent");
@@ -996,7 +996,7 @@ fn the_first_listing_of_a_billed_connection_needs_spend_and_confirm() {
     let (_db, billed) = priced(Some(Cost::Billed(billing::REDSHIFT_SERVERLESS)));
     let mut agent = session(billed, false);
     let refused = list(&mut agent, "show_table", json!({ "path": ["people"] })).unwrap_err();
-    assert!(refused.as_str().contains("--allow-spend"), "{refused}");
+    assert!(refused.as_str().contains("the spend power"), "{refused}");
 
     // `billed = off` lifts it.
     let mut unbilled = session(open(), false).with_billed(Billed::Off);

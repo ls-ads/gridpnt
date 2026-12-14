@@ -609,7 +609,7 @@ fn an_agent_confirms_each_start_of_the_warehouse() {
     );
     poor.set_confirm(true);
     let refused = poor.run_query("SELECT 4").unwrap_err();
-    assert!(refused.as_str().contains("needs --allow-spend"), "{refused}");
+    assert!(refused.as_str().contains("needs the spend power"), "{refused}");
     assert_eq!(workspace.count("POST", STATEMENTS), 3);
 }
 

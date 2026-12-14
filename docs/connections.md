@@ -330,42 +330,50 @@ only reads refuses `write = on` with an error when the file is loaded.
 An AI agent connected through `gridpnt mcp` works in privacy mode: it gets
 names, types, keys, counts and the shape of each result (column names and
 types, row count, whether it was cut short, time taken), and never a cell
-value, a catalog comment or a database's own error message. It cannot run
-queries of its own. Only you can give it more, one power at a time, and it
-takes two steps, so a file or a launch command planted by someone else
-cannot do it alone:
+value, a catalog comment or a database's own error message. On a
+connection in your own `connections.ini`, or a file, two powers are on
+from the start, and you can deny either; content is off until you grant
+it, in two steps, so a file or a launch command planted by someone else
+cannot do it alone. Under every power, an agent never writes.
 
-| Power | What the agent gets |
-|---|---|
-| `content` | Up to 200 rows of each result, each cell cut at 500 characters, catalog comments, and the database's error messages. |
-| `queries` | Read-only queries of its own with `run_query`. |
-| `spend` | Statements that cost money, such as starting a stopped warehouse or a large scan, each one only when the call confirms it. |
+| Power | From the start | What the agent gets |
+|---|---|---|
+| `content` | off | Up to 200 rows of each result, each cell cut at 500 characters, catalog comments, and the database's error messages. |
+| `queries` | on | Read-only queries of its own with `run_query`. |
+| `spend` | on | Statements that cost money, such as starting a stopped warehouse or a large scan, each one only when the call confirms it. |
 
-1. Allow the power for the connection, in the `connections.ini` in your own
+To deny a power on by default, for one connection or for the server:
+
+```sh
+gridpnt config set warehouse --deny queries,spend
+gridpnt mcp warehouse --deny-spend
+```
+
+To grant content:
+
+1. Allow it for the connection, in the `connections.ini` in your own
    config folder:
 
    ```sh
-   gridpnt config set warehouse --allow content,queries
+   gridpnt config set warehouse --allow content
    ```
 
-   This writes `allow = content queries` in the connection's section, after
-   you type the connection's name at a terminal. `--allow` gives the whole
-   list each time, so `--allow queries` takes `content` back, and
-   `--allow none` takes everything back.
+   This writes `allow = content` in the connection's section, after you
+   type the connection's name at a terminal; `--allow none` takes it back.
 2. Grant it when you start the server, in your agent's MCP configuration:
 
    ```sh
-   gridpnt mcp warehouse --allow-content --allow-queries
+   gridpnt mcp warehouse --allow-content
    ```
 
-An agent holds a power only when both say so. `gridpnt mcp` refuses to
-start when a flag asks for a power the file does not allow, naming the
+An agent sees cell values only when both say so. `gridpnt mcp` refuses to
+start when `--allow-content` asks for content the file does not allow, naming the
 flag and the file it read. It reads that file from the folder your
 operating system gives as yours, never from a folder named by
 `APPDATA`, `XDG_CONFIG_HOME` or `HOME`, which a project's own MCP
 configuration could set; when the system cannot say, no power is granted.
 
-A connection that allows a power is bound to the database its definition
+A connection an agent holds any power on is bound to the database its definition
 names, and `gridpnt mcp` takes nothing that decides where it points from
 the environment. It refuses to start while a variable would fill in part
 of the target, such as `SNOWFLAKE_ROLE` or `AWS_PROFILE`, until the

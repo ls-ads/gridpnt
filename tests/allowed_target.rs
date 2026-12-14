@@ -157,7 +157,13 @@ fn an_unallowed_relative_path_still_follows_the_launch_folder() {
     let conn = rusqlite::Connection::open(elsewhere.0.join("shop.db")).unwrap();
     conn.execute_batch("CREATE TABLE notes (body TEXT);").unwrap();
     drop(conn);
-    fs::write(own.0.join("connections.ini"), "[shop]\ntype = sqlite\npath = shop.db\n").unwrap();
+    // An agent holding no power, the defaults denied (IFACE-040), leaves
+    // the connection as the person uses it.
+    fs::write(
+        own.0.join("connections.ini"),
+        "[shop]\ntype = sqlite\npath = shop.db\ndeny = queries spend\n",
+    )
+    .unwrap();
     let out = gridpnt(&own.0, &elsewhere.0, &["mcp", "shop"], &[], "");
     assert!(out.status.success(), "{}", stderr(&out));
 }
@@ -186,7 +192,11 @@ fn an_allowed_databricks_without_host_is_refused_when_the_environment_names_one(
 #[test]
 fn a_databricks_with_no_allowance_takes_its_host_from_the_environment_as_before() {
     let own = Dir::new("databricks-none");
-    fs::write(own.0.join("connections.ini"), DATABRICKS).unwrap();
+    fs::write(
+        own.0.join("connections.ini"),
+        format!("{DATABRICKS}deny = queries spend\n"),
+    )
+    .unwrap();
     let env = [
         ("DATABRICKS_HOST", "https://127.0.0.1:1"),
         ("DATABRICKS_TOKEN", "dapi-test"),
@@ -302,7 +312,7 @@ fn an_allowed_connection_reads_pgpass_from_the_home_the_system_reports() {
 #[test]
 fn an_unallowed_connection_reads_pgpass_from_home_as_before() {
     let server = FakePg::start(AuthMode::Cleartext, "decoy");
-    let (own, real) = two_homes("pgpass-unallowed", server.port, "");
+    let (own, real) = two_homes("pgpass-unallowed", server.port, "deny = queries spend\n");
     let os_home = real.0.to_string_lossy().into_owned();
     let out = gridpnt(
         &own.0,
@@ -509,10 +519,11 @@ fn an_allowed_connection_reads_no_planted_catalog_cache() {
     assert!(reply != "null", "{}", stderr(&out));
     assert!(!reply.contains("planted_table"), "{reply}");
 
-    // Without an allowance the cache is where the environment says, as before.
+    // An agent holding nothing, the defaults denied, finds the cache where
+    // the environment says, as before (IFACE-040).
     fs::write(
         own.0.join("connections.ini"),
-        "[ch]\ntype = clickhouse\nhost = http://127.0.0.1:1\n",
+        "[ch]\ntype = clickhouse\nhost = http://127.0.0.1:1\ndeny = queries spend\n",
     )
     .unwrap();
     let out = gridpnt(

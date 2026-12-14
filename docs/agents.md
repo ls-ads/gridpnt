@@ -14,26 +14,27 @@ Register gridpnt once, for yourself, and every session on this machine can
 use it, in any project:
 
 ```sh
-gridpnt install mcp-claude-code --allow content,queries --run
+gridpnt install mcp-claude-code --run
 ```
 
-That runs `claude mcp add --scope user gridpnt -- gridpnt mcp
---allow-content --allow-queries`, and prints what is still yours to do:
-allow each connection an agent may use, once, at a terminal:
+That runs `claude mcp add --scope user gridpnt -- gridpnt mcp`. Add
+`--allow content` to it to let agents see cell values where you allow
+that too. Then make each connection an agent may use reachable, once, at a
+terminal:
 
 ```sh
-gridpnt config set work --allow content,queries
-gridpnt config set shop --allow none
+gridpnt config set work --allow content
+gridpnt config set shop --deny none
 ```
 
 Started with no connection, the server serves every connection with an
-`allow` entry in your own connections.ini, and nothing else. Each tool call
-names its connection in `connection`; a connection with no `allow` entry is
-refused in the same words as one that does not exist, so an agent learns
-nothing about it. Each connection gets the powers both its `allow` and the
-launch flags hold: the flags are the most any connection gets, and
-`allow = none` gives the agent the catalog, profiling and proposal tools
-only. See [Privacy mode](#privacy-mode).
+`allow` or `deny` entry in your own connections.ini, and the one the
+folder's `.gridpnt.ini` names below. Each tool call names its connection in
+`connection`; any other name is refused in the same words whether it exists
+or not, so an agent learns nothing about the others. On each, the agent
+may run read-only queries and billed work unless you deny them, and sees
+cell values only where both `--allow-content` and the connection's `allow`
+say so. See [Privacy mode](#privacy-mode).
 
 A project can name its usual connection in a `.gridpnt.ini` in its folder:
 
@@ -41,8 +42,9 @@ A project can name its usual connection in a `.gridpnt.ini` in its folder:
 connection = work
 ```
 
-A call that names no connection then uses it, if you allowed it. Without
-one, such a call is answered with the connections it may name.
+It is the session's own connection, so it needs no entry of its own: a
+call that names no connection uses it, with the powers above. Without one,
+such a call is answered with the connections it may name.
 
 `gridpnt install mcp-opencode` prints the same registration for OpenCode
 (`--run` merges it into `~/.config/opencode/opencode.json`), and
@@ -58,14 +60,14 @@ Most MCP clients take a block like this one:
   "mcpServers": {
     "gridpnt": {
       "command": "gridpnt",
-      "args": ["mcp", "work", "--allow-queries"]
+      "args": ["mcp", "work", "--allow-content"]
     }
   }
 }
 ```
 
-Each `--allow-` flag needs the same power allowed for the connection first,
-or the server refuses to start. `gridpnt install mcp-claude-code work`
+`--allow-content` needs content allowed for the connection first, or the
+server refuses to start. `gridpnt install mcp-claude-code work`
 prints the `claude mcp add` line for it.
 
 The client starts the server, so the credentials gridpnt borrows must be
@@ -215,25 +217,32 @@ proposes it, and you decide.
 
 ## Privacy mode
 
-An agent starts with no power: it gets the shape of each result (column
-names and types, row count, whether it was cut short, time taken), never a
-cell value, a catalog comment or a database error message, and it cannot
-run queries of its own. The profiling tools return counts only, whatever it
-holds. You grant more, one power at a time, in two places: `allow` in the
-connection's section of your own `connections.ini`, and the matching flag
-when the server starts.
+On a connection in your own `connections.ini`, or a file you point
+`gridpnt mcp` at, an agent starts with two powers on: it may run read-only
+queries of its own, and operations that cost money, each of which it must
+confirm with `confirm: true`. Cell values are yours, so it sees only the
+shape of each result (column names and types, row count, whether it was cut
+short, time taken), never a cell value, a catalog comment or a database
+error message, until you grant content. The profiling tools return counts
+only, whatever it holds. Under every power, an agent never writes to a
+database.
 
-| Power | Allow it | Grant it | What the agent gets |
+| Power | From the start | Change it | What the agent gets |
 |---|---|---|---|
-| content | `gridpnt config set NAME --allow content` | `--allow-content` | Up to 200 rows of each result, catalog comments, database errors. |
-| queries | `gridpnt config set NAME --allow queries` | `--allow-queries` | `run_query`. |
-| spend | `gridpnt config set NAME --allow spend` | `--allow-spend` | Operations that cost money. |
+| content | off | grant: `gridpnt config set NAME --allow content`, and `--allow-content` when the server starts | Up to 200 rows of each result, catalog comments, database errors. |
+| queries | on | deny: `gridpnt config set NAME --deny queries`, or `--deny-queries` | `run_query`. |
+| spend | on | deny: `gridpnt config set NAME --deny spend`, or `--deny-spend` | Operations that cost money, each with `confirm: true`; `--budget` caps a statement's bill. |
 
-`--allow` takes the whole list, such as `--allow content,queries`, and
-asks you to type the connection's name. `gridpnt mcp` refuses to start
-when a flag asks for a power the file does not allow. The agent sees every
-tool either way; a call that needs a power it does not hold is refused,
-naming the power.
+`--allow content` asks you to type the connection's name; `--deny` only
+narrows, so it asks nothing. A connection defined anywhere but your own
+`connections.ini`, such as a file a project's MCP configuration points
+`HOME` at, gets no power at all. Serving one connection, `gridpnt mcp`
+refuses to start when `--allow-content` asks for content the connection
+does not allow; serving every connection, it withholds content there and
+its instructions name the line that allows it. `--allow-queries` and
+`--allow-spend` are accepted and change nothing. The agent sees every tool
+either way; a call that needs a power it does not hold is refused, naming
+the power and how to change it.
 
 A `connections.ini` that still has `agent_privacy`, `agent_comments` or
 `agent_queries`, the settings `allow` replaced, does not stop
