@@ -145,8 +145,8 @@ Prints the path of `connections.ini`.
 
 `gridpnt mcp [TARGET] [--allow-content] [--deny-queries] [--deny-spend] [--budget SIZE]`
 runs a Model Context Protocol server on standard input and output, for an
-AI agent. With no `TARGET` it serves every connection with an `allow` or `deny`
-entry in your own connections.ini, and the one a `.gridpnt.ini` names, each call naming its connection in
+AI agent. With no `TARGET` it serves every connection in your own connections.ini
+except those closed with `deny = all`, each call naming its connection in
 `connection` (or the `connection = NAME` a `.gridpnt.ini` in its folder
 gives); any other name, existing or not, is refused in the same words. With
 a `TARGET` it serves that connection or file alone. It is read-only even on
@@ -353,7 +353,7 @@ read each setting; each database's page in the
 | `--pin LIST` | The only parts of the catalog to list, separated by commas. Most network databases. |
 | `--write on\|off` | Write mode in the grid, for the SQL databases that offer it. Off unless set. |
 | `--allow LIST` | `content` lets `gridpnt mcp --allow-content` give an agent cell values, comments and database errors here. `queries` and `spend` are on by default, so naming them changes nothing. The whole list, separated by commas, or `none`. |
-| `--deny LIST` | The powers on by default that an agent does not get here: `queries`, `spend`, separated by commas, or `none`. It only narrows, so it asks nothing. |
+| `--deny LIST` | The powers on by default that an agent does not get here: `queries`, `spend`, separated by commas, `all` to close the connection to agents (an unpinned `gridpnt mcp` then refuses it as unknown), or `none`. It only narrows, so it asks nothing. |
 | `--billed on\|off` | `off` says this connection bills nothing by the statement, so an agent's statements there need no `spend` power (see [AI agents](agents.md)). Setting `off`, here or in `config edit`, always asks you to type the connection's name at a terminal, whatever the connection allows; on a connection where an agent is allowed anything, `on` to unset asks the same. `--allow`'s question shows the connection's `billed` setting. `on` says each statement is billed whatever the host, so a billed service reached by a private address or an internal name asks for `--yes` here, and for `spend` and `confirm: true` from an agent; it needs nothing typed. Unset, only a recognised billed service asks at the command line. `config list` shows `billed=on` or `billed=off` when set. |
 | `--audit-statements placeholders\|full` | How the audit log keeps this connection's statements: with each value written in them as `?` (the default), or whole. `full` asks you to type the connection's name at a terminal. |
 | `--proxy URL` | The `http://` or `https://` proxy for this connection's HTTP traffic, in place of the one `HTTPS_PROXY` and the like name. A connection with an allowance uses this one or none. See [Proxies](connections.md#proxies). |

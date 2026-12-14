@@ -153,8 +153,8 @@ const MCP_USAGE: &str = "\
 usage: gridpnt mcp [<connection|file>] [--allow-content] [--deny-queries] [--deny-spend] [--budget SIZE]
 
 Run a Model Context Protocol server on standard input and output. With no
-connection it serves every connection with an `allow` entry in your own
-connections.ini, and each call names its connection; a `.gridpnt.ini` in the
+connection it serves every connection in your own connections.ini that
+you have not closed with `deny = all`, and each call names its connection; a `.gridpnt.ini` in the
 folder it starts in may set `connection = NAME` as the default. With one, it
 serves that connection or file alone. It is read-only: an agent never
 writes to a database. On a connection of yours, or a file, the agent may
@@ -976,10 +976,10 @@ impl Launch {
     }
 }
 
-/// `gridpnt mcp` with no connection: every connection the person made
-/// reachable in their own connections.ini (an `allow` or `deny` entry),
-/// and the one the folder's `.gridpnt.ini` names, each call naming its own
-/// (IFACE-039, IFACE-040).
+/// `gridpnt mcp` with no connection: every connection in the person's own
+/// connections.ini that they have not closed to agents (`deny = all`),
+/// each call naming its own, or taking the one the folder's `.gridpnt.ini`
+/// names (IFACE-039, IFACE-040).
 fn unpinned(launch: Launch, budget: Option<u64>) -> Result<mcp::Sessions, String> {
     let own = config::own_connections_file();
     // No folder of the person's: nothing is open to an agent, which every
@@ -992,16 +992,12 @@ fn unpinned(launch: Launch, budget: Option<u64>) -> Result<mcp::Sessions, String
         Ok(own) => config::load_connections_from(own).unwrap_or_default(),
         Err(_) => Vec::new(),
     };
-    let mut names: Vec<String> = entries.into_iter().map(|entry| entry.name).collect();
-    // The folder's own connection is the session's, so it needs no entry;
-    // it must still be one of the person's own.
+    let names: Vec<String> = entries
+        .into_iter()
+        .filter(|entry| !entry.closed())
+        .map(|entry| entry.name)
+        .collect();
     let default = config::project_connection(&std::env::current_dir().map_err(|e| e.to_string())?);
-    if let Some(default) = &default
-        && !names.contains(default)
-        && defined.iter().any(|c| &c.name == default)
-    {
-        names.push(default.clone());
-    }
     // Every connection served comes from the person's own file, so its home
     // files and catalog cache come from the folders the system reports.
     if !names.is_empty() {

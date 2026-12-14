@@ -296,6 +296,11 @@ This project follows [Semantic Versioning](https://semver.org/).
   agent now holding a power on a connection binds it as an allowed one: its
   host, files, proxy and catalog cache come from its definition and the
   folders the system reports, not from the environment.
+- **Every connection you set up is open to an agent** (IFACE-039,
+  IFACE-040): a `gridpnt mcp` started with no connection serves each one in
+  your own connections.ini with no further step, and a call naming none is
+  told the names. `gridpnt config set NAME --deny all` closes one, which is
+  then refused as if it did not exist.
 
 - gridpnt is released as one alpha, `v0.1.0-alpha`, rebuilt from `main` and
   overwritten each time a change passes CI; the release-candidate releases

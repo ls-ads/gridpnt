@@ -87,9 +87,10 @@ gridpnt lsp work      # documents use work unless they choose another
 gridpnt install mcp-claude-code --run   # once per machine
 ```
 
-One registration serves every session; each call names its connection,
-one you made reachable with `gridpnt config set NAME --deny none` (or
-`--allow content`). Powers, per connection:
+One registration serves every session, and every connection you set up
+with `gridpnt config set` is usable at once: each call names one, and an
+agent can list the names. `config set NAME --deny all` closes one.
+Powers, per connection:
 
 - queries: on from the start; run read-only queries (deny with `--deny-queries` or `config set NAME --deny queries`)
 - spend: on from the start; billed work, each with `confirm: true` (deny with `--deny-spend` or `config set NAME --deny spend`)

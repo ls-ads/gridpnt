@@ -16,7 +16,7 @@ mod sessions;
 pub use sessions::Sessions;
 
 /// What an MCP server serves: one pinned connection, or every connection
-/// the person allowed an agent, each call naming its own (IFACE-039).
+/// the person set up, each call naming its own (IFACE-039).
 pub trait Served {
     /// The session a call goes to, taking `connection` out of its
     /// arguments where the server serves more than one; or the one

@@ -1,8 +1,10 @@
-//! One MCP server for every connection the person allowed an agent
+//! One MCP server for every connection the person set up
 //! (IFACE-039, convention A19).
 //!
-//! `gridpnt mcp` started with no connection serves the connections that
-//! have an `allow` entry in the person's own connections.ini. Each call
+//! `gridpnt mcp` started with no connection serves every connection in the
+//! person's own connections.ini that they have not closed with
+//! `deny = all`: setting one up at a terminal is what makes it theirs to
+//! give an agent. Each call
 //! names its connection in `connection`, or takes the folder's default;
 //! each connection is opened the first time a call names it, exactly as a
 //! pinned server would open it, so its powers, read-only guard, `billed`
@@ -15,15 +17,15 @@ use crate::config::Powers;
 use crate::privacy::AgentSession;
 
 /// The sentence every tool answers when no connection is open to an agent.
-const NOTHING: &str = "No connection is open to an agent yet: the person makes one reachable at a terminal \
-                       with `gridpnt config set NAME --deny none`, or `--allow content` to share its cell values \
-                       too, and any session can then use it";
+const NOTHING: &str = "No connection is open to an agent yet: the person sets one up at a terminal with \
+                       `gridpnt config set NAME`, or opens a closed one with `gridpnt config set NAME --deny none`, \
+                       and any session can then use it";
 
 /// Opens the session for a connection, as `gridpnt mcp NAME` would.
 pub type Open = Box<dyn FnMut(&str) -> Result<AgentSession, String>>;
 
 pub struct Sessions {
-    /// The connections with an allowance entry, in the file's order.
+    /// The connections an agent may name, in the file's order.
     names: Vec<String>,
     /// The folder's default connection, if it names one.
     default: Option<String>,
@@ -137,7 +139,7 @@ impl Served for Sessions {
             }
             schema["properties"]["connection"] = json!({
                 "type": "string",
-                "description": "The connection this call is for: one the person allowed an agent, as the instructions list"
+                "description": "The connection this call is for: one the person set up, as the instructions list"
             });
         }
         tools

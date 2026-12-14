@@ -19,22 +19,27 @@ gridpnt install mcp-claude-code --run
 
 That runs `claude mcp add --scope user gridpnt -- gridpnt mcp`. Add
 `--allow content` to it to let agents see cell values where you allow
-that too. Then make each connection an agent may use reachable, once, at a
-terminal:
+that too, once per connection, at a terminal:
 
 ```sh
 gridpnt config set work --allow content
-gridpnt config set shop --deny none
 ```
 
-Started with no connection, the server serves every connection with an
-`allow` or `deny` entry in your own connections.ini, and the one the
-folder's `.gridpnt.ini` names below. Each tool call names its connection in
-`connection`; any other name is refused in the same words whether it exists
-or not, so an agent learns nothing about the others. On each, the agent
-may run read-only queries and billed work unless you deny them, and sees
-cell values only where both `--allow-content` and the connection's `allow`
-say so. See [Privacy mode](#privacy-mode).
+Started with no connection, the server serves every connection in your
+own connections.ini: setting one up is what makes it yours to give an
+agent, so there is no further step. To keep agents off one, close it:
+
+```sh
+gridpnt config set shop --deny all
+```
+
+Each tool call names its connection in `connection`, and a call that names
+none is answered with the names it may use. A closed connection is refused
+in the same words as one that does not exist, and so is a connection
+defined anywhere but your own connections.ini. On each, the agent may run
+read-only queries and billed work unless you deny them, and sees cell
+values only where both `--allow-content` and the connection's `allow` say
+so. See [Privacy mode](#privacy-mode).
 
 A project can name its usual connection in a `.gridpnt.ini` in its folder:
 
@@ -42,9 +47,8 @@ A project can name its usual connection in a `.gridpnt.ini` in its folder:
 connection = work
 ```
 
-It is the session's own connection, so it needs no entry of its own: a
-call that names no connection uses it, with the powers above. Without one,
-such a call is answered with the connections it may name.
+A call that names no connection then uses it, unless you closed it.
+Without one, such a call is answered with the connections it may name.
 
 `gridpnt install mcp-opencode` prints the same registration for OpenCode
 (`--run` merges it into `~/.config/opencode/opencode.json`), and

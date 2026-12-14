@@ -43,7 +43,7 @@ Every connection:
                      comments and database errors here; queries and spend are on by default
   --deny LIST        the powers on by default to keep from an agent here, the whole list:
                      queries (its own read-only queries), spend (operations that cost
-                     money), or none
+                     money), all (closes it to agents), or none
   --audit-statements placeholders|full
                      keep statements in the audit log with values as ? (default) or
                      whole; full is asked at a terminal with the name typed

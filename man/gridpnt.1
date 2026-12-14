@@ -277,10 +277,10 @@ Run a Model Context Protocol server on standard input and output, for an
 AI agent.
 With no
 .I target
-it serves every connection with an
-.B allow
-entry in your own
-.IR connections.ini ,
+it serves every connection in your own
+.I connections.ini
+not closed with
+.BR "deny = all" ,
 each call naming its connection, or the
 .B connection
 a

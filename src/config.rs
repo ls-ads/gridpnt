@@ -265,9 +265,16 @@ impl Powers {
         added.names()
     }
 
-    /// Read a denial, `queries spend` or `none`: content is off unless
-    /// allowed, so it is no power to deny (IFACE-040).
+    /// Read a denial, `queries spend`, `all` or `none`: content is off
+    /// unless allowed, so it is no power to deny (IFACE-040).
     pub fn parse_denial(text: &str) -> Result<Powers, String> {
+        if text.trim() == "all" {
+            return Ok(Powers {
+                queries: true,
+                spend: true,
+                ..Powers::default()
+            });
+        }
         let powers = Powers::parse(text)?;
         if powers.content {
             return Err("content cannot be denied: an agent gets it only where it is allowed".into());
@@ -288,8 +295,8 @@ impl Powers {
     }
 }
 
-/// A connection the person made reachable to an unpinned server, with
-/// what it allows and denies an agent.
+/// A connection in the person's own connections.ini, with what it allows
+/// and denies an agent.
 #[derive(Debug, Clone)]
 pub struct AgentEntry {
     pub name: String,
@@ -297,9 +304,17 @@ pub struct AgentEntry {
     pub deny: Powers,
 }
 
-/// Each connection with an `allow` or `deny` entry in `file`, the person's
-/// own connections.ini; `deny = none` is an entry that changes nothing
-/// else. A missing file has none (IFACE-039, IFACE-040).
+impl AgentEntry {
+    /// The person closed it to agents: every power on by default denied
+    /// and content not allowed (`deny = all`).
+    pub fn closed(&self) -> bool {
+        self.deny.queries && self.deny.spend && !self.allow.content
+    }
+}
+
+/// Every connection in `file`, the person's own connections.ini: each is
+/// the person's to give an agent, having made it at a terminal. A missing
+/// file has none (IFACE-039, IFACE-040).
 pub fn agent_entries(file: &Path) -> Result<Vec<AgentEntry>, String> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
@@ -308,7 +323,6 @@ pub fn agent_entries(file: &Path) -> Result<Vec<AgentEntry>, String> {
     };
     parse_ini(&text)
         .into_iter()
-        .filter(|section| section.get("allow").is_some() || section.get("deny").is_some())
         .map(|section| {
             let read = |key: &str, parse: fn(&str) -> Result<Powers, String>| {
                 section

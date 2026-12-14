@@ -73,20 +73,24 @@ impl Machine {
         Machine { home, own }
     }
 
-    /// The three connections most tests use: `shop` allows content and
-    /// queries, `notes` allows nothing, and `hidden` has no allowance.
+    /// The connections most tests use: `shop` allows content, `notes`
+    /// allows nothing more, `open` has no agent setting at all, and the
+    /// person closed `hidden` to agents with `deny = all`.
     fn three(test: &str) -> Machine {
         let machine = Machine::new(test, "");
         let file = |name: &str| machine.own.0.join(format!("{name}.db"));
         database(&file("shop"), "a shop row");
         database(&file("notes"), "a notes row");
+        database(&file("open"), "an open row");
         database(&file("hidden"), "a hidden row");
         let ini = format!(
             "[shop]\ntype = sqlite\npath = {}\nallow = content queries\n\n\
              [notes]\ntype = sqlite\npath = {}\nallow = none\n\n\
-             [hidden]\ntype = sqlite\npath = {}\n",
+             [open]\ntype = sqlite\npath = {}\n\n\
+             [hidden]\ntype = sqlite\npath = {}\ndeny = all\n",
             slash(&file("shop")),
             slash(&file("notes")),
+            slash(&file("open")),
             slash(&file("hidden"))
         );
         fs::write(machine.own.0.join("connections.ini"), ini).unwrap();
@@ -222,8 +226,13 @@ fn audit_log(folder: &Path) -> Option<PathBuf> {
 }
 
 #[test]
-fn a_connection_without_an_allowance_is_refused_as_one_that_does_not_exist() {
+fn a_closed_connection_is_refused_as_one_that_does_not_exist() {
     let machine = Machine::three("refused");
+    // A connection the person configured needs nothing more to be used.
+    let open = machine.call(&[], "run_query", json!({"connection": "open", "sql": QUERY}));
+    assert!(!is_error(&open), "{open}");
+    assert!(!text(&open).contains("an open row"), "{open}");
+
     let flags = ["--allow-content", "--allow-queries"];
     let hidden = machine.call(&flags, "list_catalog", json!({"connection": "hidden"}));
     let missing = machine.call(&flags, "list_catalog", json!({"connection": "nosuch"}));
@@ -250,13 +259,16 @@ fn a_connection_without_an_allowance_is_refused_as_one_that_does_not_exist() {
 }
 
 #[test]
-fn a_call_without_a_connection_asks_for_one_and_lists_only_the_allowed_names() {
+fn a_call_without_a_connection_asks_for_one_and_lists_only_the_names_it_may_use() {
     let machine = Machine::three("unnamed");
     let reply = machine.call(&["--allow-queries"], "status", json!({}));
     assert!(is_error(&reply), "{reply}");
     let sentence = text(&reply);
     assert!(sentence.contains("connection"), "{sentence}");
-    assert!(sentence.contains("shop") && sentence.contains("notes"), "{sentence}");
+    assert!(
+        sentence.contains("shop") && sentence.contains("notes") && sentence.contains("open"),
+        "{sentence}"
+    );
     assert!(
         !sentence.contains("hidden") && !sentence.contains("decoy"),
         "{sentence}"
@@ -268,7 +280,7 @@ fn a_call_without_a_connection_asks_for_one_and_lists_only_the_allowed_names() {
     let reply = machine.serve(&machine.home.0, &["mcp"], &[init]).remove(0);
     let instructions = reply.pointer("/result/instructions").and_then(Json::as_str).unwrap();
     assert!(
-        instructions.contains("shop") && instructions.contains("notes"),
+        instructions.contains("shop") && instructions.contains("notes") && instructions.contains("open"),
         "{instructions}"
     );
     assert!(
@@ -291,11 +303,16 @@ fn the_folders_project_file_names_the_default_connection() {
     assert!(!is_error(&reply), "{reply}");
     assert!(text(&reply).contains("a shop row"), "{reply}");
 
-    // The folder's own connection needs no entry: it gets the defaults, so
-    // its queries run and its cell values stay withheld (IFACE-040).
-    fs::write(project.0.join(".gridpnt.ini"), "connection = hidden\n").unwrap();
+    // A connection with no agent setting gets the defaults, so its queries
+    // run and its cell values stay withheld (IFACE-040).
+    fs::write(project.0.join(".gridpnt.ini"), "connection = open\n").unwrap();
     let reply = machine.call_in(&project.0, &["--allow-content"], "run_query", json!({"sql": QUERY}));
     assert!(!is_error(&reply), "{reply}");
+    assert!(!text(&reply).contains("an open row"), "{reply}");
+    // A connection the person closed stays closed as the default too.
+    fs::write(project.0.join(".gridpnt.ini"), "connection = hidden\n").unwrap();
+    let reply = machine.call_in(&project.0, &[], "run_query", json!({"sql": QUERY}));
+    assert!(is_error(&reply), "{reply}");
     assert!(!text(&reply).contains("a hidden row"), "{reply}");
     // A name it does not hold is still refused.
     let missing = machine.call_in(
@@ -308,12 +325,16 @@ fn the_folders_project_file_names_the_default_connection() {
 }
 
 #[test]
-fn with_no_connection_allowed_the_server_starts_and_every_tool_answers_one_sentence() {
+fn with_no_connection_open_the_server_starts_and_every_tool_answers_one_sentence() {
     let dir = Dir::new("none-db");
     database(&dir.0.join("only.db"), "a row");
+    // The only connection is closed to agents.
     let machine = Machine::new(
         "none",
-        &format!("[only]\ntype = sqlite\npath = {}\n", slash(&dir.0.join("only.db"))),
+        &format!(
+            "[only]\ntype = sqlite\npath = {}\ndeny = all\n",
+            slash(&dir.0.join("only.db"))
+        ),
     );
     let mut sentences = Vec::new();
     for (tool, arguments) in [
