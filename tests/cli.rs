@@ -97,7 +97,7 @@ fn usage_errors_exit_2_and_say_where_the_help_is() {
     assert!(text(&bare.stderr).contains("usage:"), "{}", text(&bare.stderr));
 
     for command in [
-        vec!["mcp"],
+        vec!["mcp", "a", "b"],
         vec!["view"],
         vec!["view", "a", "b"],
         vec!["send", "--bogus"],
@@ -723,7 +723,7 @@ fn a_usage_error_is_one_line_that_names_the_help() {
     let db = TempDb::new(0);
     let file = db.path.to_str().unwrap();
     for command in [
-        vec!["mcp"],
+        vec!["mcp", "a", "b"],
         vec!["view"],
         vec!["view", "a", "b"],
         vec!["send", "--bogus"],
@@ -739,7 +739,7 @@ fn a_usage_error_is_one_line_that_names_the_help() {
         vec!["config", "set", "x", "y"],
         vec!["status", "a", "b"],
         vec!["tools", "a", "b"],
-        vec!["install", "mcp-opencode"],
+        vec!["install", "mcp-opencode", "shop", "--scope", "user"],
         vec!["install", "mcp-nowhere", "shop"],
         vec!["lsp", "a", "b"],
         vec!["catalog"],

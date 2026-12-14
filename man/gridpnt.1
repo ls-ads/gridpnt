@@ -21,7 +21,7 @@ gridpnt \- one safe, fast door to every database
 .RI [ arguments ]
 .br
 .B gridpnt mcp
-.I target
+.RI [ target ]
 .RB [ \-\-allow\-content ]
 .RB [ \-\-allow\-queries ]
 .RB [ \-\-allow\-spend ]
@@ -265,9 +265,20 @@ are refused with the name that replaced them.
 Print the path of
 .IR connections.ini .
 .TP
-\fBgridpnt mcp\fR \fItarget\fR [\fB\-\-allow\-content\fR] [\fB\-\-allow\-queries\fR] [\fB\-\-allow\-spend\fR] [\fB\-\-budget\fR \fIsize\fR]
-Run a Model Context Protocol server for one connection or file on standard
-input and output, for an AI agent.
+\fBgridpnt mcp\fR [\fItarget\fR] [\fB\-\-allow\-content\fR] [\fB\-\-allow\-queries\fR] [\fB\-\-allow\-spend\fR] [\fB\-\-budget\fR \fIsize\fR]
+Run a Model Context Protocol server on standard input and output, for an
+AI agent.
+With no
+.I target
+it serves every connection with an
+.B allow
+entry in your own
+.IR connections.ini ,
+each call naming its connection, or the
+.B connection
+a
+.I .gridpnt.ini
+in its folder names; with one, it serves that connection or file alone.
 It is read-only even on a connection in write mode.
 The agent holds no power unless a flag grants it: content (cell values,
 comments and database errors), queries (its own read-only queries) or
@@ -330,15 +341,20 @@ is not an old name for it: in every datapnt tool,
 .B run
 means executing.
 .TP
-\fBgridpnt install\fR \fItarget connection\fR [\fB\-\-allow\fR \fIlist\fR] [\fB\-\-run\fR] [\fB\-\-json\fR]
+\fBgridpnt install\fR \fItarget\fR [\fIconnection\fR] [\fB\-\-allow\fR \fIlist\fR] [\fB\-\-scope\fR \fBuser\fR|\fBproject\fR] [\fB\-\-run\fR] [\fB\-\-json\fR]
 Print how to register
 .B gridpnt mcp
-.I connection
 with an agent harness,
 .B mcp\-claude\-code
 or
 .BR mcp\-opencode ,
-with and without powers. With
+with and without powers.
+With no
+.IR connection ,
+it is one registration for you, made once, serving every connection you
+allow an agent
+.RB ( \-\-scope\ project
+for the current folder alone); with one, the server is pinned to it. With
 .B \-\-allow
 it prints the launch flags and the allowance they need together.
 .B \-\-run

@@ -10,13 +10,13 @@ gridpnt CONNECTION
 gridpnt FILE
 gridpnt view TARGET
 gridpnt config [COMMAND] [ARGUMENTS]
-gridpnt mcp TARGET
+gridpnt mcp [TARGET]
 gridpnt lsp [TARGET]
 gridpnt send [--to TARGET] [FILE]
 gridpnt NOUN VERB TARGET [ARGUMENTS] [--json]
 gridpnt tools [TARGET] [--json]
 gridpnt status [TARGET] [--json]
-gridpnt install TARGET CONNECTION [--allow LIST] [--run] [--json]
+gridpnt install TARGET [CONNECTION] [--allow LIST] [--scope user|project] [--run] [--json]
 gridpnt help
 gridpnt --help
 gridpnt --version
@@ -143,13 +143,18 @@ Prints the path of `connections.ini`.
 
 ### `gridpnt mcp`
 
-`gridpnt mcp TARGET [--allow-content] [--allow-queries] [--allow-spend] [--budget SIZE]`
-runs a Model Context Protocol server for one connection or file on
-standard input and output, for an AI agent. It is read-only even on a
-connection in write mode. The agent holds no power unless a flag grants
+`gridpnt mcp [TARGET] [--allow-content] [--allow-queries] [--allow-spend] [--budget SIZE]`
+runs a Model Context Protocol server on standard input and output, for an
+AI agent. With no `TARGET` it serves every connection with an `allow` entry
+in your own connections.ini, each call naming its connection in
+`connection` (or the `connection = NAME` a `.gridpnt.ini` in its folder
+gives); any other name, existing or not, is refused in the same words. With
+a `TARGET` it serves that connection or file alone. It is read-only even on
+a connection in write mode. The agent holds no power unless a flag grants
 it, and a flag works only for a power the connection's `allow` setting
-allows; otherwise the server refuses to start, naming the flag and the
-file it read. `--budget SIZE` (`10GB`, `2GiB`, or bytes) is the most one
+allows: with a `TARGET`, the server otherwise refuses to start, naming the
+flag and the file it read; without one, each connection gets the powers
+both its `allow` and the flags hold. `--budget SIZE` (`10GB`, `2GiB`, or bytes) is the most one
 statement may bill where the database can say so in advance, which today
 is BigQuery: a statement over it never runs, confirmed or not, and
 BigQuery is given it as its own cap. For any other database it is a usage
@@ -231,16 +236,21 @@ not MCP tools: settling a proposal is yours alone.
 
 ### `gridpnt install`
 
-`gridpnt install TARGET CONNECTION` prints how to register
-`gridpnt mcp CONNECTION` with an agent harness: `mcp-claude-code` gives the
-`claude mcp add` command, `mcp-opencode` the block for `opencode.json`.
+`gridpnt install TARGET` prints how to register `gridpnt mcp` with an agent
+harness once, for you, so every session can use it: `mcp-claude-code`
+gives `claude mcp add --scope user gridpnt -- gridpnt mcp`, `mcp-opencode`
+the block for your own `opencode.json`. `--scope project` gives the form
+for the current folder instead. `gridpnt install TARGET CONNECTION` prints
+the registration of `gridpnt mcp CONNECTION`, pinned to it, for the
+project.
 With `--allow content,queries` (any of `content`, `queries` and `spend`) it
 prints both halves of the grant together: the launch flags, and the
 `gridpnt config set CONNECTION --allow ...` you run once at a terminal,
-typing the connection's name. It also shows the registration without
+typing the connection's name (once per connection, when it names none). It also shows the registration without
 powers. Nothing is registered unless you add `--run`, which runs
-`claude mcp add` or merges the server into `opencode.json` in the current
-folder; the allowance stays yours to give.
+`claude mcp add` or merges the server into `opencode.json` (yours, in
+`~/.config/opencode`, or the current folder's); the allowance stays yours
+to give.
 
 ### `gridpnt status`
 

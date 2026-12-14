@@ -1,5 +1,8 @@
-//! `gridpnt install TARGET CONNECTION`: how to register `gridpnt mcp` for
-//! one connection with an agent harness (IFACE-010, convention §4).
+//! `gridpnt install TARGET [CONNECTION]`: how to register `gridpnt mcp`
+//! with an agent harness (IFACE-010, convention §4). With no connection it
+//! is one registration for the person, serving every connection they
+//! allowed an agent, once per machine (IFACE-039); with one, the server is
+//! pinned to it, for that project.
 //!
 //! It prints the registration, with and without powers. With powers it
 //! prints both halves together: the launch flags, and the allowance in
@@ -15,8 +18,30 @@ use crate::config::Powers;
 
 pub const TARGETS: &[&str] = &["mcp-claude-code", "mcp-opencode"];
 
-/// The server's name in the harness: one per connection.
-fn server_name(connection: &str) -> String {
+/// Where a registration is made: for the person, on every project, or for
+/// the project folder alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    User,
+    Project,
+}
+
+impl Scope {
+    pub fn parse(word: &str) -> Result<Scope, String> {
+        match word {
+            "user" => Ok(Scope::User),
+            "project" => Ok(Scope::Project),
+            other => Err(format!("usage: --scope is user or project, not `{other}`")),
+        }
+    }
+}
+
+/// The server's name in the harness: `gridpnt` for the unpinned server,
+/// one per connection for a pinned one.
+fn server_name(connection: Option<&str>) -> String {
+    let Some(connection) = connection else {
+        return "gridpnt".into();
+    };
     let safe: String = connection
         .chars()
         .map(|c| {
@@ -30,31 +55,54 @@ fn server_name(connection: &str) -> String {
     format!("gridpnt-{safe}")
 }
 
-/// `gridpnt mcp CONNECTION` with the flags for `powers`.
-fn launch(connection: &str, powers: &Powers) -> Vec<String> {
-    let mut words = vec!["gridpnt".to_string(), "mcp".into(), connection.into()];
+/// `gridpnt mcp [CONNECTION]` with the flags for `powers`.
+fn launch(connection: Option<&str>, powers: &Powers) -> Vec<String> {
+    let mut words = vec!["gridpnt".to_string(), "mcp".into()];
+    words.extend(connection.map(str::to_string));
     words.extend(powers.names().iter().map(|name| format!("--allow-{name}")));
     words
 }
 
-fn registration(target: &str, connection: &str, powers: &Powers) -> Json {
+fn registration(target: &str, connection: Option<&str>, powers: &Powers, scope: Scope) -> Json {
     let name = server_name(connection);
+    // A pinned registration is the project's, as it always was; the
+    // unpinned one is the person's unless they ask for the project's.
+    let scope = if connection.is_some() { None } else { Some(scope) };
     match target {
         "mcp-claude-code" => {
-            let mut command = vec!["claude".to_string(), "mcp".into(), "add".into(), name, "--".into()];
+            let mut command = vec!["claude".to_string(), "mcp".into(), "add".into()];
+            let how = match scope {
+                Some(Scope::User) => {
+                    command.extend(["--scope".into(), "user".into()]);
+                    "run this once, anywhere: every session of yours can then use it"
+                }
+                Some(Scope::Project) => {
+                    command.extend(["--scope".into(), "project".into()]);
+                    "run this in the project folder"
+                }
+                None => "run this in the project folder",
+            };
+            command.extend([name, "--".into()]);
             command.extend(launch(connection, powers));
-            json!({ "how": "run this in the project folder", "command": command })
+            json!({ "how": how, "command": command })
         }
-        _ => json!({
-            "how": "merge into opencode.json in the project folder",
-            "config": { "mcp": { name: { "type": "local", "command": launch(connection, powers), "enabled": true } } },
-        }),
+        _ => {
+            let how = if scope == Some(Scope::User) {
+                "merge into opencode.json in your opencode config folder (~/.config/opencode): every session of yours can then use it"
+            } else {
+                "merge into opencode.json in the project folder"
+            };
+            json!({
+                "how": how,
+                "config": { "mcp": { name: { "type": "local", "command": launch(connection, powers), "enabled": true } } },
+            })
+        }
     }
 }
 
 /// What to run or add for `target`: the registration with the powers
 /// asked for, the allowance those need, and the registration without any.
-pub fn snippet(target: &str, connection: &str, powers: &Powers) -> Result<Json, String> {
+pub fn snippet(target: &str, connection: Option<&str>, powers: &Powers, scope: Scope) -> Result<Json, String> {
     if !TARGETS.contains(&target) {
         return Err(format!(
             "usage: there is no install target `{target}`; the targets are {}",
@@ -64,18 +112,25 @@ pub fn snippet(target: &str, connection: &str, powers: &Powers) -> Result<Json, 
     let mut out = json!({
         "target": target,
         "connection": connection,
-        "register": registration(target, connection, powers),
+        "register": registration(target, connection, powers, scope),
     });
     if powers.names().is_empty() {
         out["with_powers"] = json!(
             "install again with --allow content,queries,spend (or fewer) for the flags and the allowance they need"
         );
     } else {
+        let how = match connection {
+            Some(_) => "once, at a terminal: it asks you to type the connection's name, and --allow is the whole list",
+            None => {
+                "once per connection an agent may use, at a terminal: it asks you to type the connection's name, \
+                 and --allow is the whole list"
+            }
+        };
         out["allowance"] = json!({
-            "how": "once, at a terminal: it asks you to type the connection's name, and --allow is the whole list",
-            "command": ["gridpnt", "config", "set", connection, "--allow", powers.names().join(",")],
+            "how": how,
+            "command": ["gridpnt", "config", "set", connection.unwrap_or("NAME"), "--allow", powers.names().join(",")],
         });
-        out["without_powers"] = registration(target, connection, &Powers::default());
+        out["without_powers"] = registration(target, connection, &Powers::default(), scope);
     }
     Ok(out)
 }

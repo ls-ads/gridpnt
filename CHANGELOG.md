@@ -7,6 +7,15 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Register gridpnt once per machine** (IFACE-039): `gridpnt install
+  mcp-claude-code` with no connection registers `gridpnt mcp` for you
+  (`claude mcp add --scope user`), and every session can use it. Started
+  with no connection, `gridpnt mcp` serves each connection with an `allow`
+  entry in your own connections.ini; each call names its connection, which
+  gets the powers both its allowance and the launch flags hold, and a
+  `.gridpnt.ini` in the project folder may name the default. `gridpnt mcp
+  CONNECTION` still pins a server to one.
+
 - **`ssl_ca` and `tls_server_name` over HTTPS** (DB-039): every connection
   reached over HTTP now takes the CA file and certificate name the
   PostgreSQL, MySQL, SQL Server, Cassandra, MongoDB and Redis connections

@@ -12,6 +12,39 @@ use serde_json::{Value as Json, json};
 use crate::operations;
 use crate::privacy::{AgentSession, SafeError};
 
+mod sessions;
+pub use sessions::Sessions;
+
+/// What an MCP server serves: one pinned connection, or every connection
+/// the person allowed an agent, each call naming its own (IFACE-039).
+pub trait Served {
+    /// The session a call goes to, taking `connection` out of its
+    /// arguments where the server serves more than one; or the one
+    /// sentence the agent gets instead.
+    fn session_for(&mut self, args: &mut Json) -> Result<&mut AgentSession, String>;
+    /// What `initialize` and `server/discover` tell the agent.
+    fn instructions(&self) -> String;
+    /// The tools `tools/list` shows.
+    fn tools(&self) -> Vec<Json>;
+    /// Who the audit log says acted, from what the client calls itself.
+    fn set_actor(&mut self, actor: String);
+}
+
+impl Served for AgentSession {
+    fn session_for(&mut self, _: &mut Json) -> Result<&mut AgentSession, String> {
+        Ok(self)
+    }
+    fn instructions(&self) -> String {
+        instructions(self)
+    }
+    fn tools(&self) -> Vec<Json> {
+        listed_tools(self)
+    }
+    fn set_actor(&mut self, actor: String) {
+        AgentSession::set_actor(self, actor);
+    }
+}
+
 /// The versions a client asks for with `initialize` (convention 7.2).
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// What an unknown version falls back to (convention A7).
@@ -28,14 +61,14 @@ const LIST_TTL_MS: u64 = 3_600_000;
 const UNSUPPORTED_VERSION: i64 = -32022;
 
 /// Serve MCP requests on standard input/output until stdin reaches EOF.
-pub fn run(mut session: AgentSession) -> io::Result<()> {
+pub fn run(mut server: impl Served) -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    serve(&mut session, stdin.lock(), stdout.lock())
+    serve(&mut server, stdin.lock(), stdout.lock())
 }
 
 /// Serve MCP requests from `input` and write responses to `output`.
-pub fn serve(session: &mut AgentSession, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+pub fn serve(session: &mut impl Served, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     let mut line = String::new();
     loop {
         line.clear();
@@ -70,7 +103,7 @@ fn write_json(output: &mut impl Write, value: &Json) -> io::Result<()> {
 }
 
 /// Handle one JSON-RPC message. Returns `None` for notifications (no `id`).
-fn handle_request(session: &mut AgentSession, request: &Json) -> Option<Json> {
+fn handle_request(session: &mut impl Served, request: &Json) -> Option<Json> {
     let id = request.get("id").cloned();
     let Some(method) = request.get("method").and_then(Json::as_str) else {
         return id.map(|id| rpc_error(id, -32600, "invalid request: missing method"));
@@ -87,7 +120,7 @@ fn handle_request(session: &mut AgentSession, request: &Json) -> Option<Json> {
     match method {
         "initialize" => Some(rpc_ok(id, initialize(session, &params))),
         "ping" => Some(rpc_ok(id, json!({}))),
-        "tools/list" => Some(rpc_ok(id, json!({ "tools": listed_tools(session) }))),
+        "tools/list" => Some(rpc_ok(id, json!({ "tools": session.tools() }))),
         "tools/call" => Some(call_tool(session, id, &params)),
         _ => Some(rpc_error(id, -32601, &format!("method not found: {method}"))),
     }
@@ -95,7 +128,7 @@ fn handle_request(session: &mut AgentSession, request: &Json) -> Option<Json> {
 
 /// A request in a stateless version: it carries its version and client, and
 /// every result says it is complete and which server gave it.
-fn stateless(session: &mut AgentSession, id: Json, method: &str, version: &Json, params: &Json) -> Json {
+fn stateless(session: &mut impl Served, id: Json, method: &str, version: &Json, params: &Json) -> Json {
     if !version.as_str().is_some_and(|v| STATELESS_VERSIONS.contains(&v)) {
         return json!({
             "jsonrpc": "2.0",
@@ -119,7 +152,7 @@ fn stateless(session: &mut AgentSession, id: Json, method: &str, version: &Json,
             json!({
                 "supportedVersions": STATELESS_VERSIONS,
                 "capabilities": { "tools": { "listChanged": false } },
-                "instructions": instructions(session),
+                "instructions": session.instructions(),
                 "ttlMs": LIST_TTL_MS,
                 "cacheScope": "public"
             }),
@@ -127,7 +160,7 @@ fn stateless(session: &mut AgentSession, id: Json, method: &str, version: &Json,
         "ping" => rpc_ok(id, json!({})),
         "tools/list" => rpc_ok(
             id,
-            json!({ "tools": listed_tools(session), "ttlMs": LIST_TTL_MS, "cacheScope": "private" }),
+            json!({ "tools": session.tools(), "ttlMs": LIST_TTL_MS, "cacheScope": "private" }),
         ),
         "tools/call" => call_tool(session, id, params),
         _ => return rpc_error(id, -32601, &format!("method not found: {method}")),
@@ -143,7 +176,7 @@ fn server_info() -> Json {
     json!({ "name": "gridpnt", "version": env!("CARGO_PKG_VERSION") })
 }
 
-fn initialize(session: &mut AgentSession, params: &Json) -> Json {
+fn initialize(session: &mut impl Served, params: &Json) -> Json {
     // The audit log names the client by what it calls itself (A10).
     let client = params.pointer("/clientInfo/name").and_then(Json::as_str);
     session.set_actor(crate::audit::mcp_actor(client));
@@ -158,7 +191,7 @@ fn initialize(session: &mut AgentSession, params: &Json) -> Json {
             "tools": {}
         },
         "serverInfo": server_info(),
-        "instructions": instructions(session)
+        "instructions": session.instructions()
     })
 }
 
@@ -188,11 +221,11 @@ fn instructions(session: &AgentSession) -> String {
     )
 }
 
-fn call_tool(session: &mut AgentSession, id: Json, params: &Json) -> Json {
+fn call_tool(server: &mut impl Served, id: Json, params: &Json) -> Json {
     let Some(name) = params.get("name").and_then(Json::as_str) else {
         return rpc_error(id, -32602, "missing tool name");
     };
-    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let mut args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     if !args.is_object() {
         return rpc_error(id, -32602, "tool arguments must be a JSON object");
     }
@@ -204,14 +237,13 @@ fn call_tool(session: &mut AgentSession, id: Json, params: &Json) -> Json {
         return rpc_error(id, -32602, &message);
     };
 
+    let answer = |sentence: &str| json!({ "content": [{ "type": "text", "text": sentence }], "isError": true });
+    let session = match server.session_for(&mut args) {
+        Ok(session) => session,
+        Err(sentence) => return rpc_ok(id, answer(&sentence)),
+    };
     if let Some(sentence) = session.stopped_by() {
-        return rpc_ok(
-            id,
-            json!({
-                "content": [{ "type": "text", "text": sentence }],
-                "isError": true
-            }),
-        );
+        return rpc_ok(id, answer(sentence));
     }
     let outcome = operations::check_arguments(op, &args)
         .and_then(|()| operations::run(session, op, &args))

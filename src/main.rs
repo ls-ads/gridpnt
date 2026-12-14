@@ -110,16 +110,21 @@ Keys:
   q                   quit";
 
 const INSTALL_USAGE: &str = "\
-usage: gridpnt install TARGET CONNECTION [--allow LIST] [--run] [--json]
+usage: gridpnt install TARGET [CONNECTION] [--allow LIST] [--scope user|project] [--run] [--json]
 
-Print how to register `gridpnt mcp CONNECTION` with an agent harness, with
-and without powers. TARGET is mcp-claude-code or mcp-opencode.
+Print how to register gridpnt's MCP server with an agent harness, with and
+without powers. TARGET is mcp-claude-code or mcp-opencode. With no
+CONNECTION it is one registration for you, made once, that serves every
+connection you allow an agent; with one, `gridpnt mcp CONNECTION` for this
+project alone.
 
   --allow LIST  the powers to grant, from content, queries and spend: prints
                 the launch flags and the allowance they need, together
+  --scope S     with no CONNECTION: user (the default, every session of
+                yours) or project (this folder alone)
   --run         register it: runs `claude mcp add`, or merges the server into
-                opencode.json in this folder; the allowance stays yours to
-                give, at a terminal
+                opencode.json (yours, or this folder's); the allowance stays
+                yours to give, at a terminal
   --json        print the snippet as JSON";
 
 const STATUS_USAGE: &str = "\
@@ -144,11 +149,14 @@ Open a connection or a file in the grid. Use it for a connection whose name
 is also a command word.";
 
 const MCP_USAGE: &str = "\
-usage: gridpnt mcp <connection|file> [--allow-content] [--allow-queries] [--allow-spend] [--budget SIZE]
+usage: gridpnt mcp [<connection|file>] [--allow-content] [--allow-queries] [--allow-spend] [--budget SIZE]
 
-Run a Model Context Protocol server on standard input and output for one
-connection or file. It is read-only, and the agent holds no power unless a
-flag grants it:
+Run a Model Context Protocol server on standard input and output. With no
+connection it serves every connection with an `allow` entry in your own
+connections.ini, and each call names its connection; a `.gridpnt.ini` in the
+folder it starts in may set `connection = NAME` as the default. With one, it
+serves that connection or file alone. It is read-only, and the agent holds
+no power unless a flag grants it:
 
   --allow-content    cell values, catalog comments and database errors
   --allow-queries    its own read-only queries (run_query)
@@ -158,7 +166,9 @@ flag grants it:
 
 Each flag needs the same power allowed for the connection first, with
 `gridpnt config set NAME --allow LIST`, in the connections.ini of the folder
-the operating system gives as yours; otherwise the server refuses to start.";
+the operating system gives as yours. For one connection, the server refuses
+to start otherwise; serving every connection, each gets the powers both its
+allowance and the flags hold.";
 
 const LSP_USAGE: &str = "\
 usage: gridpnt lsp [<connection|file>]
@@ -368,16 +378,21 @@ fn operations_help() -> String {
 fn install(args: &[String]) -> Result<ExitCode, Failure> {
     let usage = || {
         Failure::Usage(
-            "usage: gridpnt install TARGET CONNECTION [--allow LIST] [--run] [--json]; see gridpnt install --help"
+            "usage: gridpnt install TARGET [CONNECTION] [--allow LIST] [--scope user|project] [--run] [--json]; \
+             see gridpnt install --help"
                 .into(),
         )
     };
     let mut words = Vec::new();
     let (mut json_out, mut run, mut powers) = (false, false, config::Powers::default());
+    let mut scope = None;
     let mut rest = args.iter();
     while let Some(word) = rest.next() {
         match word.as_str() {
             "--json" => json_out = true,
+            "--scope" => {
+                scope = Some(gridpnt::install::Scope::parse(rest.next().ok_or_else(usage)?).map_err(Failure::Usage)?)
+            }
             "--run" => run = true,
             "--allow" => {
                 powers = config::Powers::parse(rest.next().ok_or_else(usage)?)
@@ -391,17 +406,38 @@ fn install(args: &[String]) -> Result<ExitCode, Failure> {
             word => words.push(word),
         }
     }
-    let [target, connection] = words[..] else {
-        return Err(usage());
+    let (target, connection) = match words[..] {
+        [target] => (target, None),
+        [target, connection] => (target, Some(connection)),
+        _ => return Err(usage()),
     };
-    let snippet = gridpnt::install::snippet(target, connection, &powers)?;
+    // A pinned registration is the project's; `--scope` is for the
+    // unpinned one, which is the person's unless they say otherwise.
+    if connection.is_some() && scope.is_some() {
+        return Err(usage());
+    }
+    let scope = scope.unwrap_or(gridpnt::install::Scope::User);
+    let snippet = gridpnt::install::snippet(target, connection, &powers, scope)?;
     if run {
-        let folder = std::env::current_dir().map_err(|e| e.to_string())?;
+        let folder = if connection.is_none() && scope == gridpnt::install::Scope::User && target == "mcp-opencode" {
+            // opencode reads the person's own servers from its config folder.
+            let folder = config::home_dir()
+                .ok_or("the system reports no home folder for opencode's config")?
+                .join(".config")
+                .join("opencode");
+            std::fs::create_dir_all(&folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
+            folder
+        } else {
+            std::env::current_dir().map_err(|e| e.to_string())?
+        };
         let done = gridpnt::install::run(&snippet, &folder)?;
         if json_out {
             println!("{done}");
         } else {
-            println!("registered {connection} with {target}");
+            println!(
+                "registered {} with {target}",
+                connection.unwrap_or("gridpnt for every allowed connection")
+            );
             if let Some(allowance) = done.get("allowance") {
                 let command: Vec<&str> = allowance["command"]
                     .as_array()
@@ -894,7 +930,7 @@ fn open(connection: Connection, allow_write: bool) -> Result<Opened, String> {
 /// `gridpnt mcp <target> [--allow-content] [--allow-queries] [--allow-spend]`:
 /// run an MCP server on stdio for one connection or file.
 fn serve_mcp(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: gridpnt mcp <connection|file> [--allow-content] [--allow-queries] [--allow-spend] \
+    const USAGE: &str = "usage: gridpnt mcp [<connection|file>] [--allow-content] [--allow-queries] [--allow-spend] \
                          [--budget SIZE]; see gridpnt mcp --help";
     let mut target = None;
     let mut asked = config::Powers::default();
@@ -908,9 +944,62 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
             _ => return Err(USAGE.into()),
         }
     }
-    let target = target.ok_or(USAGE)?;
+    let session = match target {
+        Some(target) => agent_session(target, &asked, budget, false)?,
+        None => return mcp::run(unpinned(asked, budget)?).map_err(|e| e.to_string()),
+    };
+    mcp::run(session).map_err(|e| e.to_string())
+}
+
+/// `gridpnt mcp` with no connection: every connection with an `allow`
+/// entry in the person's own connections.ini, each call naming its own,
+/// granted what its allowance and the launch flags both hold (IFACE-039).
+fn unpinned(ceiling: config::Powers, budget: Option<u64>) -> Result<mcp::Sessions, String> {
+    let allowances = match config::own_connections_file() {
+        Ok(own) => config::agent_allowances(&own)?,
+        // No folder of the person's: nothing is open to an agent, which
+        // every tool says (convention A17).
+        Err(_) => Vec::new(),
+    };
+    let names: Vec<String> = allowances.iter().map(|(name, _)| name.clone()).collect();
+    // Every connection served comes from the person's own file, so its home
+    // files and catalog cache come from the folders the system reports.
+    if !names.is_empty() {
+        config::pin_os_home()?;
+        config::pin_os_cache();
+    }
+    let network = match config::own_connections_file().and_then(|own| config::load_connections_from(&own)) {
+        Ok(connections) => connections
+            .iter()
+            .filter(|c| names.contains(&c.name))
+            .any(|c| reaches_network(&c.kind)),
+        Err(_) => true,
+    };
+    let default = config::project_connection(&std::env::current_dir().map_err(|e| e.to_string())?);
+    let open = move |name: &str| {
+        let allowed = allowances
+            .iter()
+            .find(|(each, _)| each == name)
+            .map(|(_, allow)| *allow)
+            .unwrap_or_default();
+        agent_session(name, &ceiling.within(&allowed), budget, true)
+    };
+    Ok(mcp::Sessions::new(names, default, ceiling, network, Box::new(open)))
+}
+
+/// The agent's session on `target` with the powers `asked`, opened as
+/// `gridpnt mcp TARGET` opens it. `own_only`: `target` is read from the
+/// person's own connections.ini whatever is asked, as an unpinned server's
+/// connections always are.
+fn agent_session(
+    target: &str,
+    asked: &config::Powers,
+    budget: Option<u64>,
+    own_only: bool,
+) -> Result<AgentSession, String> {
+    let asked = *asked;
     let load = || -> Result<config::Connection, String> {
-        if asked.names().is_empty() {
+        if asked.names().is_empty() && !own_only {
             return resolve(target);
         }
         // A power is granted to a connection as the person's own file
@@ -940,13 +1029,11 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
         // and every tool answers with the one sentence naming the command
         // to run, which the agent can pass on (convention A17).
         Err(error) => match config::replaced_setting_in_connections() {
-            Some(sentence) => {
-                return mcp::run(AgentSession::stopped(target.to_string(), sentence)).map_err(|e| e.to_string());
-            }
+            Some(sentence) => return Ok(AgentSession::stopped(target.to_string(), sentence)),
             None => return Err(error),
         },
     };
-    if config::allowed(&connection) {
+    if config::allowed(&connection) || own_only {
         // An allowed connection's `~/` paths and default credential files
         // come from the home folder the operating system reports, not the
         // HOME a project's MCP configuration may have set; the definition
@@ -959,7 +1046,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     // An allowance is bound to the database the definition names, so a
     // target the environment would fill in is refused (IFACE-009, IFACE-023).
     config::refuse_unbound_target(&connection)?;
-    if config::allowed(&connection) {
+    if config::allowed(&connection) || own_only {
         // Its traffic goes through the proxy its definition names, or none:
         // never one a project's MCP configuration names in HTTPS_PROXY and
         // the like, which would see where every request goes (IFACE-023).
@@ -982,7 +1069,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     // which is where a connection comes from once any power is asked;
     // without one, the definition may be any file the environment names.
     let billed = match opened.billed {
-        config::Billed::Off if granted.names().is_empty() => config::Billed::Unset,
+        config::Billed::Off if granted.names().is_empty() && !own_only => config::Billed::Unset,
         billed => billed,
     };
     refuse_unheld_budget(budget, opened.backend.as_ref(), &opened.name, kind)?;
@@ -1001,7 +1088,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     .with_spend(granted.spend)
     .with_billed(billed)
     .with_budget(budget);
-    mcp::run(session).map_err(|e| e.to_string())
+    Ok(session)
 }
 
 /// Whether a connection reaches its database over a network: everything

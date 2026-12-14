@@ -84,13 +84,13 @@ gridpnt lsp work      # documents use work unless they choose another
 ## For agents
 
 ```sh
-gridpnt install mcp-claude-code work    # prints the registration and the allowance to add
+gridpnt install mcp-claude-code --allow content,queries --run   # once per machine
 ```
 
+One registration serves every session, each call naming its connection.
 An agent with no powers gets the catalog, profiling, proposals and the
-shape of each result. Each power is allowed for the connection with
-`gridpnt config set NAME --allow ...` and granted with a flag on
-`gridpnt mcp`:
+shape of each result. Each power is allowed per connection with
+`gridpnt config set NAME --allow ...`, within the flags on `gridpnt mcp`:
 
 - content: up to 200 rows of each result, comments and errors (`--allow-content`)
 - queries: run read-only queries (`--allow-queries`)

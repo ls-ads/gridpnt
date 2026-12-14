@@ -264,6 +264,49 @@ impl Powers {
         };
         added.names()
     }
+
+    /// The powers both `self` and `other` hold: what an unpinned server
+    /// grants on a connection, its flags being the ceiling (IFACE-039).
+    pub fn within(&self, other: &Powers) -> Powers {
+        Powers {
+            content: self.content && other.content,
+            queries: self.queries && other.queries,
+            spend: self.spend && other.spend,
+        }
+    }
+}
+
+/// Each connection with an `allow` entry in `file`, the person's own
+/// connections.ini, and what it allows; `allow = none` is an entry that
+/// allows nothing. A missing file has none (IFACE-039).
+pub fn agent_allowances(file: &Path) -> Result<Vec<(String, Powers)>, String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+    };
+    parse_ini(&text)
+        .into_iter()
+        .filter_map(|section| {
+            let allow = section.get("allow")?;
+            Some(
+                Powers::parse(allow)
+                    .map(|powers| (section.name.clone(), powers))
+                    .map_err(|e| format!("{}: [{}] allow: {e}", file.display(), section.name)),
+            )
+        })
+        .collect()
+}
+
+/// The connection `.gridpnt.ini` in `folder` names with `connection = NAME`,
+/// the default for an unpinned server's calls that name none. It only
+/// chooses among the connections the person allowed (IFACE-039).
+pub fn project_connection(folder: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(folder.join(".gridpnt.ini")).ok()?;
+    text.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "connection" && !value.trim().is_empty()).then(|| value.trim().to_string())
+    })
 }
 
 /// What `asked` gets on connection `name`: all of it if `file`, the

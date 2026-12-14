@@ -1,17 +1,57 @@
 # AI agents
 
-`gridpnt mcp TARGET` runs a Model Context Protocol (MCP) server for one
-connection or file. Through it, an agent such as Claude Code or OpenCode
-can explore the catalog, profile tables, check keys and duplicates, run
-read-only queries, and propose statements for you to review. It never gets
-raw access to the database: every request goes through the same
+`gridpnt mcp` runs a Model Context Protocol (MCP) server. Through it, an
+agent such as Claude Code or OpenCode can explore the catalog, profile
+tables, check keys and duplicates, run read-only queries, and propose
+statements for you to review. It never gets raw access to the database:
+every request goes through the same
 [read-only check](safety.md#the-read-only-check) as yours, and through
 [privacy mode](#privacy-mode).
 
 ## Set it up
 
-Most MCP clients take a block like this one, naming the connection to
-open:
+Register gridpnt once, for yourself, and every session on this machine can
+use it, in any project:
+
+```sh
+gridpnt install mcp-claude-code --allow content,queries --run
+```
+
+That runs `claude mcp add --scope user gridpnt -- gridpnt mcp
+--allow-content --allow-queries`, and prints what is still yours to do:
+allow each connection an agent may use, once, at a terminal:
+
+```sh
+gridpnt config set work --allow content,queries
+gridpnt config set shop --allow none
+```
+
+Started with no connection, the server serves every connection with an
+`allow` entry in your own connections.ini, and nothing else. Each tool call
+names its connection in `connection`; a connection with no `allow` entry is
+refused in the same words as one that does not exist, so an agent learns
+nothing about it. Each connection gets the powers both its `allow` and the
+launch flags hold: the flags are the most any connection gets, and
+`allow = none` gives the agent the catalog, profiling and proposal tools
+only. See [Privacy mode](#privacy-mode).
+
+A project can name its usual connection in a `.gridpnt.ini` in its folder:
+
+```ini
+connection = work
+```
+
+A call that names no connection then uses it, if you allowed it. Without
+one, such a call is answered with the connections it may name.
+
+`gridpnt install mcp-opencode` prints the same registration for OpenCode
+(`--run` merges it into `~/.config/opencode/opencode.json`), and
+`--scope project` makes either one for the current folder alone.
+
+### One connection
+
+`gridpnt mcp work` still serves one connection or file alone, pinned to it.
+Most MCP clients take a block like this one:
 
 ```json
 {
@@ -24,25 +64,18 @@ open:
 }
 ```
 
-Leave out `--allow-queries` to give the agent the catalog, profiling and
-proposal tools only. Each `--allow-` flag needs the same power allowed for
-the connection first; see [Privacy mode](#privacy-mode).
-
-With Claude Code you can add it from the command line instead:
-
-```sh
-claude mcp add gridpnt -- gridpnt mcp work --allow-queries
-```
-
-One server serves one connection, so add one entry, under its own name, for
-each connection an agent may use.
+Each `--allow-` flag needs the same power allowed for the connection first,
+or the server refuses to start. `gridpnt install mcp-claude-code work`
+prints the `claude mcp add` line for it.
 
 The client starts the server, so the credentials gridpnt borrows must be
 visible from there: environment variables set where the client runs, or
 the files and command-line sign-ins in your home folder (for a connection
-that allows a power, the home folder your operating system reports). The connection
-opens when the server starts; if it cannot, the server stops with the
-error and status 1.
+that allows a power, the home folder your operating system reports). A
+pinned connection opens when the server starts; if it cannot, the server
+stops with the error and status 1. Serving every connection, each opens the
+first time a call names it, and a connection that cannot open answers that
+call with the error.
 
 ## Tools
 
