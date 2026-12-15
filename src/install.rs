@@ -340,10 +340,13 @@ impl ClaudeConfig {
     }
 }
 
-/// A folder as Claude Code keys it: forward slashes, no trailing slash,
-/// and on Windows without regard to case.
+/// A folder as Claude Code keys it, made comparable: resolved where it
+/// exists (macOS's /var is /private/var), forward slashes, no trailing
+/// slash, and on Windows without regard to case or the \\?\ prefix.
 fn same_folder_key(folder: &Path) -> String {
-    let key = folder.to_string_lossy().replace('\\', "/");
+    let resolved = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let key = resolved.to_string_lossy().replace('\\', "/");
+    let key = key.strip_prefix("//?/").unwrap_or(&key);
     let key = key.trim_end_matches('/');
     if cfg!(windows) {
         key.to_lowercase()
