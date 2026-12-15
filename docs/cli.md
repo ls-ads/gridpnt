@@ -16,7 +16,7 @@ gridpnt send [--to TARGET] [FILE]
 gridpnt NOUN VERB TARGET [ARGUMENTS] [--json]
 gridpnt tools [TARGET] [--json]
 gridpnt status [TARGET] [--json]
-gridpnt install TARGET [CONNECTION] [--allow LIST] [--scope user|project] [--run] [--json]
+gridpnt install TARGET [CONNECTION] [--scope user|project] [LAUNCH FLAGS] [--run] [--replace] [--json]
 gridpnt help
 gridpnt --help
 gridpnt --version
@@ -245,15 +245,22 @@ gives `claude mcp add --scope user gridpnt -- gridpnt mcp`, `mcp-opencode`
 the block for your own `opencode.json`. `--scope project` gives the form
 for the current folder instead. `gridpnt install TARGET CONNECTION` prints
 the registration of `gridpnt mcp CONNECTION`, pinned to it, for the
-project.
-With `--allow content` it prints both halves of the grant together (queries
-and spend are on by default, so naming them adds nothing): the launch flags, and the
-`gridpnt config set CONNECTION --allow ...` you run once at a terminal,
-typing the connection's name (once per connection, when it names none). It also shows the registration without
-powers. Nothing is registered unless you add `--run`, which runs
-`claude mcp add` or merges the server into `opencode.json` (yours, in
-`~/.config/opencode`, or the current folder's); the allowance stays yours
-to give.
+project. The launch flags are spelled as `gridpnt mcp` spells them and go
+into the line unchanged: `--allow-content`, `--deny-queries`,
+`--deny-spend` and `--budget SIZE`.
+With `--allow-content` it also prints the
+`gridpnt config set CONNECTION --allow content` you run once at a terminal,
+typing the connection's name (once per connection, when it names none);
+install never runs it. Nothing is registered unless you add `--run`, which
+runs exactly the printed line (`claude mcp add`, or a merge into
+`opencode.json`, yours in `~/.config/opencode` or the current folder's) and
+says in one sentence what it registered and at which scope. If `claude`
+cannot be started it says so, prints the line and fails. A registration of
+the same name at that scope, read from Claude Code's own files, is left
+alone when it is the same; a different one is shown beside the new one and
+refused unless `--replace`, which removes it and adds the new one at that
+scope only. An entry in a scope that takes precedence in the current folder
+is named and left alone.
 
 ### `gridpnt status`
 

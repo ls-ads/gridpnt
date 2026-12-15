@@ -35,6 +35,9 @@ const CONFIG_PATHS: &[&str] = &[
     "PGPASSFILE",
     "MYSQL_CNF",
     "SNOWFLAKE_HOME",
+    // Claude Code's own config folder: unset, a stand-in `claude` and
+    // gridpnt both find `.claude.json` in the test's own home.
+    "CLAUDE_CONFIG_DIR",
 ];
 
 pub struct Isolated {

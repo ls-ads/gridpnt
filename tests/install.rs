@@ -66,19 +66,9 @@ fn install_prints_both_halves_of_a_grant_and_registers_only_with_run() {
         granted["allowance"]["command"],
         json!(["gridpnt", "config", "set", "warehouse", "--allow", "content"])
     );
-    assert_eq!(
-        granted["without_powers"]["command"],
-        json!([
-            "claude",
-            "mcp",
-            "add",
-            "gridpnt-warehouse",
-            "--",
-            "gridpnt",
-            "mcp",
-            "warehouse"
-        ])
-    );
+    // One line and the allowance: no second registration beside it
+    // (IFACE-041).
+    assert!(granted.get("without_powers").is_none(), "{granted}");
 
     let plain = json_out(&gridpnt(&dir, &["install", "mcp-opencode", "warehouse", "--json"]));
     assert!(plain.get("allowance").is_none());
@@ -166,7 +156,7 @@ fn install_run_registers_with_claude_through_a_stand_in() {
             "--json",
         ],
     ));
-    assert_eq!(done["registered"], "warehouse");
+    assert_eq!(done["registered"], "gridpnt-warehouse");
     assert_eq!(done["target"], "mcp-claude-code");
     assert_eq!(
         dir.calls("claude"),
@@ -258,7 +248,7 @@ fn claude_code_is_registered_through_claude_mcp_add_only_with_run() {
             "--allow-content"
         ]
     );
-    assert_eq!(done["registered"], "warehouse");
+    assert_eq!(done["registered"], "gridpnt-warehouse");
     assert_eq!(
         done["allowance"]["command"],
         json!(["gridpnt", "config", "set", "warehouse", "--allow", "content"])

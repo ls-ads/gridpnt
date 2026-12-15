@@ -285,6 +285,17 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **One install command, the same in every datapnt tool** (IFACE-041):
+  `gridpnt install mcp-claude-code` takes the launch flags as `gridpnt mcp`
+  spells them (`--allow-content`, `--deny-queries`, `--deny-spend`,
+  `--budget SIZE`) and puts them in the line unchanged; `--allow LIST`
+  still works. Without `--run` it prints the line, and the content
+  allowance when asked for, and nothing else. `--run` runs exactly that
+  line and says what it registered and at which scope. An identical
+  registration is left alone; a different one is refused unless
+  `--replace`; an entry that takes precedence in the current folder is
+  named. The registration without powers is no longer printed beside it.
+
 - **An agent starts with queries and spending on** (IFACE-040): on a
   connection in your own connections.ini, or a file, `gridpnt mcp` lets an
   agent run read-only queries and billed work (each still with

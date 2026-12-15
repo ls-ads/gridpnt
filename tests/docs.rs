@@ -534,6 +534,8 @@ fn documented_flags_are_ones_gridpnt_accepts() {
     // ...and denies each power on by default by another (IFACE-040), and
     // `install` takes `--scope` (IFACE-039).
     accepted.extend(["deny-queries", "deny-spend", "scope"].map(String::from));
+    // `install` takes the launch flags and `--replace` (IFACE-041).
+    accepted.insert("replace".into());
     // Every operation takes its parameters as flags, and `--json`.
     accepted.extend(
         gridpnt::operations::OPERATIONS

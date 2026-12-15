@@ -56,10 +56,17 @@ gridpnt \- one safe, fast door to every database
 .RB [ \-\-json ]
 .br
 .B gridpnt install
-.I target connection
-.RB [ \-\-allow
-.IR list ]
+.I target
+.RI [ connection ]
+.RB [ \-\-scope
+.BR user | project ]
+.RB [ \-\-allow\-content ]
+.RB [ \-\-deny\-queries ]
+.RB [ \-\-deny\-spend ]
+.RB [ \-\-budget
+.IR size ]
 .RB [ \-\-run ]
+.RB [ \-\-replace ]
 .RB [ \-\-json ]
 .br
 .B gridpnt help
@@ -362,24 +369,30 @@ is not an old name for it: in every datapnt tool,
 .B run
 means executing.
 .TP
-\fBgridpnt install\fR \fItarget\fR [\fIconnection\fR] [\fB\-\-allow\fR \fIlist\fR] [\fB\-\-scope\fR \fBuser\fR|\fBproject\fR] [\fB\-\-run\fR] [\fB\-\-json\fR]
+\fBgridpnt install\fR \fItarget\fR [\fIconnection\fR] [\fB\-\-scope\fR \fBuser\fR|\fBproject\fR] [\fIlaunch flags\fR] [\fB\-\-run\fR] [\fB\-\-replace\fR] [\fB\-\-json\fR]
 Print how to register
 .B gridpnt mcp
 with an agent harness,
 .B mcp\-claude\-code
 or
-.BR mcp\-opencode ,
-with and without powers.
+.BR mcp\-opencode .
 With no
 .IR connection ,
 it is one registration for you, made once, serving every connection you
-allow an agent
+set up
 .RB ( \-\-scope\ project
-for the current folder alone); with one, the server is pinned to it. With
-.B \-\-allow
-it prints the launch flags and the allowance they need together.
+for the current folder alone); with one, the server is pinned to it. The
+launch flags are spelled as
+.B gridpnt mcp
+spells them and go into the line unchanged.
+.B \-\-allow\-content
+also prints the allowance you run once per connection at a terminal;
+install never runs it.
 .B \-\-run
-registers it; the allowance stays yours to give at a terminal.
+runs exactly the printed line and says what it registered and at which
+scope. A registration already there that is the same is left alone; a
+different one is refused unless
+.BR \-\-replace .
 .TP
 \fBgridpnt status\fR [\fItarget\fR]
 Say where a connection stands, or every connection without

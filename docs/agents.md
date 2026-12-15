@@ -17,9 +17,18 @@ use it, in any project:
 gridpnt install mcp-claude-code --run
 ```
 
-That runs `claude mcp add --scope user gridpnt -- gridpnt mcp`. Add
-`--allow content` to it to let agents see cell values where you allow
-that too, once per connection, at a terminal:
+That runs `claude mcp add --scope user gridpnt -- gridpnt mcp` and says
+what it registered. Without `--run` it only prints the line. It takes the
+launch flags as `gridpnt mcp` spells them (`--allow-content`,
+`--deny-queries`, `--deny-spend`, `--budget SIZE`) and puts them in the
+line unchanged. If gridpnt is registered already, the same registration
+is left as it is; a different one is shown beside the new one and refused
+unless you add `--replace`; and an entry in this folder that would take
+precedence over the new one is named and left alone.
+
+`--allow-content` lets agents see cell values where you allow that too,
+once per connection, at a terminal; install prints that line and never
+runs it:
 
 ```sh
 gridpnt config set work --allow content
