@@ -286,15 +286,19 @@ This project follows [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **One install command, the same in every datapnt tool** (IFACE-041):
-  `gridpnt install mcp-claude-code` takes the launch flags as `gridpnt mcp`
-  spells them (`--allow-content`, `--deny-queries`, `--deny-spend`,
-  `--budget SIZE`) and puts them in the line unchanged; `--allow LIST`
-  still works. Without `--run` it prints the line, and the content
-  allowance when asked for, and nothing else. `--run` runs exactly that
-  line and says what it registered and at which scope. An identical
-  registration is left alone; a different one is refused unless
-  `--replace`; an entry that takes precedence in the current folder is
-  named. The registration without powers is no longer printed beside it.
+  `gridpnt install mcp-claude-code` now registers, running the
+  `claude mcp add` line and saying in one sentence what it registered and
+  at which scope; `--print` shows what it would do and changes nothing.
+  `--run` is gone, refused like any unknown flag. Launch flags are spelled
+  as `gridpnt mcp` spells them (`--allow-content`, `--deny-queries`,
+  `--deny-spend`, `--budget SIZE`); `--allow LIST` still works. The content
+  allowance is printed for you and never run. An identical registration is
+  left alone; a different one is refused unless `--replace`; an entry that
+  takes precedence in the current folder is named. A connection registers
+  for the current folder at project scope. Plain output puts every line to
+  paste on its own and the rest after `#`; `--json` has the family's
+  fields (`target`, `scope`, `line`, `command`, `allowance`, `status`,
+  `existing`, `said`).
 
 - **An agent starts with queries and spending on** (IFACE-040): on a
   connection in your own connections.ini, or a file, `gridpnt mcp` lets an

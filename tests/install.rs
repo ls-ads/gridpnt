@@ -35,7 +35,7 @@ fn json_out(out: &std::process::Output) -> Json {
 }
 
 #[test]
-fn install_prints_both_halves_of_a_grant_and_registers_only_with_run() {
+fn install_prints_both_halves_of_a_grant_and_print_registers_nothing() {
     let dir = Isolated::new("install");
     let granted = json_out(&gridpnt(
         &dir,
@@ -45,15 +45,18 @@ fn install_prints_both_halves_of_a_grant_and_registers_only_with_run() {
             "warehouse",
             "--allow",
             "content,queries",
+            "--print",
             "--json",
         ],
     ));
     assert_eq!(
-        granted["register"]["command"],
+        granted["command"],
         json!([
             "claude",
             "mcp",
             "add",
+            "--scope",
+            "project",
             "gridpnt-warehouse",
             "--",
             "gridpnt",
@@ -62,25 +65,25 @@ fn install_prints_both_halves_of_a_grant_and_registers_only_with_run() {
             "--allow-content"
         ])
     );
-    assert_eq!(
-        granted["allowance"]["command"],
-        json!(["gridpnt", "config", "set", "warehouse", "--allow", "content"])
-    );
+    assert_eq!(granted["allowance"], "gridpnt config set warehouse --allow content");
     // One line and the allowance: no second registration beside it
     // (IFACE-041).
     assert!(granted.get("without_powers").is_none(), "{granted}");
 
-    let plain = json_out(&gridpnt(&dir, &["install", "mcp-opencode", "warehouse", "--json"]));
-    assert!(plain.get("allowance").is_none());
+    let plain = json_out(&gridpnt(
+        &dir,
+        &["install", "mcp-opencode", "warehouse", "--print", "--json"],
+    ));
+    assert_eq!(plain["allowance"], Json::Null);
     assert_eq!(
-        plain["register"]["config"]["mcp"]["gridpnt-warehouse"]["command"],
+        plain["config"]["mcp"]["gridpnt-warehouse"]["command"],
         json!(["gridpnt", "mcp", "warehouse"])
     );
     // Printing registers nothing.
     assert!(!project(&dir).join("opencode.json").exists());
 
-    // --run merges into opencode.json, keeping what was there, and leaves
-    // the allowance to the person.
+    // Registering merges into opencode.json, keeping what was there, and
+    // leaves the allowance to the person.
     fs::write(
         project(&dir).join("opencode.json"),
         r#"{"model": "x", "mcp": {"other": {"type": "local"}}}"#,
@@ -88,17 +91,10 @@ fn install_prints_both_halves_of_a_grant_and_registers_only_with_run() {
     .unwrap();
     let done = json_out(&gridpnt(
         &dir,
-        &[
-            "install",
-            "mcp-opencode",
-            "warehouse",
-            "--allow",
-            "content",
-            "--run",
-            "--json",
-        ],
+        &["install", "mcp-opencode", "warehouse", "--allow", "content", "--json"],
     ));
-    assert_eq!(done["allowance"]["command"][4], "--allow");
+    assert_eq!(done["status"], "registered");
+    assert_eq!(done["allowance"], "gridpnt config set warehouse --allow content");
     let config: Json = serde_json::from_str(&fs::read_to_string(project(&dir).join("opencode.json")).unwrap()).unwrap();
     assert_eq!(config["model"], "x");
     assert_eq!(config["mcp"]["other"]["type"], "local");
@@ -126,11 +122,11 @@ fn install_prints_both_halves_of_a_grant_and_registers_only_with_run() {
     assert_eq!(wrong.status.code(), Some(2));
 }
 
-/// `--run` for Claude Code runs `claude mcp add` in the project folder: here
+/// Registering for Claude Code runs `claude mcp add` in the project folder: here
 /// a stand-in `claude`, the only program on PATH, records what it was given.
 /// The real one is never reachable.
 #[test]
-fn install_run_registers_with_claude_through_a_stand_in() {
+fn install_registers_with_claude_through_a_stand_in() {
     let dir = Isolated::new("install-claude");
     assert!(
         fs::read_dir(&dir.stand_ins).unwrap().next().is_none(),
@@ -152,38 +148,38 @@ fn install_run_registers_with_claude_through_a_stand_in() {
             "warehouse",
             "--allow",
             "content",
-            "--run",
             "--json",
         ],
     ));
-    assert_eq!(done["registered"], "gridpnt-warehouse");
+    assert_eq!(done["status"], "registered");
+    assert_eq!(done["name"], "gridpnt-warehouse");
     assert_eq!(done["target"], "mcp-claude-code");
     assert_eq!(
         dir.calls("claude"),
-        "mcp add gridpnt-warehouse -- gridpnt mcp warehouse --allow-content\n"
+        "mcp add --scope project gridpnt-warehouse -- gridpnt mcp warehouse --allow-content\n"
     );
     // The allowance stays the person's to give.
-    assert_eq!(done["allowance"]["command"][4], "--allow");
+    assert_eq!(done["allowance"], "gridpnt config set warehouse --allow content");
 }
 
-/// Without a stand-in, `--run` starts nothing: the test build refuses
+/// Without a stand-in, registering starts nothing: the test build refuses
 /// rather than search for a real `claude`.
 #[test]
-fn install_run_without_a_stand_in_starts_nothing() {
+fn install_without_a_stand_in_starts_nothing() {
     let dir = Isolated::new("install-no-claude");
-    let out = gridpnt(&dir, &["install", "mcp-claude-code", "warehouse", "--run"]);
+    let out = gridpnt(&dir, &["install", "mcp-claude-code", "warehouse"]);
     assert!(!out.status.success());
-    let error = String::from_utf8_lossy(&out.stderr);
+    let error = String::from_utf8_lossy(&out.stdout);
     assert!(error.contains("test build: no host program"), "{error}");
 }
 
-/// `install mcp-claude-code --run` registers through `claude mcp add`, run
+/// `install mcp-claude-code` registers through `claude mcp add`, run
 /// in the project folder with the launch flags, and leaves the allowance
 /// to the person; printing it runs nothing (IFACE-010). Unix only: this
 /// stand-in also records the folder it ran in, with `pwd`.
 #[cfg(unix)]
 #[test]
-fn claude_code_is_registered_through_claude_mcp_add_only_with_run() {
+fn claude_code_is_registered_through_claude_mcp_add_and_print_runs_nothing() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Isolated::new("install-claude-unix");
     let called = dir.root().join("called");
@@ -201,13 +197,14 @@ fn claude_code_is_registered_through_claude_mcp_add_only_with_run() {
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
 
     for args in [
-        vec!["install", "mcp-claude-code", "warehouse"],
+        vec!["install", "mcp-claude-code", "warehouse", "--print"],
         vec![
             "install",
             "mcp-claude-code",
             "warehouse",
             "--allow",
             "content",
+            "--print",
             "--json",
         ],
     ] {
@@ -224,7 +221,6 @@ fn claude_code_is_registered_through_claude_mcp_add_only_with_run() {
             "warehouse",
             "--allow",
             "content",
-            "--run",
             "--json",
         ],
     ));
@@ -240,6 +236,8 @@ fn claude_code_is_registered_through_claude_mcp_add_only_with_run() {
         [
             "mcp",
             "add",
+            "--scope",
+            "project",
             "gridpnt-warehouse",
             "--",
             "gridpnt",
@@ -248,9 +246,6 @@ fn claude_code_is_registered_through_claude_mcp_add_only_with_run() {
             "--allow-content"
         ]
     );
-    assert_eq!(done["registered"], "gridpnt-warehouse");
-    assert_eq!(
-        done["allowance"]["command"],
-        json!(["gridpnt", "config", "set", "warehouse", "--allow", "content"])
-    );
+    assert_eq!(done["status"], "registered");
+    assert_eq!(done["allowance"], "gridpnt config set warehouse --allow content");
 }

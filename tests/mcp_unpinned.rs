@@ -373,67 +373,39 @@ fn unpinned_tools_take_a_connection_and_pinned_ones_do_not() {
 
 #[test]
 fn install_with_no_connection_registers_once_for_the_person() {
+    // `--print` only: the bare command registers (IFACE-041).
     let run = |args: &[&str]| -> Json {
         let isolated = isolated::Isolated::new("mcp-unpinned-install");
-        let out = isolated.gridpnt().args(args).output().unwrap();
+        let out = isolated
+            .gridpnt()
+            .args(args)
+            .args(["--print", "--json"])
+            .current_dir(isolated.root())
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap()
     };
-    let words = |value: &Json| -> Vec<String> {
-        value
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|w| w.as_str().unwrap().to_string())
-            .collect()
-    };
-    let once = run(&["install", "mcp-claude-code", "--json"]);
-    assert_eq!(
-        words(&once["register"]["command"]),
-        [
-            "claude", "mcp", "add", "--scope", "user", "gridpnt", "--", "gridpnt", "mcp"
-        ]
-    );
+    let once = run(&["install", "mcp-claude-code"]);
+    assert_eq!(once["line"], "claude mcp add --scope user gridpnt -- gridpnt mcp");
     // Queries and spend are on by default (IFACE-040), so only content
     // needs a flag and an allowance.
-    let powers = run(&["install", "mcp-claude-code", "--allow", "content,queries", "--json"]);
+    let powers = run(&["install", "mcp-claude-code", "--allow", "content,queries"]);
     assert_eq!(
-        words(&powers["register"]["command"]),
-        [
-            "claude",
-            "mcp",
-            "add",
-            "--scope",
-            "user",
-            "gridpnt",
-            "--",
-            "gridpnt",
-            "mcp",
-            "--allow-content"
-        ]
+        powers["line"],
+        "claude mcp add --scope user gridpnt -- gridpnt mcp --allow-content"
     );
+    assert_eq!(powers["allowance"], "gridpnt config set NAME --allow content");
+    let queries = run(&["install", "mcp-claude-code", "--allow", "queries"]);
+    assert_eq!(queries["line"], once["line"]);
+    assert_eq!(queries["allowance"], Json::Null, "{queries}");
+    let project = run(&["install", "mcp-claude-code", "--scope", "project"]);
+    assert_eq!(project["line"], "claude mcp add --scope project gridpnt -- gridpnt mcp");
+    // Naming a connection keeps the pinned form, for this folder.
+    let pinned = run(&["install", "mcp-claude-code", "shop"]);
     assert_eq!(
-        words(&powers["allowance"]["command"]),
-        ["gridpnt", "config", "set", "NAME", "--allow", "content"]
-    );
-    let queries = run(&["install", "mcp-claude-code", "--allow", "queries", "--json"]);
-    assert_eq!(
-        words(&queries["register"]["command"]),
-        words(&once["register"]["command"])
-    );
-    assert!(queries.get("allowance").is_none(), "{queries}");
-    let project = run(&["install", "mcp-claude-code", "--scope", "project", "--json"]);
-    assert_eq!(
-        words(&project["register"]["command"]),
-        [
-            "claude", "mcp", "add", "--scope", "project", "gridpnt", "--", "gridpnt", "mcp"
-        ]
-    );
-    // Naming a connection keeps the pinned form.
-    let pinned = run(&["install", "mcp-claude-code", "shop", "--json"]);
-    assert_eq!(
-        words(&pinned["register"]["command"]),
-        ["claude", "mcp", "add", "gridpnt-shop", "--", "gridpnt", "mcp", "shop"]
+        pinned["line"],
+        "claude mcp add --scope project gridpnt-shop -- gridpnt mcp shop"
     );
 }
 

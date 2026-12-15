@@ -91,7 +91,7 @@ usage:
                          list the operations below as the MCP server lists them
   gridpnt status [TARGET] [--json]
                          where a connection stands, without opening it
-  gridpnt install TARGET [CONNECTION] [--allow-content] [--run]
+  gridpnt install TARGET [CONNECTION] [--allow-content] [--print]
                          register gridpnt mcp with an agent, once per machine
   gridpnt help           show this help (also --help, -h)
   gridpnt --version      show the version (also -V)
@@ -110,30 +110,30 @@ Keys:
   q                   quit";
 
 const INSTALL_USAGE: &str = "\
-usage: gridpnt install TARGET [CONNECTION] [--scope user|project] [LAUNCH FLAGS] [--run] [--replace] [--json]
+usage: gridpnt install TARGET [CONNECTION] [--scope user|project] [LAUNCH FLAGS] [--print] [--replace] [--json]
 
-Print how to register gridpnt's MCP server with an agent harness. TARGET is
-mcp-claude-code or mcp-opencode. With no CONNECTION it is one registration
-for you, made once, that serves every connection you set up; with one,
-`gridpnt mcp CONNECTION` for this folder alone. Without --run it prints the
-line and changes nothing.
+Register gridpnt's MCP server with an agent harness and say what it
+registered. TARGET is mcp-claude-code or mcp-opencode. With no CONNECTION
+it is one registration for you, made once, that serves every connection
+you set up; with one, `gridpnt mcp CONNECTION` for this folder alone.
 
-  --scope S          with no CONNECTION: user (the default, every session of
-                     yours) or project (this folder's .mcp.json)
+  --scope S          user (the default with no CONNECTION: every session of
+                     yours) or project (this folder's .mcp.json; the default
+                     with a CONNECTION)
   --allow-content    the launch flag that lets agents see cell values; it
                      also prints the line you run once per connection, at a
                      terminal, to allow it there: install never runs that
   --deny-queries     launch with no queries of the agent's own
   --deny-spend       launch with no operations that cost money
   --budget SIZE      the most one statement may bill (10GB, 2GiB)
-  --run              run exactly the printed line: `claude mcp add`, or merge
-                     the server into opencode.json (yours, or this folder's)
-  --replace          with --run, replace a different registration of the
-                     same name at that scope; without it, one is refused
-  --json             print the registration, or what --run did, as JSON
+  --print            show what it would do, and change nothing
+  --replace          replace a different registration of the same name at
+                     that scope; without it, one is refused
+  --json             print the outcome as one JSON object
 
 The launch flags are spelled as gridpnt mcp spells them and go into the
-line unchanged. An identical registration already there is left as it is.";
+line unchanged. An identical registration already there is left as it is,
+and one that takes precedence in this folder is named.";
 
 const STATUS_USAGE: &str = "\
 usage: gridpnt status [TARGET] [--json]
@@ -385,19 +385,19 @@ fn operations_help() -> String {
     text
 }
 
-/// `gridpnt install TARGET [CONNECTION] [--scope S] [LAUNCH FLAGS] [--run]
+/// `gridpnt install TARGET [CONNECTION] [--scope S] [LAUNCH FLAGS] [--print]
 /// [--replace] [--json]` (IFACE-010, IFACE-041).
 fn install(args: &[String]) -> Result<ExitCode, Failure> {
-    use gridpnt::install::{Launch, Scope};
+    use gridpnt::install::{Launch, Mode, Scope};
     let usage = || {
         Failure::Usage(
             "usage: gridpnt install TARGET [CONNECTION] [--scope user|project] [--allow-content] [--deny-queries] \
-             [--deny-spend] [--budget SIZE] [--run] [--replace] [--json]; see gridpnt install --help"
+             [--deny-spend] [--budget SIZE] [--print] [--replace] [--json]; see gridpnt install --help"
                 .into(),
         )
     };
     let mut words = Vec::new();
-    let (mut json_out, mut run, mut replace) = (false, false, false);
+    let (mut json_out, mut print, mut replace) = (false, false, false);
     let mut launch = Launch::default();
     let mut scope = None;
     // `--allow LIST`, as shipped before the flags took `gridpnt mcp`'s
@@ -407,11 +407,15 @@ fn install(args: &[String]) -> Result<ExitCode, Failure> {
         launch.content |= powers.content;
         Ok(())
     };
+    let budget = |size: &str| -> Result<String, Failure> {
+        gridpnt::privacy::parse_size(size).map_err(|e| Failure::Usage(format!("usage: {e}")))?;
+        Ok(size.to_string())
+    };
     let mut rest = args.iter();
     while let Some(word) = rest.next() {
         match word.as_str() {
             "--json" => json_out = true,
-            "--run" => run = true,
+            "--print" => print = true,
             "--replace" => replace = true,
             "--scope" => scope = Some(Scope::parse(rest.next().ok_or_else(usage)?).map_err(Failure::Usage)?),
             "--allow-content" => launch.content = true,
@@ -421,15 +425,11 @@ fn install(args: &[String]) -> Result<ExitCode, Failure> {
             // them, and they change nothing.
             "--allow-queries" | "--allow-spend" => {}
             "--budget" => {
-                let size = rest.next().ok_or("usage: --budget needs a size, such as 10GB")?;
-                gridpnt::privacy::parse_size(size).map_err(|e| Failure::Usage(format!("usage: {e}")))?;
-                launch.budget = Some(size.clone());
+                launch.budget = Some(budget(
+                    rest.next().ok_or("usage: --budget needs a size, such as 10GB")?,
+                )?)
             }
-            flag if flag.starts_with("--budget=") => {
-                let size = &flag["--budget=".len()..];
-                gridpnt::privacy::parse_size(size).map_err(|e| Failure::Usage(format!("usage: {e}")))?;
-                launch.budget = Some(size.to_string());
-            }
+            flag if flag.starts_with("--budget=") => launch.budget = Some(budget(&flag["--budget=".len()..])?),
             "--allow" => old_allow(rest.next().ok_or_else(usage)?, &mut launch)?,
             flag if flag.starts_with("--allow=") => old_allow(&flag["--allow=".len()..], &mut launch)?,
             flag if flag.starts_with('-') => return Err(usage()),
@@ -441,65 +441,36 @@ fn install(args: &[String]) -> Result<ExitCode, Failure> {
         [target, connection] => (target, Some(connection)),
         _ => return Err(usage()),
     };
-    // A pinned registration is the folder's; `--scope` is for the unpinned
-    // one, which is the person's unless they say otherwise.
-    if connection.is_some() && scope.is_some() {
-        return Err(usage());
-    }
-    let scope = scope.unwrap_or(Scope::User);
-    let snippet = gridpnt::install::snippet(target, connection, &launch, scope)?;
-    if !run {
-        if json_out {
-            println!("{snippet}");
-        } else {
-            print!("{}", gridpnt::install::as_text(&snippet));
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-    let folder = if connection.is_none() && scope == Scope::User && target == "mcp-opencode" {
+    let plan = gridpnt::install::plan(target, connection, &launch, scope)?;
+    let here = std::env::current_dir().map_err(|e| e.to_string())?;
+    let folder = if target == "mcp-opencode" && plan["scope"] == "user" {
         // opencode reads the person's own servers from its config folder.
-        let folder = config::home_dir()
+        config::home_dir()
             .ok_or("the system reports no home folder for opencode's config")?
             .join(".config")
-            .join("opencode");
-        std::fs::create_dir_all(&folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
-        folder
+            .join("opencode")
     } else {
-        std::env::current_dir().map_err(|e| e.to_string())?
+        here.clone()
     };
     // Where `claude` itself keeps `.claude.json`.
     let claude_home = std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|dir| !dir.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(config::home_dir);
-    let done = gridpnt::install::run(&snippet, &folder, claude_home.as_deref(), replace)?;
+    let mode = if print { Mode::Print } else { Mode::Register { replace } };
+    let (out, ok) = gridpnt::install::finish(&plan, mode, &folder, &here, claude_home.as_deref());
     if json_out {
-        println!("{done}");
-        return Ok(ExitCode::SUCCESS);
+        // The family's fields, and gridpnt's own beside them.
+        let mut shown = out.clone();
+        if let Some(fields) = shown.as_object_mut() {
+            fields.remove("how");
+            fields.remove("allowance_how");
+        }
+        println!("{shown}");
+    } else {
+        print!("{}", gridpnt::install::as_text(&out));
     }
-    println!("{}", gridpnt::install::said(&done));
-    for note in done["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-    {
-        println!("{note}");
-    }
-    if let Some(allowance) = done.get("allowance") {
-        let command: Vec<&str> = allowance["command"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
-            .collect();
-        println!(
-            "Still yours to do, {}:\n{}",
-            allowance["how"].as_str().unwrap_or_default(),
-            command.join(" ")
-        );
-    }
-    Ok(ExitCode::SUCCESS)
+    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
 /// `gridpnt status [TARGET] [--json]`: where each connection stands, from

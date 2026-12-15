@@ -692,8 +692,23 @@ fn every_flag_takes_its_value_either_way() {
     let file = db.path.to_str().unwrap();
     for (spaced, joined) in [
         (
-            vec!["install", "mcp-opencode", "shop", "--allow", "queries", "--json"],
-            vec!["install", "mcp-opencode", "shop", "--allow=queries", "--json"],
+            vec![
+                "install",
+                "mcp-opencode",
+                "shop",
+                "--allow",
+                "queries",
+                "--print",
+                "--json",
+            ],
+            vec![
+                "install",
+                "mcp-opencode",
+                "shop",
+                "--allow=queries",
+                "--print",
+                "--json",
+            ],
         ),
         (
             vec!["erd", file, "--schema", "main", "people"],
@@ -739,7 +754,7 @@ fn a_usage_error_is_one_line_that_names_the_help() {
         vec!["config", "set", "x", "y"],
         vec!["status", "a", "b"],
         vec!["tools", "a", "b"],
-        vec!["install", "mcp-opencode", "shop", "--scope", "user"],
+        vec!["install", "mcp-opencode", "shop", "--scope", "everywhere"],
         vec!["install", "mcp-nowhere", "shop"],
         vec!["lsp", "a", "b"],
         vec!["catalog"],

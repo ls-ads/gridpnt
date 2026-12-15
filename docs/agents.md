@@ -14,11 +14,11 @@ Register gridpnt once, for yourself, and every session on this machine can
 use it, in any project:
 
 ```sh
-gridpnt install mcp-claude-code --run
+gridpnt install mcp-claude-code
 ```
 
 That runs `claude mcp add --scope user gridpnt -- gridpnt mcp` and says
-what it registered. Without `--run` it only prints the line. It takes the
+what it registered. With `--print` it only shows what it would do. It takes the
 launch flags as `gridpnt mcp` spells them (`--allow-content`,
 `--deny-queries`, `--deny-spend`, `--budget SIZE`) and puts them in the
 line unchanged. If gridpnt is registered already, the same registration
@@ -59,9 +59,15 @@ connection = work
 A call that names no connection then uses it, unless you closed it.
 Without one, such a call is answered with the connections it may name.
 
-`gridpnt install mcp-opencode` prints the same registration for OpenCode
-(`--run` merges it into `~/.config/opencode/opencode.json`), and
-`--scope project` makes either one for the current folder alone.
+`gridpnt install mcp-opencode` makes the same registration for OpenCode,
+merging it into `~/.config/opencode/opencode.json`, and `--scope project`
+makes either one for the current folder alone.
+
+Every line `install` prints that you could paste stands alone; the rest
+start with `#`. `--json` gives one object with `target`, `scope`, `line`,
+`command`, `allowance`, `status` (`printed`, `registered`, `unchanged`,
+`replaced` or `refused`), `existing` and `said`, the same fields in every
+datapnt tool.
 
 ### One connection
 
@@ -81,7 +87,7 @@ Most MCP clients take a block like this one:
 
 `--allow-content` needs content allowed for the connection first, or the
 server refuses to start. `gridpnt install mcp-claude-code work`
-prints the `claude mcp add` line for it.
+registers it for the current folder (`--print` to see the line first).
 
 The client starts the server, so the credentials gridpnt borrows must be
 visible from there: environment variables set where the client runs, or

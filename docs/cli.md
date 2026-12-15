@@ -16,7 +16,7 @@ gridpnt send [--to TARGET] [FILE]
 gridpnt NOUN VERB TARGET [ARGUMENTS] [--json]
 gridpnt tools [TARGET] [--json]
 gridpnt status [TARGET] [--json]
-gridpnt install TARGET [CONNECTION] [--scope user|project] [LAUNCH FLAGS] [--run] [--replace] [--json]
+gridpnt install TARGET [CONNECTION] [--scope user|project] [LAUNCH FLAGS] [--print] [--replace] [--json]
 gridpnt help
 gridpnt --help
 gridpnt --version
@@ -239,28 +239,31 @@ not MCP tools: settling a proposal is yours alone.
 
 ### `gridpnt install`
 
-`gridpnt install TARGET` prints how to register `gridpnt mcp` with an agent
-harness once, for you, so every session can use it: `mcp-claude-code`
-gives `claude mcp add --scope user gridpnt -- gridpnt mcp`, `mcp-opencode`
-the block for your own `opencode.json`. `--scope project` gives the form
-for the current folder instead. `gridpnt install TARGET CONNECTION` prints
-the registration of `gridpnt mcp CONNECTION`, pinned to it, for the
-project. The launch flags are spelled as `gridpnt mcp` spells them and go
+`gridpnt install TARGET` registers `gridpnt mcp` with an agent harness
+once, for you, so every session can use it, and says in one sentence what
+it registered and at which scope: `mcp-claude-code` runs
+`claude mcp add --scope user gridpnt -- gridpnt mcp`, `mcp-opencode` merges
+the server into your own `opencode.json` in `~/.config/opencode`.
+`--scope project` registers for the current folder instead.
+`gridpnt install TARGET CONNECTION` registers `gridpnt mcp CONNECTION`,
+pinned to it, for the current folder; with `--scope user` every session of
+yours serves that one connection. `--print` shows what it would do and
+changes nothing. The launch flags are spelled as `gridpnt mcp` spells them and go
 into the line unchanged: `--allow-content`, `--deny-queries`,
 `--deny-spend` and `--budget SIZE`.
 With `--allow-content` it also prints the
 `gridpnt config set CONNECTION --allow content` you run once at a terminal,
 typing the connection's name (once per connection, when it names none);
-install never runs it. Nothing is registered unless you add `--run`, which
-runs exactly the printed line (`claude mcp add`, or a merge into
-`opencode.json`, yours in `~/.config/opencode` or the current folder's) and
-says in one sentence what it registered and at which scope. If `claude`
-cannot be started it says so, prints the line and fails. A registration of
+install never runs it. If `claude` cannot be started it says so, prints
+the line and fails. A registration of
 the same name at that scope, read from Claude Code's own files, is left
 alone when it is the same; a different one is shown beside the new one and
 refused unless `--replace`, which removes it and adds the new one at that
-scope only. An entry in a scope that takes precedence in the current folder
-is named and left alone.
+scope only; with `--print` a different one is noted and the exit is 0. An
+entry in a scope that takes precedence in the current folder is named and
+left alone. Every line you could paste stands alone and the rest start with
+`#`; `--json` gives one object with `target`, `scope`, `line`, `command`,
+`allowance`, `status`, `existing` and `said`.
 
 ### `gridpnt status`
 

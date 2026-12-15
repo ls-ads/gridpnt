@@ -65,7 +65,7 @@ gridpnt \- one safe, fast door to every database
 .RB [ \-\-deny\-spend ]
 .RB [ \-\-budget
 .IR size ]
-.RB [ \-\-run ]
+.RB [ \-\-print ]
 .RB [ \-\-replace ]
 .RB [ \-\-json ]
 .br
@@ -369,8 +369,8 @@ is not an old name for it: in every datapnt tool,
 .B run
 means executing.
 .TP
-\fBgridpnt install\fR \fItarget\fR [\fIconnection\fR] [\fB\-\-scope\fR \fBuser\fR|\fBproject\fR] [\fIlaunch flags\fR] [\fB\-\-run\fR] [\fB\-\-replace\fR] [\fB\-\-json\fR]
-Print how to register
+\fBgridpnt install\fR \fItarget\fR [\fIconnection\fR] [\fB\-\-scope\fR \fBuser\fR|\fBproject\fR] [\fIlaunch flags\fR] [\fB\-\-print\fR] [\fB\-\-replace\fR] [\fB\-\-json\fR]
+Register
 .B gridpnt mcp
 with an agent harness,
 .B mcp\-claude\-code
@@ -381,16 +381,18 @@ With no
 it is one registration for you, made once, serving every connection you
 set up
 .RB ( \-\-scope\ project
-for the current folder alone); with one, the server is pinned to it. The
+for the current folder alone); with one, the server is pinned to it, for
+the current folder. It says in one sentence what it registered and at
+which scope;
+.B \-\-print
+shows what it would do and changes nothing. The
 launch flags are spelled as
 .B gridpnt mcp
 spells them and go into the line unchanged.
 .B \-\-allow\-content
 also prints the allowance you run once per connection at a terminal;
 install never runs it.
-.B \-\-run
-runs exactly the printed line and says what it registered and at which
-scope. A registration already there that is the same is left alone; a
+A registration already there that is the same is left alone; a
 different one is refused unless
 .BR \-\-replace .
 .TP

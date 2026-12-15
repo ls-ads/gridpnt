@@ -84,8 +84,8 @@ gridpnt lsp work      # documents use work unless they choose another
 ## For agents
 
 ```sh
-gridpnt install mcp-claude-code --run   # once per machine
-gridpnt install mcp-claude-code --allow-content --run   # or this, so agents may see cell values
+gridpnt install mcp-claude-code   # once per machine
+gridpnt install mcp-claude-code --allow-content   # or this, so agents may see cell values
 ```
 
 One registration serves every session, and every connection you set up

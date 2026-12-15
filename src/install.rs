@@ -1,17 +1,20 @@
-//! `gridpnt install TARGET [CONNECTION]`: how to register `gridpnt mcp`
-//! with an agent harness (IFACE-010), in the one form every datapnt tool
-//! shares (IFACE-041, convention A21). With no connection it is one
-//! registration for the person, serving every connection they set up,
-//! once per machine (IFACE-039); with one, the server is pinned to it.
+//! `gridpnt install TARGET [CONNECTION]`: register `gridpnt mcp` with an
+//! agent harness (IFACE-010), in the one form every datapnt tool shares
+//! (IFACE-041, convention A21). With no connection it is one registration
+//! for the person, serving every connection they set up, once per machine
+//! (IFACE-039); with one, the server is pinned to it.
 //!
-//! Launch flags are spelled as `gridpnt mcp` spells them and go into the
-//! launch line unchanged. Without `--run` it prints the line, and the
-//! person's own allowance line when content is asked for, and changes
-//! nothing. `--run` performs exactly that line: it never gives the
-//! allowance, which only the person gives at a terminal. An existing
-//! registration, read from the harness's own config, is reported when it
-//! is the same, refused when it differs unless `--replace`, and named when
-//! one in another scope takes precedence in this folder.
+//! The bare command registers: it runs the `claude mcp add` line, or
+//! merges the server into opencode.json, and says what it did. `--print`
+//! shows the same and changes nothing. Launch flags are spelled as
+//! `gridpnt mcp` spells them and go into the line unchanged. Content's
+//! allowance is printed for the person and never given here. An existing
+//! registration, read from the harness's own files, is reported when it is
+//! the same, refused when it differs unless `--replace`, and named when one
+//! in another scope takes precedence in this folder.
+//!
+//! Output has one shape across the family: plain text where every line to
+//! paste stands alone and the rest start with `#`, or one JSON object.
 
 use std::path::Path;
 
@@ -19,9 +22,10 @@ use serde_json::{Value as Json, json};
 
 pub const TARGETS: &[&str] = &["mcp-claude-code", "mcp-opencode"];
 
-/// Where a registration is made: for the person on every project, for the
-/// project folder in its shared file, or (a pinned server, as it always
-/// was) for this folder alone in the person's own file.
+/// Where a registration is made: for the person on every project, or for
+/// the project folder in its shared `.mcp.json`. `Local` is Claude Code's
+/// own per-folder entry in the person's file, read only to name one that
+/// takes precedence.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scope {
     User,
@@ -56,6 +60,14 @@ pub struct Launch {
     pub deny_spend: bool,
     /// As the person wrote it, already checked as a size.
     pub budget: Option<String>,
+}
+
+/// What `install` does: look, or register (replacing a different
+/// registration only when asked).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Print,
+    Register { replace: bool },
 }
 
 /// The server's name in the harness: `gridpnt` for the unpinned server,
@@ -97,194 +109,258 @@ fn launch_line(connection: Option<&str>, launch: &Launch) -> Vec<String> {
     words
 }
 
-fn registration(target: &str, name: &str, line: &[String], scope: Scope) -> Json {
-    match target {
-        "mcp-claude-code" => {
-            let mut command = vec!["claude".to_string(), "mcp".into(), "add".into()];
-            // A pinned server keeps the line it always had: claude's own
-            // default scope, local to the folder.
-            if scope != Scope::Local {
-                command.extend(["--scope".into(), scope.word().into()]);
-            }
-            command.extend([name.to_string(), "--".into()]);
-            command.extend(line.iter().cloned());
-            let how = match scope {
-                Scope::User => "run this once, anywhere: every session of yours can then use it",
-                _ => "run this in the project folder",
-            };
-            json!({ "how": how, "command": command })
-        }
-        _ => {
-            let how = if scope == Scope::User {
-                "merge into opencode.json in your opencode config folder (~/.config/opencode): every session of yours can then use it"
-            } else {
-                "merge into opencode.json in the project folder"
-            };
-            json!({
-                "how": how,
-                "config": { "mcp": { name: { "type": "local", "command": line, "enabled": true } } },
-            })
-        }
-    }
-}
-
-/// What `install` prints: the registration, and the person's allowance
-/// line when content is asked for.
-pub fn snippet(target: &str, connection: Option<&str>, launch: &Launch, scope: Scope) -> Result<Json, String> {
+/// The plan: what would be registered, in the family's JSON shape
+/// (`target`, `scope`, `line`, `command`, `allowance`), with gridpnt's own
+/// fields beside it. A connection without `--scope` is this folder's.
+pub fn plan(target: &str, connection: Option<&str>, launch: &Launch, scope: Option<Scope>) -> Result<Json, String> {
     if !TARGETS.contains(&target) {
         return Err(format!(
             "usage: there is no install target `{target}`; the targets are {}",
             TARGETS.join(", ")
         ));
     }
-    let scope = if connection.is_some() { Scope::Local } else { scope };
+    let scope = scope.unwrap_or(if connection.is_some() {
+        Scope::Project
+    } else {
+        Scope::User
+    });
     let name = server_name(connection);
-    let line = launch_line(connection, launch);
+    let launch_words = launch_line(connection, launch);
     let mut out = json!({
         "target": target,
         "connection": connection,
-        "scope": scope.word(),
         "name": name,
-        "launch": line,
-        "register": registration(target, &name, &line, scope),
+        "scope": scope.word(),
+        "launch": launch_words,
+        "allowance": Json::Null,
+        "notes": [],
     });
+    if target == "mcp-claude-code" {
+        let mut command = vec![
+            "claude".to_string(),
+            "mcp".into(),
+            "add".into(),
+            "--scope".into(),
+            scope.word().into(),
+        ];
+        command.extend([name.clone(), "--".into()]);
+        command.extend(launch_words.iter().cloned());
+        out["line"] = json!(command.join(" "));
+        out["command"] = json!(command);
+        out["how"] = json!(match scope {
+            Scope::User => "every session of yours can use it",
+            _ => "sessions in this project folder can use it",
+        });
+    } else {
+        // opencode runs the launch line itself, from its own config file.
+        out["line"] = json!(launch_words.join(" "));
+        out["command"] = json!(launch_words);
+        out["config"] = json!({ "mcp": { &name: { "type": "local", "command": launch_words, "enabled": true } } });
+        out["how"] = json!(if scope == Scope::User {
+            "merge into opencode.json in your opencode config folder (~/.config/opencode)"
+        } else {
+            "merge into opencode.json in the project folder"
+        });
+    }
     if launch.content {
-        let how = match connection {
+        out["allowance"] = json!(format!(
+            "gridpnt config set {} --allow content",
+            connection.unwrap_or("NAME")
+        ));
+        out["allowance_how"] = json!(match connection {
             Some(_) => "once, at a terminal: it asks you to type the connection's name",
             None => "once per connection an agent may read, at a terminal: it asks you to type the connection's name",
-        };
-        out["allowance"] = json!({
-            "how": how,
-            "command": ["gridpnt", "config", "set", connection.unwrap_or("NAME"), "--allow", "content"],
         });
+    }
+    if let (Some(connection), Scope::User) = (connection, scope) {
+        out["notes"] = json!([format!(
+            "Every session of yours will then serve the connection {connection} alone, through {name}."
+        )]);
     }
     Ok(out)
 }
 
-fn joined(value: &Json) -> String {
+/// Look or register: the plan with `status`, `existing` and `said` filled
+/// in, and whether it succeeded. `folder` is where the harness's file for
+/// this scope is (the project folder, or opencode's own); `here` is the
+/// folder install runs in; `home` holds Claude Code's `.claude.json`.
+pub fn finish(plan: &Json, mode: Mode, folder: &Path, here: &Path, home: Option<&Path>) -> (Json, bool) {
+    let mut out = plan.clone();
+    out["existing"] = Json::Null;
+    out["said"] = Json::Null;
+    let name = plan["name"].as_str().unwrap_or_default().to_string();
+    let scope = Scope::parse(plan["scope"].as_str().unwrap_or_default()).unwrap_or(Scope::User);
+    let line = plan["line"].as_str().unwrap_or_default().to_string();
+    let launch: Vec<String> = words(&plan["launch"]);
+    let opencode = plan["target"] == "mcp-opencode";
+    let harness = if opencode { "OpenCode" } else { "Claude Code" };
+    let at = format!("{harness} at {} scope", scope.word());
+
+    // What is there already, read from the harness's own files.
+    let existing: Option<Vec<String>> = if opencode {
+        read_json(&folder.join("opencode.json"))["mcp"]
+            .get(&name)
+            .map(|entry| words(&entry["command"]))
+    } else {
+        let claude = ClaudeConfig::read(here, home);
+        let mut notes = words(&out["notes"]);
+        notes.extend(claude.taking_precedence(&name, scope));
+        out["notes"] = json!(notes);
+        claude.entry(&name, scope).map(claude_entry_words)
+    };
+    let same = existing.as_ref() == Some(&launch);
+    let different = existing.as_ref().filter(|_| !same).map(|w| w.join(" "));
+    out["existing"] = json!(different);
+
+    let (status, said, ok) = match (mode, &different) {
+        (Mode::Print, _) => {
+            let said = if same {
+                Some(format!(
+                    "{name} is already registered exactly so with {at}; registering would change nothing."
+                ))
+            } else {
+                different.as_ref().map(|old| {
+                    format!(
+                        "{name} is already registered with {at} as `{old}`; registering this would be refused unless --replace."
+                    )
+                })
+            };
+            ("printed", said, true)
+        }
+        (Mode::Register { .. }, _) if same => (
+            "unchanged",
+            Some(format!(
+                "{name} is already registered with {at}, exactly so; nothing changed."
+            )),
+            true,
+        ),
+        (Mode::Register { replace: false }, Some(old)) => (
+            "refused",
+            Some(format!(
+                "{name} is already registered with {at} as `{old}`, not as below; nothing changed: install again with --replace to replace it at that scope."
+            )),
+            false,
+        ),
+        (Mode::Register { replace }, _) => {
+            let replacing = replace && different.is_some();
+            let done = if opencode {
+                merge_opencode(folder, &name, &plan["config"]["mcp"][&name])
+            } else {
+                let add = words(&plan["command"]);
+                let remove = ["claude", "mcp", "remove", "--scope", scope.word(), &name].map(String::from);
+                let steps: Vec<&[String]> = if replacing { vec![&remove, &add] } else { vec![&add] };
+                steps.into_iter().try_for_each(|step| run_claude(step, here))
+            };
+            match done {
+                Ok(()) => {
+                    let how = plan["how"].as_str().unwrap_or_default();
+                    if replacing {
+                        ("replaced", Some(format!("Replaced {name} with {at}: {how}.")), true)
+                    } else {
+                        ("registered", Some(format!("Registered {name} with {at}: {how}.")), true)
+                    }
+                }
+                Err(why) => ("printed", Some(why), false),
+            }
+        }
+    };
+    out["status"] = json!(status);
+    out["said"] = json!(said);
+    if !line.is_empty() {
+        out["line"] = json!(line);
+    }
+    (out, ok)
+}
+
+fn words(value: &Json) -> Vec<String> {
     value
-        .as_array()
-        .map(|words| words.iter().filter_map(Json::as_str).collect::<Vec<_>>().join(" "))
-        .unwrap_or_default()
-}
-
-/// The registration as one line, or the opencode block.
-fn register_text(register: &Json) -> String {
-    match register.get("command") {
-        Some(words) => joined(words),
-        None => serde_json::to_string_pretty(&register["config"]).unwrap_or_default(),
-    }
-}
-
-/// The snippet as a person reads it: the line, then the allowance line,
-/// each under a comment.
-pub fn as_text(snippet: &Json) -> String {
-    let mut text = format!(
-        "# Register the server ({}):\n{}\n",
-        snippet["register"]["how"].as_str().unwrap_or_default(),
-        register_text(&snippet["register"])
-    );
-    if let Some(allowance) = snippet.get("allowance") {
-        text.push_str(&format!(
-            "# Then allow content ({}):\n{}\n",
-            allowance["how"].as_str().unwrap_or_default(),
-            joined(&allowance["command"])
-        ));
-    }
-    text
-}
-
-/// Register for real (`--run`) in `folder`: exactly the printed line, after
-/// reading what is registered already. `home` holds Claude Code's own
-/// file. The allowance is never given here.
-pub fn run(snippet: &Json, folder: &Path, home: Option<&Path>, replace: bool) -> Result<Json, String> {
-    let name = snippet["name"].as_str().unwrap_or_default();
-    let scope = Scope::parse(snippet["scope"].as_str().unwrap_or_default()).unwrap_or(Scope::Local);
-    let line: Vec<String> = snippet["launch"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|w| w.as_str().map(str::to_string))
-        .collect();
-    let register = &snippet["register"];
-    let mut done = json!({ "registered": name, "target": snippet["target"], "scope": scope.word() });
-    let status = if let Some(words) = register["command"].as_array() {
-        let words: Vec<&str> = words.iter().filter_map(Json::as_str).collect();
-        let claude = ClaudeConfig::read(folder, home);
-        done["notes"] = json!(claude.taking_precedence(name, scope));
-        match claude.entry(name, scope) {
-            Some(existing) if same_claude_entry(existing, &line) => "already",
-            Some(existing) => {
-                if !replace {
-                    return Err(different(name, scope, &claude_entry_text(existing), &words.join(" ")));
-                }
-                let remove = ["claude", "mcp", "remove", "--scope", scope.word(), name];
-                run_claude(&remove, folder, &words.join(" "))?;
-                run_claude(&words, folder, &words.join(" "))?;
-                "replaced"
-            }
-            None => {
-                run_claude(&words, folder, &words.join(" "))?;
-                "registered"
-            }
+        .collect()
+}
+
+fn read_json(file: &Path) -> Json {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Json::Null)
+}
+
+/// The outcome as a person reads it: every line to paste, or that install
+/// ran, alone on its line; everything else after `#`.
+pub fn as_text(out: &Json) -> String {
+    let mut text = String::new();
+    let comment = |text: &mut String, line: &str| text.push_str(&format!("# {line}\n"));
+    if let Some(said) = out["said"].as_str() {
+        for line in said.lines() {
+            comment(&mut text, line);
         }
-    } else {
-        merge_opencode(folder, name, &register["config"]["mcp"][name], replace)?
-    };
-    done["status"] = json!(status);
-    if let Some(allowance) = snippet.get("allowance") {
-        done["allowance"] = allowance.clone();
     }
-    Ok(done)
-}
-
-/// One sentence for what `run` did.
-pub fn said(done: &Json) -> String {
-    let name = done["registered"].as_str().unwrap_or_default();
-    let harness = if done["target"] == "mcp-opencode" {
-        "OpenCode"
-    } else {
-        "Claude Code"
-    };
-    let scope = done["scope"].as_str().unwrap_or_default();
-    let reach = match scope {
-        "user" => "every session of yours can use it",
-        "project" => "sessions in this project folder can use it",
-        _ => "sessions in this folder can use it",
-    };
-    match done["status"].as_str() {
-        Some("already") => {
-            format!("{name} is already registered with {harness} at {scope} scope, exactly so; nothing changed.")
+    for note in words(&out["notes"]) {
+        comment(&mut text, &note);
+    }
+    let status = out["status"].as_str().unwrap_or_default();
+    if status != "unchanged" {
+        let ran = matches!(status, "registered" | "replaced");
+        if out["target"] == "mcp-opencode" {
+            let how = out["how"].as_str().unwrap_or_default();
+            comment(
+                &mut text,
+                &if ran {
+                    format!("Merged ({how}):")
+                } else {
+                    format!("To register, {how}:")
+                },
+            );
+            text.push_str(&serde_json::to_string_pretty(&out["config"]).unwrap_or_default());
+            text.push('\n');
+        } else {
+            if !ran {
+                let how = match out["scope"].as_str() {
+                    Some("user") => "run this once, anywhere: every session of yours can then use it",
+                    _ => "run this in the project folder",
+                };
+                comment(&mut text, &format!("Register the server ({how}):"));
+            }
+            text.push_str(out["line"].as_str().unwrap_or_default());
+            text.push('\n');
         }
-        Some("replaced") => format!("Replaced {name} with {harness} at {scope} scope: {reach}."),
-        _ => format!("Registered {name} with {harness} at {scope} scope: {reach}."),
     }
+    if let Some(allowance) = out["allowance"].as_str() {
+        comment(
+            &mut text,
+            &format!(
+                "Then allow content ({}):",
+                out["allowance_how"].as_str().unwrap_or_default()
+            ),
+        );
+        text.push_str(allowance);
+        text.push('\n');
+    }
+    text
 }
 
-fn different(name: &str, scope: Scope, existing: &str, new: &str) -> String {
-    format!(
-        "{name} is already registered at {} scope as `{existing}`, not as `{new}`; nothing changed: \
-         install again with --replace to replace it at that scope",
-        scope.word()
-    )
-}
-
-fn run_claude(words: &[&str], folder: &Path, line: &str) -> Result<(), String> {
-    let status = crate::host_program::command(words[0])
+fn run_claude(words: &[String], folder: &Path) -> Result<(), String> {
+    let status = crate::host_program::command(&words[0])
         .and_then(|mut command| command.args(&words[1..]).current_dir(folder).status())
         .map_err(|e| {
-            format!("`claude` could not be started ({e}), so nothing was registered; run this line yourself:\n{line}")
+            format!("`claude` could not be started ({e}), so nothing was registered: run this line yourself.")
         })?;
     if !status.success() {
-        return Err(format!("{} exited with {status}", words.join(" ")));
+        return Err(format!(
+            "`{}` exited with {status}, so it may not be registered.",
+            words.join(" ")
+        ));
     }
     Ok(())
 }
 
 /// What Claude Code has registered, from its own files: the person's
 /// `.claude.json` (user scope, and local scope per folder) and the
-/// folder's `.mcp.json` (project scope). A file it cannot read counts as
-/// holding nothing: this only decides what to say before running.
+/// folder's `.mcp.json` (project scope). Never found by starting a server.
+/// A file it cannot read counts as holding nothing.
 struct ClaudeConfig {
     user: Json,
     local: Json,
@@ -293,13 +369,9 @@ struct ClaudeConfig {
 
 impl ClaudeConfig {
     fn read(folder: &Path, home: Option<&Path>) -> ClaudeConfig {
-        let read = |file: &Path| -> Json {
-            std::fs::read_to_string(file)
-                .ok()
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or(Json::Null)
-        };
-        let person = home.map(|home| read(&home.join(".claude.json"))).unwrap_or(Json::Null);
+        let person = home
+            .map(|home| read_json(&home.join(".claude.json")))
+            .unwrap_or(Json::Null);
         let here = same_folder_key(folder);
         let local = person["projects"]
             .as_object()
@@ -309,7 +381,7 @@ impl ClaudeConfig {
         ClaudeConfig {
             user: person["mcpServers"].clone(),
             local,
-            project: read(&folder.join(".mcp.json"))["mcpServers"].clone(),
+            project: read_json(&folder.join(".mcp.json"))["mcpServers"].clone(),
         }
     }
 
@@ -355,35 +427,23 @@ fn same_folder_key(folder: &Path) -> String {
     }
 }
 
-fn same_claude_entry(entry: &Json, line: &[String]) -> bool {
+/// A Claude Code entry as the launch words: the program's bare name, then
+/// its arguments.
+fn claude_entry_words(entry: &Json) -> Vec<String> {
     let command = entry["command"].as_str().unwrap_or_default();
-    let args: Vec<&str> = entry["args"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Json::as_str)
-        .collect();
     let program = Path::new(command)
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    program == line[0] && args == line[1..].iter().map(String::as_str).collect::<Vec<_>>()
-}
-
-fn claude_entry_text(entry: &Json) -> String {
-    let mut words = vec![entry["command"].as_str().unwrap_or_default().to_string()];
-    words.extend(
-        entry["args"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|w| w.as_str().map(str::to_string)),
-    );
-    words.join(" ")
+        .unwrap_or(command)
+        .to_string();
+    let mut out = vec![program];
+    out.extend(words(&entry["args"]));
+    out
 }
 
 /// Merge the server into `opencode.json` in `folder`, keeping the rest.
-fn merge_opencode(folder: &Path, name: &str, server: &Json, replace: bool) -> Result<&'static str, String> {
+fn merge_opencode(folder: &Path, name: &str, server: &Json) -> Result<(), String> {
+    std::fs::create_dir_all(folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
     let file = folder.join("opencode.json");
     let mut config: Json = match std::fs::read_to_string(&file) {
         Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", file.display()))?,
@@ -397,21 +457,7 @@ fn merge_opencode(folder: &Path, name: &str, server: &Json, replace: bool) -> Re
     let Some(servers) = servers.as_object_mut() else {
         return Err(format!("`mcp` in {} is not an object", file.display()));
     };
-    let status = match servers.get(name) {
-        Some(existing) if existing["command"] == server["command"] => return Ok("already"),
-        Some(existing) if !replace => {
-            return Err(format!(
-                "{name} is already in {} as `{}`, not as `{}`; nothing changed: install again with --replace to replace it",
-                file.display(),
-                joined(&existing["command"]),
-                joined(&server["command"])
-            ));
-        }
-        Some(_) => "replaced",
-        None => "registered",
-    };
     servers.insert(name.to_string(), server.clone());
     let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    std::fs::write(&file, text + "\n").map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-    Ok(status)
+    std::fs::write(&file, text + "\n").map_err(|e| format!("cannot write {}: {e}", file.display()))
 }
