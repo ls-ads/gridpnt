@@ -1464,10 +1464,11 @@ sends anything to a database.
 ### Speed
 
 Requests run on worker threads and answer from an in-memory index of the
-catalog cache. Even when a catalog holds 100,000 tables, 95 per cent of
-completions arrive within 20 ms; after you edit a file of 5,000 lines, its
-diagnostics follow within 50 ms. A statement you did not
-change keeps its verdict, so only what you edited is checked again.
+catalog cache. With 100,000 tables and a 5,000-line file, the targets at
+the 95th percentile are 20 ms for completions and 50 ms for diagnostics
+after an edit. Diagnostics can take longer on large documents, particularly
+when many statements produce warnings. The server keeps the guard verdict
+for each unchanged statement.
 
 ## The Neovim plugin
 
