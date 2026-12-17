@@ -1957,6 +1957,7 @@ fn a_bad_colors_file_read_by_the_grid_falls_back_and_says_so() {
             ])
             .env(CHILD, "1")
             .env("GRIDPNT_HOME", &dir)
+            .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
             .env_remove("NO_COLOR")
             .output()

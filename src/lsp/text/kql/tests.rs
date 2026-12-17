@@ -189,6 +189,23 @@ fn lets_are_defined_referenced_and_renamed() {
 }
 
 #[test]
+fn repeated_table_typos_keep_their_own_diagnostic_ranges() {
+    let text = "StormEvent | take 1\n\nStormEvent | take 2";
+    let f = Fixture::with_catalog("kql", text, &cluster());
+    let found = f.service().diagnostics(&f.query());
+    let ranges: Vec<_> = found
+        .iter()
+        .filter(|d| d.message.contains("did you mean `StormEvents`"))
+        .map(|d| d.range.clone())
+        .collect();
+    let expected: Vec<_> = text
+        .match_indices("StormEvent")
+        .map(|(i, name)| i..i + name.len())
+        .collect();
+    assert_eq!(ranges, expected);
+}
+
+#[test]
 fn diagnostics_find_case_unknown_names_and_arguments() {
     let text = "StormEvent | Where State == 'x'\n\nStormEvents | where Sate == 'x' | extend n = strlen()";
     let f = Fixture::with_catalog("kql", text, &cluster());

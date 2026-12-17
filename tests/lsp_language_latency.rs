@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use gridpnt::backend::{CatalogNode, NodeKind};
 use gridpnt::cache::CatalogCache;
-use gridpnt::guard;
+use gridpnt::guard::{self, QueryLanguage};
 use gridpnt::lsp::{LspServer, dialect};
 use serde_json::json;
 use session::Session;
@@ -64,7 +64,8 @@ fn big_catalog() -> CatalogCache {
 
 fn percentile(times: &mut [Duration], percent: usize) -> Duration {
     times.sort();
-    times[(times.len() * percent / 100).min(times.len() - 1)]
+    // Nearest rank. With 20 edits p95 is the 19th observation, not the maximum.
+    times[(times.len() * percent).div_ceil(100) - 1]
 }
 
 #[test]
@@ -87,11 +88,16 @@ fn every_language_completes_and_rechecks_within_its_targets() {
         let mut s = Session::start(LspServer::launched("big", d, false, None, big_catalog(), false));
         s.initialize(json!({}));
 
-        // Five lines per sample: each statement, then four
-        // blank lines, which also part them in every language.
+        // Blank lines alone do not separate SQL, Cypher or CQL statements.
+        // Keep each edit local to one real statement in a five-line block.
+        let terminator = match d.language {
+            QueryLanguage::Sql | QueryLanguage::Solr | QueryLanguage::Cypher | QueryLanguage::Cql => ";",
+            _ => "",
+        };
         let mut text = String::new();
         for _ in 0..STATEMENTS {
             text.push_str(statement);
+            text.push_str(terminator);
             text.push_str("\n\n\n\n\n");
         }
         assert!(text.lines().count() >= LINES);

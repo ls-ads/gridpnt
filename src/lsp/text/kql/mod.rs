@@ -445,6 +445,9 @@ fn columns_at(q: &Query<'_>, tree: &Node, lets: &Lets, offset: usize) -> Option<
 fn problems(q: &Query<'_>) -> Vec<Unknown> {
     let mut out = Vec::new();
     let every_table = analysis::every_table_listed(q.catalog);
+    // A miss can search the entire catalog. Reuse the suggestion only within
+    // this snapshot, while retaining the range of every occurrence.
+    let mut suggestions = std::collections::HashMap::new();
     let connection = q.context.connection_name().unwrap_or("this connection").to_string();
     for statement in &q.analysis.statements {
         if q.cancel.is_cancelled() {
@@ -497,8 +500,13 @@ fn problems(q: &Query<'_>) -> Vec<Unknown> {
                     if in_union_pattern {
                         continue;
                     }
-                    let near = analysis::near_tables(q.catalog, &name);
-                    let suggestion = support::closest(&name, near.iter().map(String::as_str)).map(str::to_string);
+                    let suggestion = suggestions
+                        .entry(name.clone())
+                        .or_insert_with(|| {
+                            let near = analysis::near_tables(q.catalog, &name);
+                            support::closest(&name, near.iter().map(String::as_str)).map(str::to_string)
+                        })
+                        .clone();
                     out.push(Unknown {
                         range,
                         message: format!(

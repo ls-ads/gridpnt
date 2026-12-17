@@ -18,7 +18,7 @@ use crate::backend::{CatalogNode, NodeKind};
 use crate::guard::QueryLanguage;
 use crate::guard::a1::{self, MAX_COLUMN};
 use crate::lsp::catalog::{Fetch, View};
-use crate::lsp::complete::completion_list;
+use crate::lsp::complete::{best, completion_list};
 use crate::lsp::features::{KindTable, SymbolKind, TokenType};
 use crate::lsp::service::{
     CodeAction, Completion, CompletionKind, CompletionList, Diagnostic, Edit, Features, Hover, LanguageService, Query,
@@ -244,6 +244,7 @@ impl LanguageService for A1Service {
         let parts = parts(text);
         let (_, prefix) = typed_part(text, rel);
         let mut out = Vec::new();
+        let mut more_sheets = false;
         match &parts.cells {
             Some((_, cells)) if rel >= cells.start => {
                 // Columns by letter, with their header names.
@@ -284,7 +285,10 @@ impl LanguageService for A1Service {
             _ => {
                 let wanted = prefix.trim_start_matches('\'');
                 if let Some(sheets) = q.catalog.listing(&[], Fetch::Always) {
-                    for node in sheets.iter().filter(|n| n.kind == NodeKind::Table) {
+                    // Select candidates before allocating labels and descriptions.
+                    let (found, more) = best(sheets.iter().filter(|n| n.kind == NodeKind::Table), |n| &n.name, wanted);
+                    more_sheets = more;
+                    for (_, node) in found {
                         if let Some(mut item) = toolkit::name_item(
                             &node.name,
                             CompletionKind::Class,
@@ -299,7 +303,9 @@ impl LanguageService for A1Service {
                 }
             }
         }
-        completion_list(out)
+        let mut result = completion_list(out);
+        result.incomplete |= more_sheets;
+        result
     }
 
     fn hover(&self, q: &Query<'_>, at: usize) -> Option<Hover> {
@@ -344,7 +350,6 @@ impl LanguageService for A1Service {
 
     fn diagnostics(&self, q: &Query<'_>) -> Vec<Diagnostic> {
         let mut out = Vec::new();
-        let sheets = q.catalog.cached(&[]);
         // A sheet is called unknown only against a listing of every sheet.
         let every_sheet = q.catalog.complete(&[]).is_some();
         for statement in &q.analysis.statements {
@@ -354,10 +359,10 @@ impl LanguageService for A1Service {
             };
             let parts = parts(&statement.text);
             let at = statement.range.start + parts.sheet_range.start..statement.range.start + parts.sheet_range.end;
-            let Some(sheets) = &sheets else { continue };
-            let found = sheets
-                .iter()
-                .find(|n| n.kind == NodeKind::Table && n.name.eq_ignore_ascii_case(&range.sheet));
+            let found = q
+                .catalog
+                .cached_child(&[], &range.sheet, false)
+                .filter(|n| n.kind == NodeKind::Table);
             let Some(node) = found else {
                 if every_sheet {
                     out.push(unknown(
@@ -603,6 +608,19 @@ mod tests {
         assert_eq!(f.labels(), ["People"]);
         let f = Fixture::with_catalog("a1", "'My‸", SHEETS);
         assert_eq!(f.labels(), ["'My Sheet'"]);
+    }
+
+    #[test]
+    fn large_sheet_lists_are_capped_and_still_resolve_the_last_sheet() {
+        let names: Vec<_> = (0..600).rev().map(|i| format!("Ledger_{i:03}")).collect();
+        let sheets: Vec<_> = names.iter().map(|s| (s.as_str(), NodeKind::Table, "")).collect();
+        let f = Fixture::with_catalog("a1", "‸", &[(&[], &sheets)]);
+        let list = f.service().completion(&f.query(), 0);
+        assert!(list.incomplete);
+        assert_eq!(list.items.len(), crate::lsp::complete::MAX_COMPLETIONS);
+        assert_eq!(list.items[0].label, "Ledger_000");
+        let f = Fixture::with_catalog("a1", "ledger_000!A1", &[(&[], &sheets)]);
+        assert!(f.service().diagnostics(&f.query()).is_empty());
     }
 
     #[test]
