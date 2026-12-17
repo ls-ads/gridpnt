@@ -274,6 +274,29 @@ fn catalog(listings: &[(&[&str], &[Entry<'_>])]) -> CatalogCache {
 
 use NodeKind::{Catalog as Cat, Column as Col, Schema as Sch, Table as Tab};
 
+#[test]
+fn flat_catalogs_complete_a_late_root_name_once_and_cap_broad_matches() {
+    let nodes: Vec<_> = (0..1_000).map(|n| node(&format!("sensor{n:04}"), Tab, "")).collect();
+    for dialect in ["influxql", "soql", "solr"] {
+        let catalog = || {
+            let mut cache = CatalogCache::default();
+            cache.put(&[], &nodes);
+            cache
+        };
+        let d = doc(dialect, "SELECT id FROM sensor0999‸", Some(catalog()));
+        assert_eq!(
+            d.labels().iter().filter(|s| s.as_str() == "sensor0999").count(),
+            1,
+            "{dialect}"
+        );
+        let d = doc(dialect, "SELECT id FROM sensor‸", Some(catalog()));
+        let list = d.service().completion(&d.q(), d.at);
+        assert!(list.incomplete, "{dialect}");
+        assert!(list.items.iter().any(|item| item.label == "sensor0000"), "{dialect}");
+        assert!(list.items.len() <= 200, "{dialect}");
+    }
+}
+
 struct Doc {
     document: Document,
     context: Context,

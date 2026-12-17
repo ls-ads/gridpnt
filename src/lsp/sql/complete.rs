@@ -272,7 +272,8 @@ impl Cx<'_> {
             ));
         }
         let write = writer(self.profile);
-        self.incomplete |= catalog::complete_tables(&self.lookup, self.prefix, &write, &mut self.out);
+        let indexed_root = matches!(self.profile.id, "influxql" | "soql" | "solr");
+        self.incomplete |= catalog::complete_tables(&self.lookup, self.prefix, &write, &mut self.out, indexed_root);
         // The engine's own tables and views (`svv_table_info`).
         for (name, about) in self.profile.grammar.system_relations() {
             self.push(candidate(

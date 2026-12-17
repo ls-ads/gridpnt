@@ -195,16 +195,31 @@ pub fn complete_path(
 /// Tables for `FROM` and its kin: the catalog's top level, and tables and
 /// views anywhere in it, so `FROM ord` offers `main.sales.orders` without
 /// typing `main.sales.` first. True when more matched than fit.
-pub fn complete_tables(lookup: &Lookup<'_>, prefix: &str, write: Write<'_>, out: &mut Vec<Completion>) -> bool {
-    // Root items: catalogs on Databricks, tables and views on SQLite.
-    for node in lookup.view.children(&[], Fetch::Always) {
-        out.extend(name_candidate(
-            &node.name,
-            node_kind(node.kind),
-            detail_of(&node),
-            prefix,
-            write,
-        ));
+pub fn complete_tables(
+    lookup: &Lookup<'_>,
+    prefix: &str,
+    write: Write<'_>,
+    out: &mut Vec<Completion>,
+    indexed_root: bool,
+) -> bool {
+    // The relation index already covers cached root tables and views. For
+    // flat catalogs, avoid cloning and formatting all of them before the
+    // bounded index lookup. Still offer databases and other containers.
+    // A listing fetched during this request isn't in this View's index.
+    let indexed = indexed_root && lookup.view.cached(&[]).is_some();
+    if let Some(nodes) = lookup.view.listing(&[], Fetch::Always) {
+        for node in nodes.iter() {
+            if indexed && matches!(node.kind, NodeKind::Table | NodeKind::View) {
+                continue;
+            }
+            out.extend(name_candidate(
+                &node.name,
+                node_kind(node.kind),
+                detail_of(node),
+                prefix,
+                write,
+            ));
+        }
     }
     let (hits, more) = lookup.view.search_relations(prefix, MAX_COMPLETIONS);
     for hit in hits {
