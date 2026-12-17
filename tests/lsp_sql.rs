@@ -1312,3 +1312,61 @@ fn every_feature_answers_quickly_in_a_five_thousand_line_document() {
     );
     eprintln!("{} lines:\n{steps}", STATEMENTS * 5);
 }
+
+/// A catalog with every level: catalog `shop`, schema `sales`, table
+/// `orders` with its columns, as a three-level engine lists it.
+fn three_levels() -> CatalogCache {
+    let mut cache = CatalogCache::default();
+    cache.put(&[], &[node("shop", NodeKind::Catalog, "")]);
+    cache.put(&path(&["shop"]), &[node("sales", NodeKind::Schema, "")]);
+    cache.put(
+        &path(&["shop", "sales"]),
+        &[node("orders", NodeKind::Table, ""), node("returns", NodeKind::Table, "")],
+    );
+    cache.put(
+        &path(&["shop", "sales", "orders"]),
+        &[node("order_id", NodeKind::Column, "int"), node("total", NodeKind::Column, "int")],
+    );
+    cache.put(
+        &path(&["shop", "sales", "returns"]),
+        &[node("order_id", NodeKind::Column, "int"), node("reason", NodeKind::Column, "text")],
+    );
+    cache
+}
+
+/// The labels at the cursor, without quotes and in lower case, so that a
+/// dialect that writes names in capitals or quotes them still matches.
+fn plain_labels(d: &Doc) -> Vec<String> {
+    d.labels()
+        .into_iter()
+        .map(|label| label.trim_matches(['"', '`', '[', ']']).to_lowercase())
+        .collect()
+}
+
+/// Every SQL dialect, so every connection type whose language is SQL
+/// (tests/lsp_dialects.rs maps each type to its dialect), completes each
+/// level of its catalog from the cache: catalogs where a table goes,
+/// schemas after a catalog, tables after a schema, columns after a table's
+/// alias, and the aliases in scope (EDIT-003). A dialect whose engine has
+/// fewer levels still completes from what the cache holds.
+#[test]
+fn every_sql_dialect_completes_catalogs_schemas_tables_columns_and_aliases() {
+    let mut problems = Vec::new();
+    for d in dialect::DIALECTS.iter().filter(|d| d.engine == dialect::Engine::Sql) {
+        let cases: [(&str, &str); 5] = [
+            ("SELECT * FROM ‸", "shop"),
+            ("SELECT * FROM shop.‸", "sales"),
+            ("SELECT * FROM shop.sales.‸", "orders"),
+            ("SELECT o.‸ FROM shop.sales.orders o", "total"),
+            ("SELECT ‸ FROM shop.sales.orders o JOIN shop.sales.returns r ON r.order_id = o.order_id", "r"),
+        ];
+        for (marked, wanted) in cases {
+            let doc = doc(d.id, marked, Some(three_levels()));
+            let found = plain_labels(&doc);
+            if !found.iter().any(|label| label == wanted) {
+                problems.push(format!("{}: {marked:?} offers no `{wanted}`: {found:?}", d.id));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{} gaps:\n{}", problems.len(), problems.join("\n"));
+}

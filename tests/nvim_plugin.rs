@@ -298,3 +298,9 @@ fn find_inserts_a_catalog_objects_name_or_shows_its_card() {
     let Some(nvim) = nvim() else { return };
     Sandbox::new("find").run(&nvim, "find");
 }
+
+#[test]
+fn the_plugin_leaves_completion_formatting_and_hover_to_the_server() {
+    let Some(nvim) = nvim() else { return };
+    Sandbox::new("hands_off").run(&nvim, "hands_off");
+}

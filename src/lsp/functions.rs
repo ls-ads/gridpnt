@@ -1253,6 +1253,146 @@ mod tests {
         assert!(tax.len() == 1 && tax[0].user_defined, "{tax:?}");
     }
 
+    /// The first statement a reader that tries forms in order sends.
+    fn first_form(reader: &Reader, at: usize) -> &'static str {
+        match reader.functions {
+            Reads::FirstOf(forms) => forms[at],
+            Reads::Each(_) => panic!("this reader reads each place"),
+        }
+    }
+
+    /// MySQL, from rows as information_schema gives them: the users'
+    /// functions with schema, parameters, return type and comment, beside
+    /// the built-in list, and the server's version kept. (EDIT-008)
+    #[test]
+    fn mysql_lists_its_users_functions_beside_the_built_in_ones() {
+        let mut backend = Recorded {
+            answers: vec![
+                (MYSQL_READER.version, answer(&["VERSION()"], &[&["8.4.3"]])),
+                (
+                    first_form(&MYSQL_READER, 0),
+                    ResultSet {
+                        columns: ["ROUTINE_SCHEMA", "ROUTINE_NAME", "DTD_IDENTIFIER", "ROUTINE_COMMENT", "params"]
+                            .map(String::from)
+                            .to_vec(),
+                        rows: vec![
+                            row(&["shop", "add_tax", "decimal(10,2)", "Adds VAT", "amount decimal(10,2), rate decimal(5,2)"]),
+                            vec![
+                                Value::Text("shop".into()),
+                                Value::Text("today_code".into()),
+                                Value::Text("char(8)".into()),
+                                Value::Text(String::new()),
+                                Value::Null,
+                            ],
+                        ],
+                        ..ResultSet::default()
+                    },
+                ),
+            ],
+            location: None,
+            asked: Vec::new(),
+        };
+        let mysql = dialect::by_name("mysql").unwrap();
+        let list = read_live(&mut backend, mysql, None).unwrap();
+        assert_eq!(list.server_version.as_deref(), Some("8.4.3"));
+        assert_eq!(list.origin, Origin::Connection);
+        let tax = list.find("add_tax");
+        assert_eq!(tax.len(), 1, "{tax:?}");
+        assert!(tax[0].user_defined);
+        assert_eq!(tax[0].schema.as_deref(), Some("shop"));
+        assert_eq!(tax[0].description, "Adds VAT");
+        assert_eq!(tax[0].signatures[0].parameters, ["amount decimal(10,2)", "rate decimal(5,2)"]);
+        assert_eq!(tax[0].signatures[0].returns, "decimal(10,2)");
+        let code = list.find("today_code");
+        assert!(code.len() == 1 && code[0].signatures[0].parameters.is_empty(), "{code:?}");
+        // MySQL lists only its users' functions, so the built-in list is kept.
+        let concat = list.find("concat");
+        assert!(!concat.is_empty() && !concat[0].user_defined, "{concat:?}");
+    }
+
+    /// SQL Server, from rows as sys.objects gives them, and an older server
+    /// without STRING_AGG, which refuses the first form and answers the
+    /// second with names alone. (EDIT-008)
+    #[test]
+    fn sql_server_lists_its_users_functions_and_falls_back_on_an_older_server() {
+        let columns = ["schema", "name", "returns", "description", "parameters"].map(String::from).to_vec();
+        let mut backend = Recorded {
+            answers: vec![
+                (TSQL_READER.version, answer(&[""], &[&["16.0.4135.4"]])),
+                (
+                    first_form(&TSQL_READER, 0),
+                    ResultSet {
+                        columns: columns.clone(),
+                        rows: vec![row(&["dbo", "net_price", "money", "Price after discount", "@price money, @discount decimal(4,2)"])],
+                        ..ResultSet::default()
+                    },
+                ),
+            ],
+            location: None,
+            asked: Vec::new(),
+        };
+        let tsql = dialect::by_name("tsql").unwrap();
+        let list = read_live(&mut backend, tsql, None).unwrap();
+        assert_eq!(list.server_version.as_deref(), Some("16.0.4135.4"));
+        let price = list.find("net_price");
+        assert!(price.len() == 1 && price[0].user_defined, "{price:?}");
+        assert_eq!(price[0].schema.as_deref(), Some("dbo"));
+        assert_eq!(price[0].description, "Price after discount");
+        assert_eq!(price[0].signatures[0].parameters, ["@price money", "@discount decimal(4,2)"]);
+        assert_eq!(price[0].signatures[0].returns, "money");
+        let len = list.find("len");
+        assert!(!len.is_empty() && !len[0].user_defined, "{len:?}");
+
+        // SQL Server 2016: the first form fails, the second answers.
+        let mut older = Recorded {
+            answers: vec![
+                (TSQL_READER.version, answer(&[""], &[&["13.0.6300.2"]])),
+                (
+                    first_form(&TSQL_READER, 1),
+                    ResultSet {
+                        columns,
+                        rows: vec![row(&["dbo", "net_price", "", "", ""])],
+                        ..ResultSet::default()
+                    },
+                ),
+            ],
+            location: None,
+            asked: Vec::new(),
+        };
+        let list = read_live(&mut older, tsql, None).unwrap();
+        assert_eq!(older.asked.len(), 3, "{:?}", older.asked);
+        let price = list.find("net_price");
+        assert!(price.len() == 1 && price[0].user_defined, "{price:?}");
+        assert!(!list.find("len").is_empty());
+    }
+
+    /// TDengine, end to end from recorded rows: its users' functions from
+    /// information_schema beside the built-in list. (EDIT-008)
+    #[test]
+    fn tdengine_lists_its_users_functions_beside_the_built_in_ones() {
+        let tdengine = reader("tdengine").unwrap();
+        let mut backend = Recorded {
+            answers: vec![
+                (tdengine.version, answer(&["server_version()"], &[&["3.3.6.0"]])),
+                (
+                    first_form(tdengine, 0),
+                    answer(
+                        &["name", "aggregate", "output_type"],
+                        &[&["bit_and", "0", "INT"], &["l2norm", "1", "DOUBLE"]],
+                    ),
+                ),
+            ],
+            location: None,
+            asked: Vec::new(),
+        };
+        let list = read_live(&mut backend, dialect::by_name("tdengine").unwrap(), None).unwrap();
+        assert_eq!(list.server_version.as_deref(), Some("3.3.6.0"));
+        let norm = list.find("l2norm");
+        assert!(norm.len() == 1 && norm[0].user_defined && norm[0].kind == FunctionKind::Aggregate, "{norm:?}");
+        assert_eq!(list.find("bit_and")[0].signatures[0].returns, "INT");
+        assert!(list.functions.iter().any(|f| !f.user_defined), "the built-in list is kept");
+    }
+
     #[test]
     fn bigquery_lists_the_routines_of_the_connections_region_or_of_both_multi_regions() {
         let routines = |schema: &str, name: &str| {

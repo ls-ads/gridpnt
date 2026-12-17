@@ -791,3 +791,317 @@ fn no_release_binary_reads_a_test_variable() {
         }
     }
 }
+
+/// The build holds no compiled-in list of root certificates (DIST-003), so
+/// no HTTP client can fall back to one in place of the operating system's
+/// store: ureq takes its rustls support without its `webpki-roots`.
+/// (Cargo.lock also lists `webpki-root-certs`, which the platform verifier
+/// uses only on wasm32; CI's `cargo tree` step checks each release target.)
+#[test]
+fn the_build_holds_no_compiled_in_root_certificates() {
+    let bundled: Vec<_> = locked_packages()
+        .into_iter()
+        .filter(|package| package == "webpki-roots")
+        .collect();
+    assert!(bundled.is_empty(), "the build holds {bundled:?}");
+}
+
+/// Every HTTP client is made by `backend::tls::http::agent`, which checks
+/// certificates against the operating system's store unless the connection
+/// names its own CA file (DIST-003): no other way of making a ureq client
+/// appears in the source.
+#[test]
+fn every_http_client_is_made_with_the_operating_systems_trust() {
+    const OTHER_WAYS: [&str; 9] = [
+        "Agent::with_parts(",
+        "Agent::new_with_defaults(",
+        "Agent::new_with_config(",
+        "Agent::from(",
+        ".new_agent(",
+        "ureq::get(",
+        "ureq::post(",
+        "ureq::put(",
+        "ureq::delete(",
+    ];
+    let mut problems = Vec::new();
+    for (path, text) in rust_sources("src") {
+        let helper = path.ends_with(Path::new("backend/tls/http.rs"));
+        let lines: Vec<&str> = text.lines().collect();
+        for (number, line) in lines.iter().enumerate() {
+            for way in OTHER_WAYS {
+                if line.contains(way) && !(helper && way == "Agent::with_parts(") {
+                    problems.push(format!("{}:{} makes a client with {way}", path.display(), number + 1));
+                }
+            }
+            // A client's settings are handed straight to the helper, or
+            // bound and handed to it a few lines on.
+            if line.contains("config_builder()") {
+                let near = &lines[number.saturating_sub(1)..(number + 12).min(lines.len())];
+                if !near.iter().any(|l| l.contains("tls::http::agent(")) {
+                    problems.push(format!(
+                        "{}:{} builds a client's settings without tls::http::agent",
+                        path.display(),
+                        number + 1
+                    ));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Every key colors.ini takes, each one reviewed as a colour or the theme
+/// they start from (ENG-003). A key the parser starts taking fails here
+/// until it is reviewed and added; one it stops taking, until it is taken
+/// off. The keys are read from `parse_colors`'s own source, and each is
+/// then shown to be accepted.
+#[test]
+fn every_colors_ini_key_has_been_reviewed() {
+    const REVIEWED: [&str; 14] = [
+        "accent", "blue", "crust", "green", "mauve", "overlay", "peach", "red", "subtext", "surface0", "surface2",
+        "teal", "text", "theme",
+    ];
+    let source = std::fs::read_to_string("src/tui/theme.rs").unwrap().replace("\r\n", "\n");
+    let body = source
+        .split_once("pub fn parse_colors(")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .expect("parse_colors in src/tui/theme.rs");
+    // Every name the function compares a key with, in `key == "..."` or a
+    // match arm.
+    let mut taken = BTreeSet::new();
+    for line in body.lines() {
+        let line = line.trim();
+        let compared = line.contains("key ==") || (line.starts_with('"') && line.contains("=>"));
+        if !compared {
+            continue;
+        }
+        let quoted: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        let names = if line.starts_with('"') {
+            // A match arm: the names before `=>`.
+            let (arm, _) = line.split_once("=>").unwrap_or((line, ""));
+            arm.split('"').skip(1).step_by(2).collect::<Vec<_>>()
+        } else {
+            quoted.into_iter().take(1).collect()
+        };
+        taken.extend(names.into_iter().map(str::to_string));
+    }
+    let reviewed: BTreeSet<String> = REVIEWED.iter().map(|k| k.to_string()).collect();
+    assert_eq!(
+        taken, reviewed,
+        "colors.ini takes keys nobody has reviewed, or REVIEWED lists one it no longer takes; \
+         colors.ini holds colours and a theme, nothing that changes how gridpnt behaves (ENG-003)"
+    );
+    for key in reviewed.iter().filter(|key| *key != "theme") {
+        assert!(
+            gridpnt::tui::theme::parse_colors(&format!("{key} = #102030\n")).is_ok(),
+            "colors.ini refuses `{key}`"
+        );
+    }
+    let theme = gridpnt::tui::theme::BUILTIN_NAMES[0];
+    assert!(gridpnt::tui::theme::parse_colors(&format!("theme = {theme}\n")).is_ok());
+}
+
+/// No source names the system's loaders for shared libraries, so gridpnt
+/// cannot load a plugin (ENG-003). CI's `cargo tree` step checks that no
+/// release target compiles in a crate that loads code at run time (a
+/// shared library, a script, a WebAssembly module).
+#[test]
+fn no_source_can_load_a_plugin() {
+    let mut hits = Vec::new();
+    for (path, text) in rust_sources("src") {
+        for loader in ["dlopen", "LoadLibrary", "libloading", "extern \"C\""] {
+            if text.contains(loader) {
+                hits.push(format!("{} names {loader}", path.display()));
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{}", hits.join("\n"));
+}
+
+/// The most packages the build may hold, across every platform's tree in
+/// Cargo.lock (ENG-002). It is today's count: a change that adds a package,
+/// even one brought in by a crate already used, fails here until the
+/// ceiling is raised on purpose, with the reason in the dependency record.
+const LOCKED_CEILING: usize = 273;
+
+/// The total count stays small (ENG-002): no more direct dependencies than
+/// are recorded, and no more packages in all than the ceiling. Runs in CI.
+#[test]
+fn the_dependency_count_stays_under_its_ceiling() {
+    let direct = direct_dependencies().len();
+    assert!(
+        direct <= RECORDED.len(),
+        "{direct} direct dependencies; the record allows {}",
+        RECORDED.len()
+    );
+    let locked = locked_packages().len();
+    assert!(
+        locked <= LOCKED_CEILING,
+        "Cargo.lock holds {locked} packages, over the ceiling of {LOCKED_CEILING}; \
+         raise it only with the reason written in the dependency record"
+    );
+}
+
+/// Where the private requirements sit beside the code, each dependency's
+/// row in their record says what it does, why it is not written in-house,
+/// and its maintenance health (ENG-002): every cell of the row is filled.
+/// In CI they are absent, so this checks nothing there.
+#[test]
+fn every_dependency_row_says_what_why_and_health() {
+    let record = Path::new("spec/dependencies.md");
+    let Ok(text) = std::fs::read_to_string(record) else {
+        return;
+    };
+    let mut lines = text.lines().map(str::trim);
+    let header = lines
+        .find(|line| line.starts_with("| Crate"))
+        .expect("the record has a table of crates");
+    let columns: Vec<String> = header
+        .trim_matches('|')
+        .split('|')
+        .map(|cell| cell.trim().to_lowercase())
+        .collect();
+    for wanted in ["crate", "does", "why not in-house", "health"] {
+        assert!(
+            columns.iter().any(|column| column.starts_with(wanted)),
+            "{} has no `{wanted}` column: {columns:?}",
+            record.display()
+        );
+    }
+    let rows: Vec<Vec<String>> = lines
+        .skip_while(|line| line.starts_with("|--") || line.starts_with("|---"))
+        .take_while(|line| line.starts_with('|'))
+        .map(|line| line.trim_matches('|').split('|').map(|cell| cell.trim().to_string()).collect())
+        .collect();
+    let mut problems = Vec::new();
+    for name in direct_dependencies() {
+        let quoted = format!("`{name}`");
+        let Some(row) = rows.iter().find(|row| row.first().is_some_and(|crate_cell| crate_cell.contains(&quoted)))
+        else {
+            problems.push(format!("{name}: no row of its own"));
+            continue;
+        };
+        if row.len() != columns.len() || row.iter().any(|cell| cell.is_empty()) {
+            problems.push(format!("{name}: a cell of its row is empty"));
+        }
+    }
+    assert!(problems.is_empty(), "{}:\n{}", record.display(), problems.join("\n"));
+}
+
+/// Every host the program's own code names in a URL, outside comments and
+/// test modules, is one of these, each reviewed (ENG-008): the database or
+/// cloud service the person's connection names, its sign-in service, an
+/// example shown in help text, or a vocabulary name that a query language
+/// uses as an identifier and nothing contacts. A host matches an entry when
+/// it is the entry or ends with `.` and the entry; a host built from the
+/// connection's settings (`{host}`) is the person's own. A new host fails
+/// here until it is reviewed, so no report can go to a host nobody listed.
+const REVIEWED_HOSTS: [(&str, &str); 36] = [
+    // Placeholders and examples in help text and wizards.
+    ("example.com", "example"),
+    ("example.org", "example"),
+    ("example", "example in help text"),
+    ("localhost", "the person's own machine"),
+    ("127.0.0.1", "the person's own machine"),
+    ("proxy", "example proxy in an error message"),
+    ("trino.internal", "example"),
+    // Cloud databases and their sign-in, reached only for a connection of
+    // that type.
+    ("amazonaws.com", "AWS databases and STS"),
+    ("amazonaws.com.cn", "AWS China databases"),
+    ("googleapis.com", "Google Cloud databases and OAuth"),
+    ("windows.net", "Azure SQL, Data Explorer, Table storage"),
+    ("azure.com", "Azure Cosmos DB, Table storage, Redis, Monitor sign-in scopes"),
+    ("api.loganalytics.io", "Azure Monitor Logs"),
+    ("api.applicationinsights.io", "Application Insights"),
+    ("graph.microsoft.com", "Excel Online"),
+    ("api.cloudflare.com", "Cloudflare D1"),
+    ("snowflakecomputing.com", "Snowflake"),
+    ("firebaseio.com", "Firebase Realtime Database"),
+    ("firebasedatabase.app", "Firebase Realtime Database"),
+    ("api.pinecone.io", "Pinecone"),
+    ("api.dremio.cloud", "Dremio Cloud"),
+    ("zillizcloud.com", "Zilliz Cloud"),
+    ("neo4j.io", "Neo4j Aura"),
+    ("clickhouse.cloud", "ClickHouse Cloud"),
+    ("salesforce.com", "Salesforce"),
+    // Vocabulary names that SPARQL queries use as identifiers.
+    ("www.w3.org", "RDF vocabulary"),
+    ("purl.org", "RDF vocabulary"),
+    ("xmlns.com", "RDF vocabulary"),
+    ("schema.org", "RDF vocabulary"),
+    ("rdfs.org", "RDF vocabulary"),
+    ("dbpedia.org", "RDF vocabulary"),
+    ("www.wikidata.org", "RDF vocabulary"),
+    ("wikiba.se", "RDF vocabulary"),
+    ("www.opengis.net", "RDF vocabulary"),
+    ("www.bigdata.com", "RDF vocabulary"),
+    ("www.openlinksw.com", "RDF vocabulary"),
+];
+
+/// The hosts named in URLs inside string literals of `text`, outside
+/// comments and the file's test module.
+fn hosts_named(text: &str) -> Vec<String> {
+    let mut hosts = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    for (number, line) in lines.iter().enumerate() {
+        if line.trim() == "#[cfg(test)]" && lines.get(number + 1).is_some_and(|next| next.trim().starts_with("mod tests")) {
+            break;
+        }
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        for (index, literal) in line.split('"').enumerate() {
+            if index % 2 == 0 {
+                continue;
+            }
+            for (at, _) in literal.match_indices("://") {
+                if !(literal[..at].ends_with("http") || literal[..at].ends_with("https")) {
+                    continue;
+                }
+                let host: String = literal[at + 3..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '{' | '}'))
+                    .collect();
+                hosts.push(host.trim_end_matches('.').to_lowercase());
+            }
+        }
+    }
+    hosts
+}
+
+/// No report goes to a host nobody reviewed (ENG-008): every host the
+/// source names is the person's own (built from their settings) or one of
+/// REVIEWED_HOSTS. A host written without a scheme is not seen here; the
+/// run-time test in tests/proxy.rs shows nothing is sent anywhere when the
+/// database is local.
+#[test]
+fn every_host_the_source_names_has_been_reviewed() {
+    let reviewed = |host: &str| {
+        host.is_empty()
+            || host.starts_with('{')
+            || host.chars().all(|c| c.is_ascii_digit() || c == '.')
+            || REVIEWED_HOSTS
+                .iter()
+                .any(|(entry, _)| host == *entry || host.ends_with(&format!(".{entry}")))
+            || host.split('.').any(|part| part.starts_with('{'))
+                && REVIEWED_HOSTS.iter().any(|(entry, _)| host.ends_with(&format!(".{entry}")))
+    };
+    let mut unreviewed = BTreeSet::new();
+    for (path, text) in rust_sources("src") {
+        for host in hosts_named(&text) {
+            // `{database}.firebaseio.com`: the person's own name under a
+            // reviewed service. `logs.{region}.{domain}`: AWS, by region.
+            let templated_tail = host.rsplit('.').next().is_some_and(|tld| tld.starts_with('{'));
+            if !reviewed(&host) && !templated_tail {
+                unreviewed.insert(format!("{host} ({})", path.display()));
+            }
+        }
+    }
+    assert!(
+        unreviewed.is_empty(),
+        "the source names hosts nobody has reviewed (ENG-008):\n{}",
+        unreviewed.into_iter().collect::<Vec<_>>().join("\n")
+    );
+}
