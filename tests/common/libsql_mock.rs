@@ -306,6 +306,14 @@ fn handle_conn(
             continue;
         }
 
+        // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+        if sql.contains("wide_rows") {
+            let wide = "x".repeat(1 << 20);
+            let rows = (0..17).map(|_| vec![txt_val(&wide)]).collect();
+            results.push(ok_exec(vec![col("w", "TEXT")], rows));
+            continue;
+        }
+
         if sql.contains("many_rows") {
             let rows = (1..=7).map(|n| vec![int_val(n)]).collect();
             results.push(ok_exec(vec![col("n", "INTEGER")], rows));

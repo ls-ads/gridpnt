@@ -67,6 +67,11 @@ fn catalog_lists_relations_columns_and_keys() {
             ("PRICE", "NUMERIC(18,2)"),
         ]
     );
+    // A declared foreign key shows on its column, pointing at the key it
+    // references (CAT-004).
+    let weird = fb.children(&["we\"ird".into()]).unwrap();
+    let weird: Vec<(&str, &str)> = weird.iter().map(|c| (c.name.as_str(), c.detail.as_str())).collect();
+    assert_eq!(weird, [("Mixed Case", "INTEGER fk -> PEOPLE.ID")]);
     assert_eq!(fb.relation_sql(&["we\"ird".into()]).unwrap(), "\"we\"\"ird\"");
     assert_eq!(fb.preview_sql(&["PEOPLE".into()]).unwrap(), "SELECT * FROM \"PEOPLE\"");
     // Firebird has no `LIMIT`: the `Y` key's query fetches the first rows,

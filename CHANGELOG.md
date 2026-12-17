@@ -28,7 +28,14 @@ This project follows [Semantic Versioning](https://semver.org/).
 - **A byte budget for every result** (PERF-003): PostgreSQL, MySQL,
   SQLite, Access and DuckDB results now stop at 16 MiB of values as well as
   at the row cap, as the other databases already did, and say they were
-  cut short.
+  cut short. SQL Server, rqlite, TDengine, Azure Monitor, SPARQL endpoints
+  and Solr's SQL results, which kept every row up to the row cap however
+  wide, now stop at the same budget; the conformance suite checks it for
+  twenty databases.
+- **Foreign keys on Spanner and Hive** (CAT-004): a column of a declared
+  foreign key shows `fk -> table.column` in the catalog and the ERD, read
+  from Spanner's information schema (GoogleSQL and PostgreSQL databases)
+  and HiveServer2's cross-reference call, as other databases already did.
 - **Column comments in the catalog** (CAT-001): a column's comment follows
   its type after `--` on PostgreSQL, MySQL, SQL Server, Snowflake,
   BigQuery, Databricks, DuckDB and ClickHouse.

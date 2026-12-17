@@ -688,6 +688,20 @@ fn handle_conn(
             continue;
         }
 
+        // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+        if upper.contains("WIDE_ROWS") {
+            let limit = if rowcount == 0 { 17 } else { rowcount.min(17) };
+            let wide = "x".repeat(1 << 20);
+            let mut resp = Vec::new();
+            push_colmeta(&mut resp, &[ColDef::nvarchar_max("w")]);
+            for _ in 0..limit {
+                push_row(&mut resp, &[Cell::NvarcharPlp(Some(&wide))]);
+            }
+            push_done(&mut resp, 0, 0x00C1, limit as u64);
+            write_tds_message(&mut s, PKT_TABULAR, &resp, 4096)?;
+            continue;
+        }
+
         if upper.contains("MANY_ROWS") {
             let limit = if rowcount == 0 { 10 } else { rowcount.min(10) };
             let mut resp = Vec::new();

@@ -273,6 +273,24 @@ fn spanner(state: &State, session: &str, body: &Json) -> (u16, String) {
                 vec![json!(""), json!("people"), json!("BASE TABLE")],
             ],
         ),
+        // `Select`'s id refers to people's primary key, column for column
+        // (CAT-004).
+        s if s.contains("INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS") => {
+            let rows = match table {
+                "Select" => vec![vec![json!("id"), json!(""), json!("people"), json!("id")]],
+                _ => Vec::new(),
+            };
+            result_set(
+                state,
+                &[
+                    ("COLUMN_NAME", string.clone()),
+                    ("TABLE_SCHEMA", string.clone()),
+                    ("TABLE_NAME", string.clone()),
+                    ("COLUMN_NAME", string),
+                ],
+                rows,
+            )
+        }
         s if s.contains("INFORMATION_SCHEMA.COLUMNS") => {
             let rows = match table {
                 "people" => vec![
@@ -306,6 +324,8 @@ fn spanner(state: &State, session: &str, body: &Json) -> (u16, String) {
             ],
             vec![vec![json!("1"), json!("Ada"), json!(9.5), json!("3q0="), Json::Null]],
         ),
+        // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+        "SELECT wide_rows" => result_set(state, &[("w", string)], vec![vec![json!("x".repeat(1 << 20))]; 17]),
         "SELECT many_rows" => result_set(
             state,
             &[("n", int)],

@@ -186,6 +186,14 @@ fn answer(request: &Request) -> Response {
             limit,
         );
     }
+    // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+    if statement.starts_with("SELECT w FROM wide") {
+        return table(
+            &[("w", "VARCHAR", 1 << 20)],
+            vec![json!(["x".repeat(1 << 20)]); 17],
+            limit,
+        );
+    }
     if statement.starts_with("SELECT n FROM numbers") || statement.starts_with("SELECT n FROM five") {
         let total = if statement.contains("five") { 5 } else { 12 };
         return table(&[("n", "BIGINT", 8)], (0..total).map(|n| json!([n])).collect(), limit);

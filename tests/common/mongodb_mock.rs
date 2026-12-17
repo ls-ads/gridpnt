@@ -274,6 +274,8 @@ impl Cursor {
                 "many" | "exact" => (0..if target == "many" { 12 } else { 5 })
                     .map(|i| json!({"n":i}))
                     .collect(),
+                // 17 documents of 1 MiB: past the byte budget (PERF-003).
+                "wide" => (0..17).map(|_| json!({"w": "x".repeat(1 << 20)})).collect(),
                 "people" => vec![typed],
                 "sparse" => vec![json!({"x":1}), json!({"alpha":true}), json!({"_id":3,"x":"text"})],
                 "large" => {

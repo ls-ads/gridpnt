@@ -237,6 +237,8 @@ fn standard(args: &[Vec<u8>], db: u32) -> Vec<u8> {
         b"GET" if key == b"people" => bulk(b"database two"),
         b"GET" => bulk(key),
         b"MGET" => array(&[bulk(b"Ada"), bulk(&[0xff, 0xad]), b"$-1\r\n".to_vec()]),
+        // 17 values of 1 MiB: past the shared byte budget (PERF-003).
+        b"LRANGE" if key == b"wide" => array(&vec![bulk(&[b'x'; 1 << 20]); 17]),
         b"LRANGE" => array(
             &(0..if key == b"five" { 5 } else { 9 })
                 .map(|i| bulk(i.to_string().as_bytes()))

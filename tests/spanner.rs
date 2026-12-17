@@ -64,6 +64,19 @@ fn catalog_lists_tables_views_and_keyed_columns() {
         .collect();
     assert_eq!(columns[0].0, "id");
     assert!(columns[0].1.contains("pk"), "{columns:?}");
+    assert_eq!(columns[1], ("name".to_string(), "string(max)".to_string()));
+    // A declared foreign key shows on its column, pointing at the key it
+    // references (CAT-004).
+    let keyed: Vec<(String, String)> = spanner
+        .children(&["Select".into()])
+        .unwrap()
+        .into_iter()
+        .map(|n| (n.name, n.detail))
+        .collect();
+    assert_eq!(
+        keyed,
+        [("id".to_string(), "int64 pk not null fk -> people.id".to_string())]
+    );
     // Reserved words are quoted the GoogleSQL way, with backticks.
     assert_eq!(
         spanner.preview_sql(&["Select".into()]).unwrap(),

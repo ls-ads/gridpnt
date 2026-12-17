@@ -213,6 +213,8 @@ fn answer(sql: &str) -> (u16, Json) {
             &["id", "name", "score", "photo", "nothing"],
             vec![json!([1, "Ada", 9.5, [222, 173], null])],
         ),
+        // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+        "SELECT wide_rows" => table(&["w"], vec![json!(["x".repeat(1 << 20)]); 17]),
         "SELECT many_rows" => table(&["n"], numbers(20)),
         "SELECT exact_five" => table(&["n"], numbers(5)),
         "SELECT secret FROM vault" => table(&["secret"], vec![json!([SERVER_SECRET])]),

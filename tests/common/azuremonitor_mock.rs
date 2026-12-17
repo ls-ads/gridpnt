@@ -130,6 +130,8 @@ fn answer(request: &Request) -> Response {
         ),
         "['we\"ird'] | take 101" | "['we\"ird']" => table(&[("x", "long")], vec![json!([1])], take),
         "vault" | "['vault'] | take 101" => table(&[("secret", "string")], vec![json!([CELL_SECRET])], take),
+        // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+        "wide" => table(&[("w", "string")], vec![json!(["x".repeat(1 << 20)]); 17], take),
         "range x from 1 to 20 step 1" => table(&[("x", "long")], numbers(20), take),
         "range x from 1 to 5 step 1" => table(&[("x", "long")], numbers(5), take),
         "slow_query" => {

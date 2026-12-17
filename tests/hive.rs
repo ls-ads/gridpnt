@@ -49,8 +49,10 @@ fn the_catalog_comes_from_the_metadata_operations() {
         details,
         [
             ("id", "int pk not null"),
-            ("name", "string"),
-            ("amount", "decimal(10,2)")
+            // Declared foreign keys, informational in Hive (CAT-004): in
+            // another schema named in full, in the same one by table.
+            ("name", "string fk -> default.names.name"),
+            ("amount", "decimal(10,2) fk -> vault.secret")
         ]
     );
     // The session started in the configured database.

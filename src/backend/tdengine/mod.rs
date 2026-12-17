@@ -34,7 +34,9 @@ pub use client::Credentials;
 use serde_json::Value as Json;
 
 use super::enterprise::{Operation, http};
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, documents, sql_limit};
+use super::{
+    Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, documents, keep_within_budget, sql_limit,
+};
 use crate::config;
 use crate::guard;
 
@@ -189,20 +191,16 @@ fn table(data: &Json, other: &serde_json::Map<String, Json>, cap: usize) -> Resu
         })
         .collect();
     let rows = data.as_array().map(Vec::as_slice).unwrap_or_default();
-    ResultSet {
-        rows: rows
-            .iter()
-            .take(cap)
-            .map(|row| {
-                (0..columns.len())
-                    .map(|i| cell(row.get(i).unwrap_or(&Json::Null), &types[i]))
-                    .collect()
-            })
-            .collect(),
-        truncated: rows.len() > cap,
-        columns,
-        column_types: types,
-    }
+    let mut result = ResultSet::default();
+    let decoded = rows.iter().map(|row| {
+        (0..columns.len())
+            .map(|i| cell(row.get(i).unwrap_or(&Json::Null), &types[i]))
+            .collect()
+    });
+    keep_within_budget(&mut result, decoded, cap);
+    result.columns = columns;
+    result.column_types = types;
+    result
 }
 
 /// One value by its column's type: binary types (sent as hex) by their size,

@@ -209,6 +209,38 @@ trait ConformanceFixture {
     fn has_binary_type(&self) -> bool {
         true
     }
+    /// A query whose rows hold more cell bytes than the result byte budget,
+    /// such as 17 rows of one text value of 1 MiB (17 MiB in all, past 16 MiB).
+    /// `None` where the fixture's mock cannot answer one yet.
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+/// A result of very wide rows stops at the byte budget, not at its size:
+/// cut short, holding at most the budget's bytes plus the one row that
+/// crossed it. (PERF-003)
+fn check_byte_budget(f: &mut dyn ConformanceFixture) {
+    let Some(wide) = f.wide_rows_query() else { return };
+    let res = exec::run(f.backend(), wide).expect("wide query");
+    let row_bytes: Vec<usize> = res
+        .rows
+        .iter()
+        .map(|row| row.iter().map(gridpnt::backend::value_bytes).sum())
+        .collect();
+    let kept: usize = row_bytes.iter().sum();
+    let widest = row_bytes.iter().copied().max().unwrap_or(0);
+    assert!(
+        res.truncated,
+        "{} rows of {kept} bytes in all were kept from a result over the budget",
+        res.rows.len()
+    );
+    assert!(
+        kept <= gridpnt::backend::RESULT_BYTE_BUDGET + widest,
+        "{kept} bytes kept, over the {} byte budget",
+        gridpnt::backend::RESULT_BYTE_BUDGET
+    );
+    assert!(!res.rows.is_empty(), "the first row always shows");
 }
 
 fn run_conformance(f: &mut dyn ConformanceFixture) {
@@ -306,6 +338,10 @@ fn run_conformance(f: &mut dyn ConformanceFixture) {
     let err = exec::run_within(f.backend(), slow_sql, &short).unwrap_err();
     assert!(err.starts_with("timed out"), "{err}");
     assert!(exec::run(f.backend(), health).is_ok());
+
+    // 9. The byte budget holds whatever the result's size. (PERF-003)
+    check_byte_budget(f);
+    assert!(exec::run(f.backend(), health).is_ok());
 }
 
 // ---------------------------------------------------------------------------
@@ -318,6 +354,11 @@ struct SqliteFixture {
 }
 
 impl ConformanceFixture for SqliteFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 17) SELECT hex(zeroblob(524288)) AS w FROM n",
+        )
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.sqlite
     }
@@ -410,6 +451,9 @@ struct PostgresFixture {
 }
 
 impl ConformanceFixture for PostgresFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT w FROM wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.pg
     }
@@ -652,6 +696,9 @@ struct MssqlFixture {
 }
 
 impl ConformanceFixture for MssqlFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.ms
     }
@@ -712,6 +759,9 @@ struct MysqlFixture {
 }
 
 impl ConformanceFixture for MysqlFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT w FROM wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.my
     }
@@ -828,6 +878,9 @@ struct ClickHouseFixture {
 }
 
 impl ConformanceFixture for ClickHouseFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.ch
     }
@@ -883,6 +936,9 @@ struct BigQueryFixture {
 }
 
 impl ConformanceFixture for BigQueryFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.bq
     }
@@ -1063,6 +1119,9 @@ struct LibSqlFixture {
 }
 
 impl ConformanceFixture for LibSqlFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.libsql
     }
@@ -1465,6 +1524,9 @@ struct RedisFixture {
 }
 
 impl ConformanceFixture for RedisFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("LRANGE wide 0 -1")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.redis
     }
@@ -1540,6 +1602,9 @@ struct Neo4jFixture {
 }
 
 impl ConformanceFixture for Neo4jFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("RETURN wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.neo
     }
@@ -1599,6 +1664,9 @@ struct MongoFixture {
     db: gridpnt::backend::mongodb::MongoDb,
 }
 impl ConformanceFixture for MongoFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("db.wide.find({})")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.db
     }
@@ -1718,6 +1786,9 @@ struct D1Fixture {
 }
 
 impl ConformanceFixture for D1Fixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.d1
     }
@@ -1833,6 +1904,9 @@ struct AzureMonitorFixture {
 }
 
 impl ConformanceFixture for AzureMonitorFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("wide")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.logs
     }
@@ -1952,6 +2026,9 @@ struct SpannerFixture {
 }
 
 impl ConformanceFixture for SpannerFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.spanner
     }
@@ -2098,6 +2175,9 @@ struct DruidFixture {
 }
 
 impl ConformanceFixture for DruidFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.druid
     }
@@ -2273,6 +2353,9 @@ struct TeradataFixture {
 }
 
 impl ConformanceFixture for TeradataFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.td
     }
@@ -2785,6 +2868,9 @@ struct QuestDbFixture {
 }
 
 impl ConformanceFixture for QuestDbFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT wide_rows")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.q
     }
@@ -3202,6 +3288,9 @@ struct SolrFixture {
 }
 
 impl ConformanceFixture for SolrFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT w FROM wide")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.solr
     }
@@ -3409,6 +3498,9 @@ struct TdengineFixture {
 }
 
 impl ConformanceFixture for TdengineFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT w FROM wide")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.tdengine
     }
@@ -3456,6 +3548,9 @@ struct RqliteFixture {
 }
 
 impl ConformanceFixture for RqliteFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT w FROM wide")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.rqlite
     }
@@ -3924,6 +4019,9 @@ struct SparqlFixture {
 }
 
 impl ConformanceFixture for SparqlFixture {
+    fn wide_rows_query(&self) -> Option<&'static str> {
+        Some("SELECT ?wide WHERE { ?s ?p ?wide }")
+    }
     fn backend(&mut self) -> &mut dyn Backend {
         &mut self.kg
     }

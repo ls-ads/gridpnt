@@ -42,7 +42,8 @@ use serde_json::{Value as Json, json};
 use super::enterprise::{Operation, http};
 use super::json_stream::{Reply, Shape};
 use super::{
-    Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, documents, sql_limit,
+    Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, documents,
+    keep_within_budget, sql_limit,
 };
 use crate::config;
 use crate::guard::{self, solr};
@@ -314,17 +315,15 @@ fn tuples(reply: Reply, cap: usize) -> Result<ResultSet> {
         return Ok(documents::table(&rows, &reply.columns, cap));
     };
     // Reading that stopped before the end tuple left rows unread.
-    let truncated = rows.len() > cap || (reply.stopped && !ended);
-    Ok(ResultSet {
-        column_types: vec![String::new(); columns.len()],
-        rows: rows
-            .iter()
-            .take(cap)
-            .map(|row| columns.iter().map(|c| documents::cell(&row[c])).collect())
-            .collect(),
-        columns,
-        truncated,
-    })
+    let mut result = ResultSet::default();
+    let decoded = rows
+        .iter()
+        .map(|row| columns.iter().map(|c| documents::cell(&row[c])).collect());
+    keep_within_budget(&mut result, decoded, cap);
+    result.truncated |= reply.stopped && !ended;
+    result.column_types = vec![String::new(); columns.len()];
+    result.columns = columns;
+    Ok(result)
 }
 
 /// `[Solr <kind>] message` for a failed SQL query, the kind read from the

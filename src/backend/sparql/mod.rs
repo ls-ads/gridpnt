@@ -37,7 +37,8 @@ use super::endpoint::encode;
 use super::enterprise::{Operation, http};
 use super::json_stream::{self, Shape};
 use super::{
-    Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, Value, endpoint, neptune,
+    Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultBudget, ResultSet, Value, endpoint,
+    keep_within_budget, neptune,
 };
 use crate::config;
 use crate::guard::{self, sparql};
@@ -326,24 +327,26 @@ fn bindings(reply: json_stream::Reply, cap: usize) -> ResultSet {
         Json::Array(rows) => rows,
         _ => Vec::new(),
     };
-    let truncated = rows.len() > cap || reply.stopped;
-    ResultSet {
-        column_types: vec![String::new(); columns.len()],
-        rows: rows
-            .iter()
-            .take(cap)
-            .map(|row| columns.iter().map(|c| row.get(c).map_or(Value::Null, cell)).collect())
-            .collect(),
-        columns,
-        truncated,
-    }
+    let mut result = ResultSet::default();
+    let decoded = rows
+        .iter()
+        .map(|row| columns.iter().map(|c| row.get(c).map_or(Value::Null, cell)).collect());
+    keep_within_budget(&mut result, decoded, cap);
+    result.truncated |= reply.stopped;
+    result.column_types = vec![String::new(); columns.len()];
+    result.columns = columns;
+    result
 }
 
 /// CONSTRUCT and DESCRIBE results, N-Triples read line by line until one
 /// past the cap.
 fn triples(reader: impl BufRead, cap: usize) -> Result<ResultSet> {
-    let mut rows = Vec::new();
-    let mut truncated = false;
+    let mut result = ResultSet {
+        columns: vec!["subject".into(), "predicate".into(), "object".into()],
+        column_types: vec![String::new(); 3],
+        ..ResultSet::default()
+    };
+    let mut budget = ResultBudget::new(cap);
     for line in reader.lines() {
         let line = line.map_err(|e| {
             if e.to_string().to_ascii_lowercase().contains("timed out") {
@@ -356,18 +359,12 @@ fn triples(reader: impl BufRead, cap: usize) -> Result<ResultSet> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if rows.len() == cap {
-            truncated = true;
+        let row = triple(line).ok_or("[SPARQL bad_reply] the answer is not N-Triples")?;
+        if !budget.keep(&mut result, row) {
             break;
         }
-        rows.push(triple(line).ok_or("[SPARQL bad_reply] the answer is not N-Triples")?);
     }
-    Ok(ResultSet {
-        columns: vec!["subject".into(), "predicate".into(), "object".into()],
-        column_types: vec![String::new(); 3],
-        rows,
-        truncated,
-    })
+    Ok(result)
 }
 
 /// One N-Triples line: subject, predicate and object, then `.`.

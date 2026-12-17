@@ -18,6 +18,7 @@
 
 mod rows;
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -119,6 +120,50 @@ impl Dialect {
                 "SELECT column_name FROM information_schema.index_columns \
                  WHERE table_schema = $1 AND table_name = $2 AND index_name = 'PRIMARY_KEY'"
             }
+        }
+    }
+
+    /// Each foreign key column of a table with the schema, table and column
+    /// it references, matched column for column through the referenced
+    /// key's own columns. (CAT-004)
+    fn foreign_key_sql(self) -> &'static str {
+        match self {
+            Dialect::GoogleSql => {
+                "SELECT k.COLUMN_NAME, u.TABLE_SCHEMA, u.TABLE_NAME, u.COLUMN_NAME \
+                 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS t \
+                 JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k \
+                 ON k.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME = t.CONSTRAINT_NAME \
+                 JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS r \
+                 ON r.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = t.CONSTRAINT_NAME \
+                 JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE u \
+                 ON u.CONSTRAINT_SCHEMA = r.UNIQUE_CONSTRAINT_SCHEMA AND u.CONSTRAINT_NAME = r.UNIQUE_CONSTRAINT_NAME \
+                 AND u.ORDINAL_POSITION = k.POSITION_IN_UNIQUE_CONSTRAINT \
+                 WHERE t.CONSTRAINT_TYPE = 'FOREIGN KEY' AND t.TABLE_SCHEMA = @schema AND t.TABLE_NAME = @table \
+                 ORDER BY t.CONSTRAINT_NAME, k.ORDINAL_POSITION"
+            }
+            Dialect::Postgres => {
+                "SELECT k.column_name, u.table_schema, u.table_name, u.column_name \
+                 FROM information_schema.table_constraints t \
+                 JOIN information_schema.key_column_usage k \
+                 ON k.constraint_schema = t.constraint_schema AND k.constraint_name = t.constraint_name \
+                 JOIN information_schema.referential_constraints r \
+                 ON r.constraint_schema = t.constraint_schema AND r.constraint_name = t.constraint_name \
+                 JOIN information_schema.key_column_usage u \
+                 ON u.constraint_schema = r.unique_constraint_schema AND u.constraint_name = r.unique_constraint_name \
+                 AND u.ordinal_position = k.position_in_unique_constraint \
+                 WHERE t.constraint_type = 'FOREIGN KEY' AND t.table_schema = $1 AND t.table_name = $2 \
+                 ORDER BY t.constraint_name, k.ordinal_position"
+            }
+        }
+    }
+
+    /// A relation's name as the catalog lists it: plain in the default
+    /// schema, `schema.table` in any other.
+    fn listed_name(self, schema: &str, table: &str) -> String {
+        if schema == self.default_schema() {
+            table.to_string()
+        } else {
+            format!("{schema}.{table}")
         }
     }
 
@@ -327,11 +372,7 @@ impl Spanner {
                 if name.is_empty() {
                     return None;
                 }
-                let name = if schema == dialect.default_schema() {
-                    name
-                } else {
-                    format!("{schema}.{name}")
-                };
+                let name = dialect.listed_name(&schema, &name);
                 Some(CatalogNode {
                     name,
                     kind: if kind == "BASE TABLE" {
@@ -355,8 +396,15 @@ impl Spanner {
         let op = Operation::new(&self.epoch, ADMIN_TIMEOUT);
         let columns = self.run(dialect.columns_sql().into(), Some(params.clone()), CATALOG_CAP, &op)?;
         let op = Operation::new(&self.epoch, ADMIN_TIMEOUT);
-        let keys = self.run(dialect.key_sql().into(), Some(params), CATALOG_CAP, &op)?;
+        let keys = self.run(dialect.key_sql().into(), Some(params.clone()), CATALOG_CAP, &op)?;
         let key_names: Vec<String> = keys.rows.into_iter().filter_map(first_text).collect();
+        // Foreign keys are best effort, so a database that cannot say still
+        // lists its columns.
+        let op = Operation::new(&self.epoch, ADMIN_TIMEOUT);
+        let references = self
+            .run(dialect.foreign_key_sql().into(), Some(params), CATALOG_CAP, &op)
+            .map(|result| foreign_keys(result.rows, dialect))
+            .unwrap_or_default();
         Ok(columns
             .rows
             .into_iter()
@@ -373,6 +421,10 @@ impl Spanner {
                 if nullable == "NO" {
                     detail.push_str(" not null");
                 }
+                if let Some(targets) = references.get(&name) {
+                    detail.push_str(" fk -> ");
+                    detail.push_str(&targets.join(", "));
+                }
                 Some(CatalogNode {
                     name,
                     kind: NodeKind::Column,
@@ -382,6 +434,30 @@ impl Spanner {
             })
             .collect())
     }
+}
+
+/// Each foreign key column and the `table.column`s it references, from the
+/// rows of `foreign_key_sql`.
+fn foreign_keys(rows: Vec<Vec<Value>>, dialect: Dialect) -> BTreeMap<String, Vec<String>> {
+    let mut references: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in rows {
+        let cells: Vec<String> = row
+            .into_iter()
+            .map(|cell| match cell {
+                Value::Text(text) => text,
+                _ => String::new(),
+            })
+            .collect();
+        let [column, schema, table, target] = cells.as_slice() else {
+            continue;
+        };
+        let target = format!("{}.{target}", dialect.listed_name(schema, table));
+        let targets = references.entry(column.clone()).or_default();
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    references
 }
 
 fn first_text(row: Vec<Value>) -> Option<String> {
@@ -541,6 +617,36 @@ mod tests {
         // A name with a backtick is escaped, which the guard then refuses.
         let escaped = google.preview_sql(&path("we`ird")).unwrap();
         assert!(!guard::classify(&escaped).allowed_read_only(), "{escaped}");
+    }
+
+    /// A foreign key names its target as the catalog lists that table, in
+    /// either dialect, and a key of two columns points at both (CAT-004).
+    #[test]
+    fn foreign_keys_name_their_targets_as_listed() {
+        let row = |cells: [&str; 4]| cells.iter().map(|c| Value::Text(c.to_string())).collect();
+        let pg = foreign_keys(
+            vec![
+                row(["team_id", "public", "teams", "id"]),
+                row(["region", "geo", "regions", "code"]),
+                row(["region", "geo", "regions", "code"]),
+            ],
+            Dialect::Postgres,
+        );
+        assert_eq!(pg["team_id"], ["teams.id"]);
+        assert_eq!(pg["region"], ["geo.regions.code"]);
+        let google = foreign_keys(
+            vec![row(["a", "", "pairs", "x"]), row(["b", "", "pairs", "y"])],
+            Dialect::GoogleSql,
+        );
+        assert_eq!(google["a"], ["pairs.x"]);
+        assert_eq!(google["b"], ["pairs.y"]);
+        for dialect in [Dialect::GoogleSql, Dialect::Postgres] {
+            assert!(
+                dialect
+                    .foreign_key_sql()
+                    .contains(if dialect == Dialect::Postgres { "$1" } else { "@schema" })
+            );
+        }
     }
 
     #[test]

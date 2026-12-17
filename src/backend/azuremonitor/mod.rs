@@ -25,7 +25,10 @@ use ureq::Agent;
 
 use super::enterprise::Operation;
 use super::kusto::rows::{safe_code, value};
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, auth_ext, endpoint};
+use super::{
+    Backend, Cancel, CatalogNode, Limits, NodeKind, QueryLanguage, Result, ResultSet, auth_ext, endpoint,
+    keep_within_budget,
+};
 use crate::config::{self, MonitorTarget};
 use crate::guard;
 
@@ -217,26 +220,22 @@ fn table(reply: &Json, cap: usize) -> Result<ResultSet> {
         .map(|c| c["type"].as_str().unwrap_or("string").to_string())
         .collect();
     let rows = primary["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
-    Ok(ResultSet {
-        columns: columns
+    let mut result = ResultSet::default();
+    let decoded = rows.iter().map(|row| {
+        let cells = row.as_array().map(Vec::as_slice).unwrap_or_default();
+        types
             .iter()
-            .map(|c| c["name"].as_str().unwrap_or("").to_string())
-            .collect(),
-        rows: rows
-            .iter()
-            .take(cap)
-            .map(|row| {
-                let cells = row.as_array().map(Vec::as_slice).unwrap_or_default();
-                types
-                    .iter()
-                    .enumerate()
-                    .map(|(i, ty)| value(cells.get(i).unwrap_or(&Json::Null), ty))
-                    .collect()
-            })
-            .collect(),
-        truncated: rows.len() > cap,
-        column_types: types,
-    })
+            .enumerate()
+            .map(|(i, ty)| value(cells.get(i).unwrap_or(&Json::Null), ty))
+            .collect()
+    });
+    keep_within_budget(&mut result, decoded, cap);
+    result.columns = columns
+        .iter()
+        .map(|c| c["name"].as_str().unwrap_or("").to_string())
+        .collect();
+    result.column_types = types;
+    Ok(result)
 }
 
 /// Each table's name with its columns' names and types.
