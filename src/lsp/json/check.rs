@@ -69,7 +69,34 @@ fn checked(stmt: &Stmt<'_>) -> Arc<Checked> {
     found
 }
 
+/// A catalog listing can contain hundreds of thousands of entries. Scan
+/// it once per distinct reference in this pass, even for an absent name
+/// or an incomplete listing. A later publish must see refreshed listings.
+#[derive(Default)]
+struct ContainerChecks {
+    results: HashMap<ContainerKey, Option<&'static str>>,
+}
+
+// The language, the optional MongoDB database, and the exact container name.
+type ContainerKey = (&'static str, Option<String>, String);
+
+impl ContainerChecks {
+    fn lookup(
+        &mut self,
+        language: &'static str,
+        database: Option<String>,
+        name: &str,
+        check: impl FnOnce() -> Option<&'static str>,
+    ) -> Option<&'static str> {
+        *self
+            .results
+            .entry((language, database, name.to_owned()))
+            .or_insert_with(check)
+    }
+}
+
 pub fn diagnostics(q: &Query<'_>) -> Vec<Diagnostic> {
+    let mut containers = ContainerChecks::default();
     let mut out = Vec::new();
     for stmt in stmt::all(q) {
         if q.cancel.is_cancelled() {
@@ -92,7 +119,14 @@ pub fn diagnostics(q: &Query<'_>) -> Vec<Diagnostic> {
             ..d.clone()
         }));
         for (name, range) in &found.names {
-            if let Some(kind) = catalog::unknown_container(q.catalog, &stmt, name) {
+            let database = if std::ptr::eq(stmt.language, &mql::LANGUAGE) {
+                catalog::mongo_database(&stmt)
+            } else {
+                None
+            };
+            if let Some(kind) = containers.lookup(stmt.language.name, database, name, || {
+                catalog::unknown_container(q.catalog, &stmt, name)
+            }) {
                 out.push(Diagnostic {
                     range: stmt.absolute(range.clone()),
                     severity: Severity::Warning,
@@ -609,4 +643,42 @@ fn refused_operator_reason() -> String {
         .err()
         .unwrap_or("JavaScript, output and internal operators are refused")
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ContainerChecks;
+
+    #[test]
+    fn repeated_references_scan_once_for_both_warning_and_no_warning() {
+        let mut checks = ContainerChecks::default();
+        for (name, result) in [("missing", Some("collection")), ("present", None)] {
+            let mut scans = 0;
+            for _ in 0..1000 {
+                assert_eq!(
+                    checks.lookup("mql", None, name, || {
+                        scans += 1;
+                        result
+                    }),
+                    result
+                );
+            }
+            assert_eq!(scans, 1);
+        }
+    }
+
+    #[test]
+    fn container_answers_are_specific_to_database_case_language_and_publish() {
+        let mut checks = ContainerChecks::default();
+        assert_eq!(checks.lookup("mql", None, "events", || None), None);
+        assert_eq!(checks.lookup("mql", Some("a".into()), "events", || None), None);
+        let missing = Some("collection");
+        assert_eq!(checks.lookup("mql", Some("b".into()), "events", || missing), missing);
+        assert_eq!(checks.lookup("mql", None, "Events", || missing), missing);
+        assert_eq!(checks.lookup("firestore", None, "events", || missing), missing);
+        assert_eq!(
+            ContainerChecks::default().lookup("mql", None, "events", || missing),
+            missing
+        );
+    }
 }
