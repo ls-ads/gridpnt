@@ -63,10 +63,20 @@ impl Entry {
 #[derive(Debug, Default)]
 struct Index {
     listings: Listings,
+    /// Positions in large listings, sorted stably by ASCII-folded name. Keep
+    /// listing order intact and avoid duplicating node names or metadata.
+    positions: BTreeMap<Vec<String>, Vec<usize>>,
     /// Tables and views, sorted by lower-case name.
     relations: Vec<Entry>,
     /// Columns, sorted by lower-case name.
     columns: Vec<Entry>,
+}
+
+// Match eq_ignore_ascii_case without allocating a string per lookup.
+fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|c| c.to_ascii_lowercase())
+        .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
 }
 
 impl Index {
@@ -87,6 +97,13 @@ impl Index {
                     NodeKind::Column => index.columns.push(entry),
                     NodeKind::Catalog | NodeKind::Schema => {}
                 }
+            }
+            // Short column lists are cheaper to walk directly. A missing
+            // table in a large schema can be checked once per SQL expression.
+            if listing.len() >= 128 {
+                let mut positions: Vec<usize> = (0..listing.len()).collect();
+                positions.sort_by(|&a, &b| compare_names(&listing[a].name, &listing[b].name));
+                index.positions.insert(parent.clone(), positions);
             }
             index.listings.insert(parent, listing);
         }
@@ -747,18 +764,38 @@ impl View {
             .chain(self.extra.iter())
     }
 
+    /// First matching node in its parent's original listing order. An
+    /// overlay from a fetch replaces the indexed listing, even when empty.
+    pub fn cached_child(&self, parent: &[String], name: &str, case_sensitive: bool) -> Option<&CatalogNode> {
+        let matches = |node: &&CatalogNode| {
+            if case_sensitive {
+                node.name == name
+            } else {
+                node.name.eq_ignore_ascii_case(name)
+            }
+        };
+        if let Some(nodes) = self.extra.get(parent) {
+            return nodes.iter().find(matches);
+        }
+        let nodes = self.index.listings.get(parent)?;
+        let Some(positions) = self.index.positions.get(parent) else {
+            return nodes.iter().find(matches);
+        };
+        let start = positions.partition_point(|&i| compare_names(&nodes[i].name, name).is_lt());
+        positions[start..]
+            .iter()
+            .map(|&i| &nodes[i])
+            .take_while(|node| node.name.eq_ignore_ascii_case(name))
+            .find(matches)
+    }
+
     /// Match `raw` path segments without regard to case against cached
     /// names, so `MAIN.SALES.ORDERS` resolves to `main.sales.orders`.
     pub fn canonical(&self, raw: &[String]) -> Vec<String> {
         let mut resolved: Vec<String> = Vec::with_capacity(raw.len());
         for segment in raw {
-            let matched = self.cached(&resolved).and_then(|nodes| {
-                nodes
-                    .iter()
-                    .find(|n| n.name.eq_ignore_ascii_case(segment))
-                    .map(|n| n.name.clone())
-            });
-            resolved.push(matched.unwrap_or_else(|| segment.clone()));
+            let matched = self.cached_child(&resolved, segment, false);
+            resolved.push(matched.map_or_else(|| segment.clone(), |n| n.name.clone()));
         }
         resolved
     }
@@ -768,8 +805,7 @@ impl View {
         let Some((name, parent)) = path.split_last() else {
             return true;
         };
-        self.cached(parent)
-            .is_some_and(|nodes| nodes.iter().any(|n| n.name.eq_ignore_ascii_case(name)))
+        self.cached_child(parent, name, false).is_some()
     }
 
     /// Tables and views anywhere in the catalog whose names match `query`,
@@ -978,6 +1014,24 @@ mod tests {
         let view = view_of(&[(&[], &["Main"]), (&["Main"], &["Sales"])]);
         assert_eq!(view.canonical(&["MAIN".into(), "sales".into()]), ["Main", "Sales"]);
         assert!(view.is_cached_child(&["Main".into(), "SALES".into()]));
+    }
+
+    #[test]
+    fn indexed_names_preserve_original_order_case_and_fetched_overrides() {
+        let mut names = vec!["other"; 150];
+        names[9] = "Sales";
+        names[30] = "SALES";
+        names[140] = "Æon";
+        let mut view = view_of(&[(&[], &names)]);
+        assert!(view.index.positions.contains_key(&Vec::new()));
+        assert_eq!(view.canonical(&["SALES".into()]), ["Sales"]);
+        assert_eq!(view.cached_child(&[], "SALES", true).unwrap().name, "SALES");
+        assert!(view.cached_child(&[], "sales", true).is_none());
+        assert!(view.cached_child(&[], "æon", false).is_none());
+        assert!(!view.is_cached_child(&["absent".into()]));
+        Arc::make_mut(&mut view.extra).insert(Vec::new(), Arc::new(vec![node("New", NodeKind::View)]));
+        assert!(!view.is_cached_child(&["Sales".into()]));
+        assert_eq!(view.canonical(&["new".into()]), ["New"]);
     }
 
     /// A schema of `count` tables, `table_000000` on.

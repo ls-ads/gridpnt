@@ -1051,7 +1051,7 @@ pub fn table_path(view: &View, name: &str) -> Option<(Vec<String>, CatalogNode)>
         .find(|p| p.last().is_some_and(|last| last == name))
         .or_else(|| paths.first())?;
     let (last, parent) = path.split_last()?;
-    let node = view.cached(parent)?.iter().find(|n| n.name == *last)?.clone();
+    let node = view.cached_child(parent, last, true)?.clone();
     Some((path.clone(), node))
 }
 

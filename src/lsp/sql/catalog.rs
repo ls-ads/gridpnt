@@ -125,11 +125,7 @@ impl<'a> Lookup<'a> {
     /// The node at `path`, from its parent's cached listing.
     pub fn node(&self, path: &[String]) -> Option<CatalogNode> {
         let (name, parent) = path.split_last()?;
-        self.view
-            .cached(parent)?
-            .iter()
-            .find(|n| n.name.eq_ignore_ascii_case(name))
-            .cloned()
+        self.view.cached_child(parent, name, false).cloned()
     }
 }
 

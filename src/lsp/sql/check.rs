@@ -171,9 +171,9 @@ impl Names<'_> {
         match written.split_last() {
             Some((name, container)) if !container.is_empty() => {
                 let container = self.view.canonical(container);
-                let listing = self.view.complete(&container)?;
+                self.view.complete(&container)?;
                 // The container is listed: it holds no table of that name.
-                if listing.iter().any(|n| n.name.eq_ignore_ascii_case(name)) {
+                if self.view.cached_child(&container, name, false).is_some() {
                     return None;
                 }
                 Some(format!("no table or view `{name}` in `{}`", container.join(".")))
