@@ -188,10 +188,9 @@ impl<'a, 'q> Completer<'a, 'q> {
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
         if let Some(nodes) = support::listing(self.q.catalog, &[]) {
-            for node in nodes.iter().filter(|n| n.kind == NodeKind::Table) {
-                if seen.insert(node.name.clone())
-                    && let Some(rank) = match_rank(&node.name, prefix)
-                {
+            let tables = nodes.iter().filter(|n| n.kind == NodeKind::Table);
+            for (rank, node) in crate::lsp::complete::best(tables, |n| &n.name, prefix).0 {
+                if seen.insert(node.name.clone()) {
                     out.push(Completion {
                         label: node.name.clone(),
                         kind: CompletionKind::Class,

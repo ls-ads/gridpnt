@@ -100,7 +100,7 @@ impl LogsQlService {
     /// and stream fields the catalog cache does not have.
     fn problems(&self, q: &Query<'_>) -> Vec<Problem> {
         let mut out = Vec::new();
-        let streams = support::complete(q.catalog, &[]);
+        let mut streams = super::promql::names::RootNames::complete(q.catalog);
         let connection = q.context.connection_name().unwrap_or("this connection");
         for statement in &q.analysis.statements {
             if q.cancel.is_cancelled() {
@@ -142,7 +142,7 @@ impl LogsQlService {
                         }
                     }
                     STREAM => {
-                        let Some(streams) = &streams else { continue };
+                        let Some(streams) = &mut streams else { continue };
                         for matcher in node
                             .item
                             .nodes(node.start)
@@ -158,11 +158,10 @@ impl LogsQlService {
                                 continue;
                             };
                             let name = unquote(&field.item.text);
-                            if streams.iter().any(|s| s.name == name) {
+                            let Err(suggestion) = streams.check(&name) else {
                                 continue;
-                            }
-                            let suggestion = support::closest(&name, streams.iter().map(|s| s.name.as_str()))
-                                .map(|s| spell(s).unwrap_or_else(|_| s.to_string()));
+                            };
+                            let suggestion = suggestion.map(|s| spell(&s).unwrap_or(s));
                             out.push(Problem::new(Unknown {
                                 range: field.start..field.start + field.item.len(),
                                 message: format!(

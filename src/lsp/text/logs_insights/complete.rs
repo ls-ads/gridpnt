@@ -93,22 +93,23 @@ fn log_groups(q: &Query<'_>, line_before_cursor: &str) -> Vec<Completion> {
     let Some(groups) = support::listing(q.catalog, &[]) else {
         return Vec::new();
     };
-    groups
+    let available = groups
         .iter()
-        .filter(|g| g.kind == NodeKind::Table && !named.contains(&g.name.as_str()))
-        .filter_map(|g| {
-            match_rank(&g.name, typing).map(|rank| Completion {
-                label: g.name.clone(),
-                kind: CompletionKind::Class,
-                detail: if g.detail.is_empty() {
-                    "log group".into()
-                } else {
-                    g.detail.clone()
-                },
-                filter_text: None,
-                rank,
-                snippet: None,
-            })
+        .filter(|g| g.kind == NodeKind::Table && !named.contains(&g.name.as_str()));
+    crate::lsp::complete::best(available, |g| &g.name, typing)
+        .0
+        .into_iter()
+        .map(|(rank, g)| Completion {
+            label: g.name.clone(),
+            kind: CompletionKind::Class,
+            detail: if g.detail.is_empty() {
+                "log group".into()
+            } else {
+                g.detail.clone()
+            },
+            filter_text: None,
+            rank,
+            snippet: None,
         })
         .collect()
 }

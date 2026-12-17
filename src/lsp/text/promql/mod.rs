@@ -16,6 +16,7 @@ mod complete;
 pub mod docs;
 mod format;
 pub mod lexer;
+pub(super) mod names;
 pub mod parser;
 #[cfg(test)]
 mod tests;
@@ -77,8 +78,7 @@ impl PromQlService {
     fn problems(&self, q: &Query<'_>) -> Vec<Problem> {
         let mut out = Vec::new();
         let connection = q.context.connection_name().unwrap_or("this connection").to_string();
-        let listing = support::complete(q.catalog, &[]);
-        let metrics = listing.as_deref().map(|nodes| check::metric_names(nodes));
+        let mut metrics = names::RootNames::complete(q.catalog);
         for statement in &q.analysis.statements {
             if q.cancel.is_cancelled() {
                 break;
@@ -87,7 +87,7 @@ impl PromQlService {
             let mut checker = Checker {
                 metricsql: self.metricsql,
                 view: q.catalog,
-                metrics: metrics.as_ref(),
+                metrics: metrics.as_mut(),
                 connection: connection.clone(),
                 start: statement.range.start,
                 out: Vec::new(),

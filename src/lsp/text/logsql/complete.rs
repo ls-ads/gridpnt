@@ -178,7 +178,7 @@ impl<'a, 'q> Completer<'a, 'q> {
     /// Where a filter starts: `field:` for the known fields, `*`, `NOT`.
     fn filter_starts(&self, prefix: &str) -> Vec<Completion> {
         let mut out: Vec<Completion> = self
-            .field_names()
+            .field_names(prefix)
             .into_iter()
             .filter_map(|(name, detail, rank)| {
                 let label = format!("{name}:");
@@ -301,7 +301,7 @@ impl<'a, 'q> Completer<'a, 'q> {
     }
 
     /// Every field name known, with what it is and how high it ranks.
-    fn field_names(&self) -> Vec<(String, String, u8)> {
+    fn field_names(&self, prefix: &str) -> Vec<(String, String, u8)> {
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
         for field in BUILT_IN_FIELDS {
@@ -314,7 +314,7 @@ impl<'a, 'q> Completer<'a, 'q> {
             }
         }
         if let Some(streams) = support::listing(self.q.catalog, &[]) {
-            for field in streams.iter() {
+            for (_, field) in crate::lsp::complete::best(streams.iter(), |n| &n.name, prefix).0 {
                 if seen.insert(field.name.clone()) {
                     out.push((field.name.clone(), "stream field".into(), NAMES_RANK));
                 }
@@ -350,7 +350,7 @@ impl<'a, 'q> Completer<'a, 'q> {
     }
 
     fn fields(&self, prefix: &str) -> Vec<Completion> {
-        self.field_names()
+        self.field_names(prefix)
             .into_iter()
             .filter_map(|(name, detail, rank)| {
                 match_rank(&name, prefix).map(|r| Completion {
@@ -369,17 +369,16 @@ impl<'a, 'q> Completer<'a, 'q> {
         let Some(streams) = support::listing(self.q.catalog, &[]) else {
             return Vec::new();
         };
-        streams
-            .iter()
-            .filter_map(|field| {
-                match_rank(&field.name, prefix).map(|r| Completion {
-                    label: field.name.clone(),
-                    kind: CompletionKind::Field,
-                    detail: "stream field".into(),
-                    filter_text: None,
-                    rank: r,
-                    snippet: None,
-                })
+        crate::lsp::complete::best(streams.iter(), |n| &n.name, prefix)
+            .0
+            .into_iter()
+            .map(|(r, field)| Completion {
+                label: field.name.clone(),
+                kind: CompletionKind::Field,
+                detail: "stream field".into(),
+                filter_text: None,
+                rank: r,
+                snippet: None,
             })
             .collect()
     }
@@ -387,11 +386,9 @@ impl<'a, 'q> Completer<'a, 'q> {
     /// `{field="value"}` for the stream values the cache holds.
     fn stream_filters(&self, prefix: &str) -> Vec<Completion> {
         let mut out = Vec::new();
-        let Some(streams) = support::cached(self.q.catalog, &[]) else {
-            return out;
-        };
-        for field in streams.iter() {
-            let Some(values) = support::cached(self.q.catalog, &[field.name.as_str()]) else {
+        for (path, values) in self.q.catalog.listings() {
+            let [name] = path.as_slice() else { continue };
+            let Some(field) = self.q.catalog.cached_child(&[], name, true) else {
                 continue;
             };
             for value in values.iter() {

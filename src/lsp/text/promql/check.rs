@@ -7,7 +7,6 @@
 //! function given no range uses a default window), so on VictoriaMetrics
 //! only names and arguments are checked.
 
-use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::backend::NodeKind;
@@ -34,24 +33,17 @@ pub struct Problem {
     pub add_range_at: Option<usize>,
 }
 
-pub struct Checker<'a> {
+pub struct Checker<'a, 'view> {
     pub metricsql: bool,
     pub view: &'a View,
-    /// The metric names the catalog cache holds, if it holds them: a set
-    /// made once for the whole document, as a server may have many.
-    pub metrics: Option<&'a HashSet<&'a str>>,
+    pub(crate) metrics: Option<&'a mut super::names::RootNames<'view>>,
     pub connection: String,
     /// Where the statement starts in the document.
     pub start: usize,
     pub out: Vec<Problem>,
 }
 
-/// The metric names a catalog listing holds, for `Checker::metrics`.
-pub fn metric_names(metrics: &[crate::backend::CatalogNode]) -> HashSet<&str> {
-    metrics.iter().map(|m| m.name.as_str()).collect()
-}
-
-impl Checker<'_> {
+impl Checker<'_, '_> {
     fn push(
         &mut self,
         range: Range<usize>,
@@ -423,10 +415,9 @@ impl Checker<'_> {
                     _ => None,
                 })
                 .map(|t| (t.text.to_string(), selector.start));
-            if let (Some((name, at)), Some(metrics)) = (&metric, self.metrics)
-                && !metrics.contains(name.as_str())
+            if let (Some((name, at)), Some(metrics)) = (&metric, self.metrics.as_deref_mut())
+                && let Err(suggestion) = metrics.check(name)
             {
-                let suggestion = support::closest(name, metrics.iter().copied()).map(str::to_string);
                 let connection = self.connection.clone();
                 self.push(
                     *at..*at + name.len(),

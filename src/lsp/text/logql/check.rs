@@ -6,9 +6,6 @@
 //! the wrong number of arguments, and stream labels the catalog cache does
 //! not have.
 
-use std::sync::Arc;
-
-use crate::backend::CatalogNode;
 use crate::lsp::service::Severity;
 use crate::lsp::syntax::{Element, Node, SyntaxKind};
 use crate::lsp::text::kinds::{ARGS, BINARY, CALL, CLAUSE, FIELD, FUNCTION, KEYWORD, OPERATOR, PAREN};
@@ -31,16 +28,16 @@ enum Owner {
     Operator,
 }
 
-pub struct Checker<'a> {
+pub struct Checker<'a, 'view> {
     /// Where the statement starts in the document.
     pub start: usize,
     pub connection: &'a str,
     /// The stream labels the catalog cache holds, if it holds them.
-    pub labels: Option<Arc<Vec<CatalogNode>>>,
+    pub(crate) labels: Option<&'a mut crate::lsp::text::promql::names::RootNames<'view>>,
     pub out: Vec<Problem>,
 }
 
-impl Checker<'_> {
+impl Checker<'_, '_> {
     /// What Loki would refuse, at `range`.
     fn push(&mut self, range: std::ops::Range<usize>, message: String) -> &mut Problem {
         self.push_coded(range, message, REFUSED)
@@ -229,17 +226,19 @@ impl Checker<'_> {
                 "Loki needs at least one matcher that cannot match an empty value, such as app=\"api\"".into(),
             );
         }
-        let Some(labels) = self.labels.clone() else { return };
+        let Some(labels) = self.labels.as_deref_mut() else {
+            return;
+        };
         let connection = self.connection.to_string();
         for (matcher, at) in matchers {
             let Some(label) = matcher.tokens(at).into_iter().find(|t| t.item.kind == FIELD) else {
                 continue;
             };
             let name: &str = &label.item.text;
-            if name.starts_with("__") || labels.iter().any(|l| l.name == name) {
+            if name.starts_with("__") {
                 continue;
             }
-            let suggestion = support::closest(name, labels.iter().map(|l| l.name.as_str())).map(str::to_string);
+            let Err(suggestion) = labels.check(name) else { continue };
             self.out.push(Problem::new(Unknown {
                 range: self.start + label.start..self.start + label.start + label.item.len(),
                 message: format!("no stream label {} in the catalog cache of `{connection}`", code(name)),

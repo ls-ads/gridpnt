@@ -70,7 +70,7 @@ pub struct LogQlService;
 
 impl LogQlService {
     fn problems(&self, q: &Query<'_>) -> Vec<Problem> {
-        let labels = support::complete(q.catalog, &[]);
+        let mut labels = super::promql::names::RootNames::complete(q.catalog);
         let connection = q.context.connection_name().unwrap_or("this connection");
         let mut out = Vec::new();
         for statement in &q.analysis.statements {
@@ -80,7 +80,7 @@ impl LogQlService {
             let mut checker = Checker {
                 start: statement.range.start,
                 connection,
-                labels: labels.clone(),
+                labels: labels.as_mut(),
                 out: Vec::new(),
             };
             checker.statement(&statement.tree);

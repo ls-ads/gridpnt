@@ -247,11 +247,9 @@ impl<'a, 'q> Completer<'a, 'q> {
     /// `{label="value"}`.
     fn selectors(&self, prefix: &str) -> Vec<Completion> {
         let mut out = Vec::new();
-        let Some(labels) = support::cached(self.q.catalog, &[]) else {
-            return out;
-        };
-        for label in labels.iter() {
-            let Some(values) = support::cached(self.q.catalog, &[label.name.as_str()]) else {
+        for (path, values) in self.q.catalog.listings() {
+            let [name] = path.as_slice() else { continue };
+            let Some(label) = self.q.catalog.cached_child(&[], name, true) else {
                 continue;
             };
             for value in values.iter() {
@@ -280,7 +278,7 @@ impl<'a, 'q> Completer<'a, 'q> {
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
         if let Some(labels) = support::listing(self.q.catalog, &[]) {
-            for label in labels.iter() {
+            for (_, label) in crate::lsp::complete::best(labels.iter(), |n| &n.name, prefix).0 {
                 if seen.insert(label.name.clone()) {
                     out.extend(item(&label.name, "stream label", prefix, rank));
                 }
