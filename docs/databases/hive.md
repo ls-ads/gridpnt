@@ -92,6 +92,9 @@ Over HTTP the usual proxy variables are honoured; over TCP they are not
 
 The catalog lists databases, their tables and views, then columns with
 their types, `not null`, and `pk` where the server records primary keys.
+When HiveServer2 supplies cross-reference metadata, the catalog also shows
+each declared foreign key and its target. Servers without that metadata
+still show the columns.
 
 Queries are HiveQL, one statement at a time:
 

@@ -121,7 +121,10 @@ checked against your operating system's trust store; see
 
 The catalog lists the database's tables and views (named `schema.table`
 outside the default schema), then columns with their Spanner types, `pk`
-and `not null`, all from `INFORMATION_SCHEMA`.
+and `not null`, all from `INFORMATION_SCHEMA`. For both GoogleSQL and
+PostgreSQL databases, the catalog also shows the target table and column
+for each foreign key that Spanner reports. If the connection cannot read
+the relationships, the columns remain available.
 
 Queries are in the database's own dialect, one statement at a time. The
 dialect is found once per connection and decides how names are quoted:

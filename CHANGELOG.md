@@ -7,6 +7,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The catalog and ERD now show declared foreign keys when HiveServer2 or
+  Spanner supplies the relationship metadata. Both Spanner dialects are
+  supported.
+
 - **Register gridpnt once per machine** (IFACE-039): `gridpnt install
   mcp-claude-code` with no connection registers `gridpnt mcp` for you
   (`claude mcp add --scope user`), and every session can use it. Started
@@ -426,6 +430,12 @@ This project follows [Semantic Versioning](https://semver.org/).
   write. Write such strings with doubled quotes instead.
 
 ### Fixed
+
+- SQL Server, rqlite, TDengine, Azure Monitor, SPARQL and Solr SQL now
+  apply the 16 MiB result budget alongside the row limit. As with other
+  backends, the first row is kept even if it exceeds the budget.
+- Debug builds running with test stand-ins redirect out-of-scope home,
+  settings and credential paths to a test directory.
 
 - **A write after common table expressions is refused** (SAFE-010): the
   read-only check let through a `WITH` statement whose main statement was
