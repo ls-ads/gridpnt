@@ -1,6 +1,12 @@
 # gridpnt
 
-Query databases and data files from your terminal, editor or MCP agent with read-only access by default.
+A database adapter for people and MCP agents. Query databases and files from a terminal or an LSP editor.
+
+**Built for humans and agents.** Inspect results in the terminal grid as an agent works. Connections start read-only. The goal is any agent, any database and any IDE. LSP works today. Dedicated extensions, including VS Code, are planned.
+
+**Open by default.** Datapnt lets agents act while you monitor the work. Restrict permissions, private content and spending as needed. Paid operations can be enabled by default on tools that support them. Check permissions and set a budget before starting. Content protections and required confirmations still apply.
+
+**One Rust stack.** We aim to reach every operating system and architecture, including the web through WebAssembly. See the [release assets](https://github.com/ls-ads/gridpnt/releases) for current builds.
 
 **First run** · [Audit a streaming benchmark with SQL](first-run.md)
 
