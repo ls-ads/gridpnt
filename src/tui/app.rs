@@ -121,6 +121,8 @@ pub struct App {
     /// by its query language when not set.
     dialect: Option<&'static crate::lsp::dialect::Dialect>,
     review_store: ReviewStore,
+    review_stamp: [Option<(std::time::SystemTime, u64)>; 2],
+    live: String,
     /// Where the statements this grid runs are recorded (IFACE-020).
     audit: AuditLog,
     /// The statement running now, to record when it finishes; `None` for
@@ -178,6 +180,8 @@ impl App {
             language: QueryLanguage::Sql,
             dialect: None,
             review_store: ReviewStore::disabled(),
+            review_stamp: [None, None],
+            live: String::new(),
             audit: AuditLog::disabled(),
             logged: None,
             theme,
@@ -826,7 +830,34 @@ impl App {
             }
         }
     }
+    pub(crate) fn follow_review(&mut self) -> bool {
+        let Some(Overlay::Review { items, cursor }) = &mut self.overlay else {
+            return false;
+        };
+        let live = self.review_store.running(&self.label);
+        let changed = live != self.live;
+        self.live = live;
+        let stamp = self.review_store.stamp();
+        if stamp == self.review_stamp {
+            return changed;
+        }
+        let newer = self.review_store.load_for_connection(&self.label, 100);
+        // Never retarget Enter or reject if a selected statement disappears.
+        if let Some(selected) = items.get(*cursor) {
+            let Some(i) = newer.iter().position(|r| r == selected) else {
+                self.overlay = None;
+                self.message = Some(("selection changed, reopen agent review".into(), false));
+                return true;
+            };
+            *cursor = i;
+        }
+        *items = newer;
+        self.review_stamp = stamp;
+        true
+    }
     fn open_review(&mut self) {
+        self.live = self.review_store.running(&self.label);
+        self.review_stamp = self.review_store.stamp();
         let items = self.review_store.load_for_connection(&self.label, 100);
         self.overlay = Some(Overlay::Review { items, cursor: 0 });
     }
@@ -1251,7 +1282,15 @@ impl App {
                 &self.theme,
             ),
             Some(Overlay::Review { items, cursor }) => {
-                overlay_size = Some(draw_review(frame, panes, &self.label, items, *cursor, &self.theme));
+                overlay_size = Some(draw_review(
+                    frame,
+                    panes,
+                    &self.label,
+                    &self.live,
+                    items,
+                    *cursor,
+                    &self.theme,
+                ));
             }
             None => {}
         }
@@ -1575,6 +1614,7 @@ fn draw_review(
     frame: &mut Frame,
     area: Rect,
     connection: &str,
+    live: &str,
     items: &[ReviewItem],
     cursor: usize,
     theme: &Theme,
@@ -1608,6 +1648,12 @@ fn draw_review(
     )));
     frame.render_widget(hint, hint_area);
 
+    let [running, body_area] = Layout::vertical([
+        Constraint::Length(live.lines().count().min(4) as u16),
+        Constraint::Min(1),
+    ])
+    .areas(body_area);
+    frame.render_widget(Paragraph::new(live).style(Style::new().fg(theme.teal)), running);
     if items.is_empty() {
         let empty = Paragraph::new("No agent statements or proposals recorded for this connection yet.")
             .style(Style::new().fg(theme.subtext))

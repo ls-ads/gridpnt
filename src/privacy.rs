@@ -2529,6 +2529,7 @@ impl AgentSession {
         }
 
         let started = Instant::now();
+        let _live = self.review.start_query(&self.connection, &self.actor, self.powers());
         let outcome = self.run_statement("run_query", sql);
         let elapsed = started.elapsed().as_millis();
 

@@ -104,6 +104,11 @@ Powers, per connection:
 
 The command line and the MCP server offer the same operations.
 [AI agents](docs/agents.md) covers billed services and the review queue.
+Open agent review with `a` to follow this connection. The open view checks
+local changes once per second. Up to four active MCP queries show their
+client labels, elapsed time and content and spending permissions. Labels
+are supplied by the client. Queries shorter than a refresh can appear only
+in history. Closing review leaves running queries alone.
 
 ## Security and privacy
 

@@ -1,6 +1,6 @@
 //! Local agent statement review queue and audit history reader. (AGENT-007)
 //!
-//! Bridges `gridpnt mcp` and the TUI with zero daemons and zero polling:
+//! Bridges `gridpnt mcp` and the TUI with no daemon:
 //! - Agent-proposed statements live in `$XDG_STATE_HOME/gridpnt/proposals.jsonl`
 //!   (`%LOCALAPPDATA%\gridpnt\proposals.jsonl` on Windows), private `0600`.
 //! - Agent-run statements are read directly from `audit.jsonl` (`AGENT-006`).
@@ -97,7 +97,94 @@ pub struct ReviewStore {
     proposals_file: Option<PathBuf>,
 }
 
+pub(crate) struct RunningQuery {
+    path: PathBuf,
+    _lock: fs::File,
+}
+impl Drop for RunningQuery {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Active {
+    connection: String,
+    actor: String,
+    content: bool,
+    spend: bool,
+}
+
 impl ReviewStore {
+    // Keep SQL and results out of the activity channel. A shared lock disappears
+    // on process exit, so an abandoned file cannot report a phantom query.
+    pub(crate) fn start_query(&self, connection: &str, actor: &str, powers: config::Powers) -> Option<RunningQuery> {
+        if !actor.starts_with("mcp:") {
+            return None;
+        }
+        let dir = self.audit_file.as_ref()?.parent()?.join("active");
+        let path = dir.join(format!("{}.json", random_id()));
+        ensure_private_parent(&path).ok()?;
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&path).ok()?;
+        serde_json::to_writer(
+            &mut file,
+            &Active {
+                connection: connection.into(),
+                actor: actor.into(),
+                content: powers.content,
+                spend: powers.spend,
+            },
+        )
+        .ok()?;
+        file.lock_shared().ok()?;
+        Some(RunningQuery { path, _lock: file })
+    }
+
+    pub(crate) fn running(&self, connection: &str) -> String {
+        let Some(dir) = self.audit_file.as_ref().and_then(|p| p.parent()) else {
+            return String::new();
+        };
+        let Ok(files) = fs::read_dir(dir.join("active")) else {
+            return String::new();
+        };
+        let mut lines = files
+            .flatten()
+            .filter_map(|entry| {
+                if !entry.file_type().ok()?.is_file() {
+                    return None;
+                }
+                let f = fs::File::open(entry.path()).ok()?;
+                if !matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock)) {
+                    return None;
+                }
+                let secs = f.metadata().ok()?.modified().ok()?.elapsed().ok()?.as_secs();
+                let item: Active = serde_json::from_reader(f).ok()?;
+                (item.connection == connection).then(|| {
+                    format!(
+                        "{} · read-only query · {}s · content {} · spend {}",
+                        item.actor, secs, item.content, item.spend
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        lines.sort();
+        lines.join("\n")
+    }
+
+    pub(crate) fn stamp(&self) -> [Option<(std::time::SystemTime, u64)>; 2] {
+        [&self.audit_file, &self.proposals_file].map(|path| {
+            let m = fs::metadata(path.as_ref()?).ok()?;
+            Some((m.modified().ok()?, m.len()))
+        })
+    }
+
     /// Default store inside gridpnt's private state directory.
     pub fn default_location() -> Self {
         let dir = config::state_dir();
@@ -329,6 +416,28 @@ fn random_id() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn activity_is_scoped_and_disappears_on_exit() {
+        let root = std::env::temp_dir().join(format!("gridpnt-live-{}", random_id()));
+        let s = ReviewStore::in_dir(root.clone());
+        let q = s
+            .start_query(
+                "test",
+                "mcp:client",
+                config::Powers {
+                    content: false,
+                    queries: true,
+                    spend: true,
+                },
+            )
+            .unwrap();
+        assert!(s.running("test").contains("content false · spend true"));
+        assert!(s.running("other").is_empty());
+        drop(q);
+        assert!(s.running("test").is_empty());
+        std::fs::remove_dir(root.join("active")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
     use super::*;
 
     #[test]

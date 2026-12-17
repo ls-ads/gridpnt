@@ -2,7 +2,7 @@
 //!
 //! One loop, one channel. Key presses (from a small input thread) and
 //! worker responses arrive on the same channel; the loop sleeps until one
-//! does, updates `App`, and redraws. Nothing polls, so an idle gridpnt
+//! does, updates `App`, and redraws. Only an open review checks local activity. An idle gridpnt
 //! uses no CPU. (PERF-002, PERF-004)
 
 mod app;
@@ -154,6 +154,8 @@ fn main_loop(
     inbox: &Receiver<Message>,
     go: &Sender<()>,
 ) -> io::Result<()> {
+    let interval = std::time::Duration::from_secs(1);
+    let mut tick = std::time::Instant::now();
     loop {
         for request in app.take_requests() {
             worker.send(request);
@@ -174,7 +176,27 @@ fn main_loop(
 
         // Sleep until something happens, then handle everything that has
         // queued up before drawing once.
-        let Ok(first) = inbox.recv() else { return Ok(()) };
+        let first = if app.view() == 1 {
+            loop {
+                if tick.elapsed() >= interval {
+                    tick = std::time::Instant::now();
+                    if app.follow_review() {
+                        terminal.draw(|frame| app.draw(frame))?;
+                    }
+                    if app.view() != 1 {
+                        break inbox.recv().ok();
+                    }
+                }
+                match inbox.recv_timeout(interval.saturating_sub(tick.elapsed())) {
+                    Ok(m) => break Some(m),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        } else {
+            inbox.recv().ok()
+        };
+        let Some(first) = first else { return Ok(()) };
         for message in std::iter::once(first).chain(inbox.try_iter()) {
             match message {
                 // Windows reports key releases too; only presses count.
