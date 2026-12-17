@@ -25,33 +25,61 @@
 //! Other query languages have classifiers of their own, in submodules, that
 //! follow the same two rules (D-032).
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod a1;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod aql;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod azuretable;
+#[cfg(not(target_arch = "wasm32"))]
 mod cql;
+#[cfg(not(target_arch = "wasm32"))]
 mod cypher;
+#[cfg(not(target_arch = "wasm32"))]
 mod esql;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod etcd;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod firestore;
+#[cfg(not(target_arch = "wasm32"))]
 mod influxql;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod json;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod kql;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod logql;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod logs;
+#[cfg(not(target_arch = "wasm32"))]
 mod logs_insights;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod logsql;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod mango;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod meilisearch;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod mql;
+#[cfg(not(target_arch = "wasm32"))]
 mod partiql;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod promql;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod redis;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod rtdb;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod solr;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod soql;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sparql;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod spl;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod surrealql;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod vector;
 
 /// What a piece of SQL would do.
@@ -163,6 +191,7 @@ pub enum QueryLanguage {
 
 /// Classify `text` written in `language`. A language without a classifier
 /// of its own is refused outright, so nothing ever runs unchecked. (D-032)
+#[cfg(not(target_arch = "wasm32"))]
 pub fn classify_in(language: QueryLanguage, text: &str) -> Verdict {
     match language {
         QueryLanguage::Sql => classify(text),
@@ -375,9 +404,7 @@ fn lex_one(chars: &[char], i: &mut usize, tokens: &mut Vec<Token>) -> Result<(),
         // MySQL only treats `--` as a comment when followed by ASCII
         // whitespace (or end of input). Refuse anything else, including
         // non-ASCII spaces such as U+00A0.
-        if let Some(after) = chars.get(*i + 2).copied()
-            && !after.is_ascii_whitespace()
-        {
+        if chars.get(*i + 2).is_some_and(|after| !after.is_ascii_whitespace()) {
             return Err("'--' without following ASCII whitespace is read differently across databases".into());
         }
         *i = skip_line_comment(chars, *i)?;
