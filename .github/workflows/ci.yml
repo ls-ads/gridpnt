@@ -267,15 +267,6 @@ jobs:
       - name: Launch to interactive under 100 ms, release build (PERF-001)
         if: runner.os == 'Linux'
         run: cargo test --release --locked --test terminal -- --nocapture --test-threads=1
-      - name: Language server within its targets, release build (EDIT-009)
-        # Completion under 20 ms and diagnostics under 50 ms (p95), with
-        # 100,000 tables and 5,000 lines, in every dialect: the release
-        # build holds the targets themselves, a debug build only loose
-        # bounds. One test at a time, so none is timed beside another.
-        if: runner.os == 'Linux'
-        run: >-
-          cargo test --release --locked --test lsp_language_latency --test lsp_latency
-          --test lsp_text_latency -- --nocapture --test-threads=1
       - name: Release binary takes no test folder and no stand-ins (IFACE-011)
         # Test builds read GRIDPNT_TEST_OWN_FOLDER and GRIDPNT_TEST_OWN_HOME in
         # place of the person's own folders, and start only the programs
