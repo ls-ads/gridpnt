@@ -13,7 +13,7 @@ gridpnt \- one safe, fast door to every database
 .B gridpnt
 .I file
 .br
-.B gridpnt view
+.B gridpnt \-\-
 .I target
 .br
 .B gridpnt config
@@ -119,11 +119,13 @@ Command words
 .BR status ,
 .BR table ,
 .BR tools ,
-.B version
 and
-.BR view )
-cannot be connection names; for a file with such a name, use
-.BI "gridpnt view " file\fR.
+.BR version )
+cannot be connection names; a file with such a name opens as a path,
+.BR "gridpnt ./status" ,
+or after
+.BR \-\- ,
+.BR "gridpnt \-\- status" .
 .PP
 Every command takes
 .B \-h
@@ -153,8 +155,12 @@ files, Delta Lake and Iceberg table folders,
 command-line program.
 Anything else opens as a SQLite database.
 .TP
-\fBgridpnt view\fR \fItarget\fR
-Open a connection or a file in the grid, whatever its name.
+\fBgridpnt \-\-\fR \fItarget\fR
+Open a connection or a file in the grid, whatever its name:
+.B \-\-
+ends the command words. There is no
+.B view
+command.
 .TP
 \fBgridpnt help\fR
 Show the usage, the main keys and your connections, as
@@ -578,7 +584,6 @@ after any
 command.
 .B \-\-help
 after
-.BR view ,
 .BR mcp ,
 .BR lsp ,
 .B run

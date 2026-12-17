@@ -8,7 +8,7 @@ include the manual page itself; see [Install](install.md#install-the-man-page).
 ```
 gridpnt CONNECTION
 gridpnt FILE
-gridpnt view TARGET
+gridpnt -- TARGET
 gridpnt config [COMMAND] [ARGUMENTS]
 gridpnt mcp [TARGET]
 gridpnt lsp [TARGET]
@@ -40,8 +40,9 @@ before a file with the same name. Anything that is not one of the commands
 below is taken as a `CONNECTION` or a `FILE`. Command words (`catalog`,
 `check`, `config`, `duplicates`, `erd`, `format`, `help`, `install`, `key`,
 `lsp`, `mcp`, `proposal`, `query`, `run`, `send`, `settings`, `status`,
-`table`, `tools`, `version` and `view`) cannot be connection names; for a
-file with such a name, use `gridpnt view FILE`.
+`table`, `tools` and `version`) cannot be connection names; a file with
+such a name opens as a path, `gridpnt ./status`, or after `--`,
+`gridpnt -- status`.
 
 Every command takes `-h` or `--help`, and every option takes its value as
 `--name value` or `--name=value`.
@@ -62,10 +63,10 @@ table folders, `md:` (MotherDuck) and remote `https://` or `s3://` URLs
 open through the DuckDB command-line program. Anything else opens as a
 SQLite database.
 
-### `gridpnt view`
+### `gridpnt -- TARGET`
 
-`gridpnt view TARGET` opens a connection or a file in the grid, whatever
-its name.
+`--` ends the command words: `gridpnt -- TARGET` opens a connection or a
+file in the grid, whatever its name. There is no `view` command.
 
 ### `gridpnt help`
 
@@ -329,7 +330,7 @@ when there is an error; unknown names are warnings, as in an editor.
 `gridpnt config --help` (or `-h`, or `help`) shows the commands of
 `gridpnt config`, every option of `gridpnt config set`, and every type
 name; so does `--help` after any `gridpnt config` command. `--help` after
-`view`, `mcp`, `lsp`, `run` or `erd` shows that command's usage. Help goes
+`mcp`, `lsp`, `run` or `erd` shows that command's usage. Help goes
 to standard output and exits with 0.
 
 ### Options for gridpnt send

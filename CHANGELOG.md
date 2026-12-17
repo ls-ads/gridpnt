@@ -285,6 +285,11 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **There is no `view` command** (IFACE-007): `gridpnt view X` is refused
+  like any unknown command. `gridpnt TARGET` opens the grid as before, and a
+  file named like a command opens as a path (`gridpnt ./status`) or after
+  `--` (`gridpnt -- status`), which works for any target.
+
 - **One install command, the same in every datapnt tool** (IFACE-041):
   `gridpnt install mcp-claude-code` now registers, running the
   `claude mcp add` line and saying in one sentence what it registered and

@@ -76,7 +76,7 @@ gridpnt — one safe, fast door to every database
 usage:
   gridpnt <connection>   open a connection from connections.ini in the grid
   gridpnt <file>         open a SQLite, DuckDB or Access database, or a data file
-  gridpnt view <target>  open a connection or file in the grid, whatever its name
+  gridpnt -- <target>    open a connection or file in the grid, whatever its name
   gridpnt config [...]   path, list, show, set, edit, check or remove connections
   gridpnt mcp <target> [--allow-content] [--allow-queries] [--allow-spend] [--budget SIZE]
                          run an MCP server on stdio for a connection or file;
@@ -149,12 +149,6 @@ usage: gridpnt tools [TARGET] [--json]
 List the operations gridpnt offers on the command line and as MCP tools,
 with each tool's name. --json prints them exactly as the MCP server's
 tools/list does for TARGET (or for a database across a network, without one).";
-
-const VIEW_USAGE: &str = "\
-usage: gridpnt view <connection|file>
-
-Open a connection or a file in the grid. Use it for a connection whose name
-is also a command word.";
 
 const MCP_USAGE: &str = "\
 usage: gridpnt mcp [<connection|file>] [--allow-content] [--deny-queries] [--deny-spend] [--budget SIZE]
@@ -271,7 +265,7 @@ fn help_for(args: &[String]) -> String {
         [word, ..]
             if operations::is_noun(word)
                 || [
-                    "config", "mcp", "lsp", "send", "run", "erd", "tools", "install", "status", "view",
+                    "config", "mcp", "lsp", "send", "run", "erd", "tools", "install", "status",
                 ]
                 .contains(&word) =>
         {
@@ -359,11 +353,12 @@ fn dispatch(args: &[String]) -> Result<ExitCode, Failure> {
         "status" if asks_for_help(rest) => help(STATUS_USAGE),
         "status" => print_status(rest),
         noun if operations::is_noun(noun) => run_operation(noun, rest),
-        "view" if asks_for_help(rest) => help(VIEW_USAGE),
-        "view" => match rest {
-            [target] if !target.starts_with('-') => view(target),
+        // `--` ends the command words: what follows is a target, even one
+        // named like a command (convention 3.2; there is no `view`).
+        "--" => match rest {
+            [target] => view(target),
             _ => Err(Failure::Usage(
-                "usage: gridpnt view <connection|file>; see gridpnt view --help".into(),
+                "usage: gridpnt -- <connection|file>; see gridpnt --help".into(),
             )),
         },
         target if !target.starts_with('-') && rest.is_empty() => view(target),

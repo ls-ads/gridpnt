@@ -1,7 +1,7 @@
 //! The command line's contract (IFACE-006, IFACE-007): every command takes
 //! `--help` and answers on standard output with exit 0, usage errors exit 2,
 //! bare `gridpnt` prints its usage on standard error and exits 2, command
-//! words cannot be connection names, and `gridpnt view` opens any target.
+//! words cannot be connection names, and `gridpnt --` opens any target.
 
 mod common;
 
@@ -53,7 +53,6 @@ fn every_command_answers_help_on_standard_output() {
         vec!["--help"],
         vec!["-h"],
         vec!["help"],
-        vec!["view", "--help"],
         vec!["mcp", "--help"],
         vec!["lsp", "--help"],
         vec!["send", "-h"],
@@ -98,8 +97,9 @@ fn usage_errors_exit_2_and_say_where_the_help_is() {
 
     for command in [
         vec!["mcp", "a", "b"],
-        vec!["view"],
         vec!["view", "a", "b"],
+        vec!["--"],
+        vec!["--", "a", "b"],
         vec!["send", "--bogus"],
         vec!["send", "--to"],
         vec!["send", "a.sql", "b.sql"],
@@ -120,7 +120,7 @@ fn usage_errors_exit_2_and_say_where_the_help_is() {
     }
 
     // A failure that is not about the arguments still exits 1.
-    let missing = gridpnt(&dir, &["view", "no-such-connection-or-file.db"]);
+    let missing = gridpnt(&dir, &["--", "no-such-connection-or-file.db"]);
     assert_eq!(missing.status.code(), Some(1), "{}", text(&missing.stderr));
 }
 
@@ -494,8 +494,6 @@ fn run_is_not_send() {
 fn every_command_and_subcommand_takes_both_help_flags() {
     let dir = Dir::new("cli-help-everywhere");
     let mut commands: Vec<Vec<String>> = [
-        vec!["view"],
-        vec!["view", "shop"],
         vec!["mcp"],
         vec!["lsp"],
         vec!["lsp", "shop"],
@@ -739,7 +737,6 @@ fn a_usage_error_is_one_line_that_names_the_help() {
     let file = db.path.to_str().unwrap();
     for command in [
         vec!["mcp", "a", "b"],
-        vec!["view"],
         vec!["view", "a", "b"],
         vec!["send", "--bogus"],
         vec!["send", "--to"],
@@ -916,4 +913,50 @@ fn state_files_hold_rfc_3339_times_and_a_written_date_stays() {
         gridpnt::operations::render_text(&json!({ "due": "2026-12-11" })),
         "due: 2026-12-11\n"
     );
+}
+
+/// There is no `view` command (convention 3.2): `gridpnt view X` is refused
+/// like any unknown command, with no help of its own.
+#[test]
+fn view_is_not_a_command() {
+    let dir = Dir::new("cli-no-view");
+    for args in [&["view", "shop"][..], &["view", "--help"]] {
+        let out = gridpnt(&dir, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).starts_with("gridpnt: usage: gridpnt <connection|file>, or a command"),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(out.stdout.is_empty(), "{args:?}: {}", text(&out.stdout));
+    }
+}
+
+/// A file named like a command opens by a path, `./status`, or after `--`,
+/// which ends the command words; the bare word stays the command.
+#[test]
+fn a_target_named_like_a_command_opens_after_dashes_or_as_a_path() {
+    let dir = Dir::new("cli-named-like-a-command");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join("status"), "not a database").unwrap();
+    let isolated = isolated::Isolated::new("cli-named-like-a-command");
+    let run = |args: &[&str]| {
+        isolated
+            .gridpnt()
+            .args(args)
+            .current_dir(&dir.0)
+            .env("XDG_CONFIG_HOME", &dir.0)
+            .env("APPDATA", &dir.0)
+            .output()
+            .unwrap()
+    };
+    let command = run(&["status"]);
+    assert_eq!(command.status.code(), Some(0), "{}", text(&command.stderr));
+    for args in [&["--", "status"][..], &["./status"]] {
+        let out = run(args);
+        // It tried to open the file: no status, and a failure that is not
+        // about the arguments.
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {}", text(&out.stderr));
+        assert!(out.stdout.is_empty(), "{args:?} ran the command: {}", text(&out.stdout));
+    }
 }

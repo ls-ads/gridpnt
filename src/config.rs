@@ -1059,9 +1059,9 @@ pub fn type_names() -> &'static [&'static str] {
 /// Turn parsed sections into connections.
 /// Words gridpnt's command line keeps for commands, now or as the datapnt
 /// convention plans them. A connection with one of these names could not be
-/// opened as `gridpnt NAME`, so none may have one (IFACE-007); `gridpnt view
+/// opened as `gridpnt NAME`, so none may have one (IFACE-007); `gridpnt --
 /// TARGET` opens any target explicitly.
-pub const COMMAND_WORDS: [&str; 23] = [
+pub const COMMAND_WORDS: [&str; 22] = [
     "catalog",
     "check",
     "config",
@@ -1082,7 +1082,6 @@ pub const COMMAND_WORDS: [&str; 23] = [
     "table",
     "tools",
     "version",
-    "view",
     "-",
     "--",
 ];
@@ -1091,8 +1090,9 @@ pub const COMMAND_WORDS: [&str; 23] = [
 pub fn check_not_a_command(name: &str) -> Result<(), String> {
     if COMMAND_WORDS.contains(&name.to_ascii_lowercase().as_str()) {
         return Err(format!(
-            "connection name `{name}` is a gridpnt command word; rename the connection (command words: {})",
-            COMMAND_WORDS[..21].join(", ")
+            "connection name `{name}` is a gridpnt command word; rename the connection (command words: {}); \
+             a file with such a name opens as a path, `gridpnt ./{name}`, or as `gridpnt -- {name}`",
+            COMMAND_WORDS[..20].join(", ")
         ));
     }
     Ok(())
