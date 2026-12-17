@@ -94,7 +94,8 @@ pub use self::rpc::{read_message, write_message};
 
 /// How long diagnostics wait after a change, so a burst of keystrokes is
 /// checked once. Short enough to keep within EDIT-009's 50 ms.
-const DEBOUNCE: Duration = Duration::from_millis(20);
+// Coalesce bursts without spending a second coarse OS timer tick waiting.
+const DEBOUNCE: Duration = Duration::from_millis(5);
 /// Most results for one workspace symbol search.
 const MAX_SYMBOLS: usize = 200;
 

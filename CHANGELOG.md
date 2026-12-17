@@ -289,6 +289,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The editor reuses catalog lookups across statements and starts checking
+  edits sooner. This reduces the wait for completions and diagnostics in
+  long files connected to large catalogs.
+
 - **There is no `view` command** (IFACE-007): `gridpnt view X` is refused
   like any unknown command. `gridpnt TARGET` opens the grid as before, and a
   file named like a command opens as a path (`gridpnt ./status`) or after

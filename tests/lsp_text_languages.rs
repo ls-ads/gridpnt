@@ -813,7 +813,7 @@ fn large_text(large: &Large, statements: usize) -> String {
 /// How many times longer than reading the document directly a median
 /// answer through the server may take. Through the server an answer also
 /// checks names against the catalog, waits for messages to pass between
-/// threads and, for diagnostics, the 20 ms the server lets an editor's
+/// threads and, for diagnostics, the short interval the server lets an editor's
 /// changes settle; up to a few times the direct read is usual.
 const THROUGH_THE_SERVER: u32 = 10;
 

@@ -438,7 +438,7 @@ fn read_and_check(body: &str) {
 
 /// How many times longer than reading and checking the document directly
 /// a median answer through the server may take. It also waits for messages
-/// to pass between threads and, for diagnostics, the 20 ms the server lets
+/// to pass between threads and, for diagnostics, the short interval the server lets
 /// an editor's changes settle; a few times the direct work is usual.
 const THROUGH_THE_SERVER: u32 = 10;
 
