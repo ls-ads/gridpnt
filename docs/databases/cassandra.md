@@ -54,6 +54,30 @@ credentials, gridpnt sends the user and the password with SASL PLAIN.
 A role that may only read keeps gridpnt read-only on the server too, for
 example `GRANT SELECT ON KEYSPACE shop TO reader`.
 
+### Amazon Keyspaces (`auth = sigv4`)
+
+`auth = sigv4` (also `aws`, `iam` or `keyspaces`) signs in to Amazon
+Keyspaces with an AWS Signature Version 4 login instead of a password:
+
+```ini
+[keyspaces]
+type = cassandra
+host = cassandra.us-east-1.amazonaws.com
+port = 9142
+auth = sigv4
+region = us-east-1       ; optional: else AWS_REGION or ~/.aws/config
+profile = reader         ; optional: else AWS_PROFILE or the default
+keyspace = shop
+```
+
+The credentials come from your AWS setup, as for the other AWS
+databases: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+`AWS_SESSION_TOKEN`, else the profile in `~/.aws/credentials` and
+`~/.aws/config`, else `aws configure export-credentials` (for SSO and
+assumed roles). gridpnt signs a login only for a host under
+`amazonaws.com`, and sends it only over TLS: `sslmode = disable` is
+refused with `auth = sigv4` for any host but this machine.
+
 ### No authentication
 
 A cluster with `AllowAllAuthenticator` asks for nothing, and gridpnt sends
@@ -71,6 +95,9 @@ Client certificates are not supported. `password =` and `token =` in
 | `host` | One node's host name or IP address (IPv6 with or without brackets); the port goes in `port` | required |
 | `port` | TCP port | 9042 |
 | `user` | Role to sign in as | `CASSANDRA_USER`, else `CASSANDRA_USERNAME` |
+| `auth` | `password`, or `sigv4` (also `aws`, `iam` or `keyspaces`) for Amazon Keyspaces (see [Sign-in methods](#sign-in-methods)) | `password` |
+| `region` | For `auth = sigv4`: the AWS region | `AWS_REGION`, else `~/.aws/config` |
+| `profile` | For `auth = sigv4`: the AWS profile | `AWS_PROFILE`, else the default profile |
 | `keyspace` | Keyspace for table names without one; gridpnt sends `USE` for it when it connects | none |
 | `sslmode` | `require` (TLS everywhere, checked), `disable` (plain TCP) or `prefer` (the same as leaving it out); `verify-full` means `require` | TLS, except plain TCP to this machine |
 | `ssl_ca` | PEM file of CA certificates to trust instead of the system store; `sslrootcert` is the same setting, so set only one | the system store |

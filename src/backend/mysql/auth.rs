@@ -65,26 +65,18 @@ pub fn resolve_client_tls(cfg_cert: Option<&Path>, cfg_key: Option<&Path>) -> (O
     let cnf = load_my_cnf();
     let cert = cfg_cert
         .map(Path::to_path_buf)
-        .or_else(|| {
-            std::env::var_os("MYSQL_SSL_CERT")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        })
+        .or_else(|| crate::env_folder::var("MYSQL_SSL_CERT"))
         .or(cnf.ssl_cert);
     let key = cfg_key
         .map(Path::to_path_buf)
-        .or_else(|| {
-            std::env::var_os("MYSQL_SSL_KEY")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        })
+        .or_else(|| crate::env_folder::var("MYSQL_SSL_KEY"))
         .or(cnf.ssl_key);
     (cert, key)
 }
 
 fn my_cnf_path() -> Option<PathBuf> {
-    if let Some(file) = std::env::var_os("MYSQL_CNF").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(file));
+    if let Some(file) = crate::env_folder::var("MYSQL_CNF") {
+        return Some(file);
     }
     let home = config::home_dir()?;
     let dot = home.join(".my.cnf");

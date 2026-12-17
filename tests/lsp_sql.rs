@@ -1312,3 +1312,99 @@ fn every_feature_answers_quickly_in_a_five_thousand_line_document() {
     );
     eprintln!("{} lines:\n{steps}", STATEMENTS * 5);
 }
+
+/// A catalog with every level: catalog `shop`, schema `sales`, table
+/// `orders` with its columns, as a three-level engine lists it.
+fn three_levels() -> CatalogCache {
+    let mut cache = CatalogCache::default();
+    cache.put(&[], &[node("shop", NodeKind::Catalog, "")]);
+    cache.put(&path(&["shop"]), &[node("sales", NodeKind::Schema, "")]);
+    cache.put(
+        &path(&["shop", "sales"]),
+        &[
+            node("orders", NodeKind::Table, ""),
+            node("returns", NodeKind::Table, ""),
+        ],
+    );
+    cache.put(
+        &path(&["shop", "sales", "orders"]),
+        &[
+            node("order_id", NodeKind::Column, "int"),
+            node("total", NodeKind::Column, "int"),
+        ],
+    );
+    cache.put(
+        &path(&["shop", "sales", "returns"]),
+        &[
+            node("order_id", NodeKind::Column, "int"),
+            node("reason", NodeKind::Column, "text"),
+        ],
+    );
+    cache
+}
+
+/// The labels at the cursor, without quotes and in lower case, so that a
+/// dialect that writes names in capitals or quotes them still matches.
+fn plain_labels(d: &Doc) -> Vec<String> {
+    d.labels()
+        .into_iter()
+        .map(|label| label.trim_matches(['"', '`', '[', ']']).to_lowercase())
+        .collect()
+}
+
+/// The SQL engine serves dialects with different catalog shapes. DynamoDB
+/// completes a table's secondary indexes and has no table aliases. InfluxQL
+/// takes a retention policy between a database and a measurement.
+#[test]
+fn every_sql_dialect_completes_its_catalog_paths() {
+    use gridpnt::guard::QueryLanguage;
+    let mut problems = Vec::new();
+    for d in dialect::DIALECTS.iter().filter(|d| d.engine == dialect::Engine::Sql) {
+        let mut check = |marked: &str, wanted: &str, cache: CatalogCache| {
+            let found = plain_labels(&doc(d.id, marked, Some(cache)));
+            if !found.iter().any(|label| label == wanted) {
+                problems.push(format!("{}: {marked:?} offers no '{wanted}': {found:?}", d.id));
+            }
+        };
+        match d.language {
+            QueryLanguage::PartiQl => {
+                let catalog = || {
+                    let mut cache = CatalogCache::default();
+                    cache.put(&[], &[node("orders", NodeKind::Table, "")]);
+                    cache.put(
+                        &path(&["orders"]),
+                        &[node("status", NodeKind::Column, "S · key of index by_status")],
+                    );
+                    cache
+                };
+                check("SELECT * FROM ‸", "orders", catalog());
+                check("SELECT * FROM \"orders\".‸", "by_status", catalog());
+            }
+            QueryLanguage::InfluxQl => {
+                let catalog = || {
+                    let mut cache = CatalogCache::default();
+                    cache.put(&[], &[node("shop", NodeKind::Schema, "")]);
+                    cache.put(&path(&["shop"]), &[node("orders", NodeKind::Table, "")]);
+                    cache
+                };
+                check("SELECT * FROM shop..‸", "orders", catalog());
+                check("SELECT * FROM \"shop\".\"autogen\".‸", "orders", catalog());
+            }
+            _ => {
+                for (marked, wanted) in [
+                    ("SELECT * FROM ‸", "shop"),
+                    ("SELECT * FROM shop.‸", "sales"),
+                    ("SELECT * FROM shop.sales.‸", "orders"),
+                    ("SELECT o.‸ FROM shop.sales.orders o", "total"),
+                    (
+                        "SELECT ‸ FROM shop.sales.orders o JOIN shop.sales.returns r ON r.order_id = o.order_id",
+                        "r",
+                    ),
+                ] {
+                    check(marked, wanted, three_levels());
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{} gaps:\n{}", problems.len(), problems.join("\n"));
+}

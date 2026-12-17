@@ -720,16 +720,12 @@ fn negotiate_tls(mut tcp: TcpStream, cfg: &ConnectConfig) -> Result<Transport, S
         b'S' => {
             let builder = tls::verifier(cfg.trust_server_certificate, &cfg.tls)?;
 
-            let cert_path = sslcert.map(Path::to_path_buf).or_else(|| {
-                std::env::var_os("PGSSLCERT")
-                    .filter(|v| !v.is_empty())
-                    .map(PathBuf::from)
-            });
-            let key_path = sslkey.map(Path::to_path_buf).or_else(|| {
-                std::env::var_os("PGSSLKEY")
-                    .filter(|v| !v.is_empty())
-                    .map(PathBuf::from)
-            });
+            let cert_path = sslcert
+                .map(Path::to_path_buf)
+                .or_else(|| crate::env_folder::var("PGSSLCERT"));
+            let key_path = sslkey
+                .map(Path::to_path_buf)
+                .or_else(|| crate::env_folder::var("PGSSLKEY"));
 
             let tls_config = match (cert_path, key_path) {
                 (Some(cert_file), Some(key_file)) => {

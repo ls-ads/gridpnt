@@ -43,8 +43,14 @@ editor, `claude`) unless it is a stand-in that variable names
 (`src/host_program.rs`); a test that needs one makes it with
 `tests/common/isolated.rs`. The same file points gridpnt's own-folder
 variables and the cloud and database tools' config paths at empty test
-folders, so no test reads your settings or credentials. When gridpnt
-refuses, it says:
+folders, so no test reads your settings or credentials. A test that
+calls gridpnt in its own process finds no folder of yours either: with
+`GRIDPNT_TEST_STANDINS` set, a folder named by HOME, USERPROFILE, APPDATA,
+LOCALAPPDATA, an XDG variable, GRIDPNT_HOME or a credential-file variable
+is used only if it lies in the temporary folder or this repository, and
+anything else becomes a folder of the process's own sandbox,
+`gridpnt-test-sandbox-<pid>` in the temporary folder (`src/env_folder.rs`).
+When gridpnt refuses to start a program, it says:
 
 A debug build run through cargo (cargo run, cargo test) is confined to the stand-ins GRIDPNT_TEST_STANDINS names; for a manual run, start target/debug/gridpnt from a shell where GRIDPNT_TEST_STANDINS is unset, or set it in the shell to the folders or programs to allow (cargo keeps a value already set).
 

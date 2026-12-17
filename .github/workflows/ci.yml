@@ -38,23 +38,49 @@ jobs:
               print("\n".join(bad))
               sys.exit("pin every action to a full commit SHA")
           PY
-      - name: Every new commit is authored as andrew@datapnt.com
+      - name: Every commit is authored as andrew@datapnt.com
+        # Every commit the pushed tip or the pull request's head reaches,
+        # not only the ones since the previous push: a new branch or a force
+        # push may bring many commits, and the whole history is small. The
+        # checkout above fetched all of it (fetch-depth: 0).
         env:
-          FROM: ${{ github.event.pull_request.base.sha || github.event.before }}
           TO: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          if git cat-file -e "$FROM^{commit}" 2>/dev/null; then
-            range="$FROM..$TO"
-          else
-            # A new branch or a force push: check the commit itself.
-            range="-1 $TO"
-          fi
-          bad=$(git log --format='%h %ae' $range | grep -v ' andrew@datapnt\.com$' || true)
+          bad=$(git log --format='%h %ae' "$TO" | grep -v ' andrew@datapnt\.com$' || true)
           if [ -n "$bad" ]; then
             echo "::error::commits not authored as andrew@datapnt.com:"
             echo "$bad"
             exit 1
           fi
+
+  contents:
+    # What no release target may compile in, read from each target's own
+    # dependency tree (cargo tree resolves it without building): a list
+    # of root certificates a client could trust in place of the operating
+    # system's store (DIST-003), or a crate that loads code at run time, a
+    # plugin system by another name (ENG-003). Build-time tools such as
+    # bindgen's libloading are not in the binary and are not listed.
+    name: release contents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install Rust
+        run: rustup update stable && rustup default stable
+      - name: No release target compiles in root certificates or a code loader
+        run: |
+          forbidden='^(webpki-roots|webpki-root-certs|libloading|dlopen2?|sharedlib|abi_stable|wasmtime|wasmer|wasmi|extism|mlua|rlua|rhai|pyo3|deno_core|boa_engine|v8) '
+          status=0
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin \
+                        x86_64-apple-darwin x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            # On its own line, so a failing cargo tree fails the step.
+            tree=$(cargo tree --locked -e normal --target "$target" --prefix none)
+            found=$(printf '%s\n' "$tree" | grep -E "$forbidden" | sort -u || true)
+            if [ -n "$found" ]; then
+              echo "::error::$target compiles in: $found"
+              status=1
+            fi
+          done
+          exit $status
 
   test:
     name: test (${{ matrix.os }})
@@ -241,15 +267,26 @@ jobs:
       - name: Launch to interactive under 100 ms, release build (PERF-001)
         if: runner.os == 'Linux'
         run: cargo test --release --locked --test terminal -- --nocapture --test-threads=1
+      - name: Language server within its targets, release build (EDIT-009)
+        # Completion under 20 ms and diagnostics under 50 ms (p95), with
+        # 100,000 tables and 5,000 lines, in every dialect: the release
+        # build holds the targets themselves, a debug build only loose
+        # bounds. One test at a time, so none is timed beside another.
+        if: runner.os == 'Linux'
+        run: >-
+          cargo test --release --locked --test lsp_language_latency --test lsp_latency
+          --test lsp_text_latency -- --nocapture --test-threads=1
       - name: Release binary takes no test folder and no stand-ins (IFACE-011)
         # Test builds read GRIDPNT_TEST_OWN_FOLDER and GRIDPNT_TEST_OWN_HOME in
         # place of the person's own folders, and start only the programs
-        # GRIDPNT_TEST_STANDINS allows (src/host_program.rs); a release build
-        # must do none of it, so none of the names may be in it
+        # GRIDPNT_TEST_STANDINS allows (src/host_program.rs), and keep the
+        # folders the environment names inside gridpnt-test-sandbox
+        # (src/env_folder.rs); a release build must do none of it, so none
+        # of the names may be in it
         # (tests/standing_rules.rs checks this list against the source).
         shell: bash
         run: |
-          for name in GRIDPNT_TEST_OWN_FOLDER GRIDPNT_TEST_OWN_HOME GRIDPNT_TEST_STANDINS; do
+          for name in GRIDPNT_TEST_OWN_FOLDER GRIDPNT_TEST_OWN_HOME GRIDPNT_TEST_STANDINS gridpnt-test-sandbox; do
             if grep -q -a "$name" "./${{ matrix.binary }}"; then
               echo "the release binary reads $name"
               exit 1

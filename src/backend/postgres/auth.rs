@@ -40,8 +40,8 @@ pub fn resolve_user(configured: Option<&str>) -> Result<String, String> {
 }
 
 fn pgpass_path() -> Option<PathBuf> {
-    if let Some(file) = std::env::var_os("PGPASSFILE").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(file));
+    if let Some(file) = crate::env_folder::var("PGPASSFILE") {
+        return Some(file);
     }
     if cfg!(windows) {
         config::app_data_dir().map(|dir| dir.join("postgresql").join("pgpass.conf"))

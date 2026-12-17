@@ -2800,10 +2800,7 @@ fn write_config_file(path: &Path, content: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn discover_databricks_profiles() -> Vec<String> {
-    let file = std::env::var("DATABRICKS_CONFIG_FILE")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    let file = crate::env_folder::var("DATABRICKS_CONFIG_FILE")
         .or_else(|| config::home_dir().map(|h| h.join(".databrickscfg")));
     let Some(text) = file.and_then(|p| fs::read_to_string(p).ok()) else {
         return Vec::new();
@@ -2812,11 +2809,7 @@ fn discover_databricks_profiles() -> Vec<String> {
 }
 
 fn discover_snowflake_profiles() -> Vec<String> {
-    let dir = std::env::var("SNOWFLAKE_HOME")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| config::home_dir().map(|h| h.join(".snowflake")));
+    let dir = crate::env_folder::var("SNOWFLAKE_HOME").or_else(|| config::home_dir().map(|h| h.join(".snowflake")));
     let Some(dir) = dir else {
         return Vec::new();
     };
@@ -3705,6 +3698,338 @@ mod tests {
              one, add it to NO_FLAG with the reason."
         );
     }
+
+    /// Every setting the connection parser reads, each one reviewed: it
+    /// says where a database is, how to reach it and sign in, or how far to
+    /// trust an agent with it, and none loads a plugin or changes how
+    /// gridpnt behaves (ENG-003). A setting the parser starts reading fails
+    /// here until it is reviewed and added; one it stops reading, until it
+    /// is taken off.
+    #[rustfmt::skip]
+    const REVIEWED: &[&str] = &[
+        // What the connection is, and the dialect its documents are read in.
+        "type", "dialect", "language", "version", "mode", "cli",
+        // Where the database is.
+        "host", "port", "path", "uri", "endpoint", "endpoint_type", "instance", "instance_url", "connect",
+        "nodes", "cluster", "replica_set", "controller", "region", "location", "project", "project_id",
+        "account", "account_id", "tenant", "org", "target_org", "site", "drive", "item", "spreadsheet",
+        "spreadsheet_id", "workspace", "app", "workgroup", "warehouse", "http_path", "database",
+        "database_id", "db", "namespace", "ns", "catalog", "schema", "keyspace", "dataset", "repository",
+        "collection", "container", "bucket", "index", "table", "share", "name", "storage", "data_path",
+        "output_location", "log_groups", "system", "service", "serverless", "db_host", "db_port", "db_user",
+        // How to reach it: programs, TLS, proxy and wire options.
+        "cli_path", "hdbsql_path", "sqlcl_path", "mdbtools", "proxy", "transport", "protocol", "sslmode",
+        "sslrootcert", "sslcert", "sslkey", "ssl_ca", "tls_server_name", "trust_server_certificate",
+        "is_ssl_connection", "wire_crypt", "sasl", "multistage", "header", "level", "timespan",
+        // How to sign in (never the secret itself).
+        "user", "auth", "auth_source", "auth_level", "log_mech", "role", "profile", "scope", "spn",
+        "oauth_resource", "resource", "oauth2_scope", "oauth2_server_uri", "client_id", "credentials_file",
+        "private_key_file", "private_key_path", "secret_arn", "userstore_key", "cache_name", "api_version",
+        "env", "pin",
+        // How far to trust an agent, and what is spent and kept.
+        "write", "allow", "deny", "audit_statements", "billed", "max_bytes_billed",
+        // Secrets and replaced settings, read only to refuse them.
+        "access_key_id", "access_token", "account_key", "accountkey", "agent_comments", "agent_privacy",
+        "agent_queries", "api_key", "api_token", "apikey", "app_key", "auth_token", "aws_access_key_id",
+        "aws_secret_access_key", "aws_session_token", "bearer", "bearer_token", "bearertoken",
+        "client_secret", "connection_string", "consumer_secret", "database_secret", "key", "kusto_token",
+        "ldap_password", "master_key", "motherduck_token", "password", "pat", "private_key", "refresh_token",
+        "sas", "sas_token", "secret", "secret_access_key", "security_token", "session_token",
+        "sfdx_auth_url", "token",
+    ];
+
+    #[test]
+    fn every_setting_the_parser_reads_has_been_reviewed() {
+        let reviewed: BTreeSet<String> = REVIEWED.iter().map(|name| name.to_string()).collect();
+        let read = settings_the_parser_reads();
+        let new: Vec<_> = read.difference(&reviewed).collect();
+        let gone: Vec<_> = reviewed.difference(&read).collect();
+        assert!(
+            new.is_empty() && gone.is_empty(),
+            "the connection parser reads settings nobody has reviewed: {new:?}; \
+             REVIEWED lists settings it no longer reads: {gone:?}\n\
+             A setting may say where a database is, how to reach it and sign in, or how far to trust an \
+             agent with it; never load a plugin or change how gridpnt behaves (ENG-003)."
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Each connection type's page documents what its parser accepts
+    // -----------------------------------------------------------------------
+
+    /// The text of every page that documents `type_name`: the database
+    /// pages whose entry in docs/databases.json lists it among its types or
+    /// the types it is opened with.
+    fn pages_for(type_name: &str) -> Vec<(String, String)> {
+        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+        let grid: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(docs.join("databases.json")).unwrap()).unwrap();
+        let mut pages = Vec::new();
+        for database in grid["databases"].as_array().unwrap() {
+            let lists = |key: &str| {
+                database[key]
+                    .as_array()
+                    .is_some_and(|names| names.iter().any(|name| name.as_str() == Some(type_name)))
+            };
+            if lists("types") || lists("opened_with") {
+                let id = database["id"].as_str().unwrap();
+                let file = docs.join("databases").join(format!("{id}.md"));
+                pages.push((id.to_string(), fs::read_to_string(file).unwrap().replace("\r\n", "\n")));
+            }
+        }
+        pages
+    }
+
+    /// Every word an `auth` setting might take: each one the database pages
+    /// write as `auth = WORD`, and each quoted word the parsers compare a
+    /// value with in a match arm.
+    fn sign_in_candidates() -> BTreeSet<String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut words = BTreeSet::new();
+        for entry in fs::read_dir(root.join("docs/databases")).unwrap() {
+            let text = fs::read_to_string(entry.unwrap().path()).unwrap();
+            for (at, _) in text.match_indices("auth = ") {
+                let word: String = text[at + 7..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                    .collect();
+                if !word.is_empty() {
+                    words.insert(word.to_lowercase());
+                }
+            }
+        }
+        let mut files = vec![root.join("src/config.rs")];
+        for entry in fs::read_dir(root.join("src/config")).unwrap() {
+            files.push(entry.unwrap().path());
+        }
+        for file in files {
+            for line in fs::read_to_string(file).unwrap().lines() {
+                let line = line.trim();
+                if line.starts_with('"') && line.contains("=>") {
+                    let arm = line.split("=>").next().unwrap();
+                    for word in arm.split('"').skip(1).step_by(2) {
+                        if !word.is_empty()
+                            && word
+                                .chars()
+                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
+                        {
+                            words.insert(word.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        words
+    }
+
+    /// Whether the parser takes `auth = word` for `type_name` with
+    /// `settings`: it parses, or it fails for a reason that is not the
+    /// sign-in method.
+    fn takes_sign_in(type_name: &str, settings: &str, word: &str) -> bool {
+        let text = format!("[sample]\ntype = {type_name}\n{settings}\nauth = {word}\n");
+        match config::connections(&config::parse_ini(&text)) {
+            Ok(_) => true,
+            Err(error) => !error.contains("auth") && !error.contains(word),
+        }
+    }
+
+    /// The text of every page of the documentation outside docs/databases:
+    /// where the settings every connection takes are documented.
+    fn shared_pages() -> String {
+        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+        let mut text = String::new();
+        for entry in fs::read_dir(docs).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "md") {
+                text.push_str(&fs::read_to_string(path).unwrap());
+            }
+        }
+        text
+    }
+
+    /// `pages`, and the database pages they link to: a page may document a
+    /// sign-in method or a setting by sending the reader to the page of the
+    /// database it shares them with ("as on the PostgreSQL page").
+    fn with_linked_pages(pages: Vec<(String, String)>) -> Vec<(String, String)> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/databases");
+        let mut all = pages.clone();
+        for (_, text) in &pages {
+            for (at, _) in text.match_indices("](") {
+                let target: String = text[at + 2..].chars().take_while(|c| *c != ')' && *c != '#').collect();
+                if target.ends_with(".md") && !target.contains('/') {
+                    let id = target.trim_end_matches(".md").to_string();
+                    if !all.iter().any(|(known, _)| *known == id)
+                        && let Ok(linked) = fs::read_to_string(dir.join(&target))
+                    {
+                        all.push((id, linked.replace("\r\n", "\n")));
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    /// The settings the parser asks for while it reads `type_name`'s
+    /// sample, with `extra` lines added.
+    fn read_for(type_name: &str, settings: &str, extra: &str) -> BTreeSet<String> {
+        config::settings_read::while_running(|| {
+            let text = format!("[sample]\ntype = {type_name}\n{settings}\n{extra}");
+            let _ = config::connections(&config::parse_ini(&text));
+        })
+    }
+
+    /// Every setting a type's parser reads, and every sign-in method it
+    /// takes, appears on that type's page or a database page it links to
+    /// (ENG-010): settings in backquotes, methods as `auth = METHOD` or in
+    /// backquotes. The settings the parser asks every type for (those every
+    /// connection takes, and the addresses it collects from any section)
+    /// must appear in the documentation outside the database pages.
+    /// Settings read only to refuse them (secrets, and those `allow`
+    /// replaced) are left out. The settings are those the parser asks for
+    /// while it reads the type's sample, once with no sign-in method and
+    /// once with each method it takes; a method is taken when the parser
+    /// does not refuse it as a method, for a type that refuses a made-up
+    /// one.
+    #[test]
+    fn every_type_page_documents_its_settings_and_sign_in_methods() {
+        let candidates = sign_in_candidates();
+        let shared = shared_pages();
+        let refused = |name: &str| config::secret_key(name) || REFUSED_ONLY.contains(&name);
+        let mut everywhere: Option<BTreeSet<String>> = None;
+        for (settings, types) in SAMPLES {
+            for type_name in types.split_whitespace() {
+                let read = read_for(type_name, settings, "");
+                everywhere = Some(match everywhere {
+                    None => read,
+                    Some(before) => before.intersection(&read).cloned().collect(),
+                });
+            }
+        }
+        let addresses = address_keys();
+        let everywhere = everywhere.unwrap_or_default();
+        let mut problems = BTreeSet::new();
+        for name in everywhere
+            .iter()
+            .filter(|name| !refused(name) && !addresses.contains(*name))
+        {
+            if !names_setting(&shared, name) {
+                problems.insert(format!(
+                    "every type reads `{name}`, which no page outside docs/databases names"
+                ));
+            }
+        }
+        for (settings, types) in SAMPLES {
+            for type_name in types.split_whitespace() {
+                let pages = with_linked_pages(pages_for(type_name));
+                if pages.is_empty() {
+                    problems.insert(format!("{type_name}: no page"));
+                    continue;
+                }
+                let on_page = |text: &str| pages.iter().any(|(_, page)| page.contains(text));
+                let id = &pages[0].0;
+                let mut read = read_for(type_name, settings, "");
+                let methods: Vec<&String> =
+                    if read.contains("auth") && !takes_sign_in(type_name, settings, "zz-no-such-method") {
+                        candidates
+                            .iter()
+                            .filter(|word| takes_sign_in(type_name, settings, word))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                for method in &methods {
+                    read.extend(read_for(type_name, settings, &format!("auth = {method}")));
+                    if !on_page(&format!("auth = {method}")) && !on_page(&format!("`{method}`")) {
+                        problems.insert(format!("{id} ({type_name}): sign-in method `auth = {method}`"));
+                    }
+                }
+                let not_its_own = |name: &str| {
+                    NOT_THE_TYPES
+                        .iter()
+                        .any(|(t, setting, _)| *t == type_name && *setting == name)
+                };
+                for name in read
+                    .difference(&everywhere)
+                    .filter(|name| !refused(name) && !not_its_own(name))
+                {
+                    let once = DOCUMENTED_ONCE.contains(&name.as_str()) && names_setting(&shared, name);
+                    if !once && !pages.iter().any(|(_, page)| names_setting(page, name)) {
+                        problems.insert(format!("{id} ({type_name}): setting `{name}`"));
+                    }
+                }
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "{} things the parser accepts that the type's page does not document:\n{}",
+            problems.len(),
+            problems.into_iter().collect::<Vec<_>>().join("\n")
+        );
+    }
+
+    /// Settings a shared parser reads for a type only to refuse a value,
+    /// which the type otherwise ignores: (type, setting, why).
+    #[rustfmt::skip]
+    const NOT_THE_TYPES: &[(&str, &str, &str)] = &[
+        ("firebase", "auth", "Firebase's old name for a database secret, refused"),
+        ("firebase-rtdb", "auth", "Firebase's old name for a database secret, refused"),
+        ("rtdb", "auth", "Firebase's old name for a database secret, refused"),
+        ("couchdb", "auth_level", "a SurrealDB setting, refused elsewhere"),
+        ("couch", "auth_level", "a SurrealDB setting, refused elsewhere"),
+        ("couchdb", "namespace", "read by the document stores' shared parser; CouchDB has none"),
+        ("couch", "namespace", "read by the document stores' shared parser; CouchDB has none"),
+        ("couchdb", "ns", "read by the document stores' shared parser; CouchDB has none"),
+        ("couch", "ns", "read by the document stores' shared parser; CouchDB has none"),
+        ("teradata", "connect", "checked for credentials by the shared parser; an Oracle setting"),
+        ("vantage", "connect", "checked for credentials by the shared parser; an Oracle setting"),
+        ("teradata", "db_host", "checked for credentials by the shared parser; a Db2 setting"),
+        ("vantage", "db_host", "checked for credentials by the shared parser; a Db2 setting"),
+        ("teradata", "userstore_key", "checked for credentials by the shared parser; a SAP HANA setting"),
+        ("vantage", "userstore_key", "checked for credentials by the shared parser; a SAP HANA setting"),
+    ];
+
+    /// The settings src/config.rs's ADDRESS_KEYS lists: read from every
+    /// section to know where an allowed connection may go, whatever its
+    /// type, so they are each type's own settings only where its page says.
+    fn address_keys() -> BTreeSet<String> {
+        let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/config.rs")).unwrap();
+        let (_, rest) = source
+            .split_once("const ADDRESS_KEYS: &[&str] = &[")
+            .expect("ADDRESS_KEYS in src/config.rs");
+        let (list, _) = rest.split_once("];").unwrap();
+        list.split('"').skip(1).step_by(2).map(str::to_string).collect()
+    }
+
+    /// Settings that work the same on every type that reads them, each
+    /// documented once outside docs/databases (the TLS section of
+    /// docs/connections.md) rather than on every type's page.
+    const DOCUMENTED_ONCE: &[&str] = &["ssl_ca", "sslrootcert", "tls_server_name"];
+
+    /// Whether `text` names the setting `name`: `` `name` `` or `` `name = ``.
+    fn names_setting(text: &str, name: &str) -> bool {
+        text.contains(&format!("`{name}`")) || text.contains(&format!("`{name} ="))
+    }
+
+    /// Settings the parsers read only to refuse them, with the fix: those
+    /// that `allow` replaced, and secrets that `config::secret_key` does not
+    /// know by name. They need no documentation as settings.
+    const REFUSED_ONLY: &[&str] = &[
+        "agent_privacy",
+        "agent_comments",
+        "agent_queries",
+        "access_key_id",
+        "account_key",
+        "accountkey",
+        "app_key",
+        "aws_access_key_id",
+        "bearer",
+        "bearertoken",
+        "connection_string",
+        "key",
+        "master_key",
+        "sas",
+        "sfdx_auth_url",
+    ];
 
     /// NO_FLAG stays short: an entry goes once the parser stops reading it or
     /// it gets a flag.

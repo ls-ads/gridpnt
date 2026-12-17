@@ -126,9 +126,7 @@ pub struct SnowflakeProfiles {
 /// allowance, whose target comes from its definition alone (`resolve`).
 pub fn from_system(connection: &config::Snowflake, bound: bool) -> Result<Credentials> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-    let home = var("SNOWFLAKE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| config::home_dir().map(|h| h.join(".snowflake")));
+    let home = crate::env_folder::var("SNOWFLAKE_HOME").or_else(|| config::home_dir().map(|h| h.join(".snowflake")));
     let parsed = load_profiles(home.as_deref());
     resolve(connection, &var, &parsed, bound)
 }

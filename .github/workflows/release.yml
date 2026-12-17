@@ -111,12 +111,14 @@ jobs:
       - name: Release binary takes no test folder and no stand-ins (IFACE-011)
         # Test builds read GRIDPNT_TEST_OWN_FOLDER and GRIDPNT_TEST_OWN_HOME in
         # place of the person's own folders, and start only the programs
-        # GRIDPNT_TEST_STANDINS allows (src/host_program.rs); a release build
-        # must do none of it, so none of the names may be in it
+        # GRIDPNT_TEST_STANDINS allows (src/host_program.rs), and keep the
+        # folders the environment names inside gridpnt-test-sandbox
+        # (src/env_folder.rs); a release build must do none of it, so none
+        # of the names may be in it
         # (tests/standing_rules.rs checks this list against the source).
         shell: bash
         run: |
-          for name in GRIDPNT_TEST_OWN_FOLDER GRIDPNT_TEST_OWN_HOME GRIDPNT_TEST_STANDINS; do
+          for name in GRIDPNT_TEST_OWN_FOLDER GRIDPNT_TEST_OWN_HOME GRIDPNT_TEST_STANDINS gridpnt-test-sandbox; do
             if grep -q -a "$name" "./${{ matrix.binary }}"; then
               echo "the release binary reads $name"
               exit 1

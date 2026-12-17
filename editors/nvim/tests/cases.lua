@@ -371,4 +371,85 @@ function cases.find()
   H.message("nothing in the cached catalogs matches")
 end
 
+-- The plugin leaves completion, formatting, tags and hover to the language
+-- server (EDIT-011): a buffer it serves has the same options and keys as a
+-- buffer of the same filetype that a language server the plugin does not
+-- know is attached to, save the plugin's own documented keys, and it
+-- replaces no handler, global or its client's own.
+function cases.hands_off()
+  local OPTIONS = { "omnifunc", "completefunc", "formatexpr", "formatprg", "tagfunc", "keywordprg" }
+  local function options(bufnr)
+    local found = {}
+    for _, option in ipairs(OPTIONS) do
+      found[option] = vim.api.nvim_get_option_value(option, { buf = bufnr })
+    end
+    return found
+  end
+  local function buffer_maps(bufnr, skip_own)
+    local found = {}
+    for _, mode in ipairs({ "n", "x", "i", "o" }) do
+      for _, map in ipairs(vim.api.nvim_buf_get_keymap(bufnr, mode)) do
+        local own = map.desc and vim.startswith(map.desc, "gridpnt: ")
+        if not (skip_own and own) then
+          table.insert(found, mode .. " " .. map.lhs .. " " .. tostring(map.desc))
+        end
+      end
+    end
+    table.sort(found)
+    return found
+  end
+
+  -- First, before setup(): the same server under another name, on a
+  -- buffer of the same filetype. What Neovim and its filetype plugin do
+  -- when any language server attaches.
+  local plain = H.edit("plain.sql", { "SELECT 1;" })
+  vim.lsp.start({ name = "plain", cmd = { H.bin, "lsp" } }, { bufnr = plain })
+  H.wait("the other server", function()
+    return #vim.lsp.get_clients({ bufnr = plain, name = "plain" }) == 1
+  end)
+  local expected_options, expected_maps = options(plain), buffer_maps(plain, false)
+  -- The other server may run on; the plugin's never reuses it.
+  vim.cmd.bwipeout(plain)
+
+  local handlers = {}
+  for method, handler in pairs(vim.lsp.handlers) do
+    handlers[method] = handler
+  end
+
+  require("gridpnt").setup({ cmd = { H.bin }, keymaps = true })
+  local served = H.edit("served.sql", { "SELECT 1;" })
+  local server = H.served(served)
+  local keys = require("gridpnt.commands").default_keys
+  H.wait("the plugin's keys", function()
+    return vim.fn.maparg(keys.send, "n") ~= ""
+  end)
+
+  H.equal(options(served), expected_options, "the buffer's completion, format, tag and hover options")
+  H.equal(buffer_maps(served, true), expected_maps, "the buffer's keys besides the plugin's own")
+  local wanted = {}
+  for _, lhs in pairs(keys) do
+    wanted[vim.keycode(lhs)] = true
+  end
+  for _, mode in ipairs({ "n", "x", "i", "o" }) do
+    for _, map in ipairs(vim.api.nvim_buf_get_keymap(served, mode)) do
+      if map.desc and vim.startswith(map.desc, "gridpnt: ") then
+        H.truthy(wanted[vim.keycode(map.lhs)], "the plugin maps only its documented keys, not " .. map.lhs)
+      end
+    end
+  end
+
+  local methods = {}
+  for method in pairs(handlers) do
+    methods[method] = true
+  end
+  for method in pairs(vim.lsp.handlers) do
+    methods[method] = true
+  end
+  for method in pairs(methods) do
+    H.truthy(vim.lsp.handlers[method] == handlers[method], "the global handler for " .. method)
+  end
+  H.equal(vim.tbl_count(server.config.handlers or {}), 0, "handlers in the plugin's client's config")
+  H.equal(vim.tbl_count(server.handlers or {}), 0, "handlers on the plugin's client")
+end
+
 return cases

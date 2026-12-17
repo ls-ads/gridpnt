@@ -107,6 +107,7 @@ pub use tdengine::{Tdengine, check_database as check_tdengine_database};
 pub use vector::{Vector, VectorEngine};
 pub use victorialogs::VictoriaLogs;
 
+use crate::env_folder;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -693,9 +694,7 @@ pub(crate) fn expand_home(path: &str) -> PathBuf {
     };
     let home = match PINNED_HOME.get() {
         Some(pinned) => Some(pinned.home.clone()),
-        None => std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from),
+        None => env_folder::var("HOME").or_else(|| env_folder::var("USERPROFILE")),
     };
     home.map_or_else(|| PathBuf::from(path), |home| home.join(rest))
 }
@@ -2047,14 +2046,14 @@ pub fn home_dir() -> Option<PathBuf> {
 pub fn app_data_dir() -> Option<PathBuf> {
     match PINNED_HOME.get() {
         Some(pinned) => pinned.app_data.clone(),
-        None => std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from),
+        None => env_folder::var("APPDATA"),
     }
 }
 
 /// The home folder the environment names, for gridpnt's own folders.
 fn environment_home() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
+    env_folder::var(var)
 }
 
 /// `GRIDPNT_HOME`, when set: one folder holding all of gridpnt's own files,
@@ -2063,9 +2062,7 @@ fn environment_home() -> Option<PathBuf> {
 /// definition of a connection a power is granted for, are read only from
 /// the folder the operating system reports (`own_connections_file`).
 pub fn gridpnt_home() -> Option<PathBuf> {
-    std::env::var_os("GRIDPNT_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    env_folder::var("GRIDPNT_HOME")
 }
 
 /// Where `connections.ini` lives: `GRIDPNT_HOME`, or `%APPDATA%\gridpnt` on
@@ -2075,12 +2072,9 @@ pub fn config_dir() -> Option<PathBuf> {
         return Some(home);
     }
     let base = if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
+        env_folder::var("APPDATA")
     } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| environment_home().map(|home| home.join(".config")))
+        env_folder::var("XDG_CONFIG_HOME").or_else(|| environment_home().map(|home| home.join(".config")))
     };
     base.map(|dir| dir.join("gridpnt"))
 }
@@ -2112,12 +2106,9 @@ pub fn cache_dir() -> Option<PathBuf> {
         return Some(home.join("cache"));
     }
     let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        env_folder::var("LOCALAPPDATA")
     } else {
-        std::env::var_os("XDG_CACHE_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| environment_home().map(|home| home.join(".cache")))
+        env_folder::var("XDG_CACHE_HOME").or_else(|| environment_home().map(|home| home.join(".cache")))
     };
     base.map(|dir| dir.join("gridpnt"))
 }
@@ -2129,12 +2120,9 @@ pub fn state_dir() -> Option<PathBuf> {
         return Some(home.join("state"));
     }
     let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        env_folder::var("LOCALAPPDATA")
     } else {
-        std::env::var_os("XDG_STATE_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| environment_home().map(|home| home.join(".local").join("state")))
+        env_folder::var("XDG_STATE_HOME").or_else(|| environment_home().map(|home| home.join(".local").join("state")))
     };
     base.map(|dir| dir.join("gridpnt"))
 }
