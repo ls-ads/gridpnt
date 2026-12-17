@@ -442,7 +442,15 @@ fn answer(sql: &str) -> Answer {
             col("TRIM", SQL_VARYING, 4, 0, 252),
             col("TRIM", SQL_VARYING, 4, 0, 252),
         ];
-        let rows = if upper.contains("'PEOPLE'") {
+        let rows = if sql.contains("'we\"ird'") {
+            // A foreign key from `we"ird` to PEOPLE's primary key (CAT-004).
+            vec![vec![
+                varchar("Mixed Case"),
+                varchar("FOREIGN KEY"),
+                varchar("PEOPLE"),
+                varchar("ID"),
+            ]]
+        } else if upper.contains("'PEOPLE'") {
             vec![vec![varchar("ID"), varchar("PRIMARY KEY"), None, None]]
         } else {
             Vec::new()

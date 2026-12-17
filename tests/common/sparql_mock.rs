@@ -156,6 +156,11 @@ fn answer(request: &Request, private: bool) -> Response {
             ],
         );
     }
+    // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+    if text.contains("?wide") {
+        let wide = "x".repeat(1 << 20);
+        return select(&["wide"], vec![json!({"wide": literal(&wide, None)}); 17]);
+    }
     if text.contains("?many") {
         let rows = (0..20_000)
             .take(limit)

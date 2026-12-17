@@ -286,6 +286,13 @@ fn sql(statement: &str) -> Response {
             eof,
         ]);
     }
+    // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+    if statement.starts_with("SELECT w FROM wide") {
+        let mut docs = vec![metadata(&["w"])];
+        docs.extend((0..17.min(limit)).map(|_| json!({"w": "x".repeat(1 << 20)})));
+        docs.push(eof);
+        return result_set(docs);
+    }
     if statement.starts_with("SELECT n FROM numbers") || statement.starts_with("SELECT n FROM five") {
         let total = if statement.contains("five") { 5 } else { 12 };
         let mut docs = vec![metadata(&["n"])];

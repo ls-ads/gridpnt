@@ -35,7 +35,9 @@ use serde_json::Value as Json;
 
 use super::cloud_auth::base64_decode;
 use super::enterprise::{Operation, http};
-use super::{Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, documents, sql_limit};
+use super::{
+    Backend, Cancel, CatalogNode, Limits, NodeKind, Result, ResultSet, Value, documents, keep_within_budget, sql_limit,
+};
 use crate::config;
 use crate::guard;
 
@@ -83,16 +85,15 @@ impl Rqlite {
         let mut types = strings("types");
         types.resize(columns.len(), String::new());
         let rows = reply.field.as_array().map(Vec::as_slice).unwrap_or_default();
-        Ok(ResultSet {
-            rows: rows
-                .iter()
-                .take(cap)
-                .map(|row| (0..columns.len()).map(|i| cell(&row[i], &types[i])).collect())
-                .collect(),
-            truncated: rows.len() > cap || reply.stopped,
-            columns,
-            column_types: types,
-        })
+        let mut result = ResultSet::default();
+        let decoded = rows
+            .iter()
+            .map(|row| (0..columns.len()).map(|i| cell(&row[i], &types[i])).collect());
+        keep_within_budget(&mut result, decoded, cap);
+        result.truncated |= reply.stopped;
+        result.columns = columns;
+        result.column_types = types;
+        Ok(result)
     }
 
     fn relations(&self) -> Result<Vec<CatalogNode>> {

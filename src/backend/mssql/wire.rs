@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use super::types::{self, ColumnMeta, Cursor};
 use crate::backend::auth_ext::SecurityExchange;
-use crate::backend::{ResultSet, Value, tls};
+use crate::backend::{ResultBudget, ResultSet, Value, tls};
 use crate::config::{SslMode, TlsTrust};
 
 const TDS_VERSION_7_4: u32 = 0x7400_0004;
@@ -432,6 +432,7 @@ impl Client {
         let mut cur = Cursor::new(buf);
         let mut col_meta: Vec<ColumnMeta> = Vec::new();
         let mut result = ResultSet::default();
+        let mut budget = ResultBudget::new(row_cap);
         let mut first_error: Option<String> = None;
         let mut saw_non_select = false;
         let mut rows_affected: i64 = 0;
@@ -459,7 +460,7 @@ impl Client {
                     for col in &col_meta {
                         row.push(types::decode_cell(&mut cur, col)?);
                     }
-                    push_capped_row(&mut result, row, row_cap);
+                    push_capped_row(&mut result, &mut budget, row, row_cap);
                 }
                 TOK_NBCROW => {
                     let bitmap_len = col_meta.len().div_ceil(8);
@@ -473,7 +474,7 @@ impl Client {
                             row.push(types::decode_cell(&mut cur, col)?);
                         }
                     }
-                    push_capped_row(&mut result, row, row_cap);
+                    push_capped_row(&mut result, &mut budget, row, row_cap);
                 }
                 TOK_ENVCHANGE => {
                     let _ = self.parse_envchange(&mut cur)?;
@@ -786,15 +787,16 @@ impl Client {
     }
 }
 
-fn push_capped_row(result: &mut ResultSet, row: Vec<Value>, row_cap: usize) {
-    if row_cap == 0 {
+/// Keeps `row` within the row cap and the shared byte budget, so a result
+/// of very wide rows stops at the budget, not at its size (PERF-003). A
+/// cap of 0 keeps no rows and marks nothing.
+fn push_capped_row(result: &mut ResultSet, budget: &mut ResultBudget, row: Vec<Value>, row_cap: usize) {
+    // TDS must still be drained after a refusal. Never keep a later small
+    // row, or the grid would silently skip over the first missing row.
+    if row_cap == 0 || result.truncated {
         return;
     }
-    if result.rows.len() < row_cap {
-        result.rows.push(row);
-    } else {
-        result.truncated = true;
-    }
+    budget.keep(result, row);
 }
 
 /// Read `buf.len()` bytes while checking `cancel_requested` and `deadline` on
@@ -1455,6 +1457,18 @@ fn skip_feature_ext_ack(cur: &mut Cursor<'_>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_truncation_keeps_a_prefix_while_draining_the_response() {
+        let mut result = ResultSet::default();
+        let mut budget = ResultBudget::new(10);
+        let wide = "a".repeat(crate::backend::RESULT_BYTE_BUDGET - 8);
+        push_capped_row(&mut result, &mut budget, vec![Value::Text(wide)], 10);
+        push_capped_row(&mut result, &mut budget, vec![Value::Integer(1)], 10);
+        push_capped_row(&mut result, &mut budget, vec![Value::Null], 10);
+        assert!(result.truncated);
+        assert_eq!(result.rows.len(), 1);
+    }
 
     #[test]
     fn login7_obfuscation_and_header_layout_match_tds74() {

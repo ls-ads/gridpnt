@@ -268,6 +268,21 @@ fn handle_conn(
             );
         }
 
+        // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+        if sql.contains("wide_rows") {
+            let wide = "x".repeat(1 << 20);
+            return write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "jobComplete": true,
+                    "totalRows": "17",
+                    "schema": {"fields": [{"name": "w", "type": "STRING"}]},
+                    "rows": vec![json!({"f": [{"v": wide}]}); 17]
+                }),
+            );
+        }
+
         if sql.contains("many_rows") {
             if page_token.is_empty() {
                 return write_json(

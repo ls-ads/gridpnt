@@ -329,6 +329,8 @@ fn answer(state: &State, statement: &str, parameters: &Json) -> Result<Table, (S
                 Cell::Null,
             ]],
         ),
+        // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+        "RETURN wide_rows" => Table::new(&["w"], (0..17).map(|_| vec![Cell::Str("x".repeat(1 << 20))]).collect()),
         "RETURN many_rows" => Table::new(&["x"], ints(20)),
         "RETURN exact_five" => Table::new(&["x"], ints(5)),
         "MATCH (n:people) RETURN n" | "MATCH (n:`people`) RETURN n" => Table::new(

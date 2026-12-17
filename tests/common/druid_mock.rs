@@ -145,6 +145,13 @@ fn answer(request: &Request, cancelled: &Mutex<HashSet<String>>) -> Response {
             limit,
             true,
         ),
+        // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+        "SELECT wide_rows" => lines(
+            &[("w", "VARCHAR")],
+            &vec![json!(["x".repeat(1 << 20)]); 17],
+            limit,
+            true,
+        ),
         "SELECT many_rows" => lines(&[("n", "BIGINT")], &numbers(20), limit, true),
         "SELECT exact_five" => lines(&[("n", "BIGINT")], &numbers(5), limit, true),
         "SELECT secret FROM vault" => lines(&[("secret", "VARCHAR")], &[json!([SERVER_SECRET])], limit, true),

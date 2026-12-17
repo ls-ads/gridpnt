@@ -21,6 +21,7 @@ mod service;
 pub mod thrift;
 mod transport;
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -207,6 +208,7 @@ impl Hive {
             .catalog("GetPrimaryKeys", vec![(3, schema.to_string()), (4, table.to_string())])
             .map(|pk| pk.rows.iter().filter_map(|r| text(r, 3)).map(str::to_string).collect())
             .unwrap_or_default();
+        let references = self.foreign_keys(schema, table);
         Ok(rs
             .rows
             .iter()
@@ -221,6 +223,10 @@ impl Hive {
                 if matches!(row.get(10), Some(Value::Integer(0))) {
                     detail.push_str(" not null");
                 }
+                if let Some(targets) = references.get(&name) {
+                    detail.push_str(" fk -> ");
+                    detail.push_str(&targets.join(", "));
+                }
                 Some(CatalogNode {
                     name,
                     kind: NodeKind::Column,
@@ -229,6 +235,42 @@ impl Hive {
                 })
             })
             .collect())
+    }
+
+    /// Each foreign key column of `schema.table` and the columns it
+    /// references: `table.column` in the same schema, `schema.table.column`
+    /// in another. Like primary keys they are informational in Hive and
+    /// missing elsewhere, so this is best effort. (CAT-004)
+    fn foreign_keys(&self, schema: &str, table: &str) -> BTreeMap<String, Vec<String>> {
+        // With no parent named, the server gives every key the foreign
+        // table (fields 6 and 7) declares.
+        let fields = vec![(6, schema.to_string()), (7, table.to_string())];
+        let mut references: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let Ok(rs) = self.catalog("GetCrossReference", fields) else {
+            return references;
+        };
+        for row in &rs.rows {
+            // PKTABLE_SCHEM, PKTABLE_NAME, PKCOLUMN_NAME, then FKTABLE_SCHEM,
+            // FKTABLE_NAME, FKCOLUMN_NAME.
+            let (Some(target_table), Some(target_column), Some(column)) = (text(row, 2), text(row, 3), text(row, 7))
+            else {
+                continue;
+            };
+            if text(row, 5).is_some_and(|s| s != schema) || text(row, 6).is_some_and(|t| t != table) {
+                continue;
+            }
+            let target = match text(row, 1) {
+                Some(target_schema) if target_schema != schema => {
+                    format!("{target_schema}.{target_table}.{target_column}")
+                }
+                _ => format!("{target_table}.{target_column}"),
+            };
+            let targets = references.entry(column.to_string()).or_default();
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+        references
     }
 
     fn schema_pinned(&self, schema: &str) -> bool {

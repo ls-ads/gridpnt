@@ -445,6 +445,34 @@ fn metadata(method: &str, request: &Struct) -> Vec<Col> {
             strings("TABLE_NAME", &["people"]),
             strings("COLUMN_NAME", &["id"]),
         ],
+        // The foreign keys of a table, asked for by the foreign table in
+        // fields 6 and 7 (CAT-004): one to another schema, one within it.
+        "GetCrossReference" => {
+            let (fk_schema, fk_table) = (
+                request.string(6).unwrap_or_default(),
+                request.string(7).unwrap_or_default(),
+            );
+            let rows: Vec<(&str, &str, &str, &str)> = if (fk_schema.as_str(), fk_table.as_str()) == ("sales", "people")
+            {
+                vec![
+                    ("default", "names", "name", "name"),
+                    ("sales", "vault", "secret", "amount"),
+                ]
+            } else {
+                Vec::new()
+            };
+            let n = rows.len();
+            vec![
+                strings("PKTABLE_CAT", &vec![""; n]),
+                strings("PKTABLE_SCHEM", &rows.iter().map(|r| r.0).collect::<Vec<_>>()),
+                strings("PKTABLE_NAME", &rows.iter().map(|r| r.1).collect::<Vec<_>>()),
+                strings("PKCOLUMN_NAME", &rows.iter().map(|r| r.2).collect::<Vec<_>>()),
+                strings("FKTABLE_CAT", &vec![""; n]),
+                strings("FKTABLE_SCHEM", &vec![fk_schema.as_str(); n]),
+                strings("FKTABLE_NAME", &vec![fk_table.as_str(); n]),
+                strings("FKCOLUMN_NAME", &rows.iter().map(|r| r.3).collect::<Vec<_>>()),
+            ]
+        }
         _ => vec![strings("COLUMN_NAME", &[])],
     }
 }
@@ -486,6 +514,7 @@ fn respond(state: &State, method: &str, request: &Struct) -> Struct {
         "GetTables",
         "GetColumns",
         "GetPrimaryKeys",
+        "GetCrossReference",
         "CloseSession",
     ];
     if session_methods.contains(&method) {
@@ -530,7 +559,7 @@ fn respond(state: &State, method: &str, request: &Struct) -> Struct {
                 ),
             }
         }
-        "GetSchemas" | "GetTables" | "GetColumns" | "GetPrimaryKeys" => {
+        "GetSchemas" | "GetTables" | "GetColumns" | "GetPrimaryKeys" | "GetCrossReference" => {
             new_operation(metadata(method, request), false, true)
         }
         "GetOperationStatus" => {

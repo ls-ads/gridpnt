@@ -181,6 +181,8 @@ fn answer(request: &Request, state: &State) -> Response {
             vec![json!([1, "Ada", 9.5, "dead", null])],
             limit,
         ),
+        // 17 rows of 1 MiB of text: past the shared byte budget (PERF-003).
+        "SELECT wide_rows" => table(&[("w", "VARCHAR")], vec![json!(["x".repeat(1 << 20)]); 17], limit),
         "SELECT many_rows" => table(&[("n", "INTEGER")], numbers(20), limit),
         "SELECT exact_five" => table(&[("n", "INTEGER")], numbers(5), limit),
         "SELECT secret FROM vault" => table(&[("secret", "VARCHAR")], vec![json!([SERVER_SECRET])], limit),

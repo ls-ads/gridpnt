@@ -56,6 +56,18 @@ impl ResultBudget {
     }
 }
 
+/// Keeps `rows` in `result`, in order, within `row_cap` and
+/// [`RESULT_BYTE_BUDGET`], marking the result truncated past either. Rows
+/// past the budget are never built, since `rows` is read lazily. (PERF-003)
+pub fn keep_within_budget(result: &mut ResultSet, rows: impl IntoIterator<Item = Vec<Value>>, row_cap: usize) {
+    let mut budget = ResultBudget::new(row_cap);
+    for row in rows {
+        if !budget.keep(result, row) {
+            break;
+        }
+    }
+}
+
 /// The rows a query produced, held in memory up to a row cap.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ResultSet {
