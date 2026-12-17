@@ -1,9 +1,8 @@
-# gridpnt
+# <img src="docs/icon.svg" width="36" height="36" alt=""> gridpnt
 
-gridpnt is one safe, fast door to every database, for the person at a
-terminal, in an editor, and for an AI agent.
+Query databases and data files from your terminal, editor or MCP agent with read-only access by default.
 
-Part of datapnt, with [specpnt](https://github.com/ls-ads/specpnt), [storypnt](https://github.com/ls-ads/storypnt), [filepnt](https://github.com/ls-ads/filepnt) and [modelpnt](https://github.com/ls-ads/modelpnt).
+Part of [datapnt](https://datapnt.com/tools/), with [specpnt](https://github.com/ls-ads/specpnt), [filepnt](https://github.com/ls-ads/filepnt), [webpnt](https://github.com/ls-ads/webpnt), [storypnt](https://github.com/ls-ads/storypnt), [modelpnt](https://github.com/ls-ads/modelpnt).
 
 ![gridpnt demo](docs/demo.gif)
 

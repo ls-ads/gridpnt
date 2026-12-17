@@ -1,7 +1,10 @@
 # gridpnt
 
-gridpnt is one safe, fast door to every database: in your terminal, in your
-editor, and for your AI agent.
+Query databases and data files from your terminal, editor or MCP agent with read-only access by default.
+
+**First run** · [Audit a streaming benchmark with SQL](first-run.md)
+
+[Installation](install.md) · [Releases](https://github.com/ls-ads/gridpnt/releases) · [Changes](../CHANGELOG.md)
 
 [![gridpnt: the catalog, a results grid and a query being typed](demo.png)](demo.gif)
 
