@@ -5,7 +5,8 @@
 //! A statement the document's connection would refuse in read-only mode is
 //! a warning, with the guard's reason. On a connection with `write = on`, a
 //! write or structure change is information instead: it would run, after
-//! the typed confirmation the TUI asks for (SAFE-006). Reads say nothing.
+//! the typed confirmation the TUI asks for (SAFE-006). MCP stays read-only
+//! even on that connection (AGENT-002). Reads say nothing.
 
 use std::ops::Range;
 
@@ -37,7 +38,7 @@ pub fn for_statement(text: &str, statement: &Statement, context: &Context) -> Op
         Kind::Write | Kind::Ddl if context.write_enabled() => {
             let name = context.connection_name().unwrap_or("this connection");
             let mut message = format!(
-                "{}: `{name}` has writes on, so gridpnt asks you to confirm before it runs",
+                "{}: `{name}` has writes on, so gridpnt asks you to confirm before it runs. MCP agents cannot execute writes",
                 verdict.reason
             );
             if verdict.missing_where {
