@@ -147,7 +147,7 @@ fn an_idle_grid_sleeps_and_a_stuck_query_never_holds_up_keys() {
     std::fs::create_dir_all(&home).unwrap();
     // `exec`, so the pane's process is gridpnt itself.
     let command = format!(
-        "exec env GRIDPNT_HOME={} {} view {}",
+        "exec env GRIDPNT_HOME={} {} -- {}",
         home.display(),
         env!("CARGO_BIN_EXE_gridpnt"),
         db.path.display()

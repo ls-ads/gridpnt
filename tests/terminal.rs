@@ -130,7 +130,7 @@ fn home(name: &str) -> PathBuf {
 
 fn command(db: &Path, home: &Path) -> String {
     format!(
-        "GRIDPNT_HOME={} {} view {}",
+        "GRIDPNT_HOME={} {} -- {}",
         home.display(),
         env!("CARGO_BIN_EXE_gridpnt"),
         db.display()
@@ -195,7 +195,7 @@ fn a_network_catalog_draws_from_its_warm_cache_at_once() {
         .collect();
     CatalogCache::at(home.join("cache").join("catalog-warm.json")).put(&[], &nodes);
     let command = format!(
-        "GRIDPNT_HOME={} {} view warm",
+        "GRIDPNT_HOME={} {} -- warm",
         home.display(),
         env!("CARGO_BIN_EXE_gridpnt")
     );
