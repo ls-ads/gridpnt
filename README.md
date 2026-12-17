@@ -6,7 +6,7 @@ A database adapter for people and MCP agents. Query databases and files from a t
 
 **Open by default.** Press **a** in the grid to follow active queries and proposals. An agent can run read-only queries by default. Hide cell contents unless explicitly granted. Use --deny-spend to block billed work. BigQuery supports a per-statement byte limit with --budget. Other backends do not offer that ceiling.
 
-**One Rust stack.** We aim to reach every operating system and architecture, including the web through WebAssembly. See the [release assets](https://github.com/ls-ads/gridpnt/releases) for current builds.
+**One Rust stack.** [Open the browser grid](https://datapnt.com/playground/gridpnt/) for local SQLite and CSV files. WebAssembly runs the same Rust interface and SQL guard as the [desktop builds](https://github.com/ls-ads/gridpnt/releases) for Linux, macOS and Windows.
 
 Part of [datapnt](https://datapnt.com/tools/), with [specpnt](https://github.com/ls-ads/specpnt), [filepnt](https://github.com/ls-ads/filepnt), [webpnt](https://github.com/ls-ads/webpnt), [storypnt](https://github.com/ls-ads/storypnt), [modelpnt](https://github.com/ls-ads/modelpnt).
 

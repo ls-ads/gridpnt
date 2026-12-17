@@ -19,7 +19,9 @@ use super::keys::{self, Command, Lookup, Pane, Stroke};
 use super::nested;
 use super::text;
 use super::theme::Theme;
+#[cfg(not(target_family = "wasm"))]
 use crate::audit::{self, AuditEntry, AuditLog};
+#[cfg(not(target_family = "wasm"))]
 use crate::backend::ResultSet;
 use crate::erd::Diagram;
 use crate::export::{self, Format};
@@ -119,11 +121,13 @@ pub struct App {
     language: QueryLanguage,
     /// The connection's dialect, which the audit log reads statements in;
     /// by its query language when not set.
+    #[cfg(not(target_family = "wasm"))]
     dialect: Option<&'static crate::lsp::dialect::Dialect>,
     review_store: ReviewStore,
     review_stamp: [Option<(std::time::SystemTime, u64)>; 2],
     live: String,
     /// Where the statements this grid runs are recorded (IFACE-020).
+    #[cfg(not(target_family = "wasm"))]
     audit: AuditLog,
     /// The statement running now, to record when it finishes; `None` for
     /// browsing, such as a table's preview, which is not recorded.
@@ -178,10 +182,12 @@ impl App {
             env,
             write_enabled: false,
             language: QueryLanguage::Sql,
+            #[cfg(not(target_family = "wasm"))]
             dialect: None,
             review_store: ReviewStore::disabled(),
             review_stamp: [None, None],
             live: String::new(),
+            #[cfg(not(target_family = "wasm"))]
             audit: AuditLog::disabled(),
             logged: None,
             theme,
@@ -258,12 +264,14 @@ impl App {
 
     /// The connection's dialect, so the audit log reads its literals the
     /// way the database does (AGENT-006).
+    #[cfg(not(target_family = "wasm"))]
     pub fn with_dialect(mut self, dialect: &'static crate::lsp::dialect::Dialect) -> Self {
         self.dialect = Some(dialect);
         self
     }
 
     /// Record each statement this grid runs in `audit`.
+    #[cfg(not(target_family = "wasm"))]
     pub fn with_audit(mut self, audit: AuditLog) -> Self {
         self.audit = audit;
         self
@@ -419,6 +427,7 @@ impl App {
             } => {
                 self.running = false;
                 self.server_read_only_off = server_read_only_off;
+                #[cfg(not(target_family = "wasm"))]
                 self.record(&result, elapsed);
                 match result {
                     Ok(rows) => {
@@ -444,6 +453,7 @@ impl App {
     /// Record the statement that just finished, if it was one the person
     /// ran rather than browsing: its class, row count and outcome, never a
     /// cell value or the database's error text.
+    #[cfg(not(target_family = "wasm"))]
     fn record(&mut self, result: &Result<ResultSet, String>, elapsed: std::time::Duration) {
         let Some(statement) = self.logged.take() else {
             return;
@@ -1700,7 +1710,10 @@ fn draw_review(
                 if outcome == "ok" { theme.blue } else { theme.red },
             ),
         };
+        #[cfg(not(target_family = "wasm"))]
         let short_time = audit::text_time(&item.time).unwrap_or_else(|| item.time.clone());
+        #[cfg(target_family = "wasm")]
+        let short_time = &item.time;
         let one_line = text::clean(&item.statement, list_area.width as usize);
         let mut spans = vec![Span::styled(
             format!("[{tag}] "),

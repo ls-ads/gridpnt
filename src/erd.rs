@@ -15,7 +15,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use crate::backend::{Backend, CatalogNode, NodeKind, Result};
+#[cfg(not(target_family = "wasm"))]
+use crate::backend::Backend;
+use crate::backend::{CatalogNode, NodeKind, Result};
 
 /// The most tables one diagram takes. Past this a diagram stops being
 /// readable, and describing the tables one at a time gets slow.
@@ -83,6 +85,7 @@ fn count(n: usize, noun: &str) -> String {
 /// catalog's `y` key copies a path, looked up under `schema` when one is
 /// given; or, with no names, every table in `schema`, or at the top of a
 /// database that has no schemas. Each part of the catalog is listed once.
+#[cfg(not(target_family = "wasm"))]
 pub fn from_names(backend: &mut dyn Backend, schema: Option<&str>, names: &[String]) -> Result<Diagram> {
     from_names_listed(schema, names, &mut |path: &[String]| backend.children(path))
 }

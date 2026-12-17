@@ -456,7 +456,7 @@ fn no_sql_editor_and_no_embedded_vim() {
 /// shared base (the `Operation` trait, its HTTP and command-line clients,
 /// row building) that the HTTP backends and the db2, hana, oracle and
 /// teradata modules are built on.
-const SHARED_BACKEND_MODULES: [&str; 17] = [
+const SHARED_BACKEND_MODULES: [&str; 18] = [
     "auth_ext",
     "billing",
     "cloud_auth",
@@ -474,6 +474,7 @@ const SHARED_BACKEND_MODULES: [&str; 17] = [
     "spreadsheet",
     "sql_limit",
     "tls",
+    "types",
 ];
 
 /// Where code outside a backend's own module may name it, and why. Each is
